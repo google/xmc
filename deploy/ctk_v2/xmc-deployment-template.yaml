@@ -104,6 +104,7 @@ vars:
   postgres_ess_database: ""
   postgres_xid_database: ""
   postgres_ssl_mode: ""
+  run_postgres_migrations: true
 
   # Enable Resource Optimization & Diagnostics (ROD) Data Provider
   rod_deployment_enabled: true
