@@ -335,10 +335,11 @@ class LoginCommandTest(unittest.TestCase):
             with (
                 self.subTest(body=body),
                 _serve(400, payload),
-                self.assertRaisesRegex(credentials.AuthError, pattern),
+                self.assertRaisesRegex(credentials.AuthError, pattern) as exc_ctx,
             ):
                 login_command.exchange_code(_SERVER, "code-1", "verifier-1")
             self.assertTrue(payload.closed)
+            self.assertIsNotNone(exc_ctx.exception)
 
     def test_exchange_code_rejects_malformed_grants(self) -> None:
         bodies: list[object] = [
@@ -491,10 +492,11 @@ class LoginCommandTest(unittest.TestCase):
             with (
                 self.subTest(code=code),
                 _serve(code, buf, headers) as requests,
-                self.assertRaisesRegex(credentials.AuthError, pattern),
+                self.assertRaisesRegex(credentials.AuthError, pattern) as exc_ctx,
             ):
                 login_command._probe_cli_login(_SERVER)
             self.assertTrue(buf.closed)
+            self.assertIsNotNone(exc_ctx.exception)
             self.assertEqual(len(requests), 1)  # Redirects are never followed.
 
     def test_probe_cli_login_wraps_transport_and_url_errors(self) -> None:
@@ -745,6 +747,11 @@ class LoginCommandTest(unittest.TestCase):
             "https://xmc.example.com/extra?q=1",
             "https://xmc.example.com:0",
             "https://xmc.example.com#frag",
+            "https://user:s3cret@evil\uff0f.com",
+            "https://example.com;param=s3cret",
+            "https://xmc.example.com?",
+            "https://xmc.example.com#",
+            "https://xmc.example.com\t",
         ):
             with self.subTest(server=server):
                 with self.assertRaisesRegex(

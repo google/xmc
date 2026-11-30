@@ -327,22 +327,27 @@ def _build_opener(server: str) -> urllib.request.OpenerDirector:
     Raises:
         ValueError: If `server` is not a valid `https://` or loopback `http://` origin.
     """
-    parts = urllib.parse.urlsplit(server)
-    scheme = parts.scheme.lower()
-    if scheme not in ("https", "http"):
-        raise ValueError(f"unsupported deployment URL scheme: {scheme!r}")
+    if any(ch.isspace() or not ch.isprintable() for ch in server):
+        raise ValueError("invalid deployment URL origin")
     try:
+        parts = urllib.parse.urlsplit(server)
         port, hostname = parts.port, parts.hostname
     except ValueError:
         raise ValueError("invalid deployment URL origin") from None
+    scheme = parts.scheme.lower()
+    if scheme not in ("https", "http"):
+        raise ValueError(f"unsupported deployment URL scheme: {scheme!r}")
     if (
         not hostname
+        or ";" in hostname
         or (port is not None and port < 1)
         or parts.username is not None
         or parts.password is not None
         or parts.path
         or parts.query
         or parts.fragment
+        or "?" in server
+        or "#" in server
     ):
         raise ValueError("invalid deployment URL origin")
     if scheme == "http" and not credentials.is_loopback_origin(server):
