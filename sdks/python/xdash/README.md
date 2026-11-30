@@ -12,11 +12,18 @@ deps = [
 ]
 ```
 
-Bazel is currently the only supported way to consume `xdash`. The package imports its generated
+Bazel is the primary way to consume `xdash` in this repository. The package imports its generated
 protobuf modules through `xdash/_protos.py`, and those modules are produced by the
 `//api/protos/dashboard` `py_proto_library` targets at build time rather than checked in — so a
 plain `pip install` of this directory would import but fail at first use. Outside Bazel, build
 those targets and put their output on `PYTHONPATH` yourself.
+
+The [`xmanager-cloud`](../xmanager-cloud/README.md) package (preview, not yet published to PyPI)
+bundles this directory together with the compiled protobuf modules and installs the `xdash`
+console script, so a `pip install` of its wheel or sdist works without Bazel.
+[`deploy/cli/install_xmanager.py`](../../../deploy/cli/install_xmanager.py) is the other
+non-Bazel path: it compiles the protos into a virtualenv and installs this directory in editable
+mode.
 
 ## Python SDK Examples
 
@@ -33,7 +40,9 @@ with DashboardClient(endpoint="localhost:8080") as client:
         print(f"{dashboard.name}: {dashboard.title}")
 
     dashboard = client.get_dashboard("dashboards/vcc_comparison")
-    chart = client.get_chart("experiments/234911122/workUnits/1/charts/baseline")
+    # Chart IDs are server-assigned: take one from dashboard.chart_ids or from the name
+    # create_chart() returns. GetChart accepts the root form charts/{chart_id}.
+    chart = client.get_chart(f"charts/{dashboard.chart_ids[0]}")
     print(f"{chart.title} has {len(chart.plots)} plots")
 ```
 
@@ -81,7 +90,7 @@ from xdash import (
 
 # Build a chart for Experiment 1001, Work Unit 1
 chart = (
-    ChartBuilder(name="experiments/1001/workUnits/1/charts/val_metrics")
+    ChartBuilder()
     .for_experiment(xid=1001, wid=1)
     .set_title("Validation Overview")
     .set_grid_layout(columns=2)
@@ -105,10 +114,15 @@ with DashboardClient() as client:
     created = client.create_dashboard(builder.build())
 ```
 
-`create_chart` attaches a chart to a **WorkUnit** parent — `experiments/{xid}/workUnits/{wid}` —
-which is the only parent the `CreateChart` RPC accepts. `create_charts` is the batch convenience
-wrapper: it derives each parent from the chart's own `xid`/`wid`, so `for_experiment()` must have
-been called on every chart it is given.
+`create_chart` attaches a chart to either a **WorkUnit** parent (`experiments/{xid}/workUnits/{wid}`)
+or an **Experiment** parent (`experiments/{xid}`, for experiment-level charts). `create_charts` is
+the work-unit batch convenience wrapper: it derives `experiments/{xid}/workUnits/{wid}` from each
+chart's positive `xid` and `wid`, so `for_experiment()` must have been called on every chart it is given.
+
+The server assigns every chart its ID. `create_chart` never derives one from the chart's `name`;
+send your own only by passing `chart_id=` explicitly. `CreateChart` never overwrites an existing
+chart, so an ID that is already taken fails with `ALREADY_EXISTS` (raised as `XDashRPCError`).
+Always reference a chart through the name of the chart returned by `create_chart`/`create_charts`.
 
 ### Referencing Charts from a Dashboard
 
@@ -122,8 +136,8 @@ builder.add_chart(created_chart)  # a created Chart; the ID is taken from chart.
 
 Both reject blanks, IDs containing a `/` (a full resource name is not a chart ID — pass it through
 `chart_id_from_name()` first), and IDs already referenced by the same dashboard. Use `add_chart()`
-only with a chart the server has returned: a locally built chart whose `name` you chose yourself
-would embed an ID that does not exist yet.
+only with a chart the server has returned: `ChartBuilder.build()` always fills `name` (from
+`set_name()` or a slug of the title), so a locally built chart embeds an ID that does not exist yet.
 
 Two consequences of the ID-only model are worth knowing at call sites:
 
@@ -156,9 +170,8 @@ with DashboardClient(endpoint="localhost:8080") as client:
     print(f"Created: {created_dashboard.name}")
 ```
 
-`create_vcc_comparison_dashboard()` defaults `chart_ids` to the preset slugs (`baseline`,
-`tuned_v1`, `tuned_v2`), which is only correct if the charts were created under exactly those IDs.
-Pass the IDs back from `create_charts()` whenever the server may assign them itself.
+`create_vcc_comparison_dashboard()` requires `chart_ids`: pass the IDs the server assigned to the
+charts returned by `create_charts()`.
 
 A runnable end-to-end version of this, including a virtualenv installer, lives in
 [`examples/xdash_dashboard/`](../../../examples/xdash_dashboard/).
@@ -190,12 +203,18 @@ bazel run //sdks/python/xdash:xdash_bin -- list
 # Retrieve an existing dashboard
 bazel run //sdks/python/xdash:xdash_bin -- get dashboards/vcc_comparison
 
-# Retrieve a single chart (any of the three chart resource patterns works)
-bazel run //sdks/python/xdash:xdash_bin -- get experiments/234911122/workUnits/1/charts/baseline
+# Chart IDs are server-assigned: take <chart_id> from the "Chart IDs" line of
+# `get dashboards/...` or from the name create-chart prints.
+# Retrieve a single chart (`get` accepts only charts/<chart_id> and dashboards/<dashboard_id>)
+bazel run //sdks/python/xdash:xdash_bin -- get charts/<chart_id>
 
-# Fetch evaluated ChartData for a specific chart
-bazel run //sdks/python/xdash:xdash_bin -- get-data experiments/234911122/workUnits/1/charts/baseline
+# Fetch evaluated ChartData for a work-unit or experiment-level chart by its chart ID
+bazel run //sdks/python/xdash:xdash_bin -- get-data charts/<chart_id>
 ```
+
+`get-data` also accepts the hierarchical forms `experiments/{xid}/workUnits/{wid}/charts/{chart_id}`,
+`experiments/{xid}/charts/{chart_id}`, and `dashboards/{dashboard_id}/charts/{chart_id}`. Prefer `charts/<chart_id>`: for a work-unit name whose
+chart ID does not exist, the service returns a synthesized default chart instead of `NOT_FOUND`.
 
 Or as a Python module, once the generated protos are on `PYTHONPATH` (see
 [Installation / Usage in Bazel](#installation--usage-in-bazel) above):
