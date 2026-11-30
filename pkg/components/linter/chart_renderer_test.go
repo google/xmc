@@ -965,8 +965,7 @@ func TestStable2026bExperimentalBlueprints(t *testing.T) {
 				Spec: linter.ComponentManifestSpec{Enabled: boolPtr(false), ComponentType: "COMPONENT_TYPE_CUSTOM_3P_WRAPPER", ComponentClass: "experiment-tracker",
 					Version: "0.1.0", ChartVersion: "0.1.0", Stability: "EXPERIMENTAL", DeletionProtection: true, DeletionPolicy: "Delete",
 					Parameters: map[string]string{
-						"trackingUri":         "http://mlflow-service.xmc.svc.cluster.local:5000",
-						"uiBaseUrl":           "http://mlflow-service.xmc.svc.cluster.local:5000",
+						"endpoint":            "http://mlflow-service.xmc.svc.cluster.local:5000",
 						"healthCheckEndpoint": "http://mlflow-service.xmc.svc.cluster.local:5000/health",
 					}}},
 		},

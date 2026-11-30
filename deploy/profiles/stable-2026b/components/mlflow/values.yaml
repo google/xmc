@@ -29,22 +29,22 @@ deletionProtection: true
 # Action taken on underlying resources when the Component CR is deleted ("Delete" or "Orphan").
 deletionPolicy: Delete
 
-# Connection, authentication, and health parameters projected into the Component CR
-# for XMC services and training pods.
+# Connection, authentication, and health parameters projected into the Component CR.
+# Custom CA / private TLS bundles are out of scope for this EXPERIMENTAL wrapper.
 parameters:
-  # MLflow tracking server URI used by XMC services and training pods.
-  trackingUri: "http://mlflow-service.xmc.svc.cluster.local:5000"
-  # Browser-facing MLflow UI base URL. Defaults to trackingUri when empty.
+  # MLflow tracking server HTTP(S) base URL used by XMC services and training workloads.
+  endpoint: "http://mlflow-service.xmc.svc.cluster.local:5000"
+  # Optional browser-facing MLflow UI base URL. Omitted from spec.parameters when empty.
   uiBaseUrl: ""
   # Kubernetes Secret name holding MLflow credentials. Empty means an unauthenticated server.
   secretName: ""
-  # Key within secretName containing a bearer token (mapped to MLFLOW_TRACKING_TOKEN).
+  # Key within secretName containing a bearer token (mutually exclusive with username/password keys).
   secretTokenKey: ""
-  # Key within secretName containing a basic-auth username (mapped to MLFLOW_TRACKING_USERNAME).
+  # Key within secretName containing a basic-auth username (requires secretPasswordKey).
   secretUsernameKey: ""
-  # Key within secretName containing a basic-auth password (mapped to MLFLOW_TRACKING_PASSWORD).
+  # Key within secretName containing a basic-auth password (requires secretUsernameKey).
   secretPasswordKey: ""
-  # HTTP health check endpoint probed by xmc-bridge without credentials. Defaults to <trackingUri>/health.
+  # HTTP health check endpoint probed by xmc-bridge without credentials. Defaults to <endpoint>/health.
   healthCheckEndpoint: ""
 
 # Optional list of upstream XMC Component names that must be Ready before MLflow is reconciled.

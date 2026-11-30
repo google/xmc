@@ -34,7 +34,7 @@ const (
 
 // HealthProbeResult contains health probe telemetry and outcome.
 type HealthProbeResult struct {
-	// Healthy indicates whether the network probe succeeded (HTTP 2xx/3xx, TCP connection established,
+	// Healthy indicates whether the network probe succeeded (HTTP 2xx, TCP connection established,
 	// or gRPC health SERVING / UNIMPLEMENTED).
 	Healthy bool `json:"healthy"`
 	// StatusCode is the HTTP response status code (if an HTTP probe was executed).
@@ -99,7 +99,11 @@ func WithHealthProbeTimeout(t time.Duration) HealthProberOption {
 // NewNetworkHealthProber creates a new NetworkHealthProber instance with optional configurations.
 func NewNetworkHealthProber(opts ...HealthProberOption) *NetworkHealthProber {
 	p := &NetworkHealthProber{
-		httpClient:   &http.Client{},
+		httpClient: &http.Client{
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 		dialer:       &net.Dialer{},
 		probeTimeout: defaultHealthProbeTimeout,
 	}
@@ -151,8 +155,12 @@ func (p *NetworkHealthProber) ProbeHTTP(ctx context.Context, targetURL string, t
 	if targetURL == "" {
 		return nil, errors.New("targetURL must not be empty")
 	}
-	if _, err := url.ParseRequestURI(targetURL); err != nil {
+	u, err := url.ParseRequestURI(targetURL)
+	if err != nil {
 		return nil, fmt.Errorf("invalid probe URL %q: %w", targetURL, err)
+	}
+	if u.User != nil {
+		return nil, errors.New("probe URL must not contain userinfo")
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, p.effectiveTimeout(timeout))
 	defer cancel()
@@ -181,7 +189,7 @@ func (p *NetworkHealthProber) ProbeHTTP(ctx context.Context, targetURL string, t
 		}
 		return &HealthProbeResult{Healthy: false, StatusCode: resp.StatusCode, Latency: time.Since(start), Message: fmt.Sprintf("HTTP body read failed: %v", err)}, nil
 	}
-	healthy := resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusBadRequest
+	healthy := resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices
 	msg := fmt.Sprintf("HTTP %d", resp.StatusCode)
 	if !healthy {
 		msg = fmt.Sprintf("HTTP %d (unhealthy status)", resp.StatusCode)

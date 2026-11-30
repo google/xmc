@@ -36,12 +36,13 @@ spec:
   deletionProtection: {{ if hasKey .Values "deletionProtection" }}{{ .Values.deletionProtection }}{{ else }}true{{ end }}
   deletionPolicy: {{ .Values.deletionPolicy | default "Delete" | quote }}
   {{- $params := .Values.parameters | default dict }}
-  {{- $trackingUri := $params.trackingUri | default "http://mlflow-service.xmc.svc.cluster.local:5000" }}
-  {{- $uiBaseUrl := $params.uiBaseUrl | default $trackingUri }}
-  {{- $healthCheckEndpoint := $params.healthCheckEndpoint | default (printf "%s/health" (trimSuffix "/" $trackingUri)) }}
+  {{- $endpoint := $params.endpoint | default "http://mlflow-service.xmc.svc.cluster.local:5000" }}
+  {{- $healthCheckEndpoint := $params.healthCheckEndpoint | default (printf "%s/health" (regexReplaceAll "/+$" $endpoint "")) }}
   parameters:
-    trackingUri: {{ $trackingUri | quote }}
-    uiBaseUrl: {{ $uiBaseUrl | quote }}
+    endpoint: {{ $endpoint | quote }}
+    {{- with $params.uiBaseUrl }}
+    uiBaseUrl: {{ . | quote }}
+    {{- end }}
     {{- with $params.secretName }}
     secretName: {{ . | quote }}
     {{- end }}

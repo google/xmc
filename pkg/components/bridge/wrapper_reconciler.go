@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	componentspb "xmanager_cloud/api/protos/components/v1alpha1"
@@ -147,23 +148,49 @@ func (r *Reconciler) reconcileOperatorlessWrapper(ctx context.Context, in Reconc
 // A zero timeout defers to the prober's configured default. On success the message is the probe's own
 // (possibly empty) message; on failure it is the unready reason's message.
 func (r *Reconciler) verifyEndpointHealth(ctx context.Context, endpoint string) (bool, string, string) {
+	safeEndpoint := sanitizeEndpointForMessage(endpoint)
 	probeRes, err := healthprobe.ProbeEndpointHealth(ctx, r.prober, endpoint, 0)
 	if errors.Is(err, healthprobe.ErrNilProbeResult) {
-		return false, "ProbeFailed", fmt.Sprintf("Health probe returned nil result for %s", endpoint)
+		return false, "ProbeFailed", fmt.Sprintf("Health probe returned nil result for %s", safeEndpoint)
 	}
 	if err != nil {
-		return false, "ProbeFailed", fmt.Sprintf("Health probe failed for %s: %v", endpoint, err)
+		return false, "ProbeFailed", fmt.Sprintf("Health probe failed for %s: %v", safeEndpoint, err)
 	}
 	if !probeRes.Healthy {
 		msg := probeRes.Message
 		if msg == "" {
-			msg = fmt.Sprintf("Health probe unhealthy for %s", endpoint)
-		} else if endpoint != "" && !strings.Contains(msg, endpoint) {
-			msg = fmt.Sprintf("Health probe unhealthy for %s: %s", endpoint, msg)
+			msg = fmt.Sprintf("Health probe unhealthy for %s", safeEndpoint)
+		} else if safeEndpoint != "" && !strings.Contains(msg, safeEndpoint) {
+			msg = fmt.Sprintf("Health probe unhealthy for %s: %s", safeEndpoint, msg)
 		}
 		return false, "ProbeUnhealthy", msg
 	}
 	return true, "", probeRes.Message
+}
+
+// sanitizeEndpointForMessage strips userinfo, query parameters, and fragments from endpoint URLs
+// before surfacing them in Kubernetes Condition messages.
+func sanitizeEndpointForMessage(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if strings.Contains(raw, "://") {
+		if u, err := url.Parse(raw); err == nil {
+			u.User = nil
+			u.RawQuery = ""
+			u.Fragment = ""
+			u.RawFragment = ""
+			return u.String()
+		}
+		if strings.ContainsAny(raw, "@?") {
+			return "<redacted>"
+		}
+		return raw
+	}
+	if strings.ContainsAny(raw, "@?") {
+		return "<redacted>"
+	}
+	return raw
 }
 
 // handle3PUnreadyStatus sets Ready=False and Reconciling/Stalled status conditions when 3P health or readiness fails.
@@ -187,9 +214,6 @@ func (r *Reconciler) handle3PReadyStatus(ctx context.Context, in ReconcileCompon
 		preserveExistingAccess(res, in.ExistingAccess)
 	} else {
 		populateAccessEnvVars(res, resStatus)
-		if in.Spec != nil {
-			populateParameterAccessEnvVars(res, in.Spec.GetParameters())
-		}
 	}
 	setReadiness(res, in, ConditionStatusTrue, ReasonComponentHealthy, msg)
 	return res, r.syncReadyToCMS(ctx, in, canonicalName, res, ConditionStatusTrue)
@@ -221,38 +245,5 @@ func populateAccessEnvVars(res *ReconcileResult, resStatus *statusdetector.Resou
 	}
 	if coords.SecretName != "" {
 		res.Access.EnvVars["SECRET_NAME"] = coords.SecretName
-	}
-}
-
-// populateParameterAccessEnvVars publishes non-secret connection and Secret key-name metadata
-// from component parameters without reading Secret values.
-func populateParameterAccessEnvVars(res *ReconcileResult, params map[string]string) {
-	if res == nil || len(params) == 0 {
-		return
-	}
-	if res.Access == nil {
-		res.Access = &AccessStatus{EnvVars: make(map[string]string)}
-	}
-	if res.Access.EnvVars == nil {
-		res.Access.EnvVars = make(map[string]string)
-	}
-	if trackingURI := strings.TrimSpace(params["trackingUri"]); trackingURI != "" {
-		res.Access.EnvVars["TRACKING_URI"] = trackingURI
-		uiBaseURL := strings.TrimSpace(params["uiBaseUrl"])
-		if uiBaseURL == "" {
-			uiBaseURL = trackingURI
-		}
-		res.Access.EnvVars["UI_BASE_URL"] = uiBaseURL
-	} else if uiBaseURL := strings.TrimSpace(params["uiBaseUrl"]); uiBaseURL != "" {
-		res.Access.EnvVars["UI_BASE_URL"] = uiBaseURL
-	}
-	for paramKey, envKey := range map[string]string{
-		"secretTokenKey":    "SECRET_TOKEN_KEY",
-		"secretUsernameKey": "SECRET_USERNAME_KEY",
-		"secretPasswordKey": "SECRET_PASSWORD_KEY",
-	} {
-		if val := strings.TrimSpace(params[paramKey]); val != "" {
-			res.Access.EnvVars[envKey] = val
-		}
 	}
 }

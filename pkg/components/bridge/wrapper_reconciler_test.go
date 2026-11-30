@@ -19,6 +19,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -519,19 +520,25 @@ func TestReconcile_MLflowHTTPServerHealthAndAccess(t *testing.T) {
 		t.Fatalf("NewReconciler() error = %v", err)
 	}
 
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("url.Parse(%q) error = %v", srv.URL, err)
+	}
+
 	in := ReconcileComponentInput{
 		Namespace: "xmc", Name: "mlflow", Generation: 1, Enabled: true,
 		Spec: &componentspb.ComponentSpec{
 			Type: componentspb.ComponentType_COMPONENT_TYPE_CUSTOM_3P_WRAPPER,
 			Parameters: map[string]string{
-				"trackingUri":    srv.URL,
-				"secretName":     "mlflow-creds",
-				"secretTokenKey": "token",
+				"endpoint":            srv.URL,
+				"healthCheckEndpoint": srv.URL + "/health",
+				"secretName":          "mlflow-creds",
+				"secretTokenKey":      "token",
 			},
 		},
 	}
 
-	t.Run("Ready while /health answers 2xx and publishes access metadata", func(t *testing.T) {
+	t.Run("Ready while /health answers 2xx and publishes generic access metadata", func(t *testing.T) {
 		statusCode.Store(http.StatusOK)
 		res, err := r.ReconcileComponent(context.Background(), in)
 		if err != nil {
@@ -545,42 +552,30 @@ func TestReconcile_MLflowHTTPServerHealthAndAccess(t *testing.T) {
 			t.Fatalf("Ready condition = %+v, want True", ready)
 		}
 		wantEnv := map[string]string{
-			"ENDPOINT":         srv.URL,
-			"HOST":             strings.TrimPrefix(srv.URL, "http://")[:strings.Index(strings.TrimPrefix(srv.URL, "http://"), ":")],
-			"PORT":             strings.Split(strings.TrimPrefix(srv.URL, "http://"), ":")[1],
-			"SCHEME":           "http",
-			"SECRET_NAME":      "mlflow-creds",
-			"TRACKING_URI":     srv.URL,
-			"UI_BASE_URL":      srv.URL,
-			"SECRET_TOKEN_KEY": "token",
+			"ENDPOINT":    srv.URL,
+			"HOST":        u.Hostname(),
+			"PORT":        u.Port(),
+			"SCHEME":      "http",
+			"SECRET_NAME": "mlflow-creds",
 		}
 		if diff := cmp.Diff(wantEnv, res.Access.EnvVars); diff != "" {
 			t.Errorf("Access.EnvVars mismatch (-want +got):\n%s", diff)
 		}
 	})
 
-	t.Run("publishes basic auth key names and explicit uiBaseUrl", func(t *testing.T) {
-		statusCode.Store(http.StatusOK)
-		basicIn := ReconcileComponentInput{
-			Namespace: "xmc", Name: "mlflow", Generation: 2, Enabled: true,
-			Spec: &componentspb.ComponentSpec{
-				Type: componentspb.ComponentType_COMPONENT_TYPE_CUSTOM_3P_WRAPPER,
-				Parameters: map[string]string{
-					"trackingUri":       srv.URL,
-					"uiBaseUrl":         "https://mlflow.ui.example.com",
-					"secretName":        "mlflow-basic",
-					"secretUsernameKey": "username",
-					"secretPasswordKey": "password",
-				},
-			},
-		}
-		res, err := r.ReconcileComponent(context.Background(), basicIn)
+	t.Run("not Ready with probed address when /health returns 302 Found", func(t *testing.T) {
+		statusCode.Store(http.StatusFound)
+		res, err := r.ReconcileComponent(context.Background(), in)
 		if err != nil {
 			t.Fatalf("ReconcileComponent() error = %v", err)
 		}
-		if res.Access == nil || res.Access.EnvVars["UI_BASE_URL"] != "https://mlflow.ui.example.com" ||
-			res.Access.EnvVars["SECRET_USERNAME_KEY"] != "username" || res.Access.EnvVars["SECRET_PASSWORD_KEY"] != "password" {
-			t.Errorf("unexpected basic auth Access.EnvVars: %+v", res.Access)
+		if res.State != componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION {
+			t.Errorf("State = %v, want COMPONENT_STATE_PENDING_RECONCILIATION", res.State)
+		}
+		ready := findCondition(res.Conditions, ConditionTypeReady)
+		wantAddr := srv.URL + "/health"
+		if ready == nil || ready.Status != ConditionStatusFalse || !strings.Contains(ready.Message, wantAddr) {
+			t.Errorf("Ready condition = %+v, want False with message naming %q", ready, wantAddr)
 		}
 	})
 
@@ -615,4 +610,66 @@ func TestReconcile_MLflowHTTPServerHealthAndAccess(t *testing.T) {
 			t.Errorf("Ready condition = %+v, want False with message naming %q", ready, wantAddr)
 		}
 	})
+}
+
+func TestVerifyEndpointHealth_SanitizesCredentials(t *testing.T) {
+	const (
+		secretPass  = "s3cr3t-pass"
+		secretToken = "tok-999"
+	)
+	rawURL := "https://admin:" + secretPass + "@mlflow.example.com:5000/health?token=" + secretToken + "#frag"
+	unparseable := "https://admin:" + secretPass + "@bad host\x7f?token=" + secretToken
+
+	tests := []struct {
+		name     string
+		endpoint string
+		prober   *mockProber
+		wantSub  string
+	}{
+		{
+			name:     "nil probe result strips userinfo query and fragment",
+			endpoint: rawURL,
+			prober:   &mockProber{hasProbeRes: true},
+			wantSub:  "https://mlflow.example.com:5000/health",
+		},
+		{
+			name:     "probe error strips userinfo query and fragment",
+			endpoint: rawURL,
+			prober:   &mockProber{probeErr: errors.New("dial failed")},
+			wantSub:  "https://mlflow.example.com:5000/health",
+		},
+		{
+			name:     "unhealthy without message strips userinfo query and fragment",
+			endpoint: rawURL,
+			prober:   &mockProber{probeRes: &healthprobe.HealthProbeResult{}},
+			wantSub:  "https://mlflow.example.com:5000/health",
+		},
+		{
+			name:     "unhealthy with message strips userinfo query and fragment",
+			endpoint: rawURL,
+			prober:   &mockProber{probeRes: &healthprobe.HealthProbeResult{Message: "HTTP 503 (unhealthy status)"}},
+			wantSub:  "https://mlflow.example.com:5000/health",
+		},
+		{
+			name:     "unparseable endpoint with credentials redacts completely",
+			endpoint: unparseable,
+			prober:   &mockProber{probeRes: &healthprobe.HealthProbeResult{}},
+			wantSub:  "<redacted>",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &Reconciler{prober: tt.prober}
+			ok, _, msg := r.verifyEndpointHealth(context.Background(), tt.endpoint)
+			if ok {
+				t.Fatal("expected unhealthy verdict")
+			}
+			if strings.Contains(msg, secretPass) || strings.Contains(msg, secretToken) {
+				t.Errorf("message leaked credentials: %q", msg)
+			}
+			if !strings.Contains(msg, tt.wantSub) {
+				t.Errorf("message = %q, want substring %q", msg, tt.wantSub)
+			}
+		})
+	}
 }

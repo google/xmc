@@ -100,8 +100,13 @@ func TestStable2026b_OverridesMatchStandalone(t *testing.T) {
 		{name: "hpo studyControllerServiceAccount override", component: "hpo", overrides: map[string]any{"enabled": true, "acknowledgeExperimental": true,
 			"parameters": map[string]any{"studyControllerServiceAccount": "xmc-study-controller@my-project.iam.gserviceaccount.com"}}},
 		{name: "mlflow overrides", component: "mlflow", overrides: map[string]any{"enabled": true, "acknowledgeExperimental": true,
-			"parameters": map[string]any{"trackingUri": "https://mlflow.internal.example.com", "uiBaseUrl": "https://mlflow.example.com",
+			"parameters": map[string]any{"endpoint": "https://mlflow.internal.example.com", "uiBaseUrl": "https://mlflow.example.com",
 				"secretName": "mlflow-creds", "secretTokenKey": "token", "healthCheckEndpoint": "https://mlflow.internal.example.com/healthz"}}},
+		{name: "mlflow partial override with trailing slashes and omitted uiBaseUrl", component: "mlflow", overrides: map[string]any{"enabled": true, "acknowledgeExperimental": true,
+			"parameters": map[string]any{"endpoint": "https://mlflow.internal.example.com///"}}},
+		{name: "mlflow basic auth overrides", component: "mlflow", overrides: map[string]any{"enabled": true, "acknowledgeExperimental": true,
+			"parameters": map[string]any{"endpoint": "https://mlflow.internal.example.com", "secretName": "mlflow-basic",
+				"secretUsernameKey": "username", "secretPasswordKey": "password"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -131,8 +136,7 @@ func TestStable2026b_ExperimentalComponentDefaults(t *testing.T) {
 		{name: "mlflow renders catalog EXPERIMENTAL stability", component: "mlflow", field: "stability", want: "EXPERIMENTAL"},
 		{name: "mlflow omits acknowledgeExperimental", component: "mlflow", field: "acknowledgeExperimental", want: nil},
 		{name: "mlflow renders default parameters", component: "mlflow", field: "parameters", want: map[string]any{
-			"trackingUri":         "http://mlflow-service.xmc.svc.cluster.local:5000",
-			"uiBaseUrl":           "http://mlflow-service.xmc.svc.cluster.local:5000",
+			"endpoint":            "http://mlflow-service.xmc.svc.cluster.local:5000",
 			"healthCheckEndpoint": "http://mlflow-service.xmc.svc.cluster.local:5000/health",
 		}},
 		{name: "global imageTag reaches hpo", component: "hpo", field: "imageTag", want: "v2"},
@@ -199,6 +203,13 @@ func TestStable2026b_RejectsInvalidValues(t *testing.T) {
 		{name: "unknown 3P parameter on vizier", overrides: profilecontract.ComponentOverrides("vizier", map[string]any{"parameters": map[string]any{"unknownParam": "foo"}}), wantErr: "unknownParam"},
 		{name: "unknown 3P parameter on mlflow", overrides: profilecontract.ComponentOverrides("mlflow", map[string]any{"parameters": map[string]any{"unknownParam": "foo"}}), wantErr: "unknownParam"},
 		{name: "stability override on mlflow", overrides: profilecontract.ComponentOverrides("mlflow", map[string]any{"stability": "STABLE"}), wantErr: "stability"},
+		{name: "non-string endpoint on mlflow", overrides: profilecontract.ComponentOverrides("mlflow", map[string]any{"parameters": map[string]any{"endpoint": 5000}}), wantErr: "endpoint"},
+		{name: "userinfo in mlflow endpoint", overrides: profilecontract.ComponentOverrides("mlflow", map[string]any{"parameters": map[string]any{"endpoint": "https://user:pass@mlflow.example.com"}}), wantErr: "endpoint"},
+		{name: "non-http scheme in mlflow uiBaseUrl", overrides: profilecontract.ComponentOverrides("mlflow", map[string]any{"parameters": map[string]any{"uiBaseUrl": "ftp://mlflow.example.com"}}), wantErr: "uiBaseUrl"},
+		{name: "orphan secretTokenKey without secretName on mlflow", overrides: profilecontract.ComponentOverrides("mlflow", map[string]any{"parameters": map[string]any{"secretTokenKey": "token"}}), wantErr: "secretName"},
+		{name: "secretName without auth keys on mlflow", overrides: profilecontract.ComponentOverrides("mlflow", map[string]any{"parameters": map[string]any{"secretName": "mlflow-creds"}}), wantErr: "oneOf"},
+		{name: "mixed token and basic auth keys on mlflow", overrides: profilecontract.ComponentOverrides("mlflow", map[string]any{"parameters": map[string]any{"secretName": "mlflow-creds", "secretTokenKey": "token", "secretUsernameKey": "user", "secretPasswordKey": "pass"}}), wantErr: "secret"},
+		{name: "half of basic auth keys on mlflow", overrides: profilecontract.ComponentOverrides("mlflow", map[string]any{"parameters": map[string]any{"secretName": "mlflow-creds", "secretUsernameKey": "user"}}), wantErr: "secretPasswordKey"},
 		{name: "unknown parameter on hpo", overrides: profilecontract.ComponentOverrides("hpo", map[string]any{"parameters": map[string]any{"unknownParam": "foo"}}), wantErr: "unknownParam"},
 		{name: "stability override on vizier", overrides: profilecontract.ComponentOverrides("vizier", map[string]any{"stability": "STABLE"}), wantErr: "stability"},
 		{name: "stability override on hpo", overrides: profilecontract.ComponentOverrides("hpo", map[string]any{"stability": "STABLE"}), wantErr: "stability"},

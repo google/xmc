@@ -17,10 +17,11 @@
 # Base image: python:3.11.18-slim, pinned by digest.
 FROM python:3.11.18-slim@sha256:db20d8506e2f15b6db39b40b6015ca46bae855dec6dd326d462cfe79ae972893
 
-# HOME=/tmp: the only writable path besides /data under the read-only root filesystem.
+# HOME=/tmp and TMPDIR=/tmp: writable paths besides /data under the read-only root filesystem.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    HOME=/tmp
+    HOME=/tmp \
+    TMPDIR=/tmp
 
 WORKDIR /app
 COPY requirements.txt .
@@ -33,4 +34,4 @@ RUN groupadd --system --gid 10001 mlflow \
 USER 10001:10001
 
 EXPOSE 5000
-ENTRYPOINT ["mlflow", "server", "--host", "0.0.0.0", "--port", "5000", "--backend-store-uri", "sqlite:////data/mlflow.db", "--default-artifact-root", "/data/artifacts"]
+ENTRYPOINT ["mlflow", "server", "--host", "0.0.0.0", "--port", "5000", "--workers", "1", "--backend-store-uri", "sqlite:////data/mlflow.db", "--serve-artifacts", "--default-artifact-root", "mlflow-artifacts:/", "--artifacts-destination", "/data/artifacts"]
