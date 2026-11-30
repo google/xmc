@@ -68,9 +68,14 @@ class ArtifactRegistryIamTest(unittest.TestCase):
 
         cluster_block = extract_module_block(self.blueprint, "compute_cluster")
         self.assertIn("use: [network, node_pool_service_account]", cluster_block)
+        self.assertIn("configure_workload_identity_sa: false", cluster_block)
 
         workload_sa_block = extract_module_block(self.blueprint, "workload_service_account")
         self.assertNotIn("artifactregistry.reader", workload_sa_block)
+        self.assertNotIn("logging.logWriter", workload_sa_block)
+        self.assertNotIn("monitoring.viewer", workload_sa_block)
+        self.assertNotIn("stackdriver.resourceMetadata.writer", workload_sa_block)
+        self.assertIn('"monitoring.metricWriter"', workload_sa_block)
 
         node_sa_block = extract_module_block(self.blueprint, "node_pool_service_account")
         self.assertNotIn("artifactregistry.reader", node_sa_block)
