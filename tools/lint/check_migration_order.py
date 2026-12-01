@@ -284,7 +284,7 @@ def check_migration_order(args: argparse.Namespace) -> dict[str, Any]:
             another added migration's version.
     """
     repo_root = Path(args.repo_root).resolve()
-    raw_dirs = args.dirs if args.dirs else DEFAULT_MIGRATION_DIRS
+    raw_dirs = args.dirs or DEFAULT_MIGRATION_DIRS
     migration_dirs = tuple(d.strip("/") for d in raw_dirs)
     _validate_repo_and_base(repo_root, args.base_ref, migration_dirs)
 

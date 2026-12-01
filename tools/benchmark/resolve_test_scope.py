@@ -538,7 +538,7 @@ def find_enclosing_bazel_package(file_path: str, cwd: Path | None = None) -> str
     or '//' for the root package). If no BUILD file is found on disk (e.g. synthetic or mocked paths),
     falls back to the file's parent directory label.
     """
-    base_dir = (cwd if cwd else Path.cwd()).resolve()
+    base_dir = (cwd or Path.cwd()).resolve()
     target_path = Path(file_path)
 
     if not target_path.is_absolute():

@@ -540,7 +540,7 @@ class KindManager:
             output = (
                 res.stdout
                 if res.returncode == 0 and res.stdout.strip()
-                else (res.stderr if res.stderr else "No pods found.")
+                else (res.stderr or "No pods found.")
             )
             print(output)
             pods_info[ns] = output
