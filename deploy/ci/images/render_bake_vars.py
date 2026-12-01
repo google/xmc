@@ -18,13 +18,19 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
+import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 _DEFAULT_VERSIONS_PATH = Path(__file__).resolve().parent / "versions.json"
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_BASE_IMAGE_RE = re.compile(r"^\S+@sha256:[0-9a-f]{64}$")
+_CLEAN_TOKEN_RE = re.compile(r"^[^\s\x00-\x1f\x7f]+$")
 
 _TOOL_FIELD_MAP: tuple[tuple[str, str, str], ...] = (
     ("PYTHON_VERSION", "python", "version"),
@@ -32,6 +38,8 @@ _TOOL_FIELD_MAP: tuple[tuple[str, str, str], ...] = (
     ("PYTHON_SHA256", "python", "sha256"),
     ("NODE_VERSION", "node", "version"),
     ("NODE_SHA256", "node", "sha256"),
+    ("SETUPTOOLS_VERSION", "setuptools", "version"),
+    ("SETUPTOOLS_SHA256", "setuptools", "sha256"),
     ("GO_VERSION", "go", "version"),
     ("GO_SHA256", "go", "sha256"),
     ("RUFF_VERSION", "ruff", "version"),
@@ -53,6 +61,7 @@ _TOOL_FIELD_MAP: tuple[tuple[str, str, str], ...] = (
     ("HELM_SHA256", "helm", "sha256"),
     ("TRIVY_VERSION", "trivy", "version"),
     ("TRIVY_SHA256", "trivy", "sha256"),
+    ("GOOGLE_CLOUD_CLI_VERSION", "google_cloud_cli", "version"),
     ("KUBECTL_VERSION", "kubectl", "version"),
     ("KUBECTL_SHA256", "kubectl", "sha256"),
     ("KIND_VERSION", "kind", "version"),
@@ -61,89 +70,89 @@ _TOOL_FIELD_MAP: tuple[tuple[str, str, str], ...] = (
     ("BAZELISK_SHA256", "bazelisk", "sha256"),
     ("DOCKER_CLI_VERSION", "docker_cli", "version"),
     ("DOCKER_CLI_SHA256", "docker_cli", "sha256"),
+    ("HPC_TOOLKIT_VERSION", "hpc_toolkit", "version"),
     ("HPC_TOOLKIT_COMMIT", "hpc_toolkit", "commit"),
     ("PLAYWRIGHT_PYTHON_VERSION", "playwright_python", "version"),
     ("PLAYWRIGHT_NPM_VERSION", "playwright_npm", "version"),
 )
 
 
-def build_bake_variables(manifest: Mapping[str, Any]) -> dict[str, dict[str, dict[str, str]]]:
-    """Converts a parsed versions.json manifest into a Docker Bake variable payload.
+def load_manifest(path: Path) -> Mapping[str, Any]:
+    """Loads versions.json from ``path`` and verifies the JSON root is an object."""
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, Mapping):
+        raise ValueError("Manifest root must be a JSON object.")
+    return manifest
 
-    Args:
-        manifest: Parsed JSON mapping from ``deploy/ci/images/versions.json``.
 
-    Returns:
-        A ``{"variable": {...}}`` dictionary consumable by ``docker buildx bake -f``.
-
-    Raises:
-        ValueError: If required keys or non-empty string values are missing.
-    """
-    base_image = manifest.get("base_image")
-    if not isinstance(base_image, str) or not base_image.strip():
-        raise ValueError("Manifest is missing a non-empty string 'base_image'.")
-
+def required_tool_field(manifest: Mapping[str, Any], tool: str, field: str) -> str:
+    """Returns a validated non-empty string field for ``tool`` from ``manifest``."""
     tools = manifest.get("tools")
     if not isinstance(tools, Mapping):
         raise ValueError("Manifest is missing a 'tools' object.")
+    tool_entry = tools.get(tool)
+    if not isinstance(tool_entry, Mapping):
+        raise ValueError(f"Manifest is missing tool '{tool}'.")
+    value = tool_entry.get(field)
+    if not isinstance(value, str) or not _CLEAN_TOKEN_RE.match(value):
+        raise ValueError(
+            f"Tool '{tool}' field '{field}' must be a non-empty string without whitespace."
+        )
+    if field == "sha256" and not _SHA256_RE.match(value):
+        raise ValueError(f"Tool '{tool}' field 'sha256' must be 64 lowercase hex characters.")
+    return value
 
+
+def build_bake_variables(manifest: Mapping[str, Any]) -> dict[str, dict[str, dict[str, str]]]:
+    """Converts a parsed versions.json manifest into a Docker Bake variable payload."""
+    base_image = manifest.get("base_image")
+    if not isinstance(base_image, str) or not _BASE_IMAGE_RE.match(base_image):
+        raise ValueError("Manifest 'base_image' must be a digest-pinned image reference.")
     variables: dict[str, dict[str, str]] = {"BASE_IMAGE": {"default": base_image}}
     for var_name, tool_key, field_key in _TOOL_FIELD_MAP:
-        tool_entry = tools.get(tool_key)
-        if not isinstance(tool_entry, Mapping):
-            raise ValueError(f"Manifest is missing tool '{tool_key}'.")
-        value = tool_entry.get(field_key)
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"Tool '{tool_key}' is missing a non-empty string '{field_key}'.")
-        variables[var_name] = {"default": value}
+        variables[var_name] = {"default": required_tool_field(manifest, tool_key, field_key)}
     return {"variable": variables}
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    """Parses CLI arguments for Bake variable rendering.
-
-    Args:
-        argv: Optional sequence of CLI arguments.
-
-    Returns:
-        Parsed ``argparse.Namespace`` containing ``versions`` and ``output``.
-    """
+    """Parses CLI flags for Bake variable rendering."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--versions",
-        type=Path,
-        default=_DEFAULT_VERSIONS_PATH,
-        help="Path to versions.json manifest.",
-    )
-    parser.add_argument(
-        "--output",
-        type=Path,
-        default=None,
-        help="Optional output path; writes to stdout when omitted.",
-    )
+    parser.add_argument("--versions", type=Path, default=_DEFAULT_VERSIONS_PATH)
+    parser.add_argument("--output", type=Path, default=None)
     return parser.parse_args(argv)
 
 
+def _silence_broken_stdout() -> None:
+    """Redirects stdout to devnull after BrokenPipeError to suppress teardown noise."""
+    try:
+        fd = sys.stdout.fileno()
+    except (AttributeError, io.UnsupportedOperation, OSError):
+        return
+    if not isinstance(fd, int):
+        return
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull, fd)
+    finally:
+        os.close(devnull)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint that renders Bake variable JSON.
-
-    Args:
-        argv: Optional CLI arguments.
-
-    Returns:
-        Process exit code (0 on success, 1 on validation error).
-    """
+    """CLI entrypoint that renders Bake variable JSON (0 on success, 1 on error)."""
     args = parse_args(argv)
     try:
-        manifest = json.loads(args.versions.read_text(encoding="utf-8"))
-        if not isinstance(manifest, Mapping):
-            raise ValueError("Manifest root must be a JSON object.")
+        manifest = load_manifest(args.versions)
         payload = json.dumps(build_bake_variables(manifest), indent=2) + "\n"
         if args.output is not None:
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(payload, encoding="utf-8")
         else:
             sys.stdout.write(payload)
+            sys.stdout.flush()
+    except BrokenPipeError as exc:
+        _silence_broken_stdout()
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     except (OSError, json.JSONDecodeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

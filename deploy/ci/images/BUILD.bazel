@@ -37,7 +37,15 @@ py_library(
 py_test(
     name = "render_bake_vars_test",
     srcs = ["render_bake_vars_test.py"],
-    data = ["versions.json"],
+    data = [
+        "Dockerfile.base",
+        "Dockerfile.cloud",
+        "Dockerfile.e2e",
+        "Dockerfile.lint",
+        "Dockerfile.playwright",
+        "docker-bake.hcl",
+        "versions.json",
+    ],
     imports = ["."],
     deps = [":render_bake_vars_lib"],
 )
@@ -47,12 +55,17 @@ py_library(
     srcs = ["verify_image.py"],
     data = ["versions.json"],
     imports = ["."],
+    deps = [":render_bake_vars_lib"],
 )
 
 py_test(
     name = "verify_image_test",
     srcs = ["verify_image_test.py"],
-    data = ["versions.json"],
+    data = [
+        "docker-bake.hcl",
+        "versions.json",
+        "//:.tflint.hcl",
+    ],
     imports = ["."],
     deps = [":verify_image_lib"],
 )

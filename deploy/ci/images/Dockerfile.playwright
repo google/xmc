@@ -20,7 +20,9 @@ ARG PLAYWRIGHT_NPM_VERSION
 ENV PLAYWRIGHT_BROWSERS_PATH="/ms-playwright" \
     XMC_USE_PREBAKED_ENV="true"
 
-RUN pip3 install --no-cache-dir \
+RUN set -eu; \
+    test -n "${PLAYWRIGHT_PYTHON_VERSION}"; \
+    pip3 install --no-cache-dir \
         "playwright==${PLAYWRIGHT_PYTHON_VERSION}" \
         requests \
         absl-py
@@ -28,6 +30,7 @@ RUN pip3 install --no-cache-dir \
 # Install Chromium + Ubuntu 24.04 OS dependencies for both Python and npm Playwright pins,
 # then expose the bundled Chromium binary for Karma (ChromeHeadlessNoSandbox).
 RUN set -eu; \
+    test -n "${PLAYWRIGHT_NPM_VERSION}"; \
     mkdir -p "${PLAYWRIGHT_BROWSERS_PATH}"; \
     python3 -m playwright install --with-deps chromium; \
     npx --yes "playwright@${PLAYWRIGHT_NPM_VERSION}" install chromium; \
