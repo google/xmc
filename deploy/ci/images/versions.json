@@ -62,6 +62,9 @@
       "version": "0.76.2",
       "sha256": "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf"
     },
+    "google_cloud_cli": {
+      "version": "594.0.1"
+    },
     "kubectl": {
       "version": "1.32.2",
       "sha256": "4f6a959dcc5b702135f8354cc7109b542a2933c46b808b248a214c1f69f817ea"

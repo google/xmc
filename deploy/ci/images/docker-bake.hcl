@@ -58,6 +58,7 @@ variable "HELM_VERSION" { default = "" }
 variable "HELM_SHA256" { default = "" }
 variable "TRIVY_VERSION" { default = "" }
 variable "TRIVY_SHA256" { default = "" }
+variable "GOOGLE_CLOUD_CLI_VERSION" { default = "" }
 variable "KUBECTL_VERSION" { default = "" }
 variable "KUBECTL_SHA256" { default = "" }
 variable "KIND_VERSION" { default = "" }
@@ -66,6 +67,7 @@ variable "BAZELISK_VERSION" { default = "" }
 variable "BAZELISK_SHA256" { default = "" }
 variable "DOCKER_CLI_VERSION" { default = "" }
 variable "DOCKER_CLI_SHA256" { default = "" }
+variable "HPC_TOOLKIT_VERSION" { default = "" }
 variable "HPC_TOOLKIT_COMMIT" { default = "" }
 
 function "image_tags" {
@@ -159,20 +161,22 @@ target "ci-cloud" {
     "ci-base" = "target:ci-base"
   }
   args = {
-    GO_VERSION         = GO_VERSION
-    GO_SHA256          = GO_SHA256
-    HPC_TOOLKIT_COMMIT = HPC_TOOLKIT_COMMIT
-    TERRAFORM_VERSION  = TERRAFORM_VERSION
-    TERRAFORM_SHA256   = TERRAFORM_SHA256
-    KUBECTL_VERSION    = KUBECTL_VERSION
-    KUBECTL_SHA256     = KUBECTL_SHA256
-    HELM_VERSION       = HELM_VERSION
-    HELM_SHA256        = HELM_SHA256
-    KIND_VERSION       = KIND_VERSION
-    KIND_SHA256        = KIND_SHA256
-    BAZELISK_VERSION   = BAZELISK_VERSION
-    BAZELISK_SHA256    = BAZELISK_SHA256
-    DOCKER_CLI_VERSION = DOCKER_CLI_VERSION
-    DOCKER_CLI_SHA256  = DOCKER_CLI_SHA256
+    GO_VERSION               = GO_VERSION
+    GO_SHA256                = GO_SHA256
+    GOOGLE_CLOUD_CLI_VERSION = GOOGLE_CLOUD_CLI_VERSION
+    HPC_TOOLKIT_VERSION      = HPC_TOOLKIT_VERSION
+    HPC_TOOLKIT_COMMIT       = HPC_TOOLKIT_COMMIT
+    TERRAFORM_VERSION        = TERRAFORM_VERSION
+    TERRAFORM_SHA256         = TERRAFORM_SHA256
+    KUBECTL_VERSION          = KUBECTL_VERSION
+    KUBECTL_SHA256           = KUBECTL_SHA256
+    HELM_VERSION             = HELM_VERSION
+    HELM_SHA256              = HELM_SHA256
+    KIND_VERSION             = KIND_VERSION
+    KIND_SHA256              = KIND_SHA256
+    BAZELISK_VERSION         = BAZELISK_VERSION
+    BAZELISK_SHA256          = BAZELISK_SHA256
+    DOCKER_CLI_VERSION       = DOCKER_CLI_VERSION
+    DOCKER_CLI_SHA256        = DOCKER_CLI_SHA256
   }
 }

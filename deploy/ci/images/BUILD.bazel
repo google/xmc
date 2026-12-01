@@ -37,6 +37,7 @@ py_test(
     srcs = ["render_bake_vars_test.py"],
     data = [
         "Dockerfile.base",
+        "Dockerfile.cloud",
         "Dockerfile.lint",
         "docker-bake.hcl",
         "versions.json",

@@ -139,12 +139,18 @@ jobs:
         run: |
           set -euo pipefail
           read -ra targets <<< "${TARGET_LIST}"
+          rc=0
           for target in "${targets[@]}"; do
             role="${target#ci-}"
             image="ghcr.io/google/xmc/${target}:${LOCAL_TAG}"
-            echo "=== Smoke testing ${image} (role=${role}) ==="
-            docker run --rm \
-              -v "${GITHUB_WORKSPACE}/deploy/ci/images:/smoke:ro" \
-              "${image}" \
-              python3 /smoke/verify_image.py --role "${role}" --versions /smoke/versions.json
+            echo "::group::Smoke testing ${image} (role=${role})"
+            if ! docker run --rm \
+                -v "${GITHUB_WORKSPACE}/deploy/ci/images:/smoke:ro" \
+                "${image}" \
+                python3 /smoke/verify_image.py --role "${role}" --versions /smoke/versions.json; then
+              echo "::error title=Smoke test failed::${target}"
+              rc=1
+            fi
+            echo "::endgroup::"
           done
+          exit "${rc}"
