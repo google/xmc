@@ -94,6 +94,10 @@ RUN set -eu; \
 COPY .tflint.hcl /tmp/.tflint.hcl
 RUN set -eu; \
     mkdir -p "${TFLINT_PLUGIN_DIR}"; \
-    tflint --config=/tmp/.tflint.hcl --init; \
+    for attempt in 1 2 3; do \
+        if tflint --config=/tmp/.tflint.hcl --init; then break; fi; \
+        if [ "${attempt}" -eq 3 ]; then exit 1; fi; \
+        sleep "$((attempt * 5))"; \
+    done; \
     rm -f /tmp/.tflint.hcl; \
     chmod -R a+rX "${TFLINT_PLUGIN_DIR}"
