@@ -1,0 +1,177 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+.availability-container {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.availability-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.availability-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 500;
+  color: #202124;
+}
+
+.state-message {
+  padding: 32px;
+  text-align: center;
+  color: #5f6368;
+  font-size: 14px;
+}
+
+.accelerator-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.kpi-card {
+  background: #fff;
+  border: 1px solid #dadce0;
+  border-radius: 8px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kpi-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.kpi-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #3c4043;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kpi-free-badge {
+  flex-shrink: 0;
+  border-radius: 12px;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  background-color: #e6f4ea;
+  color: #137333;
+
+  &.kpi-free-badge-empty {
+    background-color: #f1f3f4;
+    color: #5f6368;
+  }
+}
+
+.kpi-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.kpi-hero-primary {
+  font-size: 22px;
+  font-weight: 600;
+  color: #202124;
+  white-space: nowrap;
+}
+
+.kpi-hero-secondary {
+  font-size: 13px;
+  color: #5f6368;
+  white-space: nowrap;
+}
+
+.kpi-subtitle {
+  font-size: 12px;
+  color: #5f6368;
+  font-variant-numeric: tabular-nums;
+}
+
+.table-wrapper {
+  background: #fff;
+  border: 1px solid #dadce0;
+  border-radius: 8px;
+  overflow-x: auto;
+}
+
+.availability-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+
+  th,
+  td {
+    padding: 10px 14px;
+    text-align: left;
+    border-bottom: 1px solid #e8eaed;
+    color: #202124;
+  }
+
+  th {
+    font-weight: 500;
+    color: #5f6368;
+    background: #f8f9fa;
+    white-space: nowrap;
+  }
+
+  tbody tr:last-child td {
+    border-bottom: none;
+  }
+
+  .num-col {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.free-cell {
+  font-weight: 500;
+  color: #1a73e8;
+}
+
+.mono {
+  font-family: monospace;
+}
+
+.pill {
+  display: inline-block;
+  border-radius: 12px;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.pill-queue {
+  background-color: #e8f0fe;
+  color: #1a73e8;
+}
