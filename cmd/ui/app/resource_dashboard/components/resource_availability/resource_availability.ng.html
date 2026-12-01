@@ -1,0 +1,107 @@
+<!--
+ Copyright 2026 Google LLC
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+<div class="availability-container">
+  <div class="availability-header">
+    <h2 class="availability-title">Accelerator Quota &amp; Availability</h2>
+    <button
+      mat-stroked-button
+      type="button"
+      data-testid="availability-refresh-btn"
+      [disabled]="loading()"
+      (click)="loadAvailability()"
+    >
+      <mat-icon aria-hidden="true">refresh</mat-icon>
+      Refresh
+    </button>
+  </div>
+
+  @if (loading()) {
+    <div class="state-message" data-testid="availability-loading">
+      Loading accelerator quota and availability...
+    </div>
+  } @else if (rows().length === 0) {
+    <div class="state-message" data-testid="availability-empty">
+      No accelerator resources found across ClusterQueues.
+    </div>
+  } @else {
+    <div class="availability-content" data-testid="availability-content">
+      <div class="accelerator-cards-grid" data-testid="availability-kpi-cards">
+        @for (card of acceleratorCards(); track card.resourceType) {
+          <div class="kpi-card" data-testid="accelerator-card">
+            <div class="kpi-card-header">
+              <span class="kpi-title mono" data-testid="card-title">{{ card.resourceType }}</span>
+              <span
+                class="kpi-free-badge"
+                data-testid="kpi-free"
+                [class.kpi-free-badge-empty]="card.freeCapacity === 0"
+                [title]="card.freeCapacity + ' Free Nominal'"
+                >{{ formatCompact(card.freeCapacity) }} Free</span
+              >
+            </div>
+            <div class="kpi-hero">
+              <span
+                class="kpi-hero-primary"
+                data-testid="kpi-allocated"
+                [title]="card.allocated + ' Allocated'"
+                >{{ formatCompact(card.allocated) }} Allocated</span
+              >
+              <span
+                class="kpi-hero-secondary"
+                data-testid="kpi-total"
+                [title]="card.totalCapacity + ' Total Nominal'"
+                >/ {{ formatCompact(card.totalCapacity) }} Nominal</span
+              >
+            </div>
+            <div class="kpi-subtitle" data-testid="kpi-subtitle">
+              <span data-testid="card-queues"
+                >{{ card.queueCount }} {{ card.queueCount === 1 ? 'queue' : 'queues' }}</span
+              >
+            </div>
+          </div>
+        }
+      </div>
+
+      <div class="table-wrapper">
+        <table class="availability-table" data-testid="availability-table">
+          <thead>
+            <tr>
+              <th>Accelerator Type</th>
+              <th>Queue</th>
+              <th class="num-col">Allocated</th>
+              <th class="num-col">Free Nominal Quota</th>
+              <th class="num-col">Total Nominal Quota</th>
+              <th class="num-col">Headroom w/ Cohort Borrowing</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of rows(); track row.resourceType + '|' + row.queueName + '|' + $index) {
+              <tr data-testid="availability-row">
+                <td class="mono">{{ row.resourceType }}</td>
+                <td>
+                  <span class="pill pill-queue">{{ row.queueName }}</span>
+                </td>
+                <td class="num-col">{{ row.allocated }}</td>
+                <td class="num-col free-cell">{{ row.freeCapacity }}</td>
+                <td class="num-col">{{ row.totalCapacity }}</td>
+                <td class="num-col">{{ row.freeCapacityWithBorrowing }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </div>
+  }
+</div>
