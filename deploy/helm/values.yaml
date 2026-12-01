@@ -43,6 +43,7 @@ xmc_bridge_custom_image: ""
 
 featureFlags:
   pause_scheduling_enabled: true
+  rod_resource_availability_screen: false
 
 componentsDeployment:
   cmsAddress: "grpc-service:50051"
