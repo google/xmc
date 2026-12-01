@@ -27,6 +27,7 @@ export const TAB_RESOURCE_AVAILABILITY: DashboardTab = 'resource_availability';
 })
 export class SubnavTabsComponent {
   readonly activeTab = input<DashboardTab>(TAB_SMART_FINDER);
+  readonly showResourceAvailability = input<boolean>(true);
   readonly activeTabChange = output<DashboardTab>();
 
   protected readonly TAB_SMART_FINDER = TAB_SMART_FINDER;
