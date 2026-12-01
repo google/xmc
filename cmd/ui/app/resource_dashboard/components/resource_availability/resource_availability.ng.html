@@ -38,6 +38,42 @@
     </div>
   } @else {
     <div class="availability-content" data-testid="availability-content">
+      <div class="accelerator-cards-grid" data-testid="availability-kpi-cards">
+        @for (card of acceleratorCards(); track card.resourceType) {
+          <div class="kpi-card" data-testid="accelerator-card">
+            <div class="kpi-card-header">
+              <span class="kpi-title mono" data-testid="card-title">{{ card.resourceType }}</span>
+              <span
+                class="kpi-free-badge"
+                data-testid="kpi-free"
+                [class.kpi-free-badge-empty]="card.freeCapacity === 0"
+                [title]="card.freeCapacity + ' Free Nominal'"
+                >{{ formatCompact(card.freeCapacity) }} Free</span
+              >
+            </div>
+            <div class="kpi-hero">
+              <span
+                class="kpi-hero-primary"
+                data-testid="kpi-allocated"
+                [title]="card.allocated + ' Allocated'"
+                >{{ formatCompact(card.allocated) }} Allocated</span
+              >
+              <span
+                class="kpi-hero-secondary"
+                data-testid="kpi-total"
+                [title]="card.totalCapacity + ' Total Nominal'"
+                >/ {{ formatCompact(card.totalCapacity) }} Nominal</span
+              >
+            </div>
+            <div class="kpi-subtitle" data-testid="kpi-subtitle">
+              <span data-testid="card-queues"
+                >{{ card.queueCount }} {{ card.queueCount === 1 ? 'queue' : 'queues' }}</span
+              >
+            </div>
+          </div>
+        }
+      </div>
+
       <div class="table-wrapper">
         <table class="availability-table" data-testid="availability-table">
           <thead>

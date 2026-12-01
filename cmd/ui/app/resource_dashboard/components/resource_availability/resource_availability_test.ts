@@ -109,7 +109,7 @@ describe('ResourceAvailabilityComponent', () => {
     expect(await harness.hasContent()).toBeFalse();
   });
 
-  it('should render accelerator quota table filtered to accelerators and sorted by resourceType then queueName', async () => {
+  it('should render per-accelerator summary cards and accelerator quota table filtered to accelerators and sorted by resourceType then queueName', async () => {
     state.resourceService.getClusterQueues.and.returnValue(
       of({
         queues: [
@@ -144,6 +144,23 @@ describe('ResourceAvailabilityComponent', () => {
     const harness = await getHarness(ResourceAvailabilityHarness);
     expect(await harness.hasContent()).toBeTrue();
     expect(await harness.isEmpty()).toBeFalse();
+
+    const cards = await harness.getAcceleratorCards();
+    expect(cards.length).toBe(2);
+
+    // Card 0: nvidia.com/gpu: nvidia-tesla-a100 (sorted alphabetically)
+    expect(await cards[0].getTitle()).toBe('nvidia.com/gpu: nvidia-tesla-a100');
+    expect(await cards[0].getQueuesText()).toBe('1 queue');
+    expect(await cards[0].getAllocatedText()).toBe('6 Allocated');
+    expect(await cards[0].getFreeText()).toBe('2 Free');
+    expect(await cards[0].getTotalText()).toBe('/ 8 Nominal');
+
+    // Card 1: nvidia.com/gpu: nvidia-tesla-h100 (aggregated across alpha + zeta queues)
+    expect(await cards[1].getTitle()).toBe('nvidia.com/gpu: nvidia-tesla-h100');
+    expect(await cards[1].getQueuesText()).toBe('2 queues');
+    expect(await cards[1].getAllocatedText()).toBe('30 Allocated');
+    expect(await cards[1].getFreeText()).toBe('18 Free');
+    expect(await cards[1].getTotalText()).toBe('/ 48 Nominal');
 
     const rows = await harness.getTableRows();
     expect(rows.length).toBe(3);
@@ -198,11 +215,54 @@ describe('ResourceAvailabilityComponent', () => {
     await flush();
 
     const harness = await getHarness(ResourceAvailabilityHarness);
+    const cards = await harness.getAcceleratorCards();
+    expect(cards.length).toBe(2);
+
+    expect(await cards[0].getTitle()).toBe('nvidia-tesla-h100');
+    expect(await cards[0].getQueuesText()).toBe('1 queue');
+    expect(await cards[0].getAllocatedText()).toBe('0 Allocated');
+    expect(await cards[0].getFreeText()).toBe('12 Free');
+    expect(await cards[0].getTotalText()).toBe('/ 8 Nominal');
+
+    expect(await cards[1].getTitle()).toBe('tpu-v5p');
+    expect(await cards[1].getQueuesText()).toBe('1 queue');
+    expect(await cards[1].getAllocatedText()).toBe('0 Allocated');
+    expect(await cards[1].getFreeText()).toBe('0 Free');
+    expect(await cards[1].getTotalText()).toBe('/ 0 Nominal');
+
     const rows = await harness.getTableRows();
     expect(rows.length).toBe(2);
 
     expect(await rows[0].getCellTexts()).toEqual(['nvidia-tesla-h100', '—', '0', '12', '8', '12']);
     expect(await rows[1].getCellTexts()).toEqual(['tpu-v5p', '—', '0', '0', '0', '0']);
+  });
+
+  it('should format large quota values compactly in KPI cards', async () => {
+    state.resourceService.getClusterQueues.and.returnValue(
+      of({
+        queues: [
+          createQueue('large-quota-queue', [
+            {
+              resourceType: 'nvidia.com/gpu: nvidia-h100-80gb',
+              totalCapacity: 100_000_000,
+              freeCapacity: 100_000_000,
+              freeCapacityWithBorrowing: 100_000_000,
+            },
+          ]),
+        ],
+      }),
+    );
+
+    bootstrap(TestHostComponent);
+    await flush();
+
+    const harness = await getHarness(ResourceAvailabilityHarness);
+    const cards = await harness.getAcceleratorCards();
+    expect(cards.length).toBe(1);
+    expect(await cards[0].getAllocatedText()).toBe('0 Allocated');
+    expect(await cards[0].getFreeText()).toBe('100M Free');
+    expect(await cards[0].getTotalText()).toBe('/ 100M Nominal');
+    expect(await cards[0].getQueuesText()).toBe('1 queue');
   });
 
   it('should refresh availability when refresh button is clicked', async () => {
