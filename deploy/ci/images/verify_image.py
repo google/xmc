@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import importlib.metadata
 import json
 import os
 import re
@@ -216,13 +217,12 @@ def _check_cloud_extras(tools_dir: Path = _CLOUD_TOOLS_DIR) -> list[str]:
     return failures
 
 
-def _probe_playwright_python() -> str | None:
-    """Imports pre-baked Python packages and launches headless Chromium via Playwright.
-
-    Returns:
-        Failure description string, or ``None`` when the probe succeeds.
-    """
+def _probe_playwright_python(expected_version: str) -> str | None:
+    """Verifies pinned Playwright Python version, imports, and headless Chromium launch."""
     try:
+        installed = importlib.metadata.version("playwright")
+        if installed != expected_version:
+            return f"playwright-python: expected version '{expected_version}', got '{installed}'"
         for mod_name in ("absl", "requests"):
             importlib.import_module(mod_name)
         sync_api = importlib.import_module("playwright.sync_api")
@@ -238,19 +238,36 @@ def _probe_playwright_python() -> str | None:
     return None
 
 
+def _probe_karma_chromium(
+    chrome_bin: str,
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+) -> str | None:
+    """Verifies CHROME_BIN points to an executable Chromium binary passing --dump-dom."""
+    if not chrome_bin or not Path(chrome_bin).is_file() or not os.access(chrome_bin, os.X_OK):
+        return f"CHROME_BIN must point to an executable Chromium binary (got '{chrome_bin}')"
+    karma_argv = (
+        chrome_bin,
+        "--headless",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--disable-dev-shm-usage",
+        "--dump-dom",
+        "about:blank",
+    )
+    return _run_command_expectation(
+        CommandExpectation("karma-chromium", karma_argv, ("<html",)),
+        runner,
+    )
+
+
 def _check_playwright_runtime(
+    manifest: Mapping[str, Any],
     env: Mapping[str, str],
     runner: Callable[..., subprocess.CompletedProcess[str]],
 ) -> list[str]:
-    """Verifies pre-baked Playwright environment, Karma Chromium binary, and headless launch.
-
-    Args:
-        env: Process environment mapping.
-        runner: Subprocess runner callable.
-
-    Returns:
-        List of failure messages (empty when all checks pass).
-    """
+    """Verifies pre-baked Playwright environment, Karma Chromium binary, and headless launch."""
+    pw_py_ver = _tool_version(manifest, "playwright_python")
+    _tool_version(manifest, "playwright_npm")
     failures: list[str] = []
     browsers_path = env.get("PLAYWRIGHT_BROWSERS_PATH", "")
     if browsers_path != "/ms-playwright" or not Path(browsers_path).is_dir():
@@ -259,30 +276,10 @@ def _check_playwright_runtime(
         )
     if env.get("XMC_USE_PREBAKED_ENV") != "true":
         failures.append("XMC_USE_PREBAKED_ENV must be 'true'")
-
-    chrome_bin = env.get("CHROME_BIN", "")
-    if not chrome_bin or not Path(chrome_bin).is_file() or not os.access(chrome_bin, os.X_OK):
-        failures.append(
-            f"CHROME_BIN must point to an executable Chromium binary (got '{chrome_bin}')"
-        )
-    else:
-        karma_argv = (
-            chrome_bin,
-            "--headless",
-            "--no-sandbox",
-            "--disable-gpu",
-            "--disable-dev-shm-usage",
-            "--dump-dom",
-            "about:blank",
-        )
-        karma_err = _run_command_expectation(
-            CommandExpectation("karma-chromium", karma_argv, ("<html",)),
-            runner,
-        )
-        if karma_err:
-            failures.append(karma_err)
-
-    pw_err = _probe_playwright_python()
+    karma_err = _probe_karma_chromium(env.get("CHROME_BIN", ""), runner)
+    if karma_err:
+        failures.append(karma_err)
+    pw_err = _probe_playwright_python(pw_py_ver)
     if pw_err:
         failures.append(pw_err)
     return failures
@@ -324,7 +321,7 @@ def run_smoke_checks(
             failures.append(err)
 
     if role in ("playwright", "e2e"):
-        failures.extend(_check_playwright_runtime(active_env, runner))
+        failures.extend(_check_playwright_runtime(manifest, active_env, runner))
     return failures
 
 

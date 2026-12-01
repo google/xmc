@@ -144,7 +144,8 @@ jobs:
             role="${target#ci-}"
             image="ghcr.io/google/xmc/${target}:${LOCAL_TAG}"
             echo "::group::Smoke testing ${image} (role=${role})"
-            if ! docker run --rm \
+            # --shm-size=2g prevents headless Chromium crashes in ci-playwright and ci-e2e.
+            if ! docker run --rm --shm-size=2g \
                 -v "${GITHUB_WORKSPACE}/deploy/ci/images:/smoke:ro" \
                 "${image}" \
                 python3 /smoke/verify_image.py --role "${role}" --versions /smoke/versions.json; then

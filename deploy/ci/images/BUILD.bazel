@@ -40,7 +40,9 @@ py_test(
     data = [
         "Dockerfile.base",
         "Dockerfile.cloud",
+        "Dockerfile.e2e",
         "Dockerfile.lint",
+        "Dockerfile.playwright",
         "docker-bake.hcl",
         "versions.json",
     ],
