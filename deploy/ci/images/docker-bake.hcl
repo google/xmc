@@ -35,10 +35,12 @@ variable "PYTHON_RELEASE_TAG" { default = "" }
 variable "PYTHON_SHA256" { default = "" }
 variable "NODE_VERSION" { default = "" }
 variable "NODE_SHA256" { default = "" }
+variable "SETUPTOOLS_VERSION" { default = "" }
+variable "SETUPTOOLS_SHA256" { default = "" }
 
 function "image_tags" {
   params = [name]
-  result = [for t in compact(split(",", TAGS)) : "${REGISTRY}/${name}:${trimspace(t)}"]
+  result = [for t in compact([for raw in split(",", TAGS) : trimspace(raw)]) : "${REGISTRY}/${name}:${t}"]
 }
 
 function "gha_cache_from" {
@@ -78,5 +80,7 @@ target "ci-base" {
     PYTHON_SHA256      = PYTHON_SHA256
     NODE_VERSION       = NODE_VERSION
     NODE_SHA256        = NODE_SHA256
+    SETUPTOOLS_VERSION = SETUPTOOLS_VERSION
+    SETUPTOOLS_SHA256  = SETUPTOOLS_SHA256
   }
 }
