@@ -39,6 +39,7 @@ if [ "$(get_bool_env "$XMC_NON_PROD_AUTH" false)" = "true" ] || [ "$(get_bool_en
   NON_PROD_AUTH="true"
 fi
 PAUSE_SCHEDULING=$(get_bool_env "$XMC_PAUSE_SCHEDULING_ENABLED" true)
+ROD_RESOURCE_AVAILABILITY_SCREEN=$(get_bool_env "${XMC_ROD_RESOURCE_AVAILABILITY_SCREEN:-}" false)
 
 cat <<EOF > "${CONFIG_FILE}"
 window.XMC_API_URL = "${API_URL}";
@@ -49,7 +50,8 @@ window.XMC_FEATURE_FLAGS = {
   "resourceDashboardEnabled": ${RESOURCE_DASHBOARD},
   "performanceDashboardEnabled": ${PERFORMANCE_DASHBOARD},
   "isNonProdAuth": ${NON_PROD_AUTH},
-  "pauseSchedulingEnabled": ${PAUSE_SCHEDULING}
+  "pauseSchedulingEnabled": ${PAUSE_SCHEDULING},
+  "rodResourceAvailabilityScreen": ${ROD_RESOURCE_AVAILABILITY_SCREEN}
 };
 EOF
 

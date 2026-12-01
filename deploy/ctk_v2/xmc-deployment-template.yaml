@@ -117,6 +117,9 @@ vars:
   # Feature flag to allow pausing workload scheduling
   pause_scheduling_enabled: true
 
+  # Feature flag to show the ROD Resource Availability tab
+  rod_resource_availability_screen: false
+
   # The physical address range allowed to call the GKE control plane
   authorized_cidr: 0.0.0.0/0
 

@@ -29,6 +29,7 @@ import { ActivatedRoute } from '@angular/router';
 import { catchError, EMPTY, Subject, Subscription, switchMap } from 'rxjs';
 
 import { ClusterQueueSecondaryMetrics, QueueOverview, QueueResourceCapacity } from 'app/protos/rod';
+import { FeatureFlagService } from 'app/service/feature_flag_service';
 import { ResourceService } from 'app/service/resource_service';
 import { QueueJobsTable } from 'app/side_panel/contents/queue_jobs_table/queue_jobs_table';
 
@@ -83,6 +84,7 @@ import { mapPeriodToRangePreset } from './resource_velocity';
 })
 export class ResourceDashboard implements OnInit, OnDestroy {
   private readonly autoReloadService = inject(AutoReloadService);
+  private readonly featureFlagService = inject(FeatureFlagService);
   private readonly route = inject(ActivatedRoute);
   private readonly resourceService = inject(ResourceService);
 
@@ -116,6 +118,8 @@ export class ResourceDashboard implements OnInit, OnDestroy {
 
   protected readonly TAB_SMART_FINDER = TAB_SMART_FINDER;
   protected readonly TAB_RESOURCE_AVAILABILITY = TAB_RESOURCE_AVAILABILITY;
+  protected readonly isResourceAvailabilityEnabled =
+    this.featureFlagService.isRodResourceAvailabilityScreenEnabled;
 
   private readonly fetchTrigger$ = new Subject<void>();
 
@@ -243,6 +247,9 @@ export class ResourceDashboard implements OnInit, OnDestroy {
   }
 
   protected onTabChange(tab: DashboardTab) {
+    if (tab === TAB_RESOURCE_AVAILABILITY && !this.isResourceAvailabilityEnabled) {
+      return;
+    }
     this.activeTab.set(tab);
   }
 
