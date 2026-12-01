@@ -43,6 +43,8 @@ nogo(
 
 gazelle(name = "gazelle")
 
+exports_files([".tflint.hcl"])
+
 filegroup(
     name = "internal_libs",
     srcs = [

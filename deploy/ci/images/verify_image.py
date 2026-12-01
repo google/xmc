@@ -113,14 +113,7 @@ def _base_expectations(manifest: Mapping[str, Any]) -> tuple[CommandExpectation,
 
 
 def _lint_expectations(manifest: Mapping[str, Any]) -> tuple[CommandExpectation, ...]:
-    """Builds command expectations specific to the ci-lint image.
-
-    Args:
-        manifest: Parsed versions.json mapping.
-
-    Returns:
-        Tuple of lint ``CommandExpectation`` objects.
-    """
+    """Builds command expectations specific to the ci-lint image."""
     go_ver = _tool_version(manifest, "go")
     gl_ver = _tool_version(manifest, "golangci_lint")
     return (
@@ -151,17 +144,9 @@ def _lint_expectations(manifest: Mapping[str, Any]) -> tuple[CommandExpectation,
 
 
 def _check_lint_extras(manifest: Mapping[str, Any], env: Mapping[str, str]) -> list[str]:
-    """Verifies addlicense binary presence and pre-initialized TFLint Google plugin.
-
-    Args:
-        manifest: Parsed versions.json mapping.
-        env: Process environment mapping.
-
-    Returns:
-        List of failure messages (empty when all checks pass).
-    """
+    """Verifies addlicense binary presence and pre-initialized TFLint Google plugin."""
     failures: list[str] = []
-    if shutil.which("addlicense") is None:
+    if shutil.which("addlicense", path=env.get("PATH", "")) is None:
         failures.append("addlicense: binary not found on PATH")
 
     plugin_dir = env.get("TFLINT_PLUGIN_DIR", "")
@@ -175,8 +160,13 @@ def _check_lint_extras(manifest: Mapping[str, Any], env: Mapping[str, str]) -> l
     expected_plugin = (
         Path(plugin_dir) / "github.com" / "terraform-linters" / "tflint-ruleset-google" / plugin_ver
     )
-    if not expected_plugin.is_dir():
-        failures.append(f"tflint-google-plugin: missing pre-cached plugin at {expected_plugin}")
+    has_executable = expected_plugin.is_dir() and any(
+        p.is_file() and os.access(p, os.X_OK) for p in expected_plugin.iterdir()
+    )
+    if not has_executable:
+        failures.append(
+            f"tflint-google-plugin: missing executable pre-cached plugin at {expected_plugin}"
+        )
     return failures
 
 
