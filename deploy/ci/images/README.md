@@ -8,7 +8,7 @@ This directory defines the layered `linux/amd64` Docker images published to GitH
 
 ## Single Source of Truth
 
-All base image digests, tool versions, and SHA-256 checksums live in [`versions.json`](versions.json). [`render_bake_vars.py`](render_bake_vars.py) feeds those values into [`docker-bake.hcl`](docker-bake.hcl) with no duplicated version pins.
+All base image digests, pinned tool versions, and SHA-256 checksums live in [`versions.json`](versions.json). [`render_bake_vars.py`](render_bake_vars.py) feeds those values into [`docker-bake.hcl`](docker-bake.hcl) with no duplicated version pins, except the fallback `ARG BASE_IMAGE` default in [`Dockerfile.base`](Dockerfile.base) (retained for standalone `docker build` and static `trivy config` scanning, and parity-checked by `render_bake_vars_test.py`). Supporting OS `apt` packages resolve from Ubuntu repositories.
 
 ## Local Build & Verification
 
