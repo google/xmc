@@ -87,21 +87,40 @@ def check_terraform_test(ctx: gates.RunContext) -> None:
     modules = _discover_terraform_test_modules(gates.REPO_ROOT)
     if not modules:
         return
-    tf_bin = shutil.which("terraform")
-    if not tf_bin:
-        ctx.warn_missing("terraform not found. Terraform module tests skipped.")
+    resolved = gates.resolve_local_or_docker(
+        ctx,
+        "terraform",
+        docker_image="hashicorp/terraform:1.12.2",
+        mount="/workspace",
+        missing_label="Terraform module tests skipped.",
+    )
+    if not resolved:
         return
+    base, is_docker = resolved
     print("--> Running Terraform Module Tests (terraform test)...")
     for module_dir in modules:
         with tempfile.TemporaryDirectory() as tmp_dir:
             work_dir = Path(tmp_dir) / "module"
             shutil.copytree(gates.REPO_ROOT / module_dir, work_dir)
-            init_cmd = [tf_bin, f"-chdir={work_dir}", "init", "-backend=false", "-input=false"]
-            test_cmd = [tf_bin, f"-chdir={work_dir}", "test"]
-            if (
-                gates.exec_cmd(init_cmd, cwd=gates.REPO_ROOT, quiet_out=True).returncode != 0
-                or gates.exec_cmd(test_cmd, cwd=gates.REPO_ROOT).returncode != 0
-            ):
+            if is_docker:
+                repo_mount = f"{gates.REPO_ROOT}:/workspace"
+                temp_mount = f"{work_dir}:{work_dir}"
+                cmd_base = [
+                    temp_mount
+                    if arg == repo_mount
+                    else (str(work_dir) if arg == "/workspace" else arg)
+                    for arg in base
+                ]
+                if temp_mount not in cmd_base:
+                    cmd_base = [*cmd_base[:-1], "-v", temp_mount, "-w", str(work_dir), cmd_base[-1]]
+            else:
+                cmd_base = list(base)
+            init_cmd = [*cmd_base, f"-chdir={work_dir}", "init", "-backend=false", "-input=false"]
+            test_cmd = [*cmd_base, f"-chdir={work_dir}", "test"]
+            if gates.exec_cmd(init_cmd, cwd=gates.REPO_ROOT, quiet_out=True).returncode != 0:
+                ctx.fail(f"Terraform module init failed in {module_dir}.")
+                continue
+            if gates.exec_cmd(test_cmd, cwd=gates.REPO_ROOT).returncode != 0:
                 ctx.fail(f"Terraform module tests failed in {module_dir}.")
 
 

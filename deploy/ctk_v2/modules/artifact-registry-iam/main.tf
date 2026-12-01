@@ -17,17 +17,15 @@ locals {
     "^([a-z0-9-]+)-docker\\.pkg\\.dev/([^/]+)/([^/]+)(?:/.*)?$",
     trimspace(var.image_registry),
   )
-  is_artifact_registry = length(local.ar_matches) == 1
 
-  repository_location   = local.is_artifact_registry ? local.ar_matches[0][0] : ""
-  repository_project_id = local.is_artifact_registry ? local.ar_matches[0][1] : ""
-  repository_id         = local.is_artifact_registry ? local.ar_matches[0][2] : ""
+  repository_location   = local.ar_matches[0][0]
+  repository_project_id = local.ar_matches[0][1]
+  repository_id         = local.ar_matches[0][2]
 
   reader_sa_emails = toset(compact([for sa in var.reader_service_accounts : trimspace(sa)]))
 }
 
 resource "google_artifact_registry_repository_iam_member" "node_pool_reader" {
-  count      = local.is_artifact_registry ? 1 : 0
   project    = local.repository_project_id
   location   = local.repository_location
   repository = local.repository_id
@@ -36,7 +34,7 @@ resource "google_artifact_registry_repository_iam_member" "node_pool_reader" {
 }
 
 resource "google_artifact_registry_repository_iam_member" "additional_readers" {
-  for_each   = local.is_artifact_registry ? local.reader_sa_emails : toset([])
+  for_each   = local.reader_sa_emails
   project    = local.repository_project_id
   location   = local.repository_location
   repository = local.repository_id

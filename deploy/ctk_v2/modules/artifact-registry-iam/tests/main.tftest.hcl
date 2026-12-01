@@ -28,22 +28,22 @@ run "valid_artifact_registry_binds_node_and_additional_readers" {
   }
 
   assert {
-    condition     = google_artifact_registry_repository_iam_member.node_pool_reader[0].project == "reg-proj"
+    condition     = google_artifact_registry_repository_iam_member.node_pool_reader.project == "reg-proj"
     error_message = "Expected repository project to be parsed as reg-proj."
   }
 
   assert {
-    condition     = google_artifact_registry_repository_iam_member.node_pool_reader[0].location == "us-west1"
+    condition     = google_artifact_registry_repository_iam_member.node_pool_reader.location == "us-west1"
     error_message = "Expected repository location to be parsed as us-west1."
   }
 
   assert {
-    condition     = google_artifact_registry_repository_iam_member.node_pool_reader[0].repository == "xmc"
+    condition     = google_artifact_registry_repository_iam_member.node_pool_reader.repository == "xmc"
     error_message = "Expected repository id to be parsed as xmc."
   }
 
   assert {
-    condition     = google_artifact_registry_repository_iam_member.node_pool_reader[0].member == "serviceAccount:xmc-np-sa@host-proj.iam.gserviceaccount.com"
+    condition     = google_artifact_registry_repository_iam_member.node_pool_reader.member == "serviceAccount:xmc-np-sa@host-proj.iam.gserviceaccount.com"
     error_message = "Expected node_pool_reader member to bind xmc-np-sa."
   }
 
