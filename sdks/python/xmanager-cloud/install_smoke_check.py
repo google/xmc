@@ -54,6 +54,7 @@ _SDK_MODULES = (
     "xm_cloud.cli.credentials",
     "xm_cloud.cli.login_command",
     "xm_cloud.cli.logout_command",
+    "xm_cloud.cli.loopback_callback",
     "xm_cloud.cli.main",
     "xm_cloud.cli.terminal_text",
 )

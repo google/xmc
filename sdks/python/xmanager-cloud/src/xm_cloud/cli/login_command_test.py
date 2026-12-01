@@ -35,10 +35,9 @@ import urllib.parse
 import urllib.request
 import urllib.response
 from collections.abc import Callable, Iterator, Mapping
-from typing import Any
 from unittest import mock
 
-from xm_cloud.cli import credentials, login_command, logout_command
+from xm_cloud.cli import credentials, login_command, logout_command, loopback_callback
 
 _SERVER = "https://xmc.example.com"
 _GOOD_GRANT = {
@@ -166,11 +165,6 @@ def _dripping_server(give_up_after: float = 3.0) -> Iterator[str]:
 
 def _now() -> int:
     return int(datetime.datetime.now(datetime.UTC).timestamp())
-
-
-def _port_of(login_url: str) -> int:
-    """Returns the loopback `port` query parameter of a browser-flow login URL."""
-    return int(urllib.parse.parse_qs(urllib.parse.urlsplit(login_url).query)["port"][0])
 
 
 def _s256(verifier: str) -> str:
@@ -317,99 +311,6 @@ class LoginCommandTest(unittest.TestCase):
         cached = credentials.load_credentials(credentials.credentials_path(env))
         self.assertEqual(cached[_SERVER]["access_token"], "jwt-token")
 
-    def test_await_loopback_code_flushes_url_before_waiting(self) -> None:
-        out = mock.Mock(wraps=io.StringIO(), encoding="utf-8")
-        flushed_before_wait: list[bool] = []
-
-        def serve(*args: object) -> None:
-            del args
-            flushed_before_wait.append(out.flush.called)
-
-        with mock.patch.object(login_command, "_serve_until_callback", side_effect=serve):
-            login_command.await_loopback_code(_SERVER, "c", lambda _: True, out, timeout=0.05)
-
-        self.assertIn("Opening browser to sign in", out.write.call_args.args[0])
-        self.assertEqual(flushed_before_wait, [True])
-
-    def test_loopback_server_does_not_print_tracebacks_for_failed_requests(self) -> None:
-        handler = login_command._callback_handler(_SERVER, "s", login_command._CallbackResult())
-        stderr = io.StringIO()
-        with (
-            login_command._LoopbackServer(("127.0.0.1", 0), handler) as httpd,
-            contextlib.redirect_stderr(stderr),
-        ):
-            try:
-                raise ConnectionResetError("browser reset the connection")
-            except ConnectionResetError:
-                httpd.handle_error(None, ("127.0.0.1", 1))
-
-        self.assertEqual(stderr.getvalue(), "")
-
-    def test_stalled_loopback_client_cannot_outlast_the_timeout(self) -> None:
-        # A client that connects and never sends a request must not hold the login
-        # for the 10-second per-connection socket timeout once `--timeout` runs out.
-
-        def open_url(login_url: str) -> bool:
-            sock = socket.create_connection(("127.0.0.1", _port_of(login_url)))
-            self.addCleanup(sock.close)
-            return True
-
-        start = time.monotonic()
-        with self.assertRaisesRegex(credentials.AuthError, "Timed out"):
-            login_command.await_loopback_code(_SERVER, "c", open_url, io.StringIO(), timeout=0.5)
-
-        self.assertLess(time.monotonic() - start, 3.0)
-
-    def test_dripping_loopback_client_cannot_outlast_the_timeout(self) -> None:
-        # One byte every 50 ms resets a per-read socket timeout forever; only the
-        # wall-clock deadline ends the wait. The client gives up after 3 s, so a
-        # regression fails the test instead of hanging it.
-        stop = threading.Event()
-        first_byte = threading.Event()
-        threads: list[threading.Thread] = []
-        errors: list[Exception] = []
-        dripped = 0
-
-        def drip(port: int) -> None:
-            nonlocal dripped
-            end = time.monotonic() + 3.0
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=1.0) as s:
-                    with contextlib.suppress(OSError):
-                        s.sendall(b"G")
-                        dripped += 1
-                        first_byte.set()
-                        while not stop.wait(0.05) and time.monotonic() < end:
-                            s.sendall(b"G")
-                            dripped += 1
-            except Exception as exc:
-                errors.append(exc)
-            finally:
-                first_byte.set()
-
-        def open_url(login_url: str) -> bool:
-            thread = threading.Thread(target=drip, args=(_port_of(login_url),), daemon=True)
-            threads.append(thread)
-            thread.start()
-            first_byte.wait(timeout=2.0)
-            return True
-
-        start = time.monotonic()
-        try:
-            with self.assertRaisesRegex(credentials.AuthError, "Timed out"):
-                login_command.await_loopback_code(
-                    _SERVER, "c", open_url, io.StringIO(), timeout=0.5
-                )
-        finally:
-            elapsed = time.monotonic() - start
-            stop.set()
-            for thread in threads:
-                thread.join(timeout=2.0)
-
-        self.assertEqual(errors, [])
-        self.assertGreater(dripped, 0)
-        self.assertLess(elapsed, 3.0)
-
     def test_run_login_rejects_excessive_timeout_without_overflow(self) -> None:
         out, err = io.StringIO(), io.StringIO()
 
@@ -417,45 +318,6 @@ class LoginCommandTest(unittest.TestCase):
 
         self.assertEqual((code, out.getvalue()), (2, ""))
         self.assertIn("must be at most", err.getvalue())
-
-    def test_idle_preconnect_does_not_delay_the_callback(self) -> None:
-        # Browsers open speculative connections that send nothing; the real
-        # callback on a second connection must be answered right away.
-        client = _CallbackClient(lambda state: [f"/callback?state={state}&code=c-1"])
-
-        def open_url(login_url: str) -> bool:
-            idle = socket.create_connection(("127.0.0.1", _port_of(login_url)))
-            self.addCleanup(idle.close)
-            return client.open_url(login_url)
-
-        start = time.monotonic()
-        try:
-            code = login_command.await_loopback_code(
-                _SERVER, "challenge", open_url, io.StringIO(), timeout=8.0
-            )
-        finally:
-            client.close()
-        statuses = client.join()
-
-        self.assertEqual((code, statuses), ("c-1", [302]))
-        self.assertLess(time.monotonic() - start, 3.0)
-
-    def test_loopback_server_listens_only_on_127_0_0_1(self) -> None:
-        servers: list[login_command._LoopbackServer] = []
-        real_server = login_command._LoopbackServer
-
-        def make_server(*args: Any) -> login_command._LoopbackServer:
-            servers.append(real_server(*args))
-            return servers[-1]
-
-        with (
-            mock.patch.object(login_command, "_LoopbackServer", side_effect=make_server),
-            mock.patch.object(login_command, "_serve_until_callback"),
-        ):
-            login_command.await_loopback_code(_SERVER, "c", lambda _: True, io.StringIO(), 1.0)
-
-        (httpd,) = servers
-        self.assertEqual(httpd.server_address[0], "127.0.0.1")
 
     def test_run_login_reports_save_failure_after_token_exchange(self) -> None:
         out, err = io.StringIO(), io.StringIO()
@@ -582,81 +444,6 @@ class LoginCommandTest(unittest.TestCase):
                 mock.patch.object(login_command.sys, "platform", platform),
             ):
                 self.assertIs(login_command.browser_available(env), expected)
-
-    def test_await_loopback_code_rejects_forged_callbacks_and_returns_the_code(self) -> None:
-        def targets(state: str) -> list[str]:
-            return [
-                "/callback?state=wrong&code=bad",
-                "/callback?state=%C3%BC&code=bad",  # Non-ASCII state.
-                f"/other?state={state}&code=bad",
-                "http://[bad/callback",  # urlsplit raises ValueError.
-                f"/callback?state={state}&code=good-code",
-            ]
-
-        client = _CallbackClient(targets)
-
-        try:
-            code = login_command.await_loopback_code(
-                _SERVER, "challenge-xyz", client.open_url, io.StringIO(), timeout=5.0
-            )
-        finally:
-            client.close()
-        statuses = client.join()  # Surfaces a client failure instead of a timeout.
-
-        self.assertEqual(statuses, [400, 400, 400, 400, 302])
-        self.assertEqual(client.locations, [None, None, None, None, f"{_SERVER}/api/cli/success"])
-        self.assertEqual(code, "good-code")
-
-    def test_callback_result_keeps_the_first_recorded_outcome(self) -> None:
-        code_first = login_command._CallbackResult()
-        code_first.record(code="first")
-        code_first.record(error="later")
-        self.assertEqual((code_first.code, code_first.error), ("first", None))
-
-        err_first = login_command._CallbackResult()
-        err_first.record(error="denied")
-        err_first.record(code="late-code")
-        self.assertEqual((err_first.code, err_first.error), (None, "denied"))
-
-    def test_await_loopback_code_reports_callback_errors(self) -> None:
-        cases = [
-            ("&error=denied", 302, f"{_SERVER}/api/cli/success?error=denied", "failed: denied"),
-            ("", 400, None, "Callback did not include an authorization code"),
-            # Like a pasted code, a callback code must be printable ASCII without spaces.
-            ("&code=a%20b%0D%0AX%1B%5B2J", 400, None, "invalid authorization code"),
-            ("&code=c%C3%B6de", 400, None, "invalid authorization code"),
-        ]
-        for query, status, location, message in cases:
-
-            def targets(state: str, query: str = query) -> list[str]:
-                return [f"/callback?state={state}{query}"]
-
-            client = _CallbackClient(targets)
-            with self.subTest(query=query):
-                try:
-                    with self.assertRaisesRegex(credentials.AuthError, message):
-                        login_command.await_loopback_code(
-                            _SERVER, "challenge-xyz", client.open_url, io.StringIO(), timeout=5.0
-                        )
-                finally:
-                    client.close()
-                statuses = client.join()
-                self.assertEqual((statuses, client.locations), ([status], [location]))
-
-    def test_await_loopback_code_redirects_to_an_internationalized_host(self) -> None:
-        # Header values must be Latin-1; the handler must still answer the browser.
-        server = "https://\u4f8b\u3048.jp"
-        client = _CallbackClient(lambda state: [f"/callback?state={state}&code=c-1"])
-        try:
-            code = login_command.await_loopback_code(
-                server, "challenge-xyz", client.open_url, io.StringIO(), timeout=5.0
-            )
-        finally:
-            client.close()
-        statuses = client.join()
-
-        self.assertEqual((code, statuses), ("c-1", [302]))
-        self.assertEqual(client.locations, ["https://%E4%BE%8B%E3%81%88.jp/api/cli/success"])
 
     def test_build_login_url(self) -> None:
         url = login_command.build_login_url(_SERVER, "state-1", "challenge-1")
@@ -885,42 +672,6 @@ class LoginCommandTest(unittest.TestCase):
         (req,) = requests
         self.assertEqual((req.full_url, req.get_method()), (f"{_SERVER}/api/cli/login", "GET"))
         self.assertEqual(req.timeout, 10)
-
-    def test_await_loopback_code_times_out(self) -> None:
-        with self.assertRaisesRegex(credentials.AuthError, "Timed out"):
-            login_command.await_loopback_code(
-                _SERVER, "challenge", lambda _: True, io.StringIO(), timeout=0.05
-            )
-
-    def test_await_loopback_code_falls_back_when_the_browser_cannot_open(self) -> None:
-        def broken_browser(_: str) -> bool:
-            raise RuntimeError("no browser")
-
-        for name, open_url in (("raises", broken_browser), ("returns False", lambda _: False)):
-            out = io.StringIO()
-            with self.subTest(open_url=name):
-                code = login_command.await_loopback_code(
-                    _SERVER, "challenge", open_url, out, timeout=5.0
-                )
-                self.assertIsNone(code)
-                self.assertEqual(
-                    out.getvalue(), "Could not launch browser; falling back to manual login.\n"
-                )
-
-    def test_await_loopback_code_reports_a_loopback_bind_failure(self) -> None:
-        out, open_url = io.StringIO(), mock.Mock(return_value=True)
-        with mock.patch.object(
-            login_command, "_LoopbackServer", side_effect=OSError("no IPv4 loopback")
-        ):
-            code = login_command.await_loopback_code(_SERVER, "challenge", open_url, out, 5.0)
-
-        self.assertIsNone(code)
-        self.assertEqual(
-            out.getvalue(),
-            "Cannot start the local callback server (no IPv4 loopback);"
-            " falling back to manual login.\n",
-        )
-        open_url.assert_not_called()
 
     def test_probe_cli_login_rejects_other_statuses(self) -> None:
         cases = [
@@ -1248,7 +999,7 @@ class LoginCommandTest(unittest.TestCase):
         wait = mock.Mock(return_value="c-1")
         with (
             mock.patch.object(login_command, "_probe_cli_login"),
-            mock.patch.object(login_command, "await_loopback_code", wait),
+            mock.patch.object(loopback_callback, "await_loopback_code", wait),
             mock.patch.object(login_command, "exchange_code", return_value=_GOOD_GRANT),
         ):
             rc = login_command.run_login(
@@ -1275,7 +1026,7 @@ class LoginCommandTest(unittest.TestCase):
         with (
             mock.patch.object(login_command, "_probe_cli_login"),
             mock.patch.object(login_command, "exchange_code", return_value=_GOOD_GRANT),
-            mock.patch.object(login_command, "_LoopbackServer", side_effect=OSError("denied")),
+            mock.patch.object(loopback_callback, "_LoopbackServer", side_effect=OSError("denied")),
         ):
             rc = login_command.run_login(
                 [], env=self._env(), out=out, err=err, prompt=lambda _: "c"
@@ -1332,11 +1083,6 @@ class LoginCommandTest(unittest.TestCase):
         self.assertEqual(err.getvalue(), "")
         self.assertIn("as u\\x1b]0;pwned\\x07@x.io until", out.getvalue())
 
-    def test_loopback_handler_socket_timeout_defaults_to_ten_seconds(self) -> None:
-        handler = login_command._callback_handler(_SERVER, "s", login_command._CallbackResult())
-
-        self.assertEqual(handler.timeout, 10.0)
-
     def test_valid_entry_rejects_an_expiry_beyond_the_longest_grant(self) -> None:
         # The CLI never caches more than a year ahead; xdash.auth crashes on 10**400.
         for expires_at in (10**400, 1e308, _now() + login_command._MAX_EXPIRES_IN_SECONDS + 60):
@@ -1384,6 +1130,8 @@ class LoginCommandTest(unittest.TestCase):
             {**good, "access_token": "  "},
             {**good, "access_token": "jwt\r\nX-Injected: 1"},
             {**good, "access_token": "jwt extra"},
+            {**good, "access_token": 7},
+            {k: v for k, v in good.items() if k != "access_token"},
         ):
             with self.subTest(entry=bad_entry):
                 credentials.save_credentials(path, {_SERVER: bad_entry})
