@@ -14,6 +14,8 @@ This directory defines the layered `linux/amd64` Docker images published to GitH
 
 All base image digests, pinned CI/SDK tool versions, and SHA-256 checksums live in [`versions.json`](versions.json). [`render_bake_vars.py`](render_bake_vars.py) feeds those values into [`docker-bake.hcl`](docker-bake.hcl) with no duplicated version pins, except the fallback `ARG BASE_IMAGE` default in [`Dockerfile.base`](Dockerfile.base) (retained for standalone `docker build` and static `trivy config` scanning, and parity-checked by `render_bake_vars_test.py`). Supporting OS `apt` packages and helper Python runtime libraries (`requests`, `absl-py`) resolve from Ubuntu/PyPI.
 
+Once images are published, `versions.json["images"]` records pinned image references using the schema `{"ci-base": {"digest": "sha256:..."}, ...}` (read by [`prune_ghcr_digests.py`](prune_ghcr_digests.py) to protect pinned digests and their OCI child/attestation manifests from retention pruning).
+
 ## Local Build & Verification
 
 Build and smoke-test any target locally (`--shm-size=2g` is required for headless Chromium in `ci-playwright` and `ci-e2e`):
@@ -29,4 +31,4 @@ docker run --rm --shm-size=2g \
 
 ## Publishing Pipeline
 
-[`.github/workflows/ci-images.yml`](../../../.github/workflows/ci-images.yml) builds and validates images on PRs (`push: false`) and publishes digest-pinned, provenance/SBOM-attested images to `ghcr.io/google/xmc/ci-*` on `main`, weekly security rebuilds, and `workflow_dispatch`.
+[`.github/workflows/ci-images.yml`](../../../.github/workflows/ci-images.yml) builds, smoke-tests, and Trivy-scans images on PRs (`push: false`). On `main` pushes, weekly Sunday 03:00 UTC uncached security rebuilds, and `workflow_dispatch` on `main`, it publishes digest-pinned, provenance/SBOM-attested images to `ghcr.io/google/xmc/ci-*`, attests OCI provenance via `actions/attest-build-provenance`, and runs [`prune_ghcr_digests.py`](prune_ghcr_digests.py) to delete stale (>30d) unreferenced untagged versions.
