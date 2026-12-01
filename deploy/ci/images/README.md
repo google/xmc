@@ -17,7 +17,7 @@ Build and smoke-test any target locally:
 ```bash
 python3 deploy/ci/images/render_bake_vars.py --output /tmp/bake-vars.json
 docker buildx bake -f deploy/ci/images/docker-bake.hcl -f /tmp/bake-vars.json --load ci-base
-docker run --rm --shm-size=2g \
+docker run --rm \
   -v "${PWD}/deploy/ci/images:/smoke:ro" \
   ghcr.io/google/xmc/ci-base:local \
   python3 /smoke/verify_image.py --role base --versions /smoke/versions.json
