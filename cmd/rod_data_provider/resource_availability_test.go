@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kueuev1beta1 "sigs.k8s.io/kueue/apis/kueue/v1beta1"
 	rodpb "xmanager_cloud/api/protos/rod"
 	"xmanager_cloud/cmd/rod_data_provider/cache"
 )
@@ -76,6 +77,31 @@ func makeGPUPod(name, nodeName, gpus string) *corev1.Pod {
 	}
 }
 
+func makeClusterQueue(name string, coveredResource corev1.ResourceName, flavorNames ...string) *kueuev1beta1.ClusterQueue {
+	flavors := make([]kueuev1beta1.FlavorQuotas, 0, len(flavorNames))
+	for _, fn := range flavorNames {
+		flavors = append(flavors, kueuev1beta1.FlavorQuotas{Name: kueuev1beta1.ResourceFlavorReference(fn)})
+	}
+	return &kueuev1beta1.ClusterQueue{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: kueuev1beta1.ClusterQueueSpec{
+			ResourceGroups: []kueuev1beta1.ResourceGroup{
+				{
+					CoveredResources: []corev1.ResourceName{coveredResource},
+					Flavors:          flavors,
+				},
+			},
+		},
+	}
+}
+
+func makeResourceFlavor(name string, nodeLabels map[string]string) *kueuev1beta1.ResourceFlavor {
+	return &kueuev1beta1.ResourceFlavor{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       kueuev1beta1.ResourceFlavorSpec{NodeLabels: nodeLabels},
+	}
+}
+
 func TestGetResourceAvailabilityErrors(t *testing.T) {
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -90,28 +116,42 @@ func TestGetResourceAvailabilityErrors(t *testing.T) {
 		{
 			name:     "canceled context",
 			ctx:      canceledCtx,
-			server:   &server{physCache: cache.NewPhysicalInventoryCache()},
+			server:   &server{physCache: cache.NewPhysicalInventoryCache(), kueueCache: cache.NewKueueCache()},
 			req:      &rodpb.GetResourceAvailabilityRequest{},
 			wantCode: codes.Canceled,
 		},
 		{
 			name:     "nil request",
 			ctx:      context.Background(),
-			server:   &server{physCache: cache.NewPhysicalInventoryCache()},
+			server:   &server{physCache: cache.NewPhysicalInventoryCache(), kueueCache: cache.NewKueueCache()},
 			req:      nil,
 			wantCode: codes.InvalidArgument,
 		},
 		{
 			name:     "nil physCache",
 			ctx:      context.Background(),
-			server:   &server{},
+			server:   &server{kueueCache: cache.NewKueueCache()},
 			req:      &rodpb.GetResourceAvailabilityRequest{},
 			wantCode: codes.Unavailable,
 		},
 		{
 			name:     "nil physCache.Nodes",
 			ctx:      context.Background(),
-			server:   &server{physCache: &cache.PhysicalInventoryCache{}},
+			server:   &server{physCache: &cache.PhysicalInventoryCache{}, kueueCache: cache.NewKueueCache()},
+			req:      &rodpb.GetResourceAvailabilityRequest{},
+			wantCode: codes.Unavailable,
+		},
+		{
+			name:     "nil kueueCache",
+			ctx:      context.Background(),
+			server:   &server{physCache: cache.NewPhysicalInventoryCache()},
+			req:      &rodpb.GetResourceAvailabilityRequest{},
+			wantCode: codes.Unavailable,
+		},
+		{
+			name:     "nil kueueCache.ClusterQueues",
+			ctx:      context.Background(),
+			server:   &server{physCache: cache.NewPhysicalInventoryCache(), kueueCache: &cache.KueueCache{}},
 			req:      &rodpb.GetResourceAvailabilityRequest{},
 			wantCode: codes.Unavailable,
 		},
@@ -129,10 +169,12 @@ func TestGetResourceAvailabilityErrors(t *testing.T) {
 
 func TestGetResourceAvailability(t *testing.T) {
 	tests := []struct {
-		name  string
-		nodes []*corev1.Node
-		pods  []*corev1.Pod
-		want  *rodpb.GetResourceAvailabilityResponse
+		name    string
+		nodes   []*corev1.Node
+		pods    []*corev1.Pod
+		queues  []*kueuev1beta1.ClusterQueue
+		flavors []*kueuev1beta1.ResourceFlavor
+		want    *rodpb.GetResourceAvailabilityResponse
 	}{
 		{
 			name: "empty inventory",
@@ -163,12 +205,21 @@ func TestGetResourceAvailability(t *testing.T) {
 			},
 		},
 		{
-			name: "basic gpu aggregation",
+			name: "basic gpu aggregation and non-gpu queue exclusion",
 			nodes: []*corev1.Node{
 				makeGPUNode("node-1", "nvidia-tesla-h100", "us-central1-a", "", "8", false, true),
 			},
 			pods: []*corev1.Pod{
 				makeGPUPod("pod-1", "node-1", "2"),
+			},
+			queues: []*kueuev1beta1.ClusterQueue{
+				makeClusterQueue("h100-queue", gpuResourceName, "h100-flavor"),
+				makeClusterQueue("cpu-cluster-queue", corev1.ResourceCPU, "empty-flavor"),
+				makeClusterQueue("tpu-cluster-queue", corev1.ResourceName("google.com/tpu"), "empty-flavor"),
+			},
+			flavors: []*kueuev1beta1.ResourceFlavor{
+				makeResourceFlavor("h100-flavor", map[string]string{"cloud.google.com/gke-accelerator": "nvidia-tesla-h100"}),
+				makeResourceFlavor("empty-flavor", map[string]string{}),
 			},
 			want: &rodpb.GetResourceAvailabilityResponse{
 				Summaries: []*rodpb.AcceleratorSummary{
@@ -180,6 +231,7 @@ func TestGetResourceAvailability(t *testing.T) {
 						TotalAccelerators:     8,
 						ActiveAccelerators:    8,
 						AllocatedAccelerators: 2,
+						ClusterQueues:         []string{"h100-queue"},
 					},
 				},
 			},
@@ -205,12 +257,27 @@ func TestGetResourceAvailability(t *testing.T) {
 			},
 		},
 		{
-			name: "grouping by zone and reservation with deterministic sorting",
+			name: "grouping by zone and reservation with deterministic sorting and scoped flavors",
 			nodes: []*corev1.Node{
 				makeGPUNode("node-b", "nvidia-tesla-h100", "us-central1-b", "reservation-b", "8", false, true),
 				makeGPUNode("node-a-res", "nvidia-tesla-h100", "us-central1-a", "reservation-a", "8", false, true),
 				makeGPUNode("node-a-unres", "nvidia-tesla-h100", "us-central1-a", "", "4", false, true),
 				makeGPUNode("node-unknown", "", "us-central1-a", "", "2", false, true),
+			},
+			queues: []*kueuev1beta1.ClusterQueue{
+				makeClusterQueue("h100-queue-res-a", gpuResourceName, "flavor-res-a"),
+				makeClusterQueue("h100-queue-zone-b", gpuResourceName, "flavor-zone-b"),
+			},
+			flavors: []*kueuev1beta1.ResourceFlavor{
+				makeResourceFlavor("flavor-res-a", map[string]string{
+					"cloud.google.com/gke-accelerator":  "nvidia-tesla-h100",
+					"topology.kubernetes.io/zone":       "us-central1-a",
+					"cloud.google.com/reservation-name": "reservation-a",
+				}),
+				makeResourceFlavor("flavor-zone-b", map[string]string{
+					"cloud.google.com/gke-accelerator": "nvidia-tesla-h100",
+					"topology.kubernetes.io/zone":      "us-central1-b",
+				}),
 			},
 			want: &rodpb.GetResourceAvailabilityResponse{
 				Summaries: []*rodpb.AcceleratorSummary{
@@ -231,6 +298,7 @@ func TestGetResourceAvailability(t *testing.T) {
 						ActiveNodes:        1,
 						TotalAccelerators:  8,
 						ActiveAccelerators: 8,
+						ClusterQueues:      []string{"h100-queue-res-a"},
 					},
 					{
 						AcceleratorType:    "nvidia-tesla-h100",
@@ -240,6 +308,7 @@ func TestGetResourceAvailability(t *testing.T) {
 						ActiveNodes:        1,
 						TotalAccelerators:  8,
 						ActiveAccelerators: 8,
+						ClusterQueues:      []string{"h100-queue-zone-b"},
 					},
 					{
 						AcceleratorType:    "unknown",
@@ -256,12 +325,21 @@ func TestGetResourceAvailability(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := &server{physCache: cache.NewPhysicalInventoryCache()}
+			s := &server{
+				physCache:  cache.NewPhysicalInventoryCache(),
+				kueueCache: cache.NewKueueCache(),
+			}
 			for _, n := range tt.nodes {
 				s.physCache.Nodes.Set(n.Name, n)
 			}
 			for _, p := range tt.pods {
 				s.physCache.Pods.Set(p.Name, p)
+			}
+			for _, q := range tt.queues {
+				s.kueueCache.ClusterQueues.Set(q.Name, q)
+			}
+			for _, f := range tt.flavors {
+				s.kueueCache.ResourceFlavors.Set(f.Name, f)
 			}
 
 			got, err := s.GetResourceAvailability(context.Background(), &rodpb.GetResourceAvailabilityRequest{})
@@ -272,5 +350,19 @@ func TestGetResourceAvailability(t *testing.T) {
 				t.Errorf("GetResourceAvailability() mismatch (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+func TestGetResourceAvailabilityHandlesNilQueuesAndFlavors(t *testing.T) {
+	got := getCorrelatedQueues(
+		availabilityKey{acceleratorType: "nvidia-tesla-h100", zone: "us-central1-a"},
+		[]*kueuev1beta1.ClusterQueue{
+			nil,
+			makeClusterQueue("h100-queue", gpuResourceName, "nil-flavor"),
+		},
+		map[string]*kueuev1beta1.ResourceFlavor{"nil-flavor": nil},
+	)
+	if len(got) != 0 {
+		t.Errorf("Expected no correlated queues for nil flavor, got %v", got)
 	}
 }

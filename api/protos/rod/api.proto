@@ -138,6 +138,8 @@ message AcceleratorSummary {
   int32 total_nodes = 7;
   // Allocatable nodes.
   int32 active_nodes = 8;
+  // Correlated Kueue ClusterQueue names serving these nodes, if any.
+  repeated string cluster_queues = 9;
 }
 
 // GetResourceAvailabilityResponse contains the aggregated physical resource availability.

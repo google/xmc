@@ -23,12 +23,17 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
+	kueuev1beta1 "sigs.k8s.io/kueue/apis/kueue/v1beta1"
 	rodpb "xmanager_cloud/api/protos/rod"
 	"xmanager_cloud/cmd/rod_data_provider/reconciler"
 	"xmanager_cloud/internal/kubernetes/common/constants"
 )
 
-const gpuResourceName = corev1.ResourceName(constants.NvidiaGPUResourceName)
+const (
+	gpuResourceName     = corev1.ResourceName(constants.NvidiaGPUResourceName)
+	gkeAcceleratorLabel = "cloud.google.com/gke-accelerator"
+	gkeReservationLabel = "cloud.google.com/reservation-name"
+)
 
 type availabilityKey struct {
 	acceleratorType string
@@ -47,14 +52,20 @@ func (s *server) GetResourceAvailability(ctx context.Context, req *rodpb.GetReso
 	if s.physCache == nil || s.physCache.Nodes == nil || s.physCache.Pods == nil {
 		return nil, status.Error(codes.Unavailable, "physical inventory cache is uninitialized")
 	}
+	if s.kueueCache == nil || s.kueueCache.ClusterQueues == nil || s.kueueCache.ResourceFlavors == nil {
+		return nil, status.Error(codes.Unavailable, "kueue cache is uninitialized")
+	}
 
 	nodes := s.physCache.Nodes.List()
 	pods := s.physCache.Pods.List()
+	queues := s.kueueCache.ClusterQueues.List()
+	flavorMap := buildResourceFlavorMap(s.kueueCache)
 
 	agg := make(map[availabilityKey]*rodpb.AcceleratorSummary)
 	nodeSummary := make(map[string]*rodpb.AcceleratorSummary, len(nodes))
 	processNodes(nodes, agg, nodeSummary)
 	processPods(pods, nodeSummary)
+	populateCorrelatedQueues(queues, flavorMap, agg)
 
 	summaries := slices.SortedFunc(maps.Values(agg), func(a, b *rodpb.AcceleratorSummary) int {
 		return cmp.Or(
@@ -67,14 +78,14 @@ func (s *server) GetResourceAvailability(ctx context.Context, req *rodpb.GetReso
 }
 
 func nodeAvailabilityKey(node *corev1.Node) availabilityKey {
-	accelType := node.Labels["cloud.google.com/gke-accelerator"]
+	accelType := node.Labels[gkeAcceleratorLabel]
 	if accelType == "" {
 		accelType = "unknown"
 	}
 	return availabilityKey{
 		acceleratorType: accelType,
-		zone:            node.Labels["topology.kubernetes.io/zone"],
-		reservation:     node.Labels["cloud.google.com/reservation-name"],
+		zone:            node.Labels[corev1.LabelTopologyZone],
+		reservation:     node.Labels[gkeReservationLabel],
 	}
 }
 
@@ -126,5 +137,70 @@ func processPods(pods []*corev1.Pod, nodeSummary map[string]*rodpb.AcceleratorSu
 		if summary, ok := nodeSummary[pod.Spec.NodeName]; ok {
 			summary.AllocatedAccelerators += int32(reconciler.PodRequestedGPUs(pod))
 		}
+	}
+}
+
+func resourceGroupCoversGPU(rg kueuev1beta1.ResourceGroup) bool {
+	if slices.Contains(rg.CoveredResources, gpuResourceName) {
+		return true
+	}
+	for _, flavor := range rg.Flavors {
+		for _, r := range flavor.Resources {
+			if r.Name == gpuResourceName {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func flavorMatches(labels map[string]string, key availabilityKey) bool {
+	if expectedAccel, ok := labels[gkeAcceleratorLabel]; ok && expectedAccel != key.acceleratorType {
+		return false
+	}
+	if expectedZone, ok := labels[corev1.LabelTopologyZone]; ok && expectedZone != key.zone {
+		return false
+	}
+	if resLabel, ok := labels[gkeReservationLabel]; ok && resLabel != key.reservation {
+		return false
+	}
+	return true
+}
+
+func clusterQueueMatches(cq *kueuev1beta1.ClusterQueue, key availabilityKey, flavorMap map[string]*kueuev1beta1.ResourceFlavor) bool {
+	if cq == nil {
+		return false
+	}
+	for _, rf := range cq.Spec.ResourceGroups {
+		if !resourceGroupCoversGPU(rf) {
+			continue
+		}
+		for _, flavor := range rf.Flavors {
+			f, ok := flavorMap[string(flavor.Name)]
+			if !ok || f == nil {
+				continue
+			}
+			if flavorMatches(f.Spec.NodeLabels, key) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func getCorrelatedQueues(key availabilityKey, queues []*kueuev1beta1.ClusterQueue, flavorMap map[string]*kueuev1beta1.ResourceFlavor) []string {
+	var correlated []string
+	for _, cq := range queues {
+		if clusterQueueMatches(cq, key, flavorMap) {
+			correlated = append(correlated, cq.Name)
+		}
+	}
+	slices.Sort(correlated)
+	return slices.Compact(correlated)
+}
+
+func populateCorrelatedQueues(queues []*kueuev1beta1.ClusterQueue, flavorMap map[string]*kueuev1beta1.ResourceFlavor, agg map[availabilityKey]*rodpb.AcceleratorSummary) {
+	for key, summary := range agg {
+		summary.ClusterQueues = getCorrelatedQueues(key, queues, flavorMap)
 	}
 }
