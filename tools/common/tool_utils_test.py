@@ -588,7 +588,9 @@ class TestConfigLoader(unittest.TestCase):
         self.config_path.write_text(gcr_yaml, encoding="utf-8")
         with self.assertRaises(ValueError) as cm:
             load_and_validate_config(str(self.config_path))
-        self.assertIn("Field 'image_registry' value 'gcr.io/my-project/xmc' is invalid", str(cm.exception))
+        self.assertIn(
+            "Field 'image_registry' value 'gcr.io/my-project/xmc' is invalid", str(cm.exception)
+        )
 
         subpath_yaml = self.valid_yaml.replace(
             "us-central1-docker.pkg.dev/my-project/xmc",

@@ -150,7 +150,9 @@ class DeployChecksTest(unittest.TestCase):
         ):
             deploy_checks.check_terraform_test(ctx_pass)
         self.assertFalse(ctx_pass.failed)
-        self.assertEqual(resolve_pass.call_args.kwargs["docker_image"], "hashicorp/terraform:1.12.2")
+        self.assertEqual(
+            resolve_pass.call_args.kwargs["docker_image"], "hashicorp/terraform:1.12.2"
+        )
         copy_pass.assert_called_once()
         src_arg, dst_arg = copy_pass.call_args.args
         self.assertEqual(src_arg, gates.REPO_ROOT / module_rel)
@@ -181,6 +183,8 @@ class DeployChecksTest(unittest.TestCase):
         self.assertTrue(ctx_init_fail.failed)
         exec_init_fail.assert_called_once()
 
+    def test_check_terraform_test_docker_fallback(self):
+        module_rel = "deploy/ctk_v2/modules/artifact-registry-iam"
         ctx_docker_fail = gates.RunContext(mode="check")
         docker_base = gates.docker_prefix("hashicorp/terraform:1.12.2", "/workspace")
         with (
@@ -188,9 +192,7 @@ class DeployChecksTest(unittest.TestCase):
             mock.patch.object(
                 deploy_checks, "_discover_terraform_test_modules", return_value=[module_rel]
             ),
-            mock.patch.object(
-                gates, "resolve_local_or_docker", return_value=(docker_base, True)
-            ),
+            mock.patch.object(gates, "resolve_local_or_docker", return_value=(docker_base, True)),
             mock.patch.object(deploy_checks.shutil, "copytree") as copy_docker,
             mock.patch.object(
                 gates,
