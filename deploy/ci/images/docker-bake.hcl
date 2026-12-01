@@ -35,6 +35,8 @@ variable "PYTHON_RELEASE_TAG" { default = "" }
 variable "PYTHON_SHA256" { default = "" }
 variable "NODE_VERSION" { default = "" }
 variable "NODE_SHA256" { default = "" }
+variable "SETUPTOOLS_VERSION" { default = "" }
+variable "SETUPTOOLS_SHA256" { default = "" }
 variable "GO_VERSION" { default = "" }
 variable "GO_SHA256" { default = "" }
 variable "RUFF_VERSION" { default = "" }
@@ -56,6 +58,7 @@ variable "HELM_VERSION" { default = "" }
 variable "HELM_SHA256" { default = "" }
 variable "TRIVY_VERSION" { default = "" }
 variable "TRIVY_SHA256" { default = "" }
+variable "GOOGLE_CLOUD_CLI_VERSION" { default = "" }
 variable "KUBECTL_VERSION" { default = "" }
 variable "KUBECTL_SHA256" { default = "" }
 variable "KIND_VERSION" { default = "" }
@@ -64,13 +67,14 @@ variable "BAZELISK_VERSION" { default = "" }
 variable "BAZELISK_SHA256" { default = "" }
 variable "DOCKER_CLI_VERSION" { default = "" }
 variable "DOCKER_CLI_SHA256" { default = "" }
+variable "HPC_TOOLKIT_VERSION" { default = "" }
 variable "HPC_TOOLKIT_COMMIT" { default = "" }
 variable "PLAYWRIGHT_PYTHON_VERSION" { default = "" }
 variable "PLAYWRIGHT_NPM_VERSION" { default = "" }
 
 function "image_tags" {
   params = [name]
-  result = [for t in compact(split(",", TAGS)) : "${REGISTRY}/${name}:${trimspace(t)}"]
+  result = [for t in compact([for raw in split(",", TAGS) : trimspace(raw)]) : "${REGISTRY}/${name}:${t}"]
 }
 
 function "gha_cache_from" {
@@ -110,6 +114,8 @@ target "ci-base" {
     PYTHON_SHA256      = PYTHON_SHA256
     NODE_VERSION       = NODE_VERSION
     NODE_SHA256        = NODE_SHA256
+    SETUPTOOLS_VERSION = SETUPTOOLS_VERSION
+    SETUPTOOLS_SHA256  = SETUPTOOLS_SHA256
   }
 }
 
@@ -172,21 +178,23 @@ target "ci-cloud" {
     "ci-base" = "target:ci-base"
   }
   args = {
-    GO_VERSION         = GO_VERSION
-    GO_SHA256          = GO_SHA256
-    HPC_TOOLKIT_COMMIT = HPC_TOOLKIT_COMMIT
-    TERRAFORM_VERSION  = TERRAFORM_VERSION
-    TERRAFORM_SHA256   = TERRAFORM_SHA256
-    KUBECTL_VERSION    = KUBECTL_VERSION
-    KUBECTL_SHA256     = KUBECTL_SHA256
-    HELM_VERSION       = HELM_VERSION
-    HELM_SHA256        = HELM_SHA256
-    KIND_VERSION       = KIND_VERSION
-    KIND_SHA256        = KIND_SHA256
-    BAZELISK_VERSION   = BAZELISK_VERSION
-    BAZELISK_SHA256    = BAZELISK_SHA256
-    DOCKER_CLI_VERSION = DOCKER_CLI_VERSION
-    DOCKER_CLI_SHA256  = DOCKER_CLI_SHA256
+    GO_VERSION               = GO_VERSION
+    GO_SHA256                = GO_SHA256
+    GOOGLE_CLOUD_CLI_VERSION = GOOGLE_CLOUD_CLI_VERSION
+    HPC_TOOLKIT_VERSION      = HPC_TOOLKIT_VERSION
+    HPC_TOOLKIT_COMMIT       = HPC_TOOLKIT_COMMIT
+    TERRAFORM_VERSION        = TERRAFORM_VERSION
+    TERRAFORM_SHA256         = TERRAFORM_SHA256
+    KUBECTL_VERSION          = KUBECTL_VERSION
+    KUBECTL_SHA256           = KUBECTL_SHA256
+    HELM_VERSION             = HELM_VERSION
+    HELM_SHA256              = HELM_SHA256
+    KIND_VERSION             = KIND_VERSION
+    KIND_SHA256              = KIND_SHA256
+    BAZELISK_VERSION         = BAZELISK_VERSION
+    BAZELISK_SHA256          = BAZELISK_SHA256
+    DOCKER_CLI_VERSION       = DOCKER_CLI_VERSION
+    DOCKER_CLI_SHA256        = DOCKER_CLI_SHA256
   }
 }
 
