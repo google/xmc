@@ -38,7 +38,21 @@ export interface AcceleratorQuotaRow {
   freeCapacityWithBorrowing: number;
 }
 
+/** Aggregated Kueue quota & availability metrics for a single accelerator type. */
+export interface AcceleratorCardSummary {
+  resourceType: string;
+  allocated: number;
+  freeCapacity: number;
+  totalCapacity: number;
+  queueCount: number;
+}
+
 const NON_ACCELERATOR_RESOURCES = new Set(['cpu', 'memory']);
+
+const COMPACT_NUMBER_FORMATTER = new Intl.NumberFormat('en-US', {
+  notation: 'compact',
+  maximumFractionDigits: 1,
+});
 
 function isAcceleratorResource(resourceType: string | undefined): resourceType is string {
   const normalized = resourceType?.trim();
@@ -56,6 +70,23 @@ function toQuotaRow(queueName: string, cap: QueueResourceCapacity): AcceleratorQ
     totalCapacity,
     freeCapacityWithBorrowing: cap.freeCapacityWithBorrowing ?? freeCapacity,
   };
+}
+
+function createEmptyCard(resourceType: string): AcceleratorCardSummary {
+  return {
+    resourceType,
+    allocated: 0,
+    freeCapacity: 0,
+    totalCapacity: 0,
+    queueCount: 0,
+  };
+}
+
+function addRowToCard(card: AcceleratorCardSummary, row: AcceleratorQuotaRow): void {
+  card.allocated += row.allocated;
+  card.freeCapacity += row.freeCapacity;
+  card.totalCapacity += row.totalCapacity;
+  card.queueCount += 1;
 }
 
 /**
@@ -93,8 +124,23 @@ export class ResourceAvailabilityComponent implements OnInit {
     );
   });
 
+  protected readonly acceleratorCards = computed<AcceleratorCardSummary[]>(() => {
+    const byType = new Map<string, AcceleratorCardSummary>();
+    for (const row of this.rows()) {
+      const card = byType.get(row.resourceType) ?? createEmptyCard(row.resourceType);
+      byType.set(row.resourceType, card);
+      addRowToCard(card, row);
+    }
+    return Array.from(byType.values()).sort((a, b) => a.resourceType.localeCompare(b.resourceType));
+  });
+
   ngOnInit(): void {
     this.loadAvailability();
+  }
+
+  /** Formats large quota counts compactly (e.g. 100000000 -> "100M") for KPI cards. */
+  protected formatCompact(value: number): string {
+    return COMPACT_NUMBER_FORMATTER.format(value);
   }
 
   /** Fetches cluster queue capacities from the backend. */

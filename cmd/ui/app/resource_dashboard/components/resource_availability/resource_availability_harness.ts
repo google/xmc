@@ -12,7 +12,42 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { ComponentHarness } from '@angular/cdk/testing';
+import { ComponentHarness, TestElement } from '@angular/cdk/testing';
+
+/** Test harness for a single per-accelerator KPI summary card. */
+export class AcceleratorCardHarness extends ComponentHarness {
+  static hostSelector = '[data-testid="accelerator-card"]';
+
+  private readonly titleEl = this.locatorFor('[data-testid="card-title"]');
+  private readonly queuesEl = this.locatorFor('[data-testid="card-queues"]');
+  private readonly allocatedEl = this.locatorFor('[data-testid="kpi-allocated"]');
+  private readonly freeEl = this.locatorFor('[data-testid="kpi-free"]');
+  private readonly totalEl = this.locatorFor('[data-testid="kpi-total"]');
+
+  async getTitle(): Promise<string> {
+    return this.getTrimmedText(this.titleEl);
+  }
+
+  async getQueuesText(): Promise<string> {
+    return this.getTrimmedText(this.queuesEl);
+  }
+
+  async getAllocatedText(): Promise<string> {
+    return this.getTrimmedText(this.allocatedEl);
+  }
+
+  async getFreeText(): Promise<string> {
+    return this.getTrimmedText(this.freeEl);
+  }
+
+  async getTotalText(): Promise<string> {
+    return this.getTrimmedText(this.totalEl);
+  }
+
+  private async getTrimmedText(locator: () => Promise<TestElement>): Promise<string> {
+    return (await (await locator()).text()).trim();
+  }
+}
 
 /** Test harness for a single row in the accelerator quota & availability table. */
 export class AvailabilityRowHarness extends ComponentHarness {
@@ -35,6 +70,7 @@ export class ResourceAvailabilityHarness extends ComponentHarness {
   private readonly emptyEl = this.locatorForOptional('[data-testid="availability-empty"]');
   private readonly contentEl = this.locatorForOptional('[data-testid="availability-content"]');
   private readonly refreshBtn = this.locatorFor('[data-testid="availability-refresh-btn"]');
+  private readonly cards = this.locatorForAll(AcceleratorCardHarness);
   private readonly rows = this.locatorForAll(AvailabilityRowHarness);
 
   async isLoading(): Promise<boolean> {
@@ -47,6 +83,10 @@ export class ResourceAvailabilityHarness extends ComponentHarness {
 
   async hasContent(): Promise<boolean> {
     return (await this.contentEl()) !== null;
+  }
+
+  async getAcceleratorCards(): Promise<AcceleratorCardHarness[]> {
+    return this.cards();
   }
 
   async getTableRows(): Promise<AvailabilityRowHarness[]> {
