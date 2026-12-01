@@ -1,0 +1,245 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import { Component, signal } from '@angular/core';
+import { NoopAnimationsModule } from '@angular/platform-browser/animations';
+import { of, Subject } from 'rxjs';
+
+import { ListClusterQueuesResponse, QueueOverview, QueueResourceCapacity } from 'app/protos/rod';
+import { ResourceService } from 'app/service/resource_service';
+import { bootstrap, cleanState, flush, getHarness, setupModule } from 'app/testing/test';
+
+import { ResourceAvailabilityComponent } from './resource_availability';
+import { ResourceAvailabilityHarness } from './resource_availability_harness';
+
+const BASE_CAPACITY: QueueResourceCapacity = {
+  resourceType: 'nvidia.com/gpu: nvidia-tesla-h100',
+  totalCapacity: 16,
+  freeCapacity: 8,
+  freeCapacityWithBorrowing: 24,
+};
+
+function createQueue(
+  queueName = 'h100-queue',
+  capacities: QueueResourceCapacity[] = [BASE_CAPACITY],
+): QueueOverview {
+  return {
+    queueName,
+    queueCapacity: capacities,
+  };
+}
+
+@Component({
+  standalone: true,
+  imports: [ResourceAvailabilityComponent],
+  template: `
+    @if (show()) {
+      <xmc-rod-resource-availability />
+    }
+  `,
+})
+class TestHostComponent {
+  readonly show = signal(true);
+}
+
+describe('ResourceAvailabilityComponent', () => {
+  const state = cleanState(() => {
+    const resourceService = jasmine.createSpyObj<ResourceService>('ResourceService', [
+      'getClusterQueues',
+    ]);
+    resourceService.getClusterQueues.and.returnValue(of({ queues: [] }));
+
+    setupModule({
+      imports: [TestHostComponent, NoopAnimationsModule],
+      providers: [{ provide: ResourceService, useValue: resourceService }],
+    });
+
+    return { resourceService };
+  }, beforeEach);
+
+  it('should show loading state while fetching cluster queues', async () => {
+    const response$ = new Subject<ListClusterQueuesResponse>();
+    state.resourceService.getClusterQueues.and.returnValue(response$.asObservable());
+
+    bootstrap(TestHostComponent);
+    await flush();
+
+    const harness = await getHarness(ResourceAvailabilityHarness);
+    expect(await harness.isLoading()).toBeTrue();
+    expect(await harness.isRefreshDisabled()).toBeTrue();
+
+    response$.next({ queues: [] });
+    response$.complete();
+    await flush();
+
+    expect(await harness.isLoading()).toBeFalse();
+    expect(await harness.isEmpty()).toBeTrue();
+  });
+
+  it('should display empty state when no queues or only cpu/memory resources are returned', async () => {
+    state.resourceService.getClusterQueues.and.returnValue(
+      of({
+        queues: [
+          createQueue('cpu-only-queue', [
+            { resourceType: 'cpu', totalCapacity: 512, freeCapacity: 256 },
+            { resourceType: 'memory', totalCapacity: 1024, freeCapacity: 512 },
+            { resourceType: '  ' },
+          ]),
+        ],
+      }),
+    );
+
+    bootstrap(TestHostComponent);
+    await flush();
+
+    const harness = await getHarness(ResourceAvailabilityHarness);
+    expect(await harness.isLoading()).toBeFalse();
+    expect(await harness.isEmpty()).toBeTrue();
+    expect(await harness.hasContent()).toBeFalse();
+  });
+
+  it('should render accelerator quota table filtered to accelerators and sorted by resourceType then queueName', async () => {
+    state.resourceService.getClusterQueues.and.returnValue(
+      of({
+        queues: [
+          createQueue('zeta-h100-queue', [
+            { resourceType: 'cpu', totalCapacity: 128, freeCapacity: 64 },
+            { ...BASE_CAPACITY, totalCapacity: 32, freeCapacity: 8, freeCapacityWithBorrowing: 40 },
+          ]),
+          createQueue('alpha-h100-queue', [
+            {
+              ...BASE_CAPACITY,
+              totalCapacity: 16,
+              freeCapacity: 10,
+              freeCapacityWithBorrowing: 16,
+            },
+          ]),
+          createQueue('a100-queue', [
+            {
+              resourceType: 'nvidia.com/gpu: nvidia-tesla-a100',
+              totalCapacity: 8,
+              freeCapacity: 2,
+              freeCapacityWithBorrowing: 12,
+            },
+            { resourceType: 'memory', totalCapacity: 2048, freeCapacity: 1024 },
+          ]),
+        ],
+      }),
+    );
+
+    bootstrap(TestHostComponent);
+    await flush();
+
+    const harness = await getHarness(ResourceAvailabilityHarness);
+    expect(await harness.hasContent()).toBeTrue();
+    expect(await harness.isEmpty()).toBeFalse();
+
+    const rows = await harness.getTableRows();
+    expect(rows.length).toBe(3);
+
+    expect(await rows[0].getCellTexts()).toEqual([
+      'nvidia.com/gpu: nvidia-tesla-a100',
+      'a100-queue',
+      '6',
+      '2',
+      '8',
+      '12',
+    ]);
+    expect(await rows[1].getCellTexts()).toEqual([
+      'nvidia.com/gpu: nvidia-tesla-h100',
+      'alpha-h100-queue',
+      '6',
+      '10',
+      '16',
+      '16',
+    ]);
+    expect(await rows[2].getCellTexts()).toEqual([
+      'nvidia.com/gpu: nvidia-tesla-h100',
+      'zeta-h100-queue',
+      '24',
+      '8',
+      '32',
+      '40',
+    ]);
+  });
+
+  it('should clamp negative allocated values to 0 and apply proto3 fallbacks for omitted fields', async () => {
+    state.resourceService.getClusterQueues.and.returnValue(
+      of({
+        queues: [
+          {
+            queueCapacity: [
+              {
+                resourceType: 'nvidia-tesla-h100',
+                totalCapacity: 8,
+                freeCapacity: 12,
+              },
+              {
+                resourceType: 'tpu-v5p',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    bootstrap(TestHostComponent);
+    await flush();
+
+    const harness = await getHarness(ResourceAvailabilityHarness);
+    const rows = await harness.getTableRows();
+    expect(rows.length).toBe(2);
+
+    expect(await rows[0].getCellTexts()).toEqual(['nvidia-tesla-h100', '—', '0', '12', '8', '12']);
+    expect(await rows[1].getCellTexts()).toEqual(['tpu-v5p', '—', '0', '0', '0', '0']);
+  });
+
+  it('should refresh availability when refresh button is clicked', async () => {
+    state.resourceService.getClusterQueues.and.returnValue(of({ queues: [createQueue()] }));
+
+    bootstrap(TestHostComponent);
+    await flush();
+
+    const harness = await getHarness(ResourceAvailabilityHarness);
+    expect(await harness.isRefreshDisabled()).toBeFalse();
+    expect((await harness.getTableRows()).length).toBe(1);
+
+    state.resourceService.getClusterQueues.and.returnValue(
+      of({
+        queues: [createQueue('h100-queue-1'), createQueue('h100-queue-2')],
+      }),
+    );
+
+    await harness.clickRefresh();
+    await flush();
+
+    expect(state.resourceService.getClusterQueues).toHaveBeenCalledTimes(2);
+    expect((await harness.getTableRows()).length).toBe(2);
+  });
+
+  it('should unsubscribe in-flight request when component is destroyed', async () => {
+    const response$ = new Subject<ListClusterQueuesResponse>();
+    state.resourceService.getClusterQueues.and.returnValue(response$.asObservable());
+
+    const host = bootstrap(TestHostComponent) as TestHostComponent;
+    await flush();
+
+    expect(response$.observed).toBeTrue();
+
+    host.show.set(false);
+    await flush();
+
+    expect(response$.observed).toBeFalse();
+  });
+});

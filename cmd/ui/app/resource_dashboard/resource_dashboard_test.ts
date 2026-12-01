@@ -212,10 +212,10 @@ describe('ResourceDashboard Container', () => {
     const dashboard = await getHarness(ResourceDashboardHarness);
     const tabsHarness = await dashboard.getSubnavTabs();
     expect(await tabsHarness.getTabTexts()).toEqual(['Smart resource finder']);
-    expect(await dashboard.getWipBanner()).toBeNull();
+    expect(await dashboard.getResourceAvailability()).toBeNull();
   });
 
-  it('should switch tabs to Resource availability and render an empty tab without queue list', async () => {
+  it('should switch tabs to Resource availability and render the resource availability view without queue list', async () => {
     state.setRodResourceAvailabilityScreenEnabled(true);
     bootstrap(TestHostComponent);
     await flush();
@@ -235,9 +235,10 @@ describe('ResourceDashboard Container', () => {
     expect(await tabsHarness.isTabActive(1)).toBeTrue();
     expect(await dashboard.getQueueList()).toBeNull();
     expect(await dashboard.getQueueJobsTable()).toBeNull();
-    const wipBanner = await dashboard.getWipBanner();
-    expect(wipBanner).not.toBeNull();
-    expect(await wipBanner!.getText()).toBe('Work in Progress');
+    const availability = await dashboard.getResourceAvailability();
+    expect(availability).not.toBeNull();
+    expect(await availability!.hasContent()).toBeTrue();
+    expect((await availability!.getTableRows()).length).toBe(1);
 
     await tabsHarness.clickTab(0);
     await flush();
