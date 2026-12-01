@@ -19,6 +19,7 @@ import { of } from 'rxjs';
 
 import { ListClusterQueuesResponse, QueueOverview } from 'app/protos/rod';
 import { AUTO_REFRESH_INTERVAL_MS } from 'app/service/constants';
+import { FeatureFlagService } from 'app/service/feature_flag_service';
 import { ResourceService } from 'app/service/resource_service';
 import {
   bootstrap,
@@ -82,10 +83,18 @@ describe('ResourceDashboard Container', () => {
     resourceService.getQueueJobs.and.returnValue(of({ jobs: [], totalQueueSize: 0 }));
     resourceService.getQueueSecondaryData.and.returnValue(of({ queuePredictability: {} }));
 
+    let rodResourceAvailabilityScreenEnabled = false;
+    const featureFlagService = {
+      get isRodResourceAvailabilityScreenEnabled(): boolean {
+        return rodResourceAvailabilityScreenEnabled;
+      },
+    } as FeatureFlagService;
+
     setupModule({
       imports: [TestHostComponent, NoopAnimationsModule],
       providers: [
         provideRouter([]),
+        { provide: FeatureFlagService, useValue: featureFlagService },
         { provide: ResourceService, useValue: resourceService },
         { provide: AUTO_REFRESH_INTERVAL_MS, useValue: 30000 },
         {
@@ -97,7 +106,12 @@ describe('ResourceDashboard Container', () => {
         },
       ],
     });
-    return { resourceService };
+    return {
+      resourceService,
+      setRodResourceAvailabilityScreenEnabled: (enabled: boolean) => {
+        rodResourceAvailabilityScreenEnabled = enabled;
+      },
+    };
   }, beforeEach);
 
   afterEach(() => {
@@ -191,7 +205,18 @@ describe('ResourceDashboard Container', () => {
     expect(await queueListHarness.isEmpty()).toBeTrue();
   });
 
+  it('should hide Resource availability tab when rod_resource_availability_screen is disabled', async () => {
+    bootstrap(TestHostComponent);
+    await flush();
+
+    const dashboard = await getHarness(ResourceDashboardHarness);
+    const tabsHarness = await dashboard.getSubnavTabs();
+    expect(await tabsHarness.getTabTexts()).toEqual(['Smart resource finder']);
+    expect(await dashboard.getWipBanner()).toBeNull();
+  });
+
   it('should switch tabs to Resource availability and render an empty tab without queue list', async () => {
+    state.setRodResourceAvailabilityScreenEnabled(true);
     bootstrap(TestHostComponent);
     await flush();
 
@@ -405,6 +430,7 @@ describe('ResourceDashboard Container', () => {
   });
 
   it('should preserve full-width mode across Smart Resource Finder searches and tab switches', async () => {
+    state.setRodResourceAvailabilityScreenEnabled(true);
     bootstrap(TestHostComponent);
     await flush();
 
