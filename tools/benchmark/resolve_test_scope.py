@@ -90,9 +90,15 @@ RDEPS_QUERY_TIMEOUT_SECONDS = 600
 
 NON_CODE_PREFIXES: tuple[str, ...] = (
     "docs/",
-    "deploy/",
     ".githooks/",
     ".agents/",
+)
+
+# Terraform files under deploy/ are checked by terraform fmt/test/tflint, never by Bazel tests.
+DEPLOY_NON_BAZEL_EXTENSIONS: tuple[str, ...] = (
+    ".tf",
+    ".tfvars",
+    ".tftest.hcl",
 )
 
 NON_CODE_FILES: set[str] = {
@@ -142,25 +148,87 @@ BUILD_FILE_NAMES: set[str] = {
 }
 
 
-def is_non_code_file(path_str: str) -> bool:
+def _is_code_or_build_file(path_str: str) -> bool:
+    """Returns True if path_str is a source code file or Bazel BUILD file."""
+    return path_str.endswith(CODE_EXTENSIONS) or Path(path_str).name in BUILD_FILE_NAMES
+
+
+def _resolve_relative_path(file_path: str, cwd: Path | None = None) -> tuple[Path, Path] | None:
+    """Resolves (base_dir, rel_target) if file_path lies under base_dir, else None."""
+    base_dir = (cwd or Path.cwd()).resolve()
+    target_path = Path(file_path)
+    if not target_path.is_absolute():
+        target_path = base_dir / target_path
+    try:
+        return base_dir, target_path.resolve().relative_to(base_dir)
+    except ValueError:
+        return None
+
+
+def _has_build_file(directory: Path) -> bool:
+    """Returns True if directory contains a BUILD.bazel or BUILD file."""
+    return (directory / "BUILD.bazel").is_file() or (directory / "BUILD").is_file()
+
+
+def _find_deploy_bazel_package(file_path: str, cwd: Path | None = None) -> str | None:
+    """Returns the nearest enclosing Bazel package under `deploy/` for file_path, or None."""
+    resolved = _resolve_relative_path(file_path, cwd=cwd)
+    if resolved is None:
+        return None
+    base_dir, rel_target = resolved
+    if not rel_target.parts or rel_target.parts[0] != "deploy":
+        return None
+    curr_dir = rel_target.parent
+    while curr_dir.parts and curr_dir.parts[0] == "deploy":
+        if _has_build_file(base_dir / curr_dir):
+            return f"//{curr_dir.as_posix()}"
+        curr_dir = curr_dir.parent
+    return None
+
+
+def _is_non_code_deploy_file(path_str: str, cwd: Path | None) -> bool:
+    """Returns True if a `deploy/` path cannot be depended on by any Bazel test."""
+    if path_str.endswith(DEPLOY_NON_BAZEL_EXTENSIONS):
+        return True
+    if path_str.startswith("deploy/profiles/") or _is_code_or_build_file(path_str):
+        return False
+    return _find_deploy_bazel_package(path_str, cwd=cwd) is None
+
+
+def is_non_code_file(path_str: str, cwd: Path | None = None) -> bool:
     """Returns True if no Bazel test can depend on the file.
 
-    That covers pure documentation, legal, and deployment artifacts, plus code under
-    NON_BAZEL_CODE_PREFIXES that only its own CI workflow runs.
+    That covers pure documentation, legal, Terraform, and unpackaged deployment artifacts,
+    plus code under NON_BAZEL_CODE_PREFIXES that only its own CI workflow runs.
     """
     p = Path(path_str)
     if p.name in NON_CODE_FILES or p.suffix == ".md":
         return True
-    if path_str.startswith("deploy/profiles/"):
-        return False
+    if path_str.startswith("deploy/"):
+        return _is_non_code_deploy_file(path_str, cwd)
     if path_str.startswith(NON_BAZEL_CODE_PREFIXES):
         return True
-    if p.name in BUILD_FILE_NAMES or p.suffix in CODE_EXTENSIONS:
+    if _is_code_or_build_file(path_str):
         return False
-    return any(path_str.startswith(prefix) for prefix in NON_CODE_PREFIXES)
+    return path_str.startswith(NON_CODE_PREFIXES)
 
 
-def classify_modified_files(files: list[str]) -> dict[str, bool]:
+def _is_backend_file(path_str: str, cwd: Path | None = None) -> bool:
+    """Returns True if path_str participates in backend Bazel test resolution."""
+    if not path_str or is_non_code_file(path_str, cwd=cwd):
+        return False
+    return not (path_str.startswith("cmd/ui/") and not _is_code_or_build_file(path_str))
+
+
+def _are_only_deploy_data_files(files: list[str], cwd: Path | None = None) -> bool:
+    """Returns True if every backend-relevant modified file is a non-code deploy/ data file."""
+    backend_files = [clean_f for f in files if _is_backend_file(clean_f := f.strip(), cwd=cwd)]
+    return bool(backend_files) and all(
+        f.startswith("deploy/") and not _is_code_or_build_file(f) for f in backend_files
+    )
+
+
+def classify_modified_files(files: list[str], cwd: Path | None = None) -> dict[str, bool]:
     """Classifies a list of modified relative file paths into domain flags.
 
     Enforces Inverted Default Safety: Any code file that is not explicitly inside
@@ -184,17 +252,13 @@ def classify_modified_files(files: list[str]) -> dict[str, bool]:
             has_ui = True
             continue
 
-        if is_non_code_file(clean_f):
+        if is_non_code_file(clean_f, cwd=cwd):
             continue
 
         if clean_f.startswith("cmd/ui/"):
             has_ui = True
             # Non-frontend code files in cmd/ui/ (Python server, shell, Bazel) require backend tests
-            if (
-                clean_f.endswith(CODE_EXTENSIONS)
-                or clean_f.endswith(".sh")
-                or Path(clean_f).name in BUILD_FILE_NAMES
-            ):
+            if _is_code_or_build_file(clean_f):
                 has_backend = True
         else:
             # Inverted Default Safety: Anything else is backend code!
@@ -539,40 +603,26 @@ def find_enclosing_bazel_package(file_path: str, cwd: Path | None = None) -> str
     or '//' for the root package). If no BUILD file is found on disk (e.g. synthetic or mocked paths),
     falls back to the file's parent directory label.
     """
-    base_dir = (cwd or Path.cwd()).resolve()
-    target_path = Path(file_path)
-
-    if not target_path.is_absolute():
-        target_path = base_dir / target_path
-    try:
-        rel_target = target_path.resolve().relative_to(base_dir)
-    except ValueError:
+    resolved = _resolve_relative_path(file_path, cwd=cwd)
+    if resolved is None:
         return None
+    base_dir, rel_target = resolved
 
-    # Start searching from the file's directory upwards
     curr_dir = rel_target.parent
-
     while True:
-        candidate_dir = base_dir / curr_dir
-
-        if (candidate_dir / "BUILD.bazel").is_file() or (candidate_dir / "BUILD").is_file():
+        if _has_build_file(base_dir / curr_dir):
             rel_pkg = curr_dir.as_posix()
-            if rel_pkg in {".", ""}:
-                return "//"
-            return f"//{rel_pkg}"
-
+            return "//" if rel_pkg in {".", ""} else f"//{rel_pkg}"
         if curr_dir in {Path("."), Path("")}:
             break
         curr_dir = curr_dir.parent
 
-    if (base_dir / "BUILD.bazel").is_file() or (base_dir / "BUILD").is_file():
+    if _has_build_file(base_dir):
         return "//"
 
     # Fallback for synthetic/mock paths or environments where repository tree is not on disk
     parent_posix = rel_target.parent.as_posix()
-    if parent_posix in {".", ""}:
-        return "//"
-    return f"//{parent_posix}"
+    return "//" if parent_posix in {".", ""} else f"//{parent_posix}"
 
 
 def warn_full_backend_fallback(reason: str) -> None:
@@ -585,31 +635,30 @@ def warn_full_backend_fallback(reason: str) -> None:
 
 
 def _changed_bazel_packages(files: list[str], cwd: Path | None) -> set[str] | None:
-    """Maps modified files to `<package>:all` patterns, or None if one has no Bazel package."""
+    """Maps modified files to `<package>:all-targets` patterns, or None if one has no package."""
     changed_pkgs: set[str] = set()
     for f in files:
         clean_f = f.strip()
-        if not clean_f or is_non_code_file(clean_f):
+        if not _is_backend_file(clean_f, cwd=cwd):
             continue
-        is_code_or_build = (
-            clean_f.endswith(CODE_EXTENSIONS) or Path(clean_f).name in BUILD_FILE_NAMES
-        )
-        if clean_f.startswith("cmd/ui/") and not is_code_or_build:
-            continue
-
+        is_code_or_build = _is_code_or_build_file(clean_f)
         pkg = find_enclosing_bazel_package(clean_f, cwd=cwd)
         if pkg is None or (not is_code_or_build and pkg == "//"):
             warn_full_backend_fallback(f"{clean_f} is not inside a Bazel package")
             return None
-        pkg_target = f"{pkg}:all" if pkg != "//" else "//:all"
+        pkg_target = f"{pkg}:all-targets" if pkg != "//" else "//:all-targets"
         changed_pkgs.add(pkg_target)
     return changed_pkgs
 
 
 def _query_rdeps_tests(
-    changed_pkgs: set[str], cwd: Path | None, repository_cache: str | None
-) -> list[str]:
-    """Returns the non-manual backend test targets that depend on changed_pkgs ([] on failure)."""
+    changed_pkgs: set[str],
+    cwd: Path | None,
+    repository_cache: str | None,
+    *,
+    allow_empty: bool = False,
+) -> list[str] | None:
+    """Returns non-manual backend tests depending on changed_pkgs, [] if allowed empty, or None."""
     pkg_set_expr = " ".join(sorted(changed_pkgs))
     backend_universe = f"//... except set({' '.join(sorted(EXCLUDED_TEST_TARGETS))})"
     query_expr = (
@@ -633,25 +682,29 @@ def _query_rdeps_tests(
         )
     except Exception as e:
         warn_full_backend_fallback(f"bazel query encountered exception: {e}")
-        return []
+        return None
     if res.returncode != 0:
         warn_full_backend_fallback(f"bazel query failed with exit code {res.returncode}")
         print(res.stderr.strip(), file=sys.stderr)
-        return []
+        return None
     targets = [t.strip() for t in res.stdout.splitlines() if t.strip().startswith("//")]
     targets = [t for t in targets if t not in EXCLUDED_TEST_TARGETS]
-    if not targets:
-        warn_full_backend_fallback(f"bazel query found no tests that depend on {pkg_set_expr}")
-    return targets
+    if targets:
+        return targets
+    if allow_empty:
+        return []
+    warn_full_backend_fallback(f"bazel query found no tests that depend on {pkg_set_expr}")
+    return None
 
 
 def discover_bazel_rdeps_targets(
     files: list[str], cwd: Path | None = None, repository_cache: str | None = None
-) -> list[str]:
+) -> list[str] | None:
     """Runs Bazel query to discover unit test targets that transitively depend on changed packages.
 
-    Returns an empty list, after printing a GitHub Actions warning, if a modified file has no
-    Bazel package or the query fails or finds no tests.
+    Returns None, after printing a GitHub Actions warning, if a modified file has no Bazel package,
+    the query fails, or a non-deploy code change matches no tests. Returns an empty list when Bazel
+    cleanly confirms zero tests depend on modified deploy/ data files.
 
     Args:
         files: Modified file paths relative to the workspace root.
@@ -659,13 +712,18 @@ def discover_bazel_rdeps_targets(
         repository_cache: Optional Bazel repository cache directory for the query.
     """
     changed_pkgs = _changed_bazel_packages(files, cwd)
-    # Return empty list on failure so resolve_test_scope safely falls back to the full test suite
+    # Return None on failure so resolve_test_scope safely falls back to the full test suite
     if changed_pkgs is None:
-        return []
+        return None
     if not changed_pkgs:
         warn_full_backend_fallback("no modified file maps to a Bazel package")
-        return []
-    return _query_rdeps_tests(changed_pkgs, cwd, repository_cache)
+        return None
+    return _query_rdeps_tests(
+        changed_pkgs,
+        cwd,
+        repository_cache,
+        allow_empty=_are_only_deploy_data_files(files, cwd),
+    )
 
 
 def resolve_test_scope(
@@ -710,11 +768,38 @@ def resolve_test_scope(
     return scope | {"run_helm": touches_helm_suite(files)}
 
 
+def _format_rdeps_scope(rdeps_targets: list[str] | None, run_ui: bool) -> dict[str, object]:
+    """Converts a Bazel rdeps query result into a backend/UI test scope dictionary."""
+    if rdeps_targets:
+        return {
+            "run_backend": True,
+            "run_ui": run_ui,
+            "backend_mode": "rdeps",
+            "bazel_targets": " ".join(rdeps_targets),
+            "reason": f"discovered {len(rdeps_targets)} affected bazel test targets",
+        }
+    if rdeps_targets is not None:
+        return {
+            "run_backend": False,
+            "run_ui": run_ui,
+            "backend_mode": "none",
+            "bazel_targets": "",
+            "reason": "no bazel tests depend on modified deploy data files",
+        }
+    return {
+        "run_backend": True,
+        "run_ui": run_ui,
+        "backend_mode": "all",
+        "bazel_targets": FULL_BACKEND_TARGETS,
+        "reason": "fallback to full backend suite for modified files",
+    }
+
+
 def _resolve_code_scope(
     files: list[str], use_rdeps: bool, cwd: Path | None, repository_cache: str | None
 ) -> dict[str, object]:
     """Scopes the backend Bazel and UI suites for a non-empty list of modified files."""
-    classification = classify_modified_files(files)
+    classification = classify_modified_files(files, cwd=cwd)
     has_core_infra = classification["has_core_infra"]
     has_ui = classification["has_ui"]
     has_backend = classification["has_backend"]
@@ -728,13 +813,10 @@ def _resolve_code_scope(
             "reason": "only non-code or documentation files modified",
         }
 
-    run_ui = has_ui
-    run_backend = has_backend
-
-    if not run_backend:
+    if not has_backend:
         return {
             "run_backend": False,
-            "run_ui": run_ui,
+            "run_ui": has_ui,
             "backend_mode": "none",
             "bazel_targets": "",
             "reason": "isolated frontend UI modifications",
@@ -743,31 +825,14 @@ def _resolve_code_scope(
     if has_core_infra or not use_rdeps:
         return {
             "run_backend": True,
-            "run_ui": run_ui,
+            "run_ui": has_ui,
             "backend_mode": "all",
             "bazel_targets": FULL_BACKEND_TARGETS,
             "reason": "core infra modified or rdeps disabled",
         }
 
-    # Attempt fine-grained rdeps scoping for backend changes
     rdeps_targets = discover_bazel_rdeps_targets(files, cwd=cwd, repository_cache=repository_cache)
-    if rdeps_targets:
-        return {
-            "run_backend": True,
-            "run_ui": run_ui,
-            "backend_mode": "rdeps",
-            "bazel_targets": " ".join(rdeps_targets),
-            "reason": f"discovered {len(rdeps_targets)} affected bazel test targets",
-        }
-
-    # Safe fallback if rdeps query returns empty or fails
-    return {
-        "run_backend": True,
-        "run_ui": run_ui,
-        "backend_mode": "all",
-        "bazel_targets": FULL_BACKEND_TARGETS,
-        "reason": "fallback to full backend suite for modified files",
-    }
+    return _format_rdeps_scope(rdeps_targets, has_ui)
 
 
 def write_github_output(github_output_path: str, result: dict[str, object]) -> None:
@@ -869,12 +934,15 @@ def resolve_local_scope(
     return scope | {"changed_files": files}
 
 
-def resolve_ci_scope(args: argparse.Namespace, env: Mapping[str, str]) -> dict[str, object]:
+def resolve_ci_scope(
+    args: argparse.Namespace, env: Mapping[str, str], cwd: Path | None = None
+) -> dict[str, object]:
     """Scopes a CI run from explicit flags, GitHub Actions env vars, and the event payload.
 
     Args:
         args: Options parsed by build_parser(); options left unset are filled from env.
         env: Environment variables, e.g. os.environ.
+        cwd: Optional workspace root for Bazel package lookup and rdeps queries.
     """
     args = apply_github_env_defaults(args, dict(env))
 
@@ -894,6 +962,7 @@ def resolve_ci_scope(args: argparse.Namespace, env: Mapping[str, str]) -> dict[s
         event_name=args.event,
         ref=args.ref,
         use_rdeps=not args.disable_rdeps,
+        cwd=cwd,
         repository_cache=args.repository_cache,
     )
 
