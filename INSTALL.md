@@ -428,7 +428,7 @@ bazel run //internal/storage/postgres/migrations:postgres_migrator_image_push
 #### Step 3: Run Database Schema Migrations
 
 > [!NOTE]
-> **PostgreSQL Backend (`database_backend: "postgres"`)**: When using PostgreSQL, the Helm chart and Cluster Toolkit blueprint (`run_postgres_migrations: true` / `database.postgres.runMigrations: true`) automatically run a Kubernetes `batch/v1` `Job` (`postgres-migrations-r<revision>`) that executes `--command=up` for both `xid` and `ess` during `gcluster deploy --only xmc_app` or `helm upgrade --install`. Set `database.postgres.runMigrations: false` (`run_postgres_migrations: false`) only if you manage PostgreSQL DDL out-of-band via `bazel run //internal/storage/postgres/migrations:migrations`.
+> **PostgreSQL Backend (`database_backend: "postgres"`)**: When using PostgreSQL, the Helm chart and Cluster Toolkit blueprint (`run_postgres_migrations: true` / `database.postgres.runMigrations: true`) automatically run a Kubernetes `batch/v1` `Job` (`postgres-migrations-r<revision>`) that executes `--command=up` for both `xid` and `ess` during `gcluster deploy --only xmc_app` or manual `helm upgrade --install` (pass `--wait --wait-for-jobs --timeout 10m` on manual Helm invocations to match Cluster Toolkit's blocking behavior and `timeout: 600`). Set `database.postgres.runMigrations: false` (`run_postgres_migrations: false`) only if you manage PostgreSQL DDL out-of-band via `bazel run //internal/storage/postgres/migrations:migrations`.
 
 Existing Cloud Spanner databases (`ess` and `xid`) must be upgraded to apply any new incremental DDL migrations introduced in the updated version.
 

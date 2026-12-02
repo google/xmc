@@ -51,8 +51,8 @@ metadata:
   labels:
     app: postgres-migrations
 spec:
-  ttlSecondsAfterFinished: 600
-  backoffLimit: 2
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 1
   template:
     metadata:
       labels:
