@@ -35,7 +35,17 @@ class SemverEngineTest(unittest.TestCase):
                 self.assertTrue(is_semver_tag(tag))
 
     def test_is_semver_tag_rejects_non_release_tags(self) -> None:
-        for tag in ("nightly-2026-11-09.115", "1.2.3-rc1", "1.2", "x1.2.3", "", None, 123):
+        for tag in (
+            "nightly-2026-11-09.115",
+            "1.2.3-rc1",
+            "1.0.0rc1",
+            "1.2.1.post1",
+            "1.2",
+            "x1.2.3",
+            "",
+            None,
+            123,
+        ):
             with self.subTest(tag=tag):
                 self.assertFalse(is_semver_tag(tag))  # type: ignore[arg-type]
 

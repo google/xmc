@@ -138,6 +138,28 @@ class StampVersionFileTest(unittest.TestCase):
             with self.assertRaisesRegex(pypi_release.ReleaseError, "Failed to read version file"):
                 pypi_release.stamp_version_file(version_file, "1.0.0rc1")
 
+    def test_preserves_blank_lines_and_following_content(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            version_file = Path(tmp) / "_version.py"
+            version_file.write_text(
+                '"""Version module."""\n\n__version__ = "1.0.0.dev0"\n\nNEXT = 1\n',
+                encoding="utf-8",
+            )
+            pypi_release.stamp_version_file(version_file, "1.2.3")
+            self.assertEqual(
+                version_file.read_text(encoding="utf-8"),
+                '"""Version module."""\n\n__version__ = "1.2.3"\n\nNEXT = 1\n',
+            )
+
+    def test_wraps_stat_oserror_on_version_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            version_file = Path(tmp) / "_version.py"
+            with mock.patch.object(Path, "is_file", side_effect=PermissionError("denied")):
+                with self.assertRaisesRegex(
+                    pypi_release.ReleaseError, "Failed to stat version file.*denied"
+                ):
+                    pypi_release.stamp_version_file(version_file, "1.0.0rc1")
+
     def test_wraps_write_oserror_as_release_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             version_file = Path(tmp) / "_version.py"
@@ -178,6 +200,26 @@ class VerifyDistDirTest(unittest.TestCase):
             with mock.patch.object(Path, "iterdir", side_effect=PermissionError("denied")):
                 with self.assertRaisesRegex(
                     pypi_release.ReleaseError, "Failed to list distribution directory.*denied"
+                ):
+                    pypi_release.verify_dist_dir(dist_dir, "xmc-metrics", "1.0.0rc1")
+
+    def test_wraps_dist_dir_stat_oserror(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dist_dir = Path(tmp)
+            with mock.patch.object(Path, "is_dir", side_effect=PermissionError("denied")):
+                with self.assertRaisesRegex(
+                    pypi_release.ReleaseError, "Failed to stat distribution directory.*denied"
+                ):
+                    pypi_release.verify_dist_dir(dist_dir, "xmc-metrics", "1.0.0rc1")
+
+    def test_wraps_dist_entry_stat_oserror(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dist_dir = Path(tmp)
+            (dist_dir / "xmc_metrics-1.0.0rc1-py3-none-any.whl").write_bytes(b"w")
+            with mock.patch.object(Path, "is_file", side_effect=PermissionError("denied")):
+                with self.assertRaisesRegex(
+                    pypi_release.ReleaseError,
+                    "Failed to stat entries in distribution directory.*denied",
                 ):
                     pypi_release.verify_dist_dir(dist_dir, "xmc-metrics", "1.0.0rc1")
 

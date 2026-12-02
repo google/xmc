@@ -35,7 +35,7 @@ _RELEASE_TAG_RE = re.compile(
     rf"(?:(?:a|b|rc){_NUM_SEGMENT}|\.post{_NUM_SEGMENT})?$"
 )
 _PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
-_VERSION_LINE_RE = re.compile(r'^__version__\s*=\s*["\'][^"\']*["\']\s*$', re.MULTILINE)
+_VERSION_LINE_RE = re.compile(r'^__version__[ \t]*=[ \t]*["\'][^"\']*["\'][ \t]*$', re.MULTILINE)
 
 
 class ReleaseError(ValueError):
@@ -116,7 +116,11 @@ def stamp_version_file(version_file: Path, version: str) -> None:
             one __version__ assignment line.
     """
     validated = validate_release_tag(version)
-    if not version_file.is_file():
+    try:
+        is_file = version_file.is_file()
+    except OSError as exc:
+        raise ReleaseError(f"Failed to stat version file {version_file}: {exc}") from exc
+    if not is_file:
         raise ReleaseError(f"Version file not found: {version_file}")
 
     try:
@@ -155,7 +159,11 @@ def verify_dist_dir(dist_dir: Path, package: str, version: str) -> tuple[Path, P
     """
     validated_version = validate_release_tag(version)
     dist_prefix = normalize_dist_name(package)
-    if not dist_dir.is_dir():
+    try:
+        is_dir = dist_dir.is_dir()
+    except OSError as exc:
+        raise ReleaseError(f"Failed to stat distribution directory {dist_dir}: {exc}") from exc
+    if not is_dir:
         raise ReleaseError(f"Distribution directory not found: {dist_dir}")
 
     try:
@@ -163,7 +171,12 @@ def verify_dist_dir(dist_dir: Path, package: str, version: str) -> tuple[Path, P
     except OSError as exc:
         raise ReleaseError(f"Failed to list distribution directory {dist_dir}: {exc}") from exc
 
-    non_files = [entry.name for entry in entries if not entry.is_file()]
+    try:
+        non_files = [entry.name for entry in entries if not entry.is_file()]
+    except OSError as exc:
+        raise ReleaseError(
+            f"Failed to stat entries in distribution directory {dist_dir}: {exc}"
+        ) from exc
     if non_files:
         raise ReleaseError(f"Unexpected non-file entries in {dist_dir}: {non_files}")
 
