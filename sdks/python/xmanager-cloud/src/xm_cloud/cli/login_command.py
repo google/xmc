@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""`xmc login` subcommand implementation (manual PKCE flow).
+"""`xmc login` subcommand implementation (browser loopback + manual PKCE flow).
 
 Uses only the standard library, so it works without `xmanager`.
 """
@@ -25,6 +25,7 @@ import getpass
 import hashlib
 import http.client
 import json
+import math
 import os
 import pathlib
 import secrets
@@ -33,10 +34,11 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, TextIO, TypeVar
 
-from xm_cloud.cli import arg_parsing, credentials, terminal_text
+from xm_cloud.cli import arg_parsing, credentials, loopback_callback, terminal_text
 
 _T = TypeVar("_T")
 
@@ -83,19 +85,37 @@ def pkce_pair() -> tuple[str, str]:
     return verifier, base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
-def build_login_url(server: str, state: str, challenge: str) -> str:
-    """Builds the `/api/cli/login` URL for the manual PKCE flow.
+def browser_available(env: Mapping[str, str]) -> bool:
+    """Reports whether a local GUI browser can likely be launched.
+
+    Args:
+        env: Environment to inspect for SSH sessions and display servers.
+
+    Returns:
+        False in an SSH session; otherwise True on macOS and Windows, or when
+        `DISPLAY` or `WAYLAND_DISPLAY` is set.
+    """
+    if any(env.get(k) for k in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")):
+        return False
+    return sys.platform in ("darwin", "win32") or bool(
+        env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")
+    )
+
+
+def build_login_url(server: str, state: str, challenge: str, port: int | None = None) -> str:
+    """Builds the `/api/cli/login` URL for loopback (`port`) or manual mode.
 
     Args:
         server: Deployment origin, e.g. `https://xmc.example.com`.
         state: Opaque CSRF state echoed back by the server.
         challenge: S256 PKCE code challenge from `pkce_pair`.
+        port: Loopback callback port, or None for the manual (copy-paste) flow.
 
     Returns:
         The absolute sign-in URL to open in a browser.
     """
-    params = [
-        ("mode", "manual"),
+    params = [("port", str(port))] if port is not None else [("mode", "manual")]
+    params += [
         ("state", state),
         ("code_challenge", challenge),
         ("code_challenge_method", "S256"),
@@ -452,24 +472,47 @@ def _check_probe_status(server: str, code: int) -> None:
 
 def _interactive_login(
     server: str,
+    no_browser: bool,
+    timeout: float,
+    env: Mapping[str, str],
+    open_url: Callable[[str], bool],
     prompt: Callable[[str], str],
     out: TextIO,
 ) -> dict[str, Any]:
-    """Executes manual PKCE login and returns the token grant.
+    """Executes loopback or manual PKCE login and returns the token grant.
 
     Args:
         server: Deployment origin.
-        prompt: Reads the authorization code.
+        no_browser: Whether to skip the browser loopback flow.
+        timeout: Seconds to wait for the loopback callback.
+        env: Environment used to detect a local browser.
+        open_url: Opens the sign-in URL in a browser; returns False on failure.
+        prompt: Reads the authorization code in the manual flow.
         out: Stream for the sign-in instructions.
 
     Returns:
         The validated token grant from `exchange_code`.
 
     Raises:
-        credentials.AuthError: If the probe or token exchange fails, or the code
-            cannot be read or is invalid.
+        credentials.AuthError: If the probe, the loopback flow, or the token
+            exchange fails, or the code cannot be read or is invalid.
     """
     _probe_cli_login(server)
+    if not no_browser and browser_available(env):
+        verifier, challenge = pkce_pair()
+        code = loopback_callback.await_loopback_code(
+            server,
+            challenge,
+            open_url,
+            out,
+            timeout,
+            build_url=build_login_url,
+            validate_code=_is_opaque_token,
+        )
+        if code is not None:
+            return exchange_code(server, code, verifier)
+    elif not no_browser:
+        out.write("No local browser detected; using manual login.\n")
     verifier, challenge = pkce_pair()
     url = build_login_url(server, secrets.token_urlsafe(24), challenge)
     terminal_text.write(
@@ -527,6 +570,108 @@ def _format_expiry(expires_at: int) -> str:
     return local.strftime("%Y-%m-%d %H:%M %Z")
 
 
+def _valid_entry(entry: Any) -> dict[str, Any] | None:
+    """Validates and normalizes a cached credentials entry.
+
+    Matches `xdash.auth`, which reads the same cache: `email` is optional, and an
+    entry within `_EXPIRY_SKEW_SECONDS` of `expires_at` is expired. Unlike xdash,
+    a token with whitespace or control characters is invalid, so `--print-token`
+    never prints more than one line.
+
+    Args:
+        entry: A value from the credentials cache.
+
+    Returns:
+        The entry with a stripped token, a stripped email ("" if missing), and an
+        integer `expires_at`, or None if it is not a dict, the token is not
+        `_is_opaque_token`, or it is expired.
+    """
+    if not isinstance(entry, dict):
+        return None
+    tok, email = entry.get("access_token"), entry.get("email")
+    expires_at = _live_expiry(entry.get("expires_at"))
+    if not isinstance(tok, str) or not _is_opaque_token(tok.strip()) or expires_at is None:
+        return None
+    return {
+        "access_token": tok.strip(),
+        "email": email.strip() if isinstance(email, str) else "",
+        "expires_at": expires_at,
+    }
+
+
+def _live_expiry(expires_at: Any) -> int | None:
+    """Returns `expires_at` as an int if it is a plausible, unexpired expiry.
+
+    Args:
+        expires_at: Cached Unix timestamp in seconds.
+
+    Returns:
+        `int(expires_at)` if it is an int or float (not a bool) later than now
+        plus `_EXPIRY_SKEW_SECONDS` and at most `_MAX_EXPIRES_IN_SECONDS` from
+        now (the longest grant the CLI caches; larger values such as `1e308`
+        are corrupt, and oversized ints such as `10**400` crash `xdash.auth`), else None.
+    """
+    if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
+        return None
+    # Credential expiry is a wall-clock Unix timestamp, not an interval.
+    now = datetime.datetime.now(datetime.UTC).timestamp()
+    # NaN fails both comparisons; infinities fail one.
+    if not now + _EXPIRY_SKEW_SECONDS < expires_at <= now + _MAX_EXPIRES_IN_SECONDS:
+        return None
+    return int(expires_at)
+
+
+def _positive_seconds(raw: str) -> float:
+    """Parses a `--timeout` value, which must be a positive finite number of seconds.
+
+    Args:
+        raw: The flag value.
+
+    Returns:
+        The number of seconds.
+
+    Raises:
+        argparse.ArgumentTypeError: If `raw` is not a positive finite number.
+    """
+    try:
+        value = float(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid number: {raw!r}") from None
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError("must be a positive finite number")
+    if value > threading.TIMEOUT_MAX:
+        raise argparse.ArgumentTypeError(f"must be at most {threading.TIMEOUT_MAX:.0f} seconds")
+    return value
+
+
+def _add_login_flags(parser: argparse.ArgumentParser) -> None:
+    """Adds the `xmc login` flags to `parser`.
+
+    Args:
+        parser: The `xmc login` argument parser.
+    """
+    parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="print the sign-in URL and prompt for the one-time code instead of opening a browser",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=_positive_seconds,
+        default=300.0,
+        help="seconds to wait for the browser sign-in (default: %(default)s)",
+    )
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--status", action="store_true", help="show the cached login for this deployment and exit"
+    )
+    group.add_argument(
+        "--print-token",
+        action="store_true",
+        help="print the cached access token and exit; fails if not logged in",
+    )
+
+
 def _parse_login_args(
     argv: Sequence[str],
     out: TextIO,
@@ -552,7 +697,40 @@ def _parse_login_args(
             " (default ~/.config/xmc/credentials.json)."
         ),
     )
+    _add_login_flags(parser)
     return arg_parsing.parse_args(parser, argv, out, err)
+
+
+def _report_cached_login(
+    args: argparse.Namespace,
+    server: str,
+    entry: dict[str, Any] | None,
+    out: TextIO,
+    err: TextIO,
+) -> int:
+    """Handles `--print-token` and `--status` from the cached `entry`.
+
+    Args:
+        args: Parsed flags; `print_token` or `status` is set.
+        server: Deployment origin.
+        entry: The valid cached entry for `server`, or None.
+        out: Stream for the token or status.
+        err: Stream for the not-logged-in message.
+
+    Returns:
+        0 if `entry` is valid, else 1.
+    """
+    if not entry:
+        missing = "No valid login for" if args.print_token else "Not logged in to"
+        terminal_text.write(err, f"{missing} {server}. Run `xmc login`.\n")
+        return 1
+    if args.print_token:
+        terminal_text.write(out, f"{entry['access_token']}\n")
+        return 0
+    who = f" as {entry['email']}" if entry["email"] else ""
+    expiry = _format_expiry(entry["expires_at"])
+    terminal_text.write(out, f"Logged in to {server}{who} until {expiry}.\n")
+    return 0
 
 
 def _cache_grant(path: pathlib.Path, server: str, grant: Mapping[str, Any]) -> int:
@@ -591,9 +769,12 @@ def run_login(
     env: Mapping[str, str] | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
+    open_url: Callable[[str], bool] = webbrowser.open,
     prompt: Callable[[str], str] = getpass.getpass,
 ) -> int:
-    """Runs `xmc login` (manual PKCE flow) and caches the resulting credentials.
+    """Runs `xmc login` and caches the resulting credentials.
+
+    With `--status` or `--print-token`, reports the cached login instead.
 
     Args:
         argv: Subcommand arguments after `login`.
@@ -601,11 +782,12 @@ def run_login(
             defaults to `os.environ`.
         out: Stream for instructions and success output; defaults to `sys.stdout`.
         err: Stream for error messages; defaults to `sys.stderr`.
+        open_url: Opens the sign-in URL in a browser; defaults to `webbrowser.open`.
         prompt: Reads the authorization code; defaults to `getpass.getpass`.
 
     Returns:
         Process exit code: 0 on success or `--help`, 1 on authentication or
-        cache errors, 2 on invalid arguments.
+        cache errors or when not logged in, 2 on invalid arguments.
     """
     env = os.environ if env is None else env
     out = sys.stdout if out is None else out
@@ -613,10 +795,17 @@ def run_login(
     parsed = _parse_login_args(argv, out, err)
     if isinstance(parsed, int):
         return parsed
+    args = parsed
     try:
         server, path = credentials.resolve_server(env), credentials.credentials_path(env)
-        credentials.load_credentials(path)  # Fail on an unreadable cache before prompting.
-        grant = _interactive_login(server, prompt, out)
+        deployments = credentials.load_credentials(path)  # Also fails fast before prompting.
+        if args.print_token or args.status:
+            return _report_cached_login(
+                args, server, _valid_entry(deployments.get(server)), out, err
+            )
+        grant = _interactive_login(
+            server, args.no_browser, args.timeout, env, open_url, prompt, out
+        )
         expires_at = _cache_grant(path, server, grant)
         terminal_text.write(
             out,

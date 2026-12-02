@@ -34,10 +34,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import urllib.response
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from unittest import mock
 
-from xm_cloud.cli import credentials, login_command, logout_command
+from xm_cloud.cli import credentials, login_command, logout_command, loopback_callback
 
 _SERVER = "https://xmc.example.com"
 _GOOD_GRANT = {
@@ -167,6 +167,23 @@ def _now() -> int:
     return int(datetime.datetime.now(datetime.UTC).timestamp())
 
 
+def _s256(verifier: str) -> str:
+    """Returns the RFC 7636 S256 code challenge of `verifier`."""
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def _send_loopback_callback(port: int, state: str, recorded: dict[str, object]) -> None:
+    """Sends a single well-formed loopback callback and records status, Location, or error."""
+    try:
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
+            conn.request("GET", f"/callback?state={state}&code=c-1")
+            resp = conn.getresponse()
+            recorded["status"], recorded["location"] = resp.status, resp.getheader("Location")
+    except BaseException as exc:  # Re-raised on the test thread.
+        recorded["error"] = exc
+
+
 class LoginCommandTest(unittest.TestCase):
     """Unit tests for `xmc login`."""
 
@@ -177,15 +194,88 @@ class LoginCommandTest(unittest.TestCase):
         self._xdg = temp_dir.name
 
     def _env(self, **extra: str) -> dict[str, str]:
-        env = {"XDG_CONFIG_HOME": self._xdg, "XMANAGER_UI_URL": _SERVER}
+        env = {"XDG_CONFIG_HOME": self._xdg, "XMANAGER_UI_URL": _SERVER, "DISPLAY": ":0"}
         env.update(extra)
         return env
 
-    def test_run_login_help_returns_zero_without_exiting(self) -> None:
+    def test_run_login_help_lists_every_flag(self) -> None:
         out, err = io.StringIO(), io.StringIO()
+
         code = login_command.run_login(["--help"], env=self._env(), out=out, err=err)
+
         self.assertEqual((code, err.getvalue()), (0, ""))
         self.assertTrue(out.getvalue().startswith("usage: xmc login "))
+        for flag in ("--no-browser", "--timeout", "--status", "--print-token"):
+            self.assertIn(flag, out.getvalue())
+        self.assertIn("default: 300.0", out.getvalue())
+
+    def test_status_and_print_token_are_mutually_exclusive(self) -> None:
+        out, err = io.StringIO(), io.StringIO()
+
+        code = login_command.run_login(
+            ["--status", "--print-token"], env=self._env(), out=out, err=err
+        )
+
+        self.assertEqual((code, out.getvalue()), (2, ""))
+        self.assertIn("not allowed with argument", err.getvalue())
+
+    def test_run_login_browser_flow_exchanges_the_verifier_for_the_loopback_challenge(
+        self,
+    ) -> None:
+        env, out, err = self._env(), io.StringIO(), io.StringIO()
+        recorded: dict[str, object] = {}
+        threads: list[threading.Thread] = []
+
+        def open_url(login_url: str) -> bool:
+            recorded["login_url"] = login_url
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(login_url).query)
+            args = (int(qs["port"][0]), qs["state"][0], recorded)
+            thread = threading.Thread(target=_send_loopback_callback, args=args, daemon=True)
+            threads.append(thread)
+            thread.start()
+            return True
+
+        with (
+            mock.patch.object(login_command, "_probe_cli_login"),
+            mock.patch.object(login_command, "exchange_code", return_value=_GOOD_GRANT) as exchange,
+        ):
+            try:
+                rc = login_command.run_login(
+                    ["--timeout", "5"], env=env, out=out, err=err, open_url=open_url
+                )
+            finally:
+                for thread in threads:
+                    thread.join(timeout=10)
+
+        self.assertEqual((len(threads), threads[0].is_alive(), err.getvalue()), (1, False, ""))
+        if isinstance(error := recorded.get("error"), BaseException):
+            raise error
+        self.assertEqual(
+            (rc, recorded["status"], recorded["location"]), (0, 302, f"{_SERVER}/api/cli/success")
+        )
+        server, code, verifier = exchange.call_args.args
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(str(recorded["login_url"])).query)
+        self.assertEqual(
+            (server, code, query["code_challenge"]), (_SERVER, "c-1", [_s256(verifier)])
+        )
+        self.assertIn(f"Logged in to {_SERVER} as researcher@example.com", out.getvalue())
+        cached = credentials.load_credentials(credentials.credentials_path(env))
+        self.assertEqual(cached[_SERVER]["access_token"], "jwt-token")
+
+    def test_run_login_rejects_excessive_timeout_without_overflow(self) -> None:
+        out, err = io.StringIO(), io.StringIO()
+
+        code = login_command.run_login(
+            ["--timeout", "1e15"],
+            env=self._env(),
+            out=out,
+            err=err,
+            open_url=mock.Mock(side_effect=AssertionError("open_url")),
+            prompt=mock.Mock(side_effect=AssertionError("prompt")),
+        )
+
+        self.assertEqual((code, out.getvalue()), (2, ""))
+        self.assertIn("must be at most", err.getvalue())
 
     def test_run_login_reports_save_failure_after_token_exchange(self) -> None:
         out, err = io.StringIO(), io.StringIO()
@@ -198,7 +288,7 @@ class LoginCommandTest(unittest.TestCase):
             ),
         ):
             rc = login_command.run_login(
-                [], env=self._env(), out=out, err=err, prompt=lambda _: "c"
+                ["--no-browser"], env=self._env(), out=out, err=err, prompt=lambda _: "c"
             )
 
         self.assertEqual(rc, 1)
@@ -213,7 +303,7 @@ class LoginCommandTest(unittest.TestCase):
 
         with mock.patch.object(login_command, "_probe_cli_login"):
             rc = login_command.run_login(
-                [], env=self._env(), out=io.StringIO(), err=err, prompt=closed_stdin
+                ["--no-browser"], env=self._env(), out=io.StringIO(), err=err, prompt=closed_stdin
             )
 
         self.assertEqual(rc, 1)
@@ -236,7 +326,9 @@ class LoginCommandTest(unittest.TestCase):
         prompt, err = mock.Mock(return_value="c"), io.StringIO()
 
         with mock.patch.object(login_command, "_probe_cli_login") as mock_probe:
-            rc = login_command.run_login([], env=env, out=io.StringIO(), err=err, prompt=prompt)
+            rc = login_command.run_login(
+                ["--no-browser"], env=env, out=io.StringIO(), err=err, prompt=prompt
+            )
 
         self.assertEqual(rc, 1)
         self.assertIn("Corrupt credentials file", err.getvalue())
@@ -255,7 +347,7 @@ class LoginCommandTest(unittest.TestCase):
             mock.patch.object(login_command, "_probe_cli_login"),
             mock.patch.object(login_command, "exchange_code", return_value=_GOOD_GRANT),
         ):
-            login_command._interactive_login(_SERVER, prompt, out)
+            login_command._interactive_login(_SERVER, True, 1.0, {}, mock.Mock(), prompt, out)
 
         self.assertEqual(flushed_before_prompt, [True])
 
@@ -266,6 +358,51 @@ class LoginCommandTest(unittest.TestCase):
         expected = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
         self.assertEqual(challenge, expected)
 
+    def test_run_login_rejects_non_positive_or_non_finite_timeout(self) -> None:
+        for timeout in ("0", "-1", "nan", "inf"):
+            with self.subTest(timeout=timeout):
+                err = io.StringIO()
+                rc = login_command.run_login(
+                    ["--timeout", timeout], env=self._env(), out=io.StringIO(), err=err
+                )
+
+                self.assertEqual(rc, 2)
+                self.assertTrue(err.getvalue().startswith("usage: xmc login "))
+                self.assertIn(
+                    "xmc login: error: argument --timeout: must be a positive finite number",
+                    err.getvalue(),
+                )
+
+    def test_run_login_rejects_a_non_numeric_timeout(self) -> None:
+        err = io.StringIO()
+
+        rc = login_command.run_login(
+            ["--timeout", "soon"], env=self._env(), out=io.StringIO(), err=err
+        )
+
+        self.assertEqual(rc, 2)
+        self.assertIn(
+            "xmc login: error: argument --timeout: invalid number: 'soon'", err.getvalue()
+        )
+
+    def test_browser_available(self) -> None:
+        cases = [
+            ({"DISPLAY": ":0"}, "linux", True),
+            ({"WAYLAND_DISPLAY": "wayland-0"}, "linux", True),
+            ({}, "linux", False),
+            ({}, "darwin", True),
+            ({}, "win32", True),
+            ({"DISPLAY": ":0", "SSH_CONNECTION": "1.2.3.4 55 1.2.3.5 22"}, "linux", False),
+            ({"DISPLAY": ":0", "SSH_CLIENT": "1.2.3.4 55 22"}, "linux", False),
+            ({"SSH_TTY": "/dev/pts/0"}, "darwin", False),
+        ]
+        for env, platform, expected in cases:
+            with (
+                self.subTest(env=env, platform=platform),
+                mock.patch.object(login_command.sys, "platform", platform),
+            ):
+                self.assertIs(login_command.browser_available(env), expected)
+
     def test_build_login_url(self) -> None:
         url = login_command.build_login_url(_SERVER, "state-1", "challenge-1")
 
@@ -275,6 +412,19 @@ class LoginCommandTest(unittest.TestCase):
             urllib.parse.parse_qs(split.query),
             {
                 "mode": ["manual"],
+                "state": ["state-1"],
+                "code_challenge": ["challenge-1"],
+                "code_challenge_method": ["S256"],
+            },
+        )
+
+    def test_build_login_url_loopback_mode(self) -> None:
+        url = login_command.build_login_url(_SERVER, "state-1", "challenge-1", port=8080)
+
+        self.assertEqual(
+            urllib.parse.parse_qs(urllib.parse.urlsplit(url).query),
+            {
+                "port": ["8080"],
                 "state": ["state-1"],
                 "code_challenge": ["challenge-1"],
                 "code_challenge_method": ["S256"],
@@ -432,7 +582,8 @@ class LoginCommandTest(unittest.TestCase):
         bodies: list[tuple[str, bytes | io.BytesIO, str]] = [
             ("html", b"<html>", "Expecting value"),
             ("not utf-8", b"\xff\xfe", "codec can't decode"),
-            ("deep nesting", b"[" * 65536, "recursion"),
+            # Python <=3.13 hits RecursionError; Python 3.14's iterative _json hits EOF.
+            ("deep nesting", b"[" * 65536, "(?:recursion|Expecting value)"),
             ("truncated", _FailingBody(http.client.IncompleteRead(b"{")), "IncompleteRead"),
             ("reset", _FailingBody(OSError("reset by peer")), "reset by peer"),
             ("oversized", b" " * (65536 + 1), "response too large"),
@@ -466,6 +617,7 @@ class LoginCommandTest(unittest.TestCase):
         for server in ("not-a-url", "https://\u00fc..example.com"):
             with (
                 self.subTest(server=server),
+                mock.patch.dict(os.environ, {}, clear=True),
                 self.assertRaisesRegex(credentials.AuthError, "^Token exchange failed: "),
             ):
                 login_command.exchange_code(server, "code-1", "verifier-1")
@@ -507,7 +659,10 @@ class LoginCommandTest(unittest.TestCase):
                 self.assertRaisesRegex(credentials.AuthError, f"Cannot reach .*: {exc}"),
             ):
                 login_command._probe_cli_login(_SERVER)
-        with self.assertRaisesRegex(credentials.AuthError, "Cannot reach"):
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            self.assertRaisesRegex(credentials.AuthError, "Cannot reach"),
+        ):
             login_command._probe_cli_login("https://\u00fc..example.com")  # Not IDNA-encodable.
 
     def test_format_expiry(self) -> None:
@@ -528,7 +683,9 @@ class LoginCommandTest(unittest.TestCase):
             mock.patch.object(login_command, "_probe_cli_login") as mock_probe,
             mock.patch.object(login_command, "exchange_code", return_value=grant),
         ):
-            rc = login_command.run_login([], env=env, out=out, err=err, prompt=lambda _: "c")
+            rc = login_command.run_login(
+                ["--no-browser"], env=env, out=out, err=err, prompt=lambda _: "c"
+            )
         mock_probe.assert_called_once_with(_SERVER)
         self.assertEqual((rc, err.getvalue()), (0, ""))
         self.assertIn(f"Logged in to {_SERVER} as u@example.com", out.getvalue())
@@ -548,7 +705,11 @@ class LoginCommandTest(unittest.TestCase):
             mock.patch.object(login_command, "exchange_code", return_value=grant),
         ):
             login_command.run_login(
-                [], env=env, out=io.StringIO(), err=io.StringIO(), prompt=lambda _: "c"
+                ["--no-browser"],
+                env=env,
+                out=io.StringIO(),
+                err=io.StringIO(),
+                prompt=lambda _: "c",
             )
         out, err = io.StringIO(), io.StringIO()
 
@@ -560,14 +721,26 @@ class LoginCommandTest(unittest.TestCase):
         self.assertEqual(credentials.load_credentials(credentials.credentials_path(env)), {})
 
     def test_run_login_probes_before_prompting(self) -> None:
-        env, err, prompt = self._env(), io.StringIO(), mock.Mock(return_value="c")
-        with _serve(404):
-            rc = login_command.run_login([], env=env, out=io.StringIO(), err=err, prompt=prompt)
+        for argv in ([], ["--no-browser"]):
+            with self.subTest(argv=argv):
+                env, err = self._env(), io.StringIO()
+                open_url = mock.Mock(return_value=True)
+                prompt = mock.Mock(return_value="c")
+                with _serve(404):
+                    rc = login_command.run_login(
+                        argv,
+                        env=env,
+                        out=io.StringIO(),
+                        err=err,
+                        open_url=open_url,
+                        prompt=prompt,
+                    )
 
-        self.assertEqual(rc, 1)
-        self.assertRegex(err.getvalue(), r"^Error: Server .* does not support `xmc login`")
-        prompt.assert_not_called()
-        self.assertFalse(credentials.credentials_path(env).exists())
+                self.assertEqual(rc, 1)
+                self.assertRegex(err.getvalue(), r"^Error: Server .* does not support `xmc login`")
+                open_url.assert_not_called()
+                prompt.assert_not_called()
+                self.assertFalse(credentials.credentials_path(env).exists())
 
     def test_run_login_binds_pkce_challenge_and_strips_the_pasted_code(self) -> None:
         out, err = io.StringIO(), io.StringIO()
@@ -576,7 +749,11 @@ class LoginCommandTest(unittest.TestCase):
             mock.patch.object(login_command, "exchange_code", return_value=_GOOD_GRANT) as exchange,
         ):
             rc = login_command.run_login(
-                [], env=self._env(), out=out, err=err, prompt=lambda _: "  code-1 \n"
+                ["--no-browser"],
+                env=self._env(),
+                out=out,
+                err=err,
+                prompt=lambda _: "  code-1 \n",
             )
 
         self.assertEqual((rc, err.getvalue()), (0, ""))
@@ -619,16 +796,14 @@ class LoginCommandTest(unittest.TestCase):
                 mock.patch.object(login_command, "_probe_cli_login"),
             ):
                 rc = login_command.run_login(
-                    [],
+                    ["--no-browser"],
                     env=self._env(),
                     out=io.StringIO(),
                     err=err,
                     prompt=mock.Mock(side_effect=exc),
                 )
                 self.assertEqual(rc, 1)
-                self.assertTrue(
-                    err.getvalue().startswith("Error: Cannot read the authorization code: ")
-                )
+                self.assertRegex(err.getvalue(), r"^Error: Cannot read the authorization code: ")
 
     def test_run_login_defaults_to_process_env_and_streams(self) -> None:
         out, err = io.StringIO(), io.StringIO()
@@ -648,7 +823,7 @@ class LoginCommandTest(unittest.TestCase):
         err = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="strict")
         with mock.patch.object(login_command, "_probe_cli_login"), _serve(400, body):
             rc = login_command.run_login(
-                [], env=self._env(), out=io.StringIO(), err=err, prompt=lambda _: "c"
+                ["--no-browser"], env=self._env(), out=io.StringIO(), err=err, prompt=lambda _: "c"
             )
 
         err.flush()
@@ -766,6 +941,192 @@ class LoginCommandTest(unittest.TestCase):
                     login_command._probe_cli_login(server)
                 self.assertNotIn("s3cret", str(probe_ctx.exception))
 
+    def test_run_login_chooses_manual_or_browser_flow(self) -> None:
+        ssh = {"SSH_CONNECTION": "1.2.3.4 55 1.2.3.5 22"}
+        no_open = mock.Mock(side_effect=AssertionError("unexpected open_url"))
+        cases: list[tuple[list[str], dict[str, str], Callable[[str], bool], str | None]] = [
+            (["--no-browser"], self._env(), no_open, None),
+            ([], self._env(**ssh), no_open, "No local browser detected; using manual login."),
+            ([], self._env(), lambda _: False, "Could not launch browser; falling back"),
+        ]
+        grant = {"access_token": "jwt", "email": "u@example.com", "expires_in": 900}
+        for argv, env, open_url, notice in cases:
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                self.subTest(argv=argv, env=env),
+                mock.patch.object(login_command, "_probe_cli_login"),
+                mock.patch.object(login_command, "exchange_code", return_value=grant),
+            ):
+                rc = login_command.run_login(
+                    argv, env=env, out=out, err=err, open_url=open_url, prompt=lambda _: "c"
+                )
+                self.assertEqual((rc, err.getvalue()), (0, ""))
+                self.assertIn("mode=manual", out.getvalue())
+                if notice:
+                    self.assertIn(notice, out.getvalue())
+                else:
+                    self.assertNotIn("manual login", out.getvalue())
+
+    def test_run_login_passes_the_timeout_flag_to_the_loopback_wait(self) -> None:
+        wait = mock.Mock(return_value="c-1")
+        with (
+            mock.patch.object(login_command, "_probe_cli_login"),
+            mock.patch.object(loopback_callback, "await_loopback_code", wait),
+            mock.patch.object(login_command, "exchange_code", return_value=_GOOD_GRANT),
+        ):
+            rc = login_command.run_login(
+                ["--timeout", "0.25"], env=self._env(), out=io.StringIO(), err=io.StringIO()
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(wait.call_args.args[4], 0.25)
+
+    def test_run_login_gives_up_after_the_timeout_flag(self) -> None:
+        out, err = io.StringIO(), io.StringIO()
+        start = time.monotonic()
+        with mock.patch.object(login_command, "_probe_cli_login"):
+            rc = login_command.run_login(
+                ["--timeout", "0.2"], env=self._env(), out=out, err=err, open_url=lambda _: True
+            )
+
+        self.assertEqual(rc, 1)
+        self.assertEqual(err.getvalue(), "Error: Timed out waiting for browser authentication.\n")
+        self.assertLess(time.monotonic() - start, 3.0)
+
+    def test_run_login_reports_a_loopback_bind_failure_before_manual_login(self) -> None:
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(login_command, "_probe_cli_login"),
+            mock.patch.object(login_command, "exchange_code", return_value=_GOOD_GRANT),
+            mock.patch.object(loopback_callback, "_LoopbackServer", side_effect=OSError("denied")),
+        ):
+            rc = login_command.run_login(
+                [],
+                env=self._env(),
+                out=out,
+                err=err,
+                open_url=mock.Mock(side_effect=AssertionError("open_url")),
+                prompt=lambda _: "c",
+            )
+
+        self.assertEqual((rc, err.getvalue()), (0, ""))
+        self.assertIn(
+            "Cannot start the local callback server (denied); falling back", out.getvalue()
+        )
+        self.assertNotIn("Could not launch browser", out.getvalue())
+        self.assertIn("mode=manual", out.getvalue())
+
+    def test_status_and_print_token_report_the_cached_login(self) -> None:
+        env = self._env()
+        entry = {"access_token": " jwt ", "email": "u@example.com", "expires_at": _now() + 900}
+        credentials.save_credentials(credentials.credentials_path(env), {_SERVER: entry})
+        status_out, status_err = io.StringIO(), io.StringIO()
+        token_out, token_err = io.StringIO(), io.StringIO()
+
+        status_rc = login_command.run_login(["--status"], env=env, out=status_out, err=status_err)
+        token_rc = login_command.run_login(["--print-token"], env=env, out=token_out, err=token_err)
+
+        self.assertEqual((status_rc, token_rc), (0, 0))
+        self.assertEqual((status_err.getvalue(), token_err.getvalue()), ("", ""))
+        self.assertIn(f"Logged in to {_SERVER} as u@example.com until", status_out.getvalue())
+        self.assertNotIn("jwt", status_out.getvalue())
+        self.assertEqual(token_out.getvalue(), "jwt\n")
+
+    def test_entries_without_an_email_are_valid_like_in_xdash(self) -> None:
+        env = self._env()
+        entry = {"access_token": "jwt", "expires_at": _now() + 900.5}
+        credentials.save_credentials(credentials.credentials_path(env), {_SERVER: entry})
+        status_out, status_err = io.StringIO(), io.StringIO()
+        token_out, token_err = io.StringIO(), io.StringIO()
+
+        status_rc = login_command.run_login(["--status"], env=env, out=status_out, err=status_err)
+        token_rc = login_command.run_login(["--print-token"], env=env, out=token_out, err=token_err)
+
+        self.assertEqual((status_rc, token_rc, token_out.getvalue()), (0, 0, "jwt\n"))
+        self.assertEqual((status_err.getvalue(), token_err.getvalue()), ("", ""))
+        self.assertRegex(status_out.getvalue(), rf"^Logged in to {_SERVER} until \d")
+
+    def test_status_escapes_control_characters_in_a_cached_email(self) -> None:
+        env = self._env()
+        entry = {
+            "access_token": "jwt",
+            "email": "u\x1b]0;pwned\x07\u00e9@x.io",
+            "expires_at": _now() + 900,
+        }
+        credentials.save_credentials(credentials.credentials_path(env), {_SERVER: entry})
+        raw_out, raw_err = io.BytesIO(), io.BytesIO()
+        out = io.TextIOWrapper(raw_out, encoding="ascii", errors="strict")
+        err = io.TextIOWrapper(raw_err, encoding="ascii", errors="strict")
+
+        self.assertEqual(login_command.run_login(["--status"], env=env, out=out, err=err), 0)
+        out.flush()
+        err.flush()
+        self.assertEqual(raw_err.getvalue(), b"")
+        self.assertIn(b"as u\\x1b]0;pwned\\x07", raw_out.getvalue())
+
+    def test_valid_entry_rejects_an_expiry_beyond_the_longest_grant(self) -> None:
+        # The CLI never caches more than a year ahead; xdash.auth crashes on 10**400.
+        for expires_at in (10**400, 1e308, _now() + login_command._MAX_EXPIRES_IN_SECONDS + 60):
+            entry = {"access_token": "jwt", "email": "u@x.io", "expires_at": expires_at}
+            with self.subTest(expires_at=expires_at):
+                self.assertIsNone(login_command._valid_entry(entry))
+
+    def test_valid_entry_rejects_a_non_dict(self) -> None:
+        self.assertIsNone(login_command._valid_entry("not-a-dict"))
+
+    def test_live_expiry_applies_the_30_second_skew_and_one_year_cap(self) -> None:
+        self.assertEqual(login_command._EXPIRY_SKEW_SECONDS, 30)
+        cap = 1000 + login_command._MAX_EXPIRES_IN_SECONDS
+        with mock.patch.object(login_command, "datetime") as fake:
+            fake.datetime.now.return_value.timestamp.return_value = 1000.0
+            cases = [
+                (1030, None),
+                (1030.0, None),
+                (1030.5, 1030),
+                (1031, 1031),
+                (999, None),
+                (cap, cap),
+                (cap + 1, None),
+                (float("inf"), None),
+                (float("nan"), None),
+            ]
+            for expires_at, expected in cases:
+                with self.subTest(expires_at=expires_at):
+                    self.assertEqual(login_command._live_expiry(expires_at), expected)
+
+    def test_expired_or_malformed_entries_are_not_logged_in(self) -> None:
+        env = self._env()
+        path = credentials.credentials_path(env)
+        now = _now()
+        good = {"access_token": "old", "email": "u@x.io", "expires_at": now + 900}
+        for bad_entry in (
+            {**good, "expires_at": now - 10},
+            {**good, "expires_at": now + 30},  # At the 30-second expiry skew.
+            {**good, "expires_at": "not-an-int"},
+            {**good, "expires_at": True},
+            {**good, "expires_at": float("nan")},
+            {**good, "expires_at": float("inf")},
+            {**good, "expires_at": 10**20},  # Beyond the one-year cap on cached grants.
+            {**good, "expires_at": 1e308},
+            {**good, "access_token": "  "},
+            {**good, "access_token": "jwt\r\nX-Injected: 1"},
+            {**good, "access_token": "jwt extra"},
+            {**good, "access_token": 7},
+            {k: v for k, v in good.items() if k != "access_token"},
+        ):
+            with self.subTest(entry=bad_entry):
+                credentials.save_credentials(path, {_SERVER: bad_entry})
+                token_out, token_err = io.StringIO(), io.StringIO()
+                rc = login_command.run_login(
+                    ["--print-token"], env=env, out=token_out, err=token_err
+                )
+                self.assertEqual((rc, token_out.getvalue()), (1, ""))
+                self.assertIn(f"No valid login for {_SERVER}", token_err.getvalue())
+                status_out, status_err = io.StringIO(), io.StringIO()
+                rc = login_command.run_login(["--status"], env=env, out=status_out, err=status_err)
+                self.assertEqual((rc, status_out.getvalue()), (1, ""))
+                self.assertIn(f"Not logged in to {_SERVER}", status_err.getvalue())
+
     def test_run_login_preserves_entries_written_during_interactive_login(self) -> None:
         env = self._env()
         path = credentials.credentials_path(env)
@@ -783,7 +1144,9 @@ class LoginCommandTest(unittest.TestCase):
             mock.patch.object(login_command, "_probe_cli_login"),
             mock.patch.object(login_command, "exchange_code", return_value=grant),
         ):
-            rc = login_command.run_login([], env=env, out=io.StringIO(), err=err, prompt=prompt)
+            rc = login_command.run_login(
+                ["--no-browser"], env=env, out=io.StringIO(), err=err, prompt=prompt
+            )
 
         self.assertEqual((rc, err.getvalue()), (0, ""))
         self.assertEqual(
