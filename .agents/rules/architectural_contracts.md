@@ -54,3 +54,26 @@ This document defines core architectural contracts and invariants across the XMC
    - Workloads requiring temporary runtime disk writes (e.g. dynamic configuration generation or caches) must mount explicit `emptyDir` volumes rather than running with mutable root filesystems.
    - Default, unconstrained, or root security contexts are strictly prohibited across all XMC service workloads and will fail pre-commit and CI Trivy static scans.
 
+---
+
+## 5. Components Architecture Contract (1P vs. 3P & Bridge Genericness)
+
+Applies whenever adding or modifying a component blueprint under `deploy/profiles/`, reconciling components in `pkg/components/bridge/`, or consuming `Component` CRs from XMC services (`cmd/actuator`, `cmd/experiment_state_server`, `cmd/dashboard_service`, `cmd/study_controller`, `cmd/ingestion_gateway`).
+
+1. **1P vs. 3P Taxonomy**:
+   - **First-Party Native (`COMPONENT_TYPE_CUSTOM_1P_COMPONENT`)**: Exclusively XMC-authored services, controllers, and proxies whose Kubernetes workloads `xmc-bridge` actuates via embedded Helm releases (`xmc-cmp-<name>`, e.g., `ingestion-gateway`, `hpo`).
+   - **Third-Party Wrapper (`COMPONENT_TYPE_CUSTOM_3P_WRAPPER`)**: Externally managed Bring-Your-Own (BYO) third-party software (e.g., `clickhouse`, `redpanda`, `vizier`). `xmc-bridge` never installs or upgrades the 3P workload; dev/test-only fixtures belong under `test/e2e/testdata/` or `deploy/addons/`. Never reclassify bundled third-party software as a 1P component chart.
+
+2. **Component-Agnostic `xmc-bridge` & `status.access.envVars` Blast Radius**:
+   - Adding a new 3P wrapper MUST NOT hardcode component-specific parameter keys, health URL paths, or `status.access.envVars` mappings in `pkg/components/bridge/` (`healthprobe/bridge_prober.go`, `wrapper_reconciler.go`). Use standard generic endpoint keys (`endpoint`, `healthCheckEndpoint`, `secretName`) rendered in the component's `templates/component.yaml`, and keep `bridge_prober.go` in lockstep with `pkg/components/linter/schema.go`.
+   - `cmd/actuator/k8s_client/component_injection.go` injects every key in `status.access.envVars` **verbatim** into all containers and `initContainers` of snapshotted JobSets (`appendOrUpdateEnvVar`). `xmc-bridge` MUST publish only the generic coordinate keys (`ENDPOINT`, `HOST`, `PORT`, `SCHEME`, `SECRET_NAME`) in `status.access.envVars`; consumers read component-specific `spec.parameters` directly via `pkg/components/crreader` (as `pkg/clickhouse/componentconfig`, `cmd/ingestion_gateway`, and `pkg/study/vizier` do). Never dump component-specific parameter keys into `status.access.envVars` (which silently mutates every other 3P wrapper and collides across components), and project workload credentials via `SecretKeyRef` (`status.access.secretEnvVars`), never plaintext values.
+
+3. **Decoupled 1P Proxy / Controller over Core Actuator Coupling**:
+   - Prefer pairing a 3P wrapper with a dedicated 1P component (`dependencies: [<3p>]`, e.g., `ingestion-gateway` over `redpanda`/`clickhouse`, or `hpo`'s `xmc-study-controller` over `vizier`) rather than adding component-specific external clients, `secrets` `get` RBAC, or synchronous external network calls into core `cmd/actuator`.
+   - If an `EXPERIMENTAL` integration intentionally uses direct pod-to-3P connections without a 1P proxy, explicitly confirm that trade-off in the PR `## Assumptions` and document that `SecretKeyRef` requires duplicating the credentials `Secret` into every workload namespace (both single-cluster multi-namespace and MultiKueue worker clusters).
+
+4. **Blueprint Schema & README Honesty**:
+   - In `deploy/profiles/<profile>/values.schema.json`, declare string-only parameters (especially URLs passed to Sprig string functions such as `trimSuffix`) as `"type": "string"` with appropriate URL/scheme constraints rather than permissive `parameterValue`, and omit optional browser-facing URLs when unset instead of defaulting them to unreachable `*.svc.cluster.local` addresses.
+   - Component READMEs MUST accurately describe what the current PR ships (clearly marking unimplemented follow-up slices, matching `deploy/profiles/stable-2026b/components/hpo/README.md`) and include a rendered `Component` CR example plus the wrapper-vs-upstream versioning note from [`docs/migrations/3p_component_contract_updates.md`](../../docs/migrations/3p_component_contract_updates.md).
+
+
