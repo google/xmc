@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -203,6 +204,17 @@ class VerifyDistDirTest(unittest.TestCase):
                 pypi_release.ReleaseError, "Distribution directory not found"
             ):
                 pypi_release.verify_dist_dir(missing_dir, "xmc-metrics", "1.0.0rc1")
+
+    def test_rejects_symlinked_dist_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            real_dir = Path(tmp) / "real_dist"
+            real_dir.mkdir()
+            (real_dir / "xmc_metrics-1.0.0rc1-py3-none-any.whl").write_bytes(b"w")
+            (real_dir / "xmc_metrics-1.0.0rc1.tar.gz").write_bytes(b"s")
+            link_dir = Path(tmp) / "link_dist"
+            link_dir.symlink_to(real_dir)
+            with self.assertRaisesRegex(pypi_release.ReleaseError, "symlink"):
+                pypi_release.verify_dist_dir(link_dir, "xmc-metrics", "1.0.0rc1")
 
     def test_wraps_unreadable_dist_dir_oserror(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -391,6 +403,25 @@ class ExitGateManifestTest(unittest.TestCase):
         ):
             pypi_release.write_exit_gate_manifest(Path("bad\x00path"), ["xmc-metrics"], "1.0.0rc1")
 
+    def test_rejects_symlink_and_fifo_manifest_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            victim = Path(tmp) / "victim.txt"
+            victim.write_text("original", encoding="utf-8")
+            link = Path(tmp) / "manifest.json"
+            link.symlink_to(victim)
+            with self.assertRaisesRegex(
+                pypi_release.ReleaseError, "Failed to write Exit Gate manifest"
+            ):
+                pypi_release.write_exit_gate_manifest(link, ["xmc-metrics"], "1.0.0rc1")
+            self.assertEqual(victim.read_text(encoding="utf-8"), "original")
+
+            fifo = Path(tmp) / "manifest.fifo"
+            os.mkfifo(fifo)
+            with self.assertRaisesRegex(
+                pypi_release.ReleaseError, "Failed to write Exit Gate manifest"
+            ):
+                pypi_release.write_exit_gate_manifest(fifo, ["xmc-metrics"], "1.0.0rc1")
+
 
 class GithubOutputTest(unittest.TestCase):
     """Tests for GitHub Actions output file writing."""
@@ -416,12 +447,27 @@ class GithubOutputTest(unittest.TestCase):
     def test_rejects_invalid_key(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             gh_output = Path(tmp) / "github_output.txt"
-            for bad_key in ("", "a=b", "a\nb", "a\rb"):
+            for bad_key in ("", "a=b", "a\nb", "a\rb", "version<<EOF", "ver\x00sion", "1bad"):
                 with self.subTest(key=bad_key):
                     with self.assertRaisesRegex(
                         pypi_release.ReleaseError, "Invalid GitHub output key"
                     ):
                         pypi_release._write_github_output(gh_output, bad_key, "1.0.0rc1")
+
+    def test_rejects_symlink_and_fifo_github_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            victim = Path(tmp) / "victim.txt"
+            victim.write_text("original\n", encoding="utf-8")
+            link = Path(tmp) / "github_output.txt"
+            link.symlink_to(victim)
+            with self.assertRaisesRegex(pypi_release.ReleaseError, "Failed to write GitHub output"):
+                pypi_release._write_github_output(link, "version", "1.0.0rc1")
+            self.assertEqual(victim.read_text(encoding="utf-8"), "original\n")
+
+            fifo = Path(tmp) / "github_output.fifo"
+            os.mkfifo(fifo)
+            with self.assertRaisesRegex(pypi_release.ReleaseError, "Failed to write GitHub output"):
+                pypi_release._write_github_output(fifo, "version", "1.0.0rc1")
 
     def test_wraps_nul_byte_path_as_release_error(self) -> None:
         with self.assertRaisesRegex(pypi_release.ReleaseError, "Failed to write GitHub output"):

@@ -24,10 +24,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import stat
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import IO
 
 _NUM_SEGMENT = r"(?:0|[1-9][0-9]*)"
 _RELEASE_TAG_RE = re.compile(
@@ -36,6 +39,7 @@ _RELEASE_TAG_RE = re.compile(
 )
 _PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
 _VERSION_LINE_RE = re.compile(r'^__version__[ \t]*=[ \t]*["\'][^"\']*["\'][ \t]*$', re.MULTILINE)
+_GITHUB_OUTPUT_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
 
 
 class ReleaseError(ValueError):
@@ -161,11 +165,12 @@ def verify_dist_dir(dist_dir: Path, package: str, version: str) -> tuple[Path, P
     validated_version = validate_release_tag(version)
     dist_prefix = normalize_dist_name(package)
     try:
+        is_symlink = dist_dir.is_symlink()
         is_dir = dist_dir.is_dir()
     except OSError as exc:
         raise ReleaseError(f"Failed to stat distribution directory {dist_dir}: {exc}") from exc
-    if not is_dir:
-        raise ReleaseError(f"Distribution directory not found: {dist_dir}")
+    if is_symlink or not is_dir:
+        raise ReleaseError(f"Distribution directory not found or is a symlink: {dist_dir}")
 
     try:
         entries = sorted(dist_dir.iterdir())
@@ -234,6 +239,20 @@ def build_exit_gate_manifest(packages: Sequence[str], version: str) -> dict[str,
     }
 
 
+def _open_regular_output_file(path: Path, *, append: bool) -> IO[str]:
+    """Open a regular file for writing without following symlinks or blocking on FIFOs."""
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags, 0o644)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"Refusing to write non-regular file: {path}")
+        return os.fdopen(fd, "a" if append else "w", encoding="utf-8")
+    except Exception:
+        os.close(fd)
+        raise
+
+
 def write_exit_gate_manifest(output_path: Path, packages: Sequence[str], version: str) -> None:
     """Write an explicit version-pinned OSS Exit Gate manifest.json file.
 
@@ -249,7 +268,8 @@ def write_exit_gate_manifest(output_path: Path, packages: Sequence[str], version
     payload = build_exit_gate_manifest(packages=packages, version=version)
     try:
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        with _open_regular_output_file(output_path, append=False) as handle:
+            handle.write(json.dumps(payload, indent=2) + "\n")
     except (OSError, ValueError) as exc:
         raise ReleaseError(f"Failed to write Exit Gate manifest {output_path}: {exc}") from exc
 
@@ -261,12 +281,12 @@ def _write_github_output(github_output: Path, key: str, value: str) -> None:
         ReleaseError: If key or value is invalid or github_output cannot be
             opened or written.
     """
-    if not key or any(ch in key for ch in ("\n", "\r", "=")):
+    if not _GITHUB_OUTPUT_KEY_RE.fullmatch(key):
         raise ReleaseError(f"Invalid GitHub output key {key!r}.")
     if "\n" in value or "\r" in value:
         raise ReleaseError(f"Refusing to write multiline GitHub output for {key!r}.")
     try:
-        with github_output.open("a", encoding="utf-8") as handle:
+        with _open_regular_output_file(github_output, append=True) as handle:
             handle.write(f"{key}={value}\n")
     except (OSError, ValueError) as exc:
         raise ReleaseError(f"Failed to write GitHub output {github_output}: {exc}") from exc
