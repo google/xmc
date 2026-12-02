@@ -70,4 +70,9 @@ xmc = "xm_cloud.cli.main:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
-packages = ["xm_cloud", "xm_cloud.cli", "xmanager_cloud"]
+packages = [
+    "xm_cloud",
+    "xm_cloud.cli",
+    "xmanager_cloud",
+    "xmanager_cloud.experiment_state_server",
+]

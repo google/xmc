@@ -44,6 +44,9 @@ _DISTRIBUTION = "xmanager-cloud"
 # Importing xmanager_cloud runs the legacy xmanager guard.
 _SDK_MODULES = (
     "xmanager_cloud",
+    "xmanager_cloud.experiment_state_server",
+    "xmanager_cloud.experiment_state_server.experiment_state_api",
+    "xmanager_cloud.experiment_state_server.grpc_auth",
     "xdash",
     "xdash.auth",
     "xdash.cli",
