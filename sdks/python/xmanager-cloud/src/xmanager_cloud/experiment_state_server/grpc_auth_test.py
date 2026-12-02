@@ -120,6 +120,10 @@ class EndpointAndOriginTest(unittest.TestCase):
             "dns://8.8.8.8/grpc.example.com:443",
         )
         self.assertEqual(
+            grpc_auth._sanitize_target_for_log("xds:///user:pass@grpc.example.com:443"),
+            "xds:///grpc.example.com:443",
+        )
+        self.assertEqual(
             grpc_auth._sanitize_target_for_log("grpc.example.com:443\r\nFAKE LOG"),
             "grpc.example.com:443FAKE LOG",
         )
@@ -134,19 +138,20 @@ class EndpointAndOriginTest(unittest.TestCase):
             "https://example.com",
         )
 
-    def test_resolve_xmc_origin_falls_back_to_api_url_for_default_or_loopback(self) -> None:
+    def test_resolve_xmc_origin_never_maps_default_endpoint_to_other_api_url(self) -> None:
         env = {"XMC_API_URL": "https://xmc.example.com:443"}
         self.assertEqual(
             grpc_auth.resolve_xmc_origin(grpc_auth._DEFAULT_XMANAGER_ENDPOINT, env),
-            "https://xmc.example.com",
+            "https://alpha.xmanageriso.dev",
         )
         self.assertEqual(
             grpc_auth.resolve_xmc_origin("localhost:8080", env),
             "https://xmc.example.com",
         )
 
-    def test_resolve_xmc_origin_returns_none_for_invalid_or_unconfigured_target(self) -> None:
-        self.assertIsNone(grpc_auth.resolve_xmc_origin(grpc_auth._DEFAULT_XMANAGER_ENDPOINT, {}))
+    def test_resolve_xmc_origin_returns_none_for_empty_or_invalid_target(self) -> None:
+        self.assertIsNone(grpc_auth.resolve_xmc_origin("", {"XMC_API_URL": "https://a.example"}))
+        self.assertIsNone(grpc_auth.resolve_xmc_origin("   ", {"XMC_API_URL": "https://a.example"}))
         self.assertIsNone(grpc_auth.resolve_xmc_origin("not-a-valid-host/with/path", {}))
 
 
@@ -173,6 +178,7 @@ class CachedCliTokenTest(unittest.TestCase):
                 "XMANAGER_ENDPOINT": "grpc.xmc.example.com:443",
             }
             self.assertEqual(grpc_auth.load_cached_cli_token(env=env), "tok-123")
+            self.assertIsNone(grpc_auth.load_cached_cli_token(endpoint="", env=env))
 
     def test_ignores_expired_token_and_logs_xmc_login_hint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -334,10 +340,18 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
         with (
             mock.patch.object(grpc_auth, "load_cached_cli_token", return_value=None),
             mock.patch.object(google.auth, "default", return_value=(creds, "proj")),
-            mock.patch.object(id_token, "verify_oauth2_token", side_effect=ValueError("expired")),
+            mock.patch.object(
+                id_token,
+                "verify_oauth2_token",
+                side_effect=ValueError("Wrong number of segments in token: b'secret-raw-id-token'"),
+            ),
             mock.patch.object(auth_requests, "AuthorizedSession", return_value=session),
+            self.assertLogs(grpc_auth._LOGGER, level="DEBUG") as logs,
         ):
             self.assertEqual(grpc_auth.get_current_user_email({}), "userinfo@example.com")
+        combined_logs = "\n".join(logs.output)
+        self.assertIn("ValueError", combined_logs)
+        self.assertNotIn("secret-raw-id-token", combined_logs)
         session.get.assert_called_once_with(
             grpc_auth._USERINFO_URL,
             timeout=grpc_auth._HTTP_TIMEOUT_SEC,
@@ -363,6 +377,7 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
         self.assertIsInstance(ctx.exception.__cause__, RuntimeError)
         self.assertNotIn("secret-upstream-token-dump", str(ctx.exception.__cause__))
         self.assertIn("401", str(ctx.exception.__cause__))
+        response.close.assert_called_once()
 
     def test_get_current_user_email_ignores_invalid_xmc_user_email_and_warns(self) -> None:
         creds = mock.MagicMock(valid=True, service_account_email="sa@proj.iam.gserviceaccount.com")
@@ -621,10 +636,12 @@ class IamTokenAndInterceptorsTest(unittest.TestCase):
             grpc_auth.BearerAuthInterceptor("bad\r\ntok", "")
         with self.assertRaises(ValueError):
             grpc_auth.BearerAuthInterceptor("ok", "bad\r\nemail")
+        neg_continuation = mock.MagicMock(return_value="resp")
         with self.assertRaises(ValueError):
             grpc_auth.BearerAuthInterceptor(lambda: "bad\r\ntok", "").intercept_unary_unary(
-                continuation, details, "req"
+                neg_continuation, details, "req"
             )
+        neg_continuation.assert_not_called()
 
 
 class ChannelBuildersAndCreateGrpcChannelTest(unittest.TestCase):
@@ -813,6 +830,7 @@ class ChannelBuildersAndCreateGrpcChannelTest(unittest.TestCase):
                 mock.patch.object(
                     grpc, "channel_ready_future", side_effect=[fail_future, ok_future]
                 ),
+                self.assertLogs(grpc_auth._LOGGER, level="WARNING") as logs,
             ):
                 ch = grpc_auth.create_grpc_channel(
                     "grpc.example.com:443",
@@ -821,6 +839,31 @@ class ChannelBuildersAndCreateGrpcChannelTest(unittest.TestCase):
         self.assertIs(ch, insecure_ch)
         secure_ch.close.assert_called_once()
         self.assertEqual(build_insec.call_args.args[1](), "")
+        self.assertIn("FutureTimeoutError", "\n".join(logs.output))
+
+    def test_insecure_fallback_warning_redacts_target_and_exception_text(self) -> None:
+        tok = _make_jwt({"email": "u@example.com"})
+        secure_ch = mock.MagicMock()
+        insecure_ch = mock.MagicMock()
+        fail_future = mock.MagicMock()
+        fail_future.result.side_effect = RuntimeError("secret-handshake-blob")
+        ok_future = mock.MagicMock()
+        with (
+            mock.patch.object(grpc_auth, "_build_secure_channel", return_value=secure_ch),
+            mock.patch.object(grpc_auth, "_build_insecure_channel", return_value=insecure_ch),
+            mock.patch.object(grpc, "channel_ready_future", side_effect=[fail_future, ok_future]),
+            self.assertLogs(grpc_auth._LOGGER, level="WARNING") as logs,
+        ):
+            grpc_auth.create_grpc_channel(
+                "user:pass@grpc.example.com:443?api_key=leak",
+                env={"XMC_AUTH_TOKEN": tok, "XMC_INSECURE_GRPC": "true"},
+            )
+        warn_logs = "\n".join(logs.output)
+        self.assertIn("grpc.example.com:443", warn_logs)
+        self.assertIn("RuntimeError", warn_logs)
+        self.assertNotIn("pass@", warn_logs)
+        self.assertNotIn("leak", warn_logs)
+        self.assertNotIn("secret-handshake-blob", warn_logs)
 
     def test_closes_failed_insecure_channel_on_timeout(self) -> None:
         insecure_ch = mock.MagicMock()

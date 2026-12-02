@@ -108,7 +108,7 @@ def _sanitize_target_for_log(target: str) -> str:
     scheme, rest = cleaned.split("://", 1)
     authority, sep, path = rest.partition("/")
     authority = _strip_userinfo(authority)
-    if scheme.lower() == "dns" and sep:
+    if sep:
         head, tail_sep, tail = path.partition("/")
         path = f"{_strip_userinfo(head)}{tail_sep}{tail}"
     return f"{scheme}://{authority}{sep}{path}"
@@ -158,12 +158,11 @@ def resolve_xmc_origin(endpoint: str, env: Mapping[str, str] | None = None) -> s
         Normalized `scheme://host[:port]` origin string, or None if unavailable
         or invalid.
     """
-    lookup_env = dict(os.environ if env is None else env)
     stripped = endpoint.strip()
-    if stripped and stripped != _DEFAULT_XMANAGER_ENDPOINT:
-        lookup_env["XMANAGER_ENDPOINT"] = stripped
-    else:
-        lookup_env.pop("XMANAGER_ENDPOINT", None)
+    if not stripped:
+        return None
+    lookup_env = dict(os.environ if env is None else env)
+    lookup_env["XMANAGER_ENDPOINT"] = stripped
     try:
         return cli_credentials.resolve_server(lookup_env)
     except cli_credentials.AuthError:
@@ -184,7 +183,8 @@ def load_cached_cli_token(
         Cached bearer token string if present and unexpired, else None.
     """
     source = os.environ if env is None else env
-    origin = resolve_xmc_origin(endpoint or get_xmanager_endpoint(source), source)
+    target_endpoint = get_xmanager_endpoint(source) if endpoint is None else endpoint
+    origin = resolve_xmc_origin(target_endpoint, source)
     if not origin:
         return None
     try:
@@ -319,7 +319,10 @@ def get_current_user_email(
             try:
                 claims = id_token.verify_oauth2_token(raw_id_token, request)
             except ValueError as exc:
-                _LOGGER.debug("ADC id_token verification failed; falling back to userinfo: %s", exc)
+                _LOGGER.debug(
+                    "ADC id_token verification failed (%s); falling back to userinfo.",
+                    type(exc).__name__,
+                )
             else:
                 claim_email = claims.get("email")
                 if isinstance(claim_email, str) and _is_valid_header_value(claim_email.strip()):

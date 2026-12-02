@@ -47,12 +47,28 @@ class _FakeGrpcChannel:
         request_serializer: Any = None,
         response_deserializer: Any = None,
         _registered_method: bool = False,
-    ) -> mock.MagicMock:
-        del request_serializer, response_deserializer, _registered_method
+    ) -> Any:
+        del _registered_method
         rpc_name = method.rsplit("/", 1)[-1]
         handler = mock.MagicMock(name=rpc_name)
         self.handlers[rpc_name] = handler
-        return handler
+
+        def _invoke(request: Any) -> Any:
+            if request_serializer is not None:
+                raw_req = request_serializer(request)
+                if not isinstance(raw_req, bytes):
+                    raise TypeError(f"{rpc_name}: request_serializer did not return bytes")
+            response = handler(request)
+            if response_deserializer is not None:
+                roundtrip = response_deserializer(response.SerializeToString())
+                if type(roundtrip) is not type(response):
+                    raise TypeError(
+                        f"{rpc_name}: expected {type(roundtrip).__name__}, "
+                        f"got {type(response).__name__}"
+                    )
+            return response
+
+        return _invoke
 
     def close(self) -> None:
         self.closed = True
