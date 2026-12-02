@@ -40,8 +40,6 @@ import (
 	cloudidentity "google.golang.org/api/cloudidentity/v1beta1"
 	"google.golang.org/api/option"
 
-	run "google.golang.org/api/run/v2"
-
 	spb "xmanager_cloud/api/protos/health"
 )
 
@@ -170,19 +168,10 @@ func initGRPCServer(ctx context.Context, cfg *Config, oauthCfg oauth2.Config, au
 		redisPingClient = publisher
 	}
 
-	var cloudRunService *run.Service
-	if cfg.LogMonitorURL == "" && cfg.LogMonitorResourceName != "" {
-		cloudRunService, err = run.NewService(ctx)
-		if err != nil {
-			logging.Warn(ctx, "Failed to create cloud run client, Cloud Run checks will report UNSPECIFIED", "error", err)
-		}
-	}
-
 	checker, err := NewHealthChecker(HealthCheckerParams{
-		Config:          cfg,
-		LazyDB:          lazyDB,
-		RedisClient:     redisPingClient,
-		CloudRunService: cloudRunService,
+		Config:      cfg,
+		LazyDB:      lazyDB,
+		RedisClient: redisPingClient,
 	})
 	if err != nil {
 		logging.Fatal(ctx, "Failed to create health checker", "error", err)

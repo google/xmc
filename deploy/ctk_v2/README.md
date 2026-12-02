@@ -44,7 +44,7 @@ For step-by-step setup of Google Trust Services (GTS) External Account Binding (
 *   **`health_service_deployment_enabled`**: Boolean flag (`true`/`false`, default: `true`). Provisions the Health Service backing the Admin Panel.
 *   **`pause_scheduling_enabled`**: Boolean flag (`true`/`false`, default: `true`). Set to `true` to enable the global workload scheduling pause feature across the Admin Panel, Health Service, Actuator, and ESS (`XMC_PAUSE_SCHEDULING_ENABLED`). Resumption batch size and backlog throttling can be tuned via `health_scheduling_resume_batch_size` (default: `100`) and `health_scheduling_resume_max_backlog` (default: `500`).
 *   **`rod_resource_availability_screen`**: Boolean flag (`true`/`false`, default: `false`). Set to `true` to show the Resource Availability tab on the Resource Observability Dashboard (`XMC_ROD_RESOURCE_AVAILABILITY_SCREEN`).
-*   **`log_monitor_deployment_enabled`**: Boolean flag (`true`/`false`, default: `true`). Controls whether the Log Monitor runs as a GKE Deployment (`true`) or as a Cloud Run service (`false`).
+*   **`log_monitor_deployment_enabled`**: Boolean flag (`true`/`false`, default: `true`). Provisions the Log Monitor GKE Deployment.
 *   **`enable_managed_mldiagnostics`**: Boolean flag (`true`/`false`, default: `false`). Set to `true` to enable Google Cloud Managed ML Diagnostics on the GKE cluster, enable the Hypercompute Cluster API, and configure IAM roles for MLRun management and GCS trace uploads.
 *   **`managed_xprof_gcs_bucket`**: GCS bucket for Managed XProf profiling data (e.g. `gs://<project>-mlruns`). When set, the actuator injects the GCS destination into workload JobSets so Managed ML Diagnostics (xprof) captures land in GCS. Requires Managed ML Diagnostics enabled on the cluster (see [Managed ML Diagnostics (Managed XProf)](#managed-ml-diagnostics-managed-xprof)).
 
@@ -92,7 +92,7 @@ Enabling `Component/clickhouse` also makes ClickHouse a readiness dependency of 
 ### Database Backend (Spanner or PostgreSQL)
 **`database_backend`** selects the storage backend: `spanner` (default) or `postgres`.
 *   **`spanner`**: The blueprint provisions the Cloud Spanner instance, the ESS and XID databases, and applies their schemas. Existing deployments are unaffected.
-*   **`postgres`**: Spanner, its schema appliers, and the `spanner.googleapis.com` API are skipped, and the log monitor runs in-cluster (the Cloud Run log monitor only supports Spanner). Point the workloads at your PostgreSQL instance with:
+*   **`postgres`**: Spanner, its schema appliers, and the `spanner.googleapis.com` API are skipped. Point the workloads at your PostgreSQL instance with:
     *   **`postgres_host`**: PostgreSQL hostname reachable from the cluster.
     *   **`postgres_port`**: PostgreSQL port (default: `5432`).
     *   **`postgres_user`** / **`postgres_password`**: Credentials used by the workloads.

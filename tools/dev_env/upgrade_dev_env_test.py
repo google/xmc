@@ -17,6 +17,7 @@
 import io
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -424,17 +425,7 @@ class TestStepSubprocesses(unittest.TestCase):
         )
         upgrade_dev_env.step_verify(self.config)
         mock_wait_rollout.assert_called_once_with(self.config)
-        mock_run.assert_called_once()
-        _cmd, kwargs = mock_run.call_args
-        self.assertEqual(
-            kwargs["env"],
-            {
-                "ENVIRONMENT": "dev",
-                "REGION": "us-central1",
-                "PROJECT_ID": "proj-123",
-                "LOG_MONITOR_DEPLOYMENT_ENABLED": "true",
-            },
-        )
+        mock_run.assert_called_once_with([sys.executable, "./deploy/ctk_v2/verify_xmc.py"])
 
     @mock.patch("tools.dev_env.upgrade_dev_env.wait_for_deployments_ready")
     @mock.patch(

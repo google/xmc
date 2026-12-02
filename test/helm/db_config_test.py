@@ -263,12 +263,12 @@ class DbConfigChartTest(unittest.TestCase):
         self.assertIn('health_log_monitor_url: "http://log-monitor-service:8080"', health_cm)
         self.assertNotIn("health_log_monitor_resource_name", health_cm)
 
-        health_cm_cloud_run = render_template(
+        health_cm_disabled = render_template(
             "templates/health-service/configmap.yaml",
             {"logMonitorDeployment.enabled": "false"},
         )
-        self.assertIn("health_log_monitor_resource_name:", health_cm_cloud_run)
-        self.assertNotIn("health_log_monitor_url", health_cm_cloud_run)
+        self.assertNotIn("health_log_monitor_resource_name", health_cm_disabled)
+        self.assertNotIn("health_log_monitor_url", health_cm_disabled)
 
     def test_ess_dashboard_service_addr_follows_dashboard_deployment(self) -> None:
         """ess-config leaves ess_dashboard_service_addr empty unless dashboard-service is enabled."""

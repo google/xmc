@@ -36,7 +36,6 @@ type Config struct {
 	ActuatorURL                string
 	ReconcilerURL              string
 	LogMonitorURL              string
-	LogMonitorResourceName     string
 	ConfigDir                  string
 	DB                         dbconfig.Config
 	RedisAddr                  string
@@ -69,7 +68,6 @@ func init() {
 	configutil.StringEnv(&cfg.ActuatorURL, "health_actuator_url", "http://actuator-service:8080")
 	configutil.StringEnv(&cfg.ReconcilerURL, "health_reconciler_url", "http://reconciler-svc:8080")
 	configutil.StringEnv(&cfg.LogMonitorURL, "health_log_monitor_url", "")
-	configutil.StringEnv(&cfg.LogMonitorResourceName, "health_log_monitor_resource_name", "")
 	configutil.StringEnv(&cfg.RedisAddr, "health_redis_addr", "")
 	configutil.StringEnv(&cfg.AppVersion, "health_app_version", "")
 	configutil.StringEnv(&cfg.ObservabilityURL, "health_observability_url", "")

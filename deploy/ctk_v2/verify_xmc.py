@@ -16,7 +16,6 @@
 """Verification script for XManager on Cloud (XMC) v2 topology."""
 
 import json
-import os
 import pathlib
 import re
 import subprocess
@@ -29,74 +28,6 @@ if str(_repo_root) not in sys.path:
     sys.path.append(str(_repo_root))
 
 from tools.common.tool_utils import ensure_venv  # noqa: E402
-
-
-def _extract_yaml_val(content: str, key: str) -> str | None:
-    """Extracts scalar string value for key from YAML content using regex.
-
-    Args:
-      content: Raw text content of YAML deployment config.
-      key: Key identifier to search for (e.g. 'environment').
-
-    Returns:
-      Extracted value stripped of quotes, or None if key missing/empty.
-    """
-    pattern = re.compile(rf"^\s*{key}:\s*['\"]?([^'\"#\s]+)", re.MULTILINE)
-    match = pattern.search(content)
-    if not match:
-        return None
-    return match.group(1)
-
-
-def _parse_bool(val: str | bool | None) -> bool:
-    """Parses boolean from string or boolean representation.
-
-    Args:
-      val: Input string, boolean, or None.
-
-    Returns:
-      True if string is truthy ('true', '1', 'yes') or if val is True, False otherwise.
-    """
-    if isinstance(val, bool):
-        return val
-    if not val:
-        return False
-    return val.strip().lower() in ("true", "1", "yes")
-
-
-def _resolve_config(
-    config_path: pathlib.Path | None = None,
-) -> tuple[str | None, str | None, str | None]:
-    """Resolves environment, region, and project_id from environment or YAML config.
-
-    Args:
-      config_path: Optional explicit Path to xmanager-cloud-deployment.yaml.
-
-    Returns:
-      Tuple of (environment, region, project_id).
-    """
-    env_val = os.environ.get("ENVIRONMENT")
-    region_val = os.environ.get("REGION")
-    project_val = os.environ.get("PROJECT_ID")
-
-    if env_val and region_val and project_val:
-        return env_val, region_val, project_val
-
-    if config_path is None:
-        config_path = pathlib.Path(__file__).parent / "xmanager-cloud-deployment.yaml"
-
-    if not config_path.is_file():
-        return env_val, region_val, project_val
-
-    try:
-        content = config_path.read_text(encoding="utf-8")
-    except OSError:
-        return env_val, region_val, project_val
-
-    env_val = env_val or _extract_yaml_val(content, "environment")
-    region_val = region_val or _extract_yaml_val(content, "region")
-    project_val = project_val or _extract_yaml_val(content, "project_id")
-    return env_val, region_val, project_val
 
 
 def _run_command(cmd: list[str]) -> str:
@@ -204,100 +135,6 @@ def _check_connectivity() -> bool:
     return bool(gw_ip and actuator_pod)
 
 
-def _resolve_log_monitor_deployment_enabled(
-    config_path: pathlib.Path | None = None,
-) -> bool:
-    """Resolves log_monitor_deployment_enabled from environment or YAML config.
-
-    Args:
-      config_path: Optional explicit Path to xmanager-cloud-deployment.yaml.
-
-    Returns:
-      True if log_monitor_deployment_enabled is enabled, False otherwise.
-    """
-    env_flag = os.environ.get("LOG_MONITOR_DEPLOYMENT_ENABLED")
-    if env_flag is not None:
-        return _parse_bool(env_flag)
-
-    if config_path is None:
-        config_path = pathlib.Path(__file__).parent / "xmanager-cloud-deployment.yaml"
-
-    if not config_path.is_file():
-        return True
-
-    try:
-        content = config_path.read_text(encoding="utf-8")
-    except OSError:
-        return True
-
-    val = _extract_yaml_val(content, "log_monitor_deployment_enabled")
-    if val is None:
-        return True
-    return _parse_bool(val)
-
-
-def _check_log_monitor(
-    environment: str | None,
-    region: str | None,
-    project_id: str | None,
-    log_monitor_deployment_enabled: bool = False,
-) -> bool:
-    """Checks readiness status of Cloud Run Log Monitor service when enabled.
-
-    Args:
-      environment: Target deployment environment.
-      region: Target GCP region.
-      project_id: Target GCP project ID.
-      log_monitor_deployment_enabled: Whether Log Monitor runs as a GKE Deployment.
-
-    Returns:
-      True if Log Monitor check passes (or is handled by GKE deployment), False otherwise.
-    """
-    print("\n--- 7. Cloud Run Log Monitor Status ---")
-    if log_monitor_deployment_enabled:
-        print(
-            "ℹ️ Skipping Cloud Run Log Monitor check: log_monitor_deployment_enabled is true (checked via GKE Pod Status)."
-        )
-        return True
-
-    if not environment or not region or not project_id:
-        print("⚠️ Skipping Log Monitor check: ENVIRONMENT, REGION, or PROJECT_ID is not set.")
-        return False
-
-    svc_name = f"xmc-log-monitor-{environment}"
-    print(f"Checking Cloud Run Service: {svc_name} in {region}...")
-
-    gcloud_cmd = [
-        "gcloud",
-        "run",
-        "services",
-        "list",
-        f"--filter=metadata.name={svc_name} AND status.conditions.type=Ready",
-        "--flatten=status.conditions",
-        "--format=value(status.conditions.status)",
-        "--platform",
-        "managed",
-        "--region",
-        region,
-        "--project",
-        project_id,
-    ]
-    status = _run_command(gcloud_cmd).strip()
-
-    if not status:
-        print(f"❌ Log Monitor Cloud Run service {svc_name} not found or status is unavailable.")
-        return False
-
-    print(f"Service Status (Ready): {status}")
-
-    if status != "True":
-        print("❌ Log Monitor Cloud Run service is NOT Ready.")
-        return False
-
-    print("✅ Log Monitor Cloud Run service is running and Ready.")
-    return True
-
-
 def _parse_k8s_items(json_str: str) -> list[dict]:
     """Parses items list from kubectl JSON output."""
     try:
@@ -392,7 +229,7 @@ def _check_components(*, max_attempts: int = 18, retry_interval_s: float = 5.0) 
     Returns:
       True if CRD, xmc-bridge pod, and all installed Component CRs are healthy, False otherwise.
     """
-    print("\n--- 8. Component Controllers Status ---")
+    print("\n--- 7. Component Controllers Status ---")
     crd_out = _run_command(["kubectl", "get", "crd", "components.xmc.dev", "-o", "name"]).strip()
     if not crd_out:
         print("❌ Component CRD (components.xmc.dev) not found in cluster.")
@@ -434,8 +271,6 @@ def main() -> int:
     print("XManager on Cloud (XMC) v2 Verification")
     print("=========================================")
 
-    env, region, project_id = _resolve_config()
-    log_monitor_deployment_enabled = _resolve_log_monitor_deployment_enabled()
     components_ok = _check_components()
     deployments_ok = _wait_for_xmc_deployments() if components_ok else False
     checks = [
@@ -443,7 +278,6 @@ def main() -> int:
         deployments_ok,
         _check_k8s_resources(),
         _check_connectivity(),
-        _check_log_monitor(env, region, project_id, log_monitor_deployment_enabled),
     ]
 
     print("=========================================")
