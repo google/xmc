@@ -21,6 +21,7 @@ Open `deploy/ctk_v2/xmanager-cloud-deployment.yaml` and configure the deployment
 ### Core Variables
 *   **`deployment_name`**: A unique string identifier appended to all provisioned resource names (e.g., `xmc-v2-run`).
 *   **`project_id`**: The target Google Cloud Project ID where the XMC infrastructure will be deployed.
+*   **`reader_service_accounts`**: Optional list of additional custom GCP service account emails (default: `[]`, e.g. dedicated node service accounts for external MultiKueue worker clusters) granted repository-scoped `roles/artifactregistry.reader` on the `image_registry` Artifact Registry repository. Host cluster node pools use the blueprint-managed `xmc-np-sa` service account automatically.
 *   **`region`**: The GCP region for GKE compute node pools, Spanner, and networking assets (e.g., `us-west1`).
 *   **`environment`**: An environment suffix tag used in resource names (e.g., `xmcv2`).
 *   **`domain_name`**: The base DNS domain name for the API endpoints (e.g., `example.com`). For details on why a domain is required and how to configure free Google-managed domains, see [Domain Configuration in INSTALL.md](../../INSTALL.md#3-dns-and-domain-name-configuration).
@@ -191,6 +192,16 @@ Execute the deployment to begin provisioning:
 ./cluster-toolkit/gcluster deploy ctk-out/xmc-v2-run
 ```
 Type `a` and press Enter to approve the rollout of each group when prompted by the CLI.
+
+> [!NOTE]
+> **Upgrading Existing Deployments (`compute_cluster` Node Pool Service Account & Repository-Scoped Artifact Registry IAM)**:
+> - `compute_cluster` now runs its `system` node pool as `node_pool_service_account` (`xmc-np-sa`) instead of `workload_service_account` (`xmc-wl-sa`), and `roles/artifactregistry.reader` is granted at repository scope (`image_registry`) via `artifact_registry_reader_iam` in group `compute` rather than project-wide on `xmc-wl-sa` and `xmc-np-sa`.
+> - Because `system_node_pools.node_config.service_account` is `ForceNew` in the Cluster Toolkit `gke-cluster` module, the next full `gcluster deploy` on an existing deployment will **delete and recreate the `system` node pool** (the GKE cluster resource itself is unaffected).
+> - When upgrading infrastructure groups, run group `compute` immediately after group `primary`: `primary` drops project-wide `artifactregistry.reader` as well as `logging.logWriter`, `monitoring.viewer`, and `stackdriver.resourceMetadata.writer` from `xmc-wl-sa` while it is still the live `system` node pool's service account, so image pulls and node logs/metrics from the `system` pool pause until `compute` swaps the pool to `xmc-np-sa` and applies the repository-scoped IAM binding.
+> - `configure_workload_identity_sa: false` on `compute_cluster` deletes KSA `default/workload-identity-k8s-sa` and its `roles/iam.workloadIdentityUser` binding on the next `compute` apply. No in-repo workload uses that KSA, but any out-of-repo experiments referencing `workload-identity-k8s-sa` must migrate to a dedicated service account.
+> - `roles/storage.objectViewer` is removed from `node_pool_service_account` (`xmc-np-sa`).
+> - `image_registry` is required and must be an Artifact Registry `<LOCATION>-docker.pkg.dev/<PROJECT_ID>/<REPO>` URI; `gcr.io` registries are rejected by both `tools/dev_env` config validation and Terraform plan validation.
+> - `tools/dev_env/dev_env.py gke-upgrade` (`tools/dev_env/upgrade_dev_env.py`) runs `--only xmc_app`, so upgraded environments retain existing IAM grants and the old `system` pool service account until a full `gcluster deploy` runs.
 
 ---
 
