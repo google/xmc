@@ -173,81 +173,6 @@ def _s256(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
-def _raw_response(port: int, target: str) -> tuple[int, str | None]:
-    """Sends `GET <target>` to the loopback server verbatim.
-
-    `http.client` sends the request target unparsed and never uses a proxy or
-    follows redirects, so malformed targets reach the handler as written.
-
-    Args:
-        port: Loopback server port.
-        target: Request target, e.g. `/callback?state=...`.
-
-    Returns:
-        The HTTP status code and the `Location` header (None if absent).
-    """
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    try:
-        # skip_host stops http.client from parsing an absolute-form target itself.
-        conn.putrequest("GET", target, skip_host=True)
-        conn.putheader("Host", f"127.0.0.1:{port}")
-        conn.endheaders()
-        response = conn.getresponse()
-        return response.status, response.getheader("Location")
-    finally:
-        conn.close()
-
-
-class _CallbackClient:
-    """Plays the browser: sends loopback callbacks on a thread for `open_url`.
-
-    A failed assertion inside a thread does not fail the test, so the thread only
-    records status codes and `Location` headers (or the exception it hit), and
-    `join` hands them to the test thread, which asserts on them.
-    """
-
-    def __init__(self, targets: Callable[[str], list[str]]) -> None:
-        self._targets = targets  # Maps the login URL's `state` to request targets.
-        self._thread: threading.Thread | None = None
-        self._statuses: list[int] = []
-        self._error: BaseException | None = None
-        self.login_urls: list[str] = []
-        self.locations: list[str | None] = []
-
-    def open_url(self, login_url: str) -> bool:
-        self.login_urls.append(login_url)
-        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(login_url).query)
-        args = (int(qs["port"][0]), self._targets(qs["state"][0]))
-        self._thread = threading.Thread(target=self._send, args=args, daemon=True)
-        self._thread.start()
-        return True
-
-    def _send(self, port: int, targets: list[str]) -> None:
-        try:
-            for target in targets:
-                status, location = _raw_response(port, target)
-                self._statuses.append(status)
-                self.locations.append(location)
-        except BaseException as exc:  # Re-raised on the test thread by join().
-            self._error = exc
-
-    def close(self) -> None:
-        """Joins the callback thread if started, without masking an active exception."""
-        if self._thread is not None:
-            self._thread.join(timeout=10)
-
-    def join(self) -> list[int]:
-        """Waits for the client thread, re-raises its error, and returns the statuses."""
-        if self._thread is None:
-            raise AssertionError("open_url was never called")
-        self._thread.join(timeout=10)
-        if self._thread.is_alive():
-            raise AssertionError("the callback client thread did not finish")
-        if self._error is not None:
-            raise self._error
-        return self._statuses
-
-
 class LoginCommandTest(unittest.TestCase):
     """Unit tests for `xmc login`."""
 
@@ -286,26 +211,54 @@ class LoginCommandTest(unittest.TestCase):
     def test_run_login_browser_flow_exchanges_the_verifier_for_the_loopback_challenge(
         self,
     ) -> None:
-        client = _CallbackClient(lambda state: [f"/callback?state={state}&code=c-1"])
         env, out = self._env(), io.StringIO()
+        recorded: dict[str, object] = {}
+        threads: list[threading.Thread] = []
+
+        def send_callback(port: int, state: str) -> None:
+            try:
+                with contextlib.closing(
+                    http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                ) as conn:
+                    conn.request("GET", f"/callback?state={state}&code=c-1")
+                    resp = conn.getresponse()
+                    recorded["status"] = resp.status
+                    recorded["location"] = resp.getheader("Location")
+            except BaseException as exc:  # Re-raised on the test thread below.
+                recorded["error"] = exc
+
+        def open_url(login_url: str) -> bool:
+            recorded["login_url"] = login_url
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(login_url).query)
+            thread = threading.Thread(
+                target=send_callback, args=(int(qs["port"][0]), qs["state"][0]), daemon=True
+            )
+            threads.append(thread)
+            thread.start()
+            return True
+
         with (
             mock.patch.object(login_command, "_probe_cli_login"),
             mock.patch.object(login_command, "exchange_code", return_value=_GOOD_GRANT) as exchange,
         ):
             try:
                 rc = login_command.run_login(
-                    ["--timeout", "5"], env=env, out=out, open_url=client.open_url
+                    ["--timeout", "5"], env=env, out=out, open_url=open_url
                 )
             finally:
-                client.close()
-        statuses = client.join()
+                for thread in threads:
+                    thread.join(timeout=10)
 
+        self.assertEqual(len(threads), 1)
+        self.assertFalse(threads[0].is_alive())
+        error = recorded.get("error")
+        if isinstance(error, BaseException):
+            raise error
         success = f"{_SERVER}/api/cli/success"
-        self.assertEqual((rc, statuses, client.locations), (0, [302], [success]))
+        self.assertEqual((rc, recorded["status"], recorded["location"]), (0, 302, success))
         server, code, verifier = exchange.call_args.args
         self.assertEqual((server, code), (_SERVER, "c-1"))
-        (login_url,) = client.login_urls
-        query = urllib.parse.parse_qs(urllib.parse.urlsplit(login_url).query)
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(str(recorded["login_url"])).query)
         self.assertEqual(query["code_challenge"], [_s256(verifier)])
         self.assertIn(f"Logged in to {_SERVER} as researcher@example.com", out.getvalue())
         cached = credentials.load_credentials(credentials.credentials_path(env))
@@ -759,16 +712,26 @@ class LoginCommandTest(unittest.TestCase):
         self.assertEqual(credentials.load_credentials(credentials.credentials_path(env)), {})
 
     def test_run_login_probes_before_prompting(self) -> None:
-        env, err, prompt = self._env(), io.StringIO(), mock.Mock(return_value="c")
-        with _serve(404):
-            rc = login_command.run_login(
-                ["--no-browser"], env=env, out=io.StringIO(), err=err, prompt=prompt
-            )
+        for argv in ([], ["--no-browser"]):
+            with self.subTest(argv=argv):
+                env, err = self._env(), io.StringIO()
+                open_url = mock.Mock(return_value=True)
+                prompt = mock.Mock(return_value="c")
+                with _serve(404):
+                    rc = login_command.run_login(
+                        argv,
+                        env=env,
+                        out=io.StringIO(),
+                        err=err,
+                        open_url=open_url,
+                        prompt=prompt,
+                    )
 
-        self.assertEqual(rc, 1)
-        self.assertRegex(err.getvalue(), r"^Error: Server .* does not support `xmc login`")
-        prompt.assert_not_called()
-        self.assertFalse(credentials.credentials_path(env).exists())
+                self.assertEqual(rc, 1)
+                self.assertRegex(err.getvalue(), r"^Error: Server .* does not support `xmc login`")
+                open_url.assert_not_called()
+                prompt.assert_not_called()
+                self.assertFalse(credentials.credentials_path(env).exists())
 
     def test_run_login_binds_pkce_challenge_and_strips_the_pasted_code(self) -> None:
         out, err = io.StringIO(), io.StringIO()
