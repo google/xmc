@@ -26,6 +26,7 @@ exports_files([
     "github_release_client.py",
     "models.py",
     "publish_release.py",
+    "pypi_release.py",
     "semver_engine.py",
     "yaml_parser.py",
 ])
@@ -236,5 +237,30 @@ py_test(
     deps = [
         ":dispatch_and_watch_lib",
         "//tools/common:tool_utils",
+    ],
+)
+
+py_library(
+    name = "pypi_release_lib",
+    srcs = ["pypi_release.py"],
+    imports = ["../.."],
+)
+
+py_binary(
+    name = "pypi_release",
+    srcs = ["pypi_release.py"],
+    imports = ["../.."],
+    main = "pypi_release.py",
+    deps = [
+        ":pypi_release_lib",
+    ],
+)
+
+py_test(
+    name = "pypi_release_test",
+    srcs = ["pypi_release_test.py"],
+    imports = ["../.."],
+    deps = [
+        ":pypi_release_lib",
     ],
 )
