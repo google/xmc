@@ -240,8 +240,27 @@ EOF
 > [!WARNING]
 > **Backtick Subshell Command Safety**: Avoid passing double-quoted strings containing backticks (`` ` ``) directly on the command line (e.g. `./tools/pr_review/reply_pr_comment.py "<url>" "Fixed `func_name()`"`). Bash evaluates backticks in double-quoted strings as subshell commands prior to executing python, causing unwanted command execution or syntax errors. Always use `--message-file` (or `-f`) when the reply message contains backticks or markdown code formatting.
 
+When replying to multiple review threads, write a JSON array and pass `--batch <replies.json>` (or `--batch -` for stdin) instead of ad-hoc shell loops or temporary scripts. Each entry requires `comment_url`, exactly one of `message` or `message_file`, and an optional boolean `resolve` (defaulting to `--resolve`). All entries are validated before posting any reply; partial failures exit `1` with per-item outcomes (preserving `reply_id` if posting succeeded before thread resolution failed):
+```json
+[
+  {
+    "comment_url": "https://github.com/owner/repo/pull/123#discussion_r1001",
+    "message": "Fixed in `<commit_sha>`.",
+    "resolve": true
+  },
+  {
+    "comment_url": "https://github.com/owner/repo/pull/123#discussion_r1002",
+    "message_file": "${ARTIFACT_DIR:-/tmp}/pushback_reply.txt",
+    "resolve": false
+  }
+]
+```
+```bash
+./tools/pr_review/reply_pr_comment.py --batch "${ARTIFACT_DIR:-/tmp}/replies.json"
+```
+
 ### Resolve Review Threads
-For `Adopt` items, pass `--resolve` so the tool resolves the comment's review thread right after posting the reply (via `github_utils.resolve_review_thread`). Leave `Push Back` / `Defer` threads unresolved so the reviewer can adjudicate, unless the user instructs otherwise:
+For `Adopt` items, pass `--resolve` so the tool resolves the comment's review thread right after posting the reply (via `github_utils.resolve_review_thread`). Leave `Push Back` / `Defer` threads unresolved so the reviewer can adjudicate, unless the user instructs otherwise (in `--batch` mode, set per-entry `"resolve": true` / `false`, or pass `--resolve` as the default):
 ```bash
 ./tools/pr_review/reply_pr_comment.py "<github_comment_url>" --message-file reply_message.txt --resolve
 ```
