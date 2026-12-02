@@ -49,6 +49,7 @@ _SDK_MODULES = (
     "xdash.cli",
     "xdash.client",
     "xm_cloud",
+    "xm_cloud.snapshot_code",
     "xm_cloud.cli",
     "xm_cloud.cli.arg_parsing",
     "xm_cloud.cli.credentials",
