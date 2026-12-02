@@ -113,6 +113,16 @@ class StampVersionFileTest(unittest.TestCase):
             with self.assertRaisesRegex(pypi_release.ReleaseError, "Version file not found"):
                 pypi_release.stamp_version_file(missing, "1.0.0rc1")
 
+    def test_rejects_symlink_version_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "real_version.py"
+            target.write_text('__version__ = "1.0.0.dev0"\n', encoding="utf-8")
+            link = Path(tmp) / "_version.py"
+            link.symlink_to(target)
+            with self.assertRaisesRegex(pypi_release.ReleaseError, "symlink"):
+                pypi_release.stamp_version_file(link, "1.0.0rc1")
+            self.assertEqual(target.read_text(encoding="utf-8"), '__version__ = "1.0.0.dev0"\n')
+
     def test_rejects_missing_version_assignment_without_modifying_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             version_file = Path(tmp) / "_version.py"
@@ -279,11 +289,26 @@ class VerifyDistDirTest(unittest.TestCase):
             self.assertEqual(got_wheel, wheel)
             self.assertEqual(got_sdist, sdist)
 
+    def test_rejects_symlink_in_dist_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = Path(tmp) / "outside.whl"
+            outside.write_bytes(b"outside")
+            dist_dir = Path(tmp) / "dist"
+            dist_dir.mkdir()
+            (dist_dir / "xmc_metrics-1.0.0rc1-py3-none-any.whl").symlink_to(outside)
+            (dist_dir / "xmc_metrics-1.0.0rc1.tar.gz").write_bytes(b"s")
+            with self.assertRaisesRegex(pypi_release.ReleaseError, "Unexpected non-file entries"):
+                pypi_release.verify_dist_dir(dist_dir, "xmc-metrics", "1.0.0rc1")
+
     def test_rejects_malformed_wheel_tag_component_counts(self) -> None:
         malformed_wheels = [
             "xmc_metrics-1.0.0rc1-py3.whl",
             "xmc_metrics-1.0.0rc1-py3-none.whl",
             "xmc_metrics-1.0.0rc1-1-py3-none-any-extra.whl",
+            "xmc_metrics-1.0.0rc1-notdigit-py3-none-any.whl",
+            "xmc_metrics-1.0.0rc1-py3-none-any;id.whl",
+            "xmc_metrics-1.0.0rc1-py3-none-any .whl",
+            "xmc_metrics-1.0.0rc1-py3-none-any\nfoo.whl",
         ]
         for wheel_name in malformed_wheels:
             with self.subTest(wheel=wheel_name):
@@ -360,6 +385,12 @@ class ExitGateManifestTest(unittest.TestCase):
             ):
                 pypi_release.write_exit_gate_manifest(target_dir, ["xmc-metrics"], "1.0.0rc1")
 
+    def test_wraps_manifest_nul_byte_path_as_release_error(self) -> None:
+        with self.assertRaisesRegex(
+            pypi_release.ReleaseError, "Failed to write Exit Gate manifest"
+        ):
+            pypi_release.write_exit_gate_manifest(Path("bad\x00path"), ["xmc-metrics"], "1.0.0rc1")
+
 
 class GithubOutputTest(unittest.TestCase):
     """Tests for GitHub Actions output file writing."""
@@ -381,6 +412,20 @@ class GithubOutputTest(unittest.TestCase):
                 pypi_release.ReleaseError, "Refusing to write multiline GitHub output"
             ):
                 pypi_release._write_github_output(gh_output, "version", "1.0.0\ninjected=true")
+
+    def test_rejects_invalid_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            gh_output = Path(tmp) / "github_output.txt"
+            for bad_key in ("", "a=b", "a\nb", "a\rb"):
+                with self.subTest(key=bad_key):
+                    with self.assertRaisesRegex(
+                        pypi_release.ReleaseError, "Invalid GitHub output key"
+                    ):
+                        pypi_release._write_github_output(gh_output, bad_key, "1.0.0rc1")
+
+    def test_wraps_nul_byte_path_as_release_error(self) -> None:
+        with self.assertRaisesRegex(pypi_release.ReleaseError, "Failed to write GitHub output"):
+            pypi_release._write_github_output(Path("bad\x00path"), "version", "1.0.0rc1")
 
     def test_wraps_missing_parent_oserror(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

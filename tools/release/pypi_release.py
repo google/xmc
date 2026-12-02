@@ -117,11 +117,12 @@ def stamp_version_file(version_file: Path, version: str) -> None:
     """
     validated = validate_release_tag(version)
     try:
+        is_symlink = version_file.is_symlink()
         is_file = version_file.is_file()
     except OSError as exc:
         raise ReleaseError(f"Failed to stat version file {version_file}: {exc}") from exc
-    if not is_file:
-        raise ReleaseError(f"Version file not found: {version_file}")
+    if is_symlink or not is_file:
+        raise ReleaseError(f"Version file not found or is a symlink: {version_file}")
 
     try:
         original = version_file.read_text(encoding="utf-8")
@@ -172,7 +173,7 @@ def verify_dist_dir(dist_dir: Path, package: str, version: str) -> tuple[Path, P
         raise ReleaseError(f"Failed to list distribution directory {dist_dir}: {exc}") from exc
 
     try:
-        non_files = [entry.name for entry in entries if not entry.is_file()]
+        non_files = [entry.name for entry in entries if entry.is_symlink() or not entry.is_file()]
     except OSError as exc:
         raise ReleaseError(
             f"Failed to stat entries in distribution directory {dist_dir}: {exc}"
@@ -181,7 +182,8 @@ def verify_dist_dir(dist_dir: Path, package: str, version: str) -> tuple[Path, P
         raise ReleaseError(f"Unexpected non-file entries in {dist_dir}: {non_files}")
 
     wheel_re = re.compile(
-        rf"^{re.escape(dist_prefix)}-{re.escape(validated_version)}(?:-[^-]+){{3,4}}\.whl$"
+        rf"^{re.escape(dist_prefix)}-{re.escape(validated_version)}"
+        r"(?:-[0-9][A-Za-z0-9_]*)?(?:-[A-Za-z0-9._]+){3}\.whl$"
     )
     sdist_name = f"{dist_prefix}-{validated_version}.tar.gz"
 
@@ -248,7 +250,7 @@ def write_exit_gate_manifest(output_path: Path, packages: Sequence[str], version
     try:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise ReleaseError(f"Failed to write Exit Gate manifest {output_path}: {exc}") from exc
 
 
@@ -256,15 +258,17 @@ def _write_github_output(github_output: Path, key: str, value: str) -> None:
     """Append a single-line key=value output for GitHub Actions.
 
     Raises:
-        ReleaseError: If value contains newlines or github_output cannot be
+        ReleaseError: If key or value is invalid or github_output cannot be
             opened or written.
     """
+    if not key or any(ch in key for ch in ("\n", "\r", "=")):
+        raise ReleaseError(f"Invalid GitHub output key {key!r}.")
     if "\n" in value or "\r" in value:
         raise ReleaseError(f"Refusing to write multiline GitHub output for {key!r}.")
     try:
         with github_output.open("a", encoding="utf-8") as handle:
             handle.write(f"{key}={value}\n")
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise ReleaseError(f"Failed to write GitHub output {github_output}: {exc}") from exc
 
 
