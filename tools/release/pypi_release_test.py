@@ -225,6 +225,33 @@ class VerifyDistDirTest(unittest.TestCase):
             with self.assertRaisesRegex(pypi_release.ReleaseError, r"wheels=\[\]"):
                 pypi_release.verify_dist_dir(dist_dir, "xmc-metrics", "1.0.0rc1")
 
+    def test_accepts_wheel_with_optional_pep_427_build_tag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dist_dir = Path(tmp)
+            wheel = dist_dir / "xmc_metrics-1.0.0rc1-1-py3-none-any.whl"
+            sdist = dist_dir / "xmc_metrics-1.0.0rc1.tar.gz"
+            wheel.write_bytes(b"wheel")
+            sdist.write_bytes(b"sdist")
+
+            got_wheel, got_sdist = pypi_release.verify_dist_dir(dist_dir, "xmc-metrics", "1.0.0rc1")
+            self.assertEqual(got_wheel, wheel)
+            self.assertEqual(got_sdist, sdist)
+
+    def test_rejects_malformed_wheel_tag_component_counts(self) -> None:
+        malformed_wheels = [
+            "xmc_metrics-1.0.0rc1-py3.whl",
+            "xmc_metrics-1.0.0rc1-py3-none.whl",
+            "xmc_metrics-1.0.0rc1-1-py3-none-any-extra.whl",
+        ]
+        for wheel_name in malformed_wheels:
+            with self.subTest(wheel=wheel_name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    dist_dir = Path(tmp)
+                    (dist_dir / wheel_name).write_bytes(b"w")
+                    (dist_dir / "xmc_metrics-1.0.0rc1.tar.gz").write_bytes(b"s")
+                    with self.assertRaisesRegex(pypi_release.ReleaseError, r"wheels=\[\]"):
+                        pypi_release.verify_dist_dir(dist_dir, "xmc-metrics", "1.0.0rc1")
+
     def test_rejects_multiple_matching_wheels(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dist_dir = Path(tmp)

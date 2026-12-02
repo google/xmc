@@ -167,7 +167,9 @@ def verify_dist_dir(dist_dir: Path, package: str, version: str) -> tuple[Path, P
     if non_files:
         raise ReleaseError(f"Unexpected non-file entries in {dist_dir}: {non_files}")
 
-    wheel_re = re.compile(rf"^{re.escape(dist_prefix)}-{re.escape(validated_version)}-[^/]+\.whl$")
+    wheel_re = re.compile(
+        rf"^{re.escape(dist_prefix)}-{re.escape(validated_version)}(?:-[^-]+){{3,4}}\.whl$"
+    )
     sdist_name = f"{dist_prefix}-{validated_version}.tar.gz"
 
     wheels = [entry for entry in entries if wheel_re.fullmatch(entry.name)]
@@ -205,12 +207,11 @@ def build_exit_gate_manifest(packages: Sequence[str], version: str) -> dict[str,
     seen: set[str] = set()
     entries: list[dict[str, str]] = []
     for pkg in packages:
-        validated_pkg = validate_package_name(pkg)
-        norm = normalize_dist_name(validated_pkg)
+        norm = normalize_dist_name(pkg)
         if norm in seen:
-            raise ReleaseError(f"Duplicate package in manifest: {validated_pkg!r}")
+            raise ReleaseError(f"Duplicate package in manifest: {pkg!r}")
         seen.add(norm)
-        entries.append({"name": validated_pkg, "version": validated_version})
+        entries.append({"name": pkg, "version": validated_version})
 
     return {
         "publish_all": False,
