@@ -1,6 +1,6 @@
 # Agent Workflows (AI-Assisted)
 
-This repository includes pre-configured **Agent Skills** located under the [.agents/skills/](../.agents/skills) directory. These skills define structured workflows that allow the agent to automate complex operational and development tasks.
+This repository includes pre-configured **Agent Skills** located under the [.agents/skills/](../.agents/skills) directory. These skills define structured workflows that allow the agent to automate complex operational and development tasks. For the complete index of repository rules and skills, see [`.agents/AGENTS.md`](../.agents/AGENTS.md).
 
 > [!WARNING]
 > Do not modify the skill definition markdown files (`SKILL.md`) in the `.agents` folder directly.
