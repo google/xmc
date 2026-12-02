@@ -116,6 +116,30 @@ class _CallbackClient:
         return self._statuses
 
 
+def _drip_client(
+    port: int,
+    stop: threading.Event,
+    first_byte: threading.Event,
+    dripped: list[int],
+    errors: list[Exception],
+) -> None:
+    """Sends one byte every 50 ms until `stop` is set or 3 s elapses."""
+    end = time.monotonic() + 3.0
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1.0) as sock:
+            with contextlib.suppress(OSError):
+                sock.sendall(b"G")
+                dripped[0] += 1
+                first_byte.set()
+                while not stop.wait(0.05) and time.monotonic() < end:
+                    sock.sendall(b"G")
+                    dripped[0] += 1
+    except Exception as exc:
+        errors.append(exc)
+    finally:
+        first_byte.set()
+
+
 class LoopbackCallbackTest(unittest.TestCase):
     """Unit tests for `xm_cloud.cli.loopback_callback`."""
 
@@ -181,34 +205,13 @@ class LoopbackCallbackTest(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 3.0)
 
     def test_dripping_loopback_client_cannot_outlast_the_timeout(self) -> None:
-        # One byte every 50 ms resets a per-read socket timeout forever; only the
-        # wall-clock deadline ends the wait. The client gives up after 3 s, so a
-        # regression fails the test instead of hanging it.
-        stop = threading.Event()
-        first_byte = threading.Event()
+        stop, first_byte, dripped = threading.Event(), threading.Event(), [0]
         threads: list[threading.Thread] = []
         errors: list[Exception] = []
-        dripped = 0
-
-        def drip(port: int) -> None:
-            nonlocal dripped
-            end = time.monotonic() + 3.0
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=1.0) as s:
-                    with contextlib.suppress(OSError):
-                        s.sendall(b"G")
-                        dripped += 1
-                        first_byte.set()
-                        while not stop.wait(0.05) and time.monotonic() < end:
-                            s.sendall(b"G")
-                            dripped += 1
-            except Exception as exc:
-                errors.append(exc)
-            finally:
-                first_byte.set()
 
         def open_url(login_url: str) -> bool:
-            thread = threading.Thread(target=drip, args=(_port_of(login_url),), daemon=True)
+            args = (_port_of(login_url), stop, first_byte, dripped, errors)
+            thread = threading.Thread(target=_drip_client, args=args, daemon=True)
             threads.append(thread)
             thread.start()
             first_byte.wait(timeout=2.0)
@@ -232,8 +235,8 @@ class LoopbackCallbackTest(unittest.TestCase):
             for thread in threads:
                 thread.join(timeout=2.0)
 
-        self.assertEqual(errors, [])
-        self.assertGreater(dripped, 0)
+        self.assertEqual((len(threads), threads[0].is_alive(), errors), (1, False, []))
+        self.assertGreater(dripped[0], 0)
         self.assertLess(elapsed, 3.0)
 
     def test_idle_preconnect_does_not_delay_the_callback(self) -> None:
@@ -362,15 +365,17 @@ class LoopbackCallbackTest(unittest.TestCase):
                 self.assertEqual((statuses, client.locations), ([status], [location]))
 
     def test_await_loopback_code_redirects_to_an_internationalized_host(self) -> None:
-        # Header values must be Latin-1; the handler must still answer the browser.
+        # Header values must be Latin-1 and terminal output must survive strict ASCII streams.
         server = "https://\u4f8b\u3048.jp"
+        raw_out = io.BytesIO()
+        out = io.TextIOWrapper(raw_out, encoding="ascii", errors="strict")
         client = _CallbackClient(lambda state: [f"/callback?state={state}&code=c-1"])
         try:
             code = loopback_callback.await_loopback_code(
                 server,
                 "challenge-xyz",
                 client.open_url,
-                io.StringIO(),
+                out,
                 timeout=5.0,
                 build_url=_build_url,
                 validate_code=login_command._is_opaque_token,
@@ -378,9 +383,11 @@ class LoopbackCallbackTest(unittest.TestCase):
         finally:
             client.close()
         statuses = client.join()
+        out.flush()
 
         self.assertEqual((code, statuses), ("c-1", [302]))
         self.assertEqual(client.locations, ["https://%E4%BE%8B%E3%81%88.jp/api/cli/success"])
+        self.assertIn(b"Opening browser to sign in to", raw_out.getvalue())
 
     def test_await_loopback_code_times_out(self) -> None:
         with self.assertRaisesRegex(credentials.AuthError, "Timed out"):

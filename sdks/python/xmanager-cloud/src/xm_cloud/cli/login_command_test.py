@@ -173,6 +173,17 @@ def _s256(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
+def _send_loopback_callback(port: int, state: str, recorded: dict[str, object]) -> None:
+    """Sends a single well-formed loopback callback and records status, Location, or error."""
+    try:
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
+            conn.request("GET", f"/callback?state={state}&code=c-1")
+            resp = conn.getresponse()
+            recorded["status"], recorded["location"] = resp.status, resp.getheader("Location")
+    except BaseException as exc:  # Re-raised on the test thread.
+        recorded["error"] = exc
+
+
 class LoginCommandTest(unittest.TestCase):
     """Unit tests for `xmc login`."""
 
@@ -211,28 +222,15 @@ class LoginCommandTest(unittest.TestCase):
     def test_run_login_browser_flow_exchanges_the_verifier_for_the_loopback_challenge(
         self,
     ) -> None:
-        env, out = self._env(), io.StringIO()
+        env, out, err = self._env(), io.StringIO(), io.StringIO()
         recorded: dict[str, object] = {}
         threads: list[threading.Thread] = []
-
-        def send_callback(port: int, state: str) -> None:
-            try:
-                with contextlib.closing(
-                    http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-                ) as conn:
-                    conn.request("GET", f"/callback?state={state}&code=c-1")
-                    resp = conn.getresponse()
-                    recorded["status"] = resp.status
-                    recorded["location"] = resp.getheader("Location")
-            except BaseException as exc:  # Re-raised on the test thread below.
-                recorded["error"] = exc
 
         def open_url(login_url: str) -> bool:
             recorded["login_url"] = login_url
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(login_url).query)
-            thread = threading.Thread(
-                target=send_callback, args=(int(qs["port"][0]), qs["state"][0]), daemon=True
-            )
+            args = (int(qs["port"][0]), qs["state"][0], recorded)
+            thread = threading.Thread(target=_send_loopback_callback, args=args, daemon=True)
             threads.append(thread)
             thread.start()
             return True
@@ -243,23 +241,23 @@ class LoginCommandTest(unittest.TestCase):
         ):
             try:
                 rc = login_command.run_login(
-                    ["--timeout", "5"], env=env, out=out, open_url=open_url
+                    ["--timeout", "5"], env=env, out=out, err=err, open_url=open_url
                 )
             finally:
                 for thread in threads:
                     thread.join(timeout=10)
 
-        self.assertEqual(len(threads), 1)
-        self.assertFalse(threads[0].is_alive())
-        error = recorded.get("error")
-        if isinstance(error, BaseException):
+        self.assertEqual((len(threads), threads[0].is_alive(), err.getvalue()), (1, False, ""))
+        if isinstance(error := recorded.get("error"), BaseException):
             raise error
-        success = f"{_SERVER}/api/cli/success"
-        self.assertEqual((rc, recorded["status"], recorded["location"]), (0, 302, success))
+        self.assertEqual(
+            (rc, recorded["status"], recorded["location"]), (0, 302, f"{_SERVER}/api/cli/success")
+        )
         server, code, verifier = exchange.call_args.args
-        self.assertEqual((server, code), (_SERVER, "c-1"))
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(str(recorded["login_url"])).query)
-        self.assertEqual(query["code_challenge"], [_s256(verifier)])
+        self.assertEqual(
+            (server, code, query["code_challenge"]), (_SERVER, "c-1", [_s256(verifier)])
+        )
         self.assertIn(f"Logged in to {_SERVER} as researcher@example.com", out.getvalue())
         cached = credentials.load_credentials(credentials.credentials_path(env))
         self.assertEqual(cached[_SERVER]["access_token"], "jwt-token")
@@ -267,7 +265,14 @@ class LoginCommandTest(unittest.TestCase):
     def test_run_login_rejects_excessive_timeout_without_overflow(self) -> None:
         out, err = io.StringIO(), io.StringIO()
 
-        code = login_command.run_login(["--timeout", "1e15"], out=out, err=err)
+        code = login_command.run_login(
+            ["--timeout", "1e15"],
+            env=self._env(),
+            out=out,
+            err=err,
+            open_url=mock.Mock(side_effect=AssertionError("open_url")),
+            prompt=mock.Mock(side_effect=AssertionError("prompt")),
+        )
 
         self.assertEqual((code, out.getvalue()), (2, ""))
         self.assertIn("must be at most", err.getvalue())
@@ -612,6 +617,7 @@ class LoginCommandTest(unittest.TestCase):
         for server in ("not-a-url", "https://\u00fc..example.com"):
             with (
                 self.subTest(server=server),
+                mock.patch.dict(os.environ, {}, clear=True),
                 self.assertRaisesRegex(credentials.AuthError, "^Token exchange failed: "),
             ):
                 login_command.exchange_code(server, "code-1", "verifier-1")
@@ -653,7 +659,10 @@ class LoginCommandTest(unittest.TestCase):
                 self.assertRaisesRegex(credentials.AuthError, f"Cannot reach .*: {exc}"),
             ):
                 login_command._probe_cli_login(_SERVER)
-        with self.assertRaisesRegex(credentials.AuthError, "Cannot reach"):
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            self.assertRaisesRegex(credentials.AuthError, "Cannot reach"),
+        ):
             login_command._probe_cli_login("https://\u00fc..example.com")  # Not IDNA-encodable.
 
     def test_format_expiry(self) -> None:
@@ -992,7 +1001,12 @@ class LoginCommandTest(unittest.TestCase):
             mock.patch.object(loopback_callback, "_LoopbackServer", side_effect=OSError("denied")),
         ):
             rc = login_command.run_login(
-                [], env=self._env(), out=out, err=err, prompt=lambda _: "c"
+                [],
+                env=self._env(),
+                out=out,
+                err=err,
+                open_url=mock.Mock(side_effect=AssertionError("open_url")),
+                prompt=lambda _: "c",
             )
 
         self.assertEqual((rc, err.getvalue()), (0, ""))
@@ -1036,15 +1050,19 @@ class LoginCommandTest(unittest.TestCase):
         env = self._env()
         entry = {
             "access_token": "jwt",
-            "email": "u\x1b]0;pwned\x07@x.io",
+            "email": "u\x1b]0;pwned\x07\u00e9@x.io",
             "expires_at": _now() + 900,
         }
         credentials.save_credentials(credentials.credentials_path(env), {_SERVER: entry})
-        out, err = io.StringIO(), io.StringIO()
+        raw_out, raw_err = io.BytesIO(), io.BytesIO()
+        out = io.TextIOWrapper(raw_out, encoding="ascii", errors="strict")
+        err = io.TextIOWrapper(raw_err, encoding="ascii", errors="strict")
 
         self.assertEqual(login_command.run_login(["--status"], env=env, out=out, err=err), 0)
-        self.assertEqual(err.getvalue(), "")
-        self.assertIn("as u\\x1b]0;pwned\\x07@x.io until", out.getvalue())
+        out.flush()
+        err.flush()
+        self.assertEqual(raw_err.getvalue(), b"")
+        self.assertIn(b"as u\\x1b]0;pwned\\x07", raw_out.getvalue())
 
     def test_valid_entry_rejects_an_expiry_beyond_the_longest_grant(self) -> None:
         # The CLI never caches more than a year ahead; xdash.auth crashes on 10**400.
