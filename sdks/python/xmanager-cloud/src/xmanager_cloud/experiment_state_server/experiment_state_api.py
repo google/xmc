@@ -67,6 +67,8 @@ class ExperimentStateGRpcApi:
                 resolving authentication fails.
             ValueError: If authentication configuration contains invalid
                 characters.
+            grpc.FutureTimeoutError: If an insecure `http://` or fallback
+                channel times out waiting to become ready.
         """
         target = grpc_auth.get_xmanager_endpoint() if endpoint is None else endpoint
         self._stub, self._channel = _create_experiment_state_server_stub(target)

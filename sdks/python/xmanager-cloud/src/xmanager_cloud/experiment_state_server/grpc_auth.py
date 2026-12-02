@@ -94,19 +94,24 @@ def _parse_grpc_endpoint(endpoint: str) -> tuple[bool, str]:
     return False, stripped
 
 
+def _strip_userinfo(segment: str) -> str:
+    """Removes a leading `userinfo@` prefix from a host/authority segment."""
+    return segment.rsplit("@", 1)[1] if "@" in segment else segment
+
+
 def _sanitize_target_for_log(target: str) -> str:
-    """Strips userinfo, query parameters, and fragments from a target for safe logging."""
-    cleaned = target.split("#", 1)[0].split("?", 1)[0]
-    if "://" in cleaned:
-        scheme, rest = cleaned.split("://", 1)
-        authority, sep, path = rest.partition("/")
-        if "@" in authority:
-            authority = authority.rsplit("@", 1)[1]
-        return f"{scheme}://{authority}{sep}{path}"
-    authority, sep, path = cleaned.partition("/")
-    if "@" in authority:
-        authority = authority.rsplit("@", 1)[1]
-    return f"{authority}{sep}{path}"
+    """Strips userinfo, query, fragment, and control chars for safe logging."""
+    cleaned = "".join(ch for ch in target.split("#", 1)[0].split("?", 1)[0] if 32 <= ord(ch) < 127)
+    if "://" not in cleaned:
+        authority, sep, path = cleaned.partition("/")
+        return f"{_strip_userinfo(authority)}{sep}{path}"
+    scheme, rest = cleaned.split("://", 1)
+    authority, sep, path = rest.partition("/")
+    authority = _strip_userinfo(authority)
+    if scheme.lower() == "dns" and sep:
+        head, tail_sep, tail = path.partition("/")
+        path = f"{_strip_userinfo(head)}{tail_sep}{tail}"
+    return f"{scheme}://{authority}{sep}{path}"
 
 
 def _read_bounded_json(response: Any) -> dict[str, Any]:
@@ -239,7 +244,10 @@ def extract_email_from_jwt(token: str) -> str | None:
     return None
 
 
-def _email_from_env_or_cli(env: Mapping[str, str]) -> str | None:
+def _email_from_env_or_cli(
+    env: Mapping[str, str],
+    endpoint: str | None = None,
+) -> str | None:
     """Resolves user email from environment variables or cached CLI JWT."""
     if raw_email := env.get("XMC_USER_EMAIL", "").strip():
         if _is_valid_header_value(raw_email):
@@ -250,7 +258,7 @@ def _email_from_env_or_cli(env: Mapping[str, str]) -> str | None:
             return extracted
         _LOGGER.warning("XMC_AUTH_TOKEN is set but no identity claim could be extracted from it.")
         return None
-    if cached_token := load_cached_cli_token(env=env):
+    if cached_token := load_cached_cli_token(endpoint=endpoint, env=env):
         return extract_email_from_jwt(cached_token)
     return None
 
@@ -274,7 +282,10 @@ def _fetch_userinfo_email(creds: Any) -> str:
     return userinfo_email.strip()
 
 
-def get_current_user_email(env: Mapping[str, str] | None = None) -> str:
+def get_current_user_email(
+    env: Mapping[str, str] | None = None,
+    endpoint: str | None = None,
+) -> str:
     """Retrieves the email of the current authenticated user.
 
     Checks `XMC_USER_EMAIL`, `XMC_AUTH_TOKEN`, cached `xmc login` credentials,
@@ -283,6 +294,7 @@ def get_current_user_email(env: Mapping[str, str] | None = None) -> str:
 
     Args:
         env: Optional environment mapping (defaults to `os.environ`).
+        endpoint: Optional gRPC endpoint override used for cached CLI token lookup.
 
     Returns:
         The email address or subject identifier of the current user.
@@ -291,7 +303,7 @@ def get_current_user_email(env: Mapping[str, str] | None = None) -> str:
         RuntimeError: If the user email cannot be retrieved.
     """
     source = os.environ if env is None else env
-    if email := _email_from_env_or_cli(source):
+    if email := _email_from_env_or_cli(source, endpoint=endpoint):
         return email
 
     try:
@@ -299,9 +311,10 @@ def get_current_user_email(env: Mapping[str, str] | None = None) -> str:
         request = auth_requests.Request()
         if not creds.valid:
             creds.refresh(request)
-        if sa_email := getattr(creds, "service_account_email", None):
+        sa_email = getattr(creds, "service_account_email", None)
+        if isinstance(sa_email, str) and _is_valid_header_value(sa_email.strip()):
             _LOGGER.info("Using service account email.")
-            return str(sa_email)
+            return sa_email.strip()
         if raw_id_token := getattr(creds, "id_token", None):
             try:
                 claims = id_token.verify_oauth2_token(raw_id_token, request)
@@ -356,11 +369,10 @@ class IamIdTokenProvider:
                     stream=True,
                 )
                 with contextlib.closing(response):
-                    if 300 <= response.status_code < 400:
+                    if response.status_code != 200:
                         raise RuntimeError(
-                            f"Unexpected redirect from IAM API: HTTP {response.status_code}"
+                            f"Failed to get IAM ID token: HTTP {response.status_code}"
                         )
-                    response.raise_for_status()
                     token = _read_bounded_json(response).get("token")
             if not isinstance(token, str) or not _is_valid_token(token.strip()):
                 raise ValueError("IAM generateIdToken returned an invalid or empty token.")
@@ -412,7 +424,10 @@ class AuthMetadataPlugin(grpc.AuthMetadataPlugin):  # type: ignore[misc]
         del context
         try:
             token = self._token_provider()
-            callback([("authorization", f"Bearer {token}")], None)
+            cleaned = token.strip() if isinstance(token, str) else ""
+            if not _is_valid_token(cleaned):
+                raise ValueError("Bearer token is empty or contains invalid header characters.")
+            callback([("authorization", f"Bearer {cleaned}")], None)
         except Exception as exc:
             callback(None, exc)
 
@@ -425,8 +440,14 @@ class AuditMetadataInterceptor(grpc.UnaryUnaryClientInterceptor):  # type: ignor
 
         Args:
             user_email: Email or subject identifier to attach if non-empty.
+
+        Raises:
+            ValueError: If `user_email` is non-empty and contains invalid header characters.
         """
-        self._user_email = user_email
+        cleaned = user_email.strip()
+        if cleaned and not _is_valid_header_value(cleaned):
+            raise ValueError("user_email contains invalid header characters.")
+        self._user_email = cleaned
 
     def intercept_unary_unary(
         self,
@@ -459,9 +480,21 @@ class BearerAuthInterceptor(grpc.UnaryUnaryClientInterceptor):  # type: ignore[m
         Args:
             token: Static bearer token string or zero-argument provider callable.
             user_email: Optional audit email to attach as `x-goog-user-email`.
+
+        Raises:
+            ValueError: If a static `token` or `user_email` contains invalid header characters.
         """
-        self._token_provider: Callable[[], str] = token if callable(token) else (lambda: token)
-        self._user_email = user_email
+        cleaned_email = user_email.strip()
+        if cleaned_email and not _is_valid_header_value(cleaned_email):
+            raise ValueError("user_email contains invalid header characters.")
+        if isinstance(token, str):
+            cleaned_tok = token.strip()
+            if cleaned_tok and not _is_valid_token(cleaned_tok):
+                raise ValueError("Bearer token contains invalid header characters.")
+            self._token_provider: Callable[[], str] = lambda: cleaned_tok
+        else:
+            self._token_provider = token
+        self._user_email = cleaned_email
 
     def intercept_unary_unary(
         self,
@@ -478,10 +511,17 @@ class BearerAuthInterceptor(grpc.UnaryUnaryClientInterceptor):  # type: ignore[m
 
         Returns:
             The response future or value returned by `continuation`.
+
+        Raises:
+            ValueError: If a dynamic token provider returns invalid header characters.
         """
         metadata = list(client_call_details.metadata or [])
-        if token := self._token_provider():
-            metadata.append(("authorization", f"Bearer {token}"))
+        raw_token = self._token_provider()
+        if raw_token:
+            cleaned_tok = raw_token.strip()
+            if not _is_valid_token(cleaned_tok):
+                raise ValueError("Bearer token contains invalid header characters.")
+            metadata.append(("authorization", f"Bearer {cleaned_tok}"))
         if self._user_email:
             metadata.append(("x-goog-user-email", self._user_email))
         return continuation(client_call_details._replace(metadata=metadata), request)
@@ -578,7 +618,7 @@ def _resolve_channel_identity(
     user_email = (
         (raw_email if _is_valid_header_value(raw_email) else "")
         or (auth_token and extract_email_from_jwt(auth_token))
-        or get_current_user_email(source)
+        or get_current_user_email(source, endpoint=endpoint)
     )
     return explicit_token, auth_token, user_email
 
@@ -603,6 +643,8 @@ def create_grpc_channel(
             cannot be resolved.
         ValueError: If `XMC_AUTH_TOKEN`, `IAP_CLIENT_ID`, or `XMC_CLIENT_SA`
             contains invalid characters.
+        grpc.FutureTimeoutError: If an insecure `http://` or fallback channel
+            times out waiting to become ready.
     """
     source = os.environ if env is None else env
     use_http, target = _parse_grpc_endpoint(endpoint)
@@ -628,7 +670,7 @@ def create_grpc_channel(
             "Secure gRPC connection to %s failed (%s). Falling back to insecure channel "
             "as requested by configuration.",
             safe_target,
-            exc,
+            type(exc).__name__,
         )
         fallback_token = explicit_token or load_cached_cli_token(f"http://{target}", source)
         fallback_provider = _resolve_token_provider(fallback_token, True, source)

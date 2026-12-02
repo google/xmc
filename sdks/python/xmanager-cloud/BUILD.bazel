@@ -105,6 +105,9 @@ py_test(
     name = "install_smoke_check_test",
     srcs = ["install_smoke_check_test.py"],
     # The test compares the smoke-check module list with every file in the package.
-    data = glob(["src/xm_cloud/cli/*.py"]),
+    data = glob([
+        "src/xm_cloud/cli/*.py",
+        "src/xmanager_cloud/**/*.py",
+    ]),
     deps = [":install_smoke_check"],
 )
