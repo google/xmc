@@ -23,6 +23,7 @@ explicit version-pinned OSS Exit Gate manifest.json files.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -40,6 +41,7 @@ _RELEASE_TAG_RE = re.compile(
 _PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
 _VERSION_LINE_RE = re.compile(r'^__version__[ \t]*=[ \t]*["\'][^"\']*["\'][ \t]*$', re.MULTILINE)
 _GITHUB_OUTPUT_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
+_MAX_VERSION_FILE_BYTES = 64 * 1024
 
 
 class ReleaseError(ValueError):
@@ -107,6 +109,24 @@ def normalize_dist_name(package: str) -> str:
     return re.sub(r"[-_.]+", "_", package).lower()
 
 
+def _read_regular_file(path: Path, max_bytes: int) -> str:
+    """Read a regular UTF-8 file up to max_bytes without following symlinks or blocking."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"Refusing to read non-regular file: {path}")
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            raw = handle.read(max_bytes + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(raw) > max_bytes:
+        raise ReleaseError(f"Version file {path} exceeds maximum size of {max_bytes} bytes.")
+    return raw.decode("utf-8")
+
+
 def stamp_version_file(version_file: Path, version: str) -> None:
     """Stamp __version__ in a Python version module in place.
 
@@ -116,21 +136,18 @@ def stamp_version_file(version_file: Path, version: str) -> None:
 
     Raises:
         ReleaseError: If version is invalid, version_file does not exist,
-            cannot be read or written as UTF-8, or does not contain exactly
-            one __version__ assignment line.
+            is a symlink or non-regular file, exceeds size limits, cannot be
+            read or written as UTF-8, or does not contain exactly one
+            __version__ assignment line.
     """
     validated = validate_release_tag(version)
     try:
-        is_symlink = version_file.is_symlink()
-        is_file = version_file.is_file()
-    except OSError as exc:
-        raise ReleaseError(f"Failed to stat version file {version_file}: {exc}") from exc
-    if is_symlink or not is_file:
-        raise ReleaseError(f"Version file not found or is a symlink: {version_file}")
-
-    try:
-        original = version_file.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+        original = _read_regular_file(version_file, _MAX_VERSION_FILE_BYTES)
+    except FileNotFoundError as exc:
+        raise ReleaseError(f"Version file not found: {version_file}") from exc
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        if isinstance(exc, OSError) and exc.errno == errno.ELOOP:
+            raise ReleaseError(f"Refusing to read symlink version file: {version_file}") from exc
         raise ReleaseError(f"Failed to read version file {version_file}: {exc}") from exc
 
     updated, count = _VERSION_LINE_RE.subn(f'__version__ = "{validated}"', original)
@@ -141,8 +158,9 @@ def stamp_version_file(version_file: Path, version: str) -> None:
     if not updated.endswith("\n"):
         updated += "\n"
     try:
-        version_file.write_text(updated, encoding="utf-8")
-    except OSError as exc:
+        with _open_regular_output_file(version_file, append=False) as handle:
+            handle.write(updated)
+    except (OSError, ValueError) as exc:
         raise ReleaseError(f"Failed to write version file {version_file}: {exc}") from exc
 
 
@@ -188,7 +206,7 @@ def verify_dist_dir(dist_dir: Path, package: str, version: str) -> tuple[Path, P
 
     wheel_re = re.compile(
         rf"^{re.escape(dist_prefix)}-{re.escape(validated_version)}"
-        r"(?:-[0-9][A-Za-z0-9_]*)?(?:-[A-Za-z0-9._]+){3}\.whl$"
+        r"(?:-[0-9][A-Za-z0-9_]*)?(?:-[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*){3}\.whl$"
     )
     sdist_name = f"{dist_prefix}-{validated_version}.tar.gz"
 
@@ -295,7 +313,9 @@ def _write_github_output(github_output: Path, key: str, value: str) -> None:
 def _cmd_validate_tag(args: argparse.Namespace) -> int:
     """Handle the validate-tag subcommand."""
     version = validate_release_tag(args.tag)
-    if args.github_output:
+    if args.github_output is not None:
+        if not args.github_output:
+            raise ReleaseError("GitHub output path must not be empty.")
         _write_github_output(Path(args.github_output), "version", version)
     print(version)
     return 0

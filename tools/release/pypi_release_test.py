@@ -162,20 +162,39 @@ class StampVersionFileTest(unittest.TestCase):
                 '"""Version module."""\n\n__version__ = "1.2.3"\n\nNEXT = 1\n',
             )
 
-    def test_wraps_stat_oserror_on_version_file(self) -> None:
+    def test_wraps_read_permission_error_on_version_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             version_file = Path(tmp) / "_version.py"
-            with mock.patch.object(Path, "is_file", side_effect=PermissionError("denied")):
+            with mock.patch.object(os, "open", side_effect=PermissionError("denied")):
                 with self.assertRaisesRegex(
-                    pypi_release.ReleaseError, "Failed to stat version file.*denied"
+                    pypi_release.ReleaseError, "Failed to read version file.*denied"
                 ):
                     pypi_release.stamp_version_file(version_file, "1.0.0rc1")
+
+    def test_rejects_non_regular_fifo_version_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fifo = Path(tmp) / "_version.fifo"
+            os.mkfifo(fifo)
+            with self.assertRaisesRegex(
+                pypi_release.ReleaseError, "Refusing to read non-regular file"
+            ):
+                pypi_release.stamp_version_file(fifo, "1.0.0rc1")
+
+    def test_rejects_oversized_version_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            version_file = Path(tmp) / "_version.py"
+            padding = "#" * (pypi_release._MAX_VERSION_FILE_BYTES + 10)
+            version_file.write_text(f'{padding}\n__version__ = "1.0.0.dev0"\n', encoding="utf-8")
+            with self.assertRaisesRegex(pypi_release.ReleaseError, "exceeds maximum size"):
+                pypi_release.stamp_version_file(version_file, "1.0.0rc1")
 
     def test_wraps_write_oserror_as_release_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             version_file = Path(tmp) / "_version.py"
             version_file.write_text('__version__ = "1.0.0.dev0"\n', encoding="utf-8")
-            with mock.patch.object(Path, "write_text", side_effect=OSError("disk full")):
+            with mock.patch.object(
+                pypi_release, "_open_regular_output_file", side_effect=OSError("disk full")
+            ):
                 with self.assertRaisesRegex(
                     pypi_release.ReleaseError, "Failed to write version file.*disk full"
                 ):
@@ -312,6 +331,21 @@ class VerifyDistDirTest(unittest.TestCase):
             with self.assertRaisesRegex(pypi_release.ReleaseError, "Unexpected non-file entries"):
                 pypi_release.verify_dist_dir(dist_dir, "xmc-metrics", "1.0.0rc1")
 
+    def test_accepts_wheel_with_compressed_pep_427_tags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dist_dir = Path(tmp)
+            wheel = (
+                dist_dir
+                / "xmc_metrics-1.0.0rc1-py2.py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+            )
+            sdist = dist_dir / "xmc_metrics-1.0.0rc1.tar.gz"
+            wheel.write_bytes(b"wheel")
+            sdist.write_bytes(b"sdist")
+
+            got_wheel, got_sdist = pypi_release.verify_dist_dir(dist_dir, "xmc-metrics", "1.0.0rc1")
+            self.assertEqual(got_wheel, wheel)
+            self.assertEqual(got_sdist, sdist)
+
     def test_rejects_malformed_wheel_tag_component_counts(self) -> None:
         malformed_wheels = [
             "xmc_metrics-1.0.0rc1-py3.whl",
@@ -321,6 +355,7 @@ class VerifyDistDirTest(unittest.TestCase):
             "xmc_metrics-1.0.0rc1-py3-none-any;id.whl",
             "xmc_metrics-1.0.0rc1-py3-none-any .whl",
             "xmc_metrics-1.0.0rc1-py3-none-any\nfoo.whl",
+            "xmc_metrics-1.0.0rc1-.-..-....whl",
         ]
         for wheel_name in malformed_wheels:
             with self.subTest(wheel=wheel_name):
@@ -403,7 +438,7 @@ class ExitGateManifestTest(unittest.TestCase):
         ):
             pypi_release.write_exit_gate_manifest(Path("bad\x00path"), ["xmc-metrics"], "1.0.0rc1")
 
-    def test_rejects_symlink_and_fifo_manifest_output(self) -> None:
+    def test_rejects_symlink_manifest_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             victim = Path(tmp) / "victim.txt"
             victim.write_text("original", encoding="utf-8")
@@ -415,12 +450,19 @@ class ExitGateManifestTest(unittest.TestCase):
                 pypi_release.write_exit_gate_manifest(link, ["xmc-metrics"], "1.0.0rc1")
             self.assertEqual(victim.read_text(encoding="utf-8"), "original")
 
+    def test_rejects_non_regular_fifo_manifest_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
             fifo = Path(tmp) / "manifest.fifo"
             os.mkfifo(fifo)
-            with self.assertRaisesRegex(
-                pypi_release.ReleaseError, "Failed to write Exit Gate manifest"
-            ):
-                pypi_release.write_exit_gate_manifest(fifo, ["xmc-metrics"], "1.0.0rc1")
+            reader_fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                with self.assertRaisesRegex(
+                    pypi_release.ReleaseError, "Refusing to write non-regular file"
+                ):
+                    pypi_release.write_exit_gate_manifest(fifo, ["xmc-metrics"], "1.0.0rc1")
+                self.assertEqual(os.read(reader_fd, 64), b"")
+            finally:
+                os.close(reader_fd)
 
 
 class GithubOutputTest(unittest.TestCase):
@@ -454,7 +496,7 @@ class GithubOutputTest(unittest.TestCase):
                     ):
                         pypi_release._write_github_output(gh_output, bad_key, "1.0.0rc1")
 
-    def test_rejects_symlink_and_fifo_github_output(self) -> None:
+    def test_rejects_symlink_github_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             victim = Path(tmp) / "victim.txt"
             victim.write_text("original\n", encoding="utf-8")
@@ -464,10 +506,19 @@ class GithubOutputTest(unittest.TestCase):
                 pypi_release._write_github_output(link, "version", "1.0.0rc1")
             self.assertEqual(victim.read_text(encoding="utf-8"), "original\n")
 
+    def test_rejects_non_regular_fifo_github_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
             fifo = Path(tmp) / "github_output.fifo"
             os.mkfifo(fifo)
-            with self.assertRaisesRegex(pypi_release.ReleaseError, "Failed to write GitHub output"):
-                pypi_release._write_github_output(fifo, "version", "1.0.0rc1")
+            reader_fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                with self.assertRaisesRegex(
+                    pypi_release.ReleaseError, "Refusing to write non-regular file"
+                ):
+                    pypi_release._write_github_output(fifo, "version", "1.0.0rc1")
+                self.assertEqual(os.read(reader_fd, 64), b"")
+            finally:
+                os.close(reader_fd)
 
     def test_wraps_nul_byte_path_as_release_error(self) -> None:
         with self.assertRaisesRegex(pypi_release.ReleaseError, "Failed to write GitHub output"):
@@ -501,6 +552,13 @@ class CliMainTest(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(stdout.getvalue().strip(), "1.0.0rc1")
             self.assertEqual(gh_output.read_text(encoding="utf-8"), "version=1.0.0rc1\n")
+
+    def test_validate_tag_rejects_empty_github_output_path(self) -> None:
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            rc = pypi_release.main(["validate-tag", "--tag", "1.0.0rc1", "--github-output", ""])
+        self.assertEqual(rc, 1)
+        self.assertIn("GitHub output path must not be empty", stderr.getvalue())
 
     def test_validate_tag_invalid_returns_nonzero_and_prints_error(self) -> None:
         stderr = io.StringIO()
