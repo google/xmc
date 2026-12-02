@@ -114,7 +114,7 @@ vars:
   # Enable Resource Optimization & Diagnostics (ROD) Data Provider
   rod_deployment_enabled: true
 
-  # Run Log Monitor as a GKE Deployment instead of a Cloud Run service
+  # Enable Log Monitor GKE Deployment
   log_monitor_deployment_enabled: true
 
   # Enable Health Service (backs the Admin Panel)

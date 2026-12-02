@@ -1164,21 +1164,6 @@ image_tag: latest
             env=ANY,
         )
 
-    def test_build_verify_env(self):
-        env = deploy_dev_env._build_verify_env(self.valid_config)
-        self.assertEqual(
-            env,
-            {
-                "ENVIRONMENT": "dev",
-                "REGION": "us-central1",
-                "PROJECT_ID": "my-project",
-                "LOG_MONITOR_DEPLOYMENT_ENABLED": "true",
-            },
-        )
-        cfg_without_lm = replace(self.valid_config, log_monitor_deployment_enabled=False)
-        env_lm = deploy_dev_env._build_verify_env(cfg_without_lm)
-        self.assertEqual(env_lm["LOG_MONITOR_DEPLOYMENT_ENABLED"], "false")
-
     @patch("tools.dev_env.deploy_dev_env.wait_for_deployments_ready")
     @patch("tools.dev_env.deploy_dev_env.run_command")
     @patch("time.sleep")
@@ -1221,12 +1206,6 @@ image_tag: latest
                 ),
                 call(
                     [sys.executable, "./deploy/ctk_v2/verify_xmc.py"],
-                    env={
-                        "ENVIRONMENT": "dev",
-                        "REGION": "us-central1",
-                        "PROJECT_ID": "my-project",
-                        "LOG_MONITOR_DEPLOYMENT_ENABLED": "true",
-                    },
                     log_on_error=False,
                 ),
                 call(

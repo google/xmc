@@ -20,7 +20,7 @@ to. Read [Architecture Overview](overview.md) first for how these fit together.
 | Ingestion Gateway | [`cmd/ingestion_gateway`](../../cmd/ingestion_gateway) | GKE `Deployment` (HPA) | HTTP `8080` | `ingestion-gateway` component enabled (in `xmc-profile`, actuated by XMC Bridge) |
 | XMC Bridge | [`cmd/xmc_bridge`](../../cmd/xmc_bridge) | GKE `Deployment` | gRPC client only | always |
 | Study Controller | [`cmd/study_controller`](../../cmd/study_controller) | GKE `Deployment` (`xmc-cmp-hpo` release installed by XMC Bridge) | HTTP `8080` (health & metrics), Redis stream consumer (`xmc-study-reconcile-stream`), gRPC client to ESS and Vizier | `hpo` component enabled |
-| Log Monitor | [`cmd/log_monitor`](../../cmd/log_monitor) | GKE `Deployment` (or Cloud Run service) | HTTP `8080` (health) | `logMonitorDeployment.enabled` (default `true`) |
+| Log Monitor | [`cmd/log_monitor`](../../cmd/log_monitor) | GKE `Deployment` | HTTP `8080` (health) | `logMonitorDeployment.enabled` (default `true`) |
 | Component Linter | [`cmd/component-linter`](../../cmd/component-linter) | Developer workstation / CI | CLI | n/a |
 
 Container images are pinned per service through the `*_custom_image` values in
@@ -96,7 +96,7 @@ The operator-facing diagnostic and scheduling control surface, reachable at `/v1
 
 - `GetHealthStatus` — runs checks in parallel against the ESS and XID Spanner databases (including
   reporting the applied schema migration version), Redis, peer gRPC services via the standard gRPC
-  health protocol, peer HTTP services, and Cloud Run services such as the Log Monitor.
+  health protocol, and peer HTTP services (including the Log Monitor).
 - `ListConfigEntries` — returns the effective runtime configuration of the deployment, so operators
   can confirm what a running pod actually has rather than what the chart intended.
 - `GetUserInfo` — returns the calling identity as the platform sees it, including group membership
@@ -108,7 +108,7 @@ The operator-facing diagnostic and scheduling control surface, reachable at `/v1
   Actuator replicas over `xmc-pause-stream`, and (on resume) publish a resumption trigger to
   `xmc-scheduling-resume-stream` for the ESS resumption worker.
 
-**Depends on:** Cloud Spanner (both databases), Redis, ESS, XID, Cloud Run API, Cloud Identity API.
+**Depends on:** Cloud Spanner (both databases), Redis, ESS, XID, Log Monitor, Cloud Identity API.
 
 ### 2.4 Dashboard Service
 
