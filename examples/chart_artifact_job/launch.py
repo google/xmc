@@ -119,8 +119,7 @@ def _resolve_dashboard_endpoint() -> str:
 
     endpoint = xmanager_endpoint
     for prefix in ("dns:///", "dns://", "grpc://", "https://", "http://"):
-        if endpoint.startswith(prefix):
-            endpoint = endpoint[len(prefix) :]
+        endpoint = endpoint.removeprefix(prefix)
     endpoint = endpoint.split(":")[0]  # Remove port if present
 
     if endpoint.startswith("grpc.api."):
