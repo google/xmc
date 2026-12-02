@@ -580,6 +580,26 @@ class TestConfigLoader(unittest.TestCase):
             load_and_validate_config(str(self.config_path))
         self.assertIn("value 'xmc-dev!' is invalid", str(cm.exception))
 
+    def test_load_and_validate_config_rejects_non_artifact_registry_uri(self):
+        gcr_yaml = self.valid_yaml.replace(
+            "us-central1-docker.pkg.dev/my-project/xmc",
+            "gcr.io/my-project/xmc",
+        )
+        self.config_path.write_text(gcr_yaml, encoding="utf-8")
+        with self.assertRaises(ValueError) as cm:
+            load_and_validate_config(str(self.config_path))
+        self.assertIn(
+            "Field 'image_registry' value 'gcr.io/my-project/xmc' is invalid", str(cm.exception)
+        )
+
+        subpath_yaml = self.valid_yaml.replace(
+            "us-central1-docker.pkg.dev/my-project/xmc",
+            "us-central1-docker.pkg.dev/my-project/xmc/subpath",
+        )
+        self.config_path.write_text(subpath_yaml, encoding="utf-8")
+        config = load_and_validate_config(str(self.config_path))
+        self.assertEqual(config.image_registry, "us-central1-docker.pkg.dev/my-project/xmc/subpath")
+
     @patch.dict(os.environ, {"PROJECT_ID": "env-project", "XMC_DEPLOYMENT_NAME": "env-deploy"})
     def test_load_and_validate_config_env_overrides(self):
         self.config_path.write_text(self.valid_yaml, encoding="utf-8")

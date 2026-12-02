@@ -41,6 +41,7 @@ select = [
     "UP",      # pyupgrade (syntax modernization up to target-version)
     "SIM",     # flake8-simplify (code simplification)
     "C4",      # flake8-comprehensions (better list/dict comprehensions)
+    "FURB",    # refurb: flag hand-rolled code that reimplements stdlib idioms
     "PLW1510", # Pylint: Subprocess run without check=True
     "PIE800",  # flake8-pie: Unnecessary dict kwargs spread
     "PIE804",  # flake8-pie: Unnecessary dict unpack in function call

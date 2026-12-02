@@ -17,6 +17,7 @@ blueprint_name: xmanager-on-cloud-v2
 vars:
   deployment_name: xmc-v2-test
   project_id:
+  reader_service_accounts: [] # Additional custom GCP service account emails granted repository-scoped Artifact Registry reader access
 
   region:
   domain_name:          # Base domain name (e.g. example.com)
@@ -86,6 +87,7 @@ vars:
   health_scheduling_resume_batch_size: 100
   health_scheduling_resume_max_backlog: 500
   pause_scheduling_enabled: true
+  rod_resource_availability_screen: false
   # SHA-256 of the deploy/helm chart contents, recorded in the umbrella Helm release description.
   # Terraform does not detect template-only chart changes; a changed hash forces a real Helm upgrade
   # so removed templates are pruned. Set automatically by tools/dev_env; optional elsewhere.
@@ -143,12 +145,8 @@ deployment_groups:
       # need, would additionally hand the actuator and the reconciler read access to the IAM
       # policies on Spanner, GCS and everything else in the project, which none of them require.
       project_roles: '$(concat([
-        "logging.logWriter",
         "monitoring.metricWriter",
-        "monitoring.viewer",
-        "stackdriver.resourceMetadata.writer",
         "storage.objectAdmin",
-        "artifactregistry.reader",
         "serviceusage.serviceUsageConsumer",
         "browser"
       ], vars.enable_managed_mldiagnostics ? ["hypercomputecluster.editor"] : []))'
@@ -273,10 +271,16 @@ deployment_groups:
         "logging.logWriter",
         "monitoring.metricWriter",
         "monitoring.viewer",
-        "stackdriver.resourceMetadata.writer",
-        "storage.objectViewer",
-        "artifactregistry.reader"
+        "stackdriver.resourceMetadata.writer"
       ], vars.enable_managed_mldiagnostics ? ["storage.objectAdmin"] : []))'
+
+  - id: artifact_registry_reader_iam
+    source: ./deploy/ctk_v2/modules/artifact-registry-iam
+    use: [node_pool_service_account]
+    settings:
+      image_registry: $(vars.image_registry)
+      node_service_account_email: $(node_pool_service_account.service_account_email)
+      reader_service_accounts: $(vars.reader_service_accounts)
 
   - id: xmc_wi_binding_ess
     source: modules/project/workload_identity_binding
@@ -349,7 +353,7 @@ deployment_groups:
 
   - id: compute_cluster
     source: modules/scheduler/gke-cluster
-    use: [network, workload_service_account]
+    use: [network, node_pool_service_account]
     settings:
       deployment_name: xmc-$(vars.deployment_name)-$(vars.environment)
       region: $(vars.region)
@@ -358,7 +362,7 @@ deployment_groups:
       enable_gcsfuse_csi: true
       enable_private_endpoint: false
       gcp_public_cidrs_access_enabled: $(vars.gcp_public_cidrs_access_enabled)
-      configure_workload_identity_sa: true
+      configure_workload_identity_sa: false
       enable_vertical_pod_autoscaling: true
       enable_ml_diagnostics: $(vars.enable_managed_mldiagnostics)
       master_authorized_networks:
@@ -521,6 +525,9 @@ deployment_groups:
         type: auto
       - name: featureFlags.pause_scheduling_enabled
         value: $(vars.pause_scheduling_enabled)
+        type: auto
+      - name: featureFlags.rod_resource_availability_screen
+        value: $(vars.rod_resource_availability_screen)
         type: auto
       - name: redisAddr
         value: "$(redis.redis_host):$(redis.redis_port)"

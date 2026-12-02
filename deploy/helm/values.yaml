@@ -44,6 +44,7 @@ postgres_migrator_custom_image: "us-docker.pkg.dev/YOUR_GCP_PROJECT_ID/xmc/postg
 
 featureFlags:
   pause_scheduling_enabled: true
+  rod_resource_availability_screen: false
 
 componentsDeployment:
   cmsAddress: "grpc-service:50051"

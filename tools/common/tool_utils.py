@@ -216,7 +216,7 @@ CONFIG_VALIDATION_SCHEMAS = {
     "environment": r"^[a-zA-Z0-9_-]+$",
     "region": r"^[a-z0-9-]+$",
     "domain_name": r"^[a-zA-Z0-9.-]+$",
-    "image_registry": r"^[a-zA-Z0-9./:-]+$",
+    "image_registry": r"^[a-z0-9-]+-docker\.pkg\.dev/[^/]+/[^/]+(/.*)?$",
     "image_tag": r"^[a-zA-Z0-9_.-]+$",
 }
 
