@@ -131,11 +131,14 @@ class DashboardTest(unittest.TestCase):
             dashboard.create_dashboard(title="Empty Dash", charts=[])
         self.mock_stub.CreateDashboard.assert_not_called()
 
-    def test_dashboard_defaults_to_cached_stub_and_handles_empty_name(self) -> None:
-        dash = dashboard.Dashboard(dashboard_pb2.Dashboard(title="Unnamed"))
+    def test_dashboard_defaults_to_cached_stub(self) -> None:
+        dash = dashboard.Dashboard(dashboard_pb2.Dashboard(name="dashboards/1", title="Dash"))
+        self.assertIs(dash._stub, self.mock_stub)
+
+    def test_dashboard_empty_name_yields_empty_id(self) -> None:
+        dash = dashboard.Dashboard(dashboard_pb2.Dashboard(title="Unnamed"), stub=self.mock_stub)
         self.assertEqual(dash.name, "")
         self.assertEqual(dash.id, "")
-        self.assertIs(dash._stub, self.mock_stub)
 
     def test_dashboard_exposes_no_delete_methods(self) -> None:
         dash = dashboard.Dashboard(
@@ -229,8 +232,10 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(self.mock_stub.ListDashboards.call_count, 3)
 
     def test_dashboard_update_scalar_fields(self) -> None:
+        plot = dashboard.create_plot(title="Plot 1")
+        chart = dashboard.create_chart(title="Chart 1", experiment_id=123, plots=[plot])
         proto = dashboard_pb2.Dashboard(name="dashboards/789", title="Old Title")
-        dash = dashboard.Dashboard(proto, stub=self.mock_stub)
+        dash = dashboard.Dashboard(proto, charts=[chart], stub=self.mock_stub)
         updated = dashboard_pb2.Dashboard(
             name="dashboards/789", title="New Title", description="Updated"
         )
@@ -246,6 +251,7 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(list(request.update_mask.paths), ["title", "description"])
         self.assertEqual(call.kwargs, {"timeout": dashboard._DEFAULT_RPC_TIMEOUT_SECONDS})
         self.assertEqual(dash.title, "New Title")
+        self.assertEqual(len(dash.charts), 1)
 
     def test_dashboard_update_repeated_chart_ids(self) -> None:
         plot = dashboard.create_plot(title="Plot 1")
@@ -383,7 +389,7 @@ class GetDashboardServiceStubTest(unittest.TestCase):
         self.addCleanup(self.creds_patch.stop)
         self.addCleanup(dashboard.get_dashboard_service_stub.cache_clear)
 
-    def test_unset_and_blank_endpoint_default_to_localhost_and_cache_stub(self) -> None:
+    def test_unset_endpoint_defaults_to_localhost_and_caches_stub(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=True):
             stub1 = dashboard.get_dashboard_service_stub()
             stub2 = dashboard.get_dashboard_service_stub()
@@ -391,8 +397,7 @@ class GetDashboardServiceStubTest(unittest.TestCase):
             self.mock_insecure.assert_called_once_with("localhost:8080")
             self.mock_secure.assert_not_called()
 
-        dashboard.get_dashboard_service_stub.cache_clear()
-        self.mock_insecure.reset_mock()
+    def test_blank_endpoint_defaults_to_localhost(self) -> None:
         with mock.patch.dict(os.environ, {"XMANAGER_DASHBOARD_ENDPOINT": " \t "}, clear=True):
             stub = dashboard.get_dashboard_service_stub()
             self.assertIsNotNone(stub)
@@ -459,20 +464,21 @@ class GetDashboardServiceStubTest(unittest.TestCase):
                     self.assertIsNotNone(stub)
 
     def test_unsafe_endpoint_characters_raise_without_echoing_raw_value(self) -> None:
-        for endpoint in (
-            "localhost:secret@evil.com",
-            "dns:///localhost:secret@evil.com",
-            "localhost:8080?token=secret",
-            "localhost:8080#secret",
-            "localhost:8080\nsecret",
-            "localhost:\x00secret",
-            "localhost:8080\udcffsecret",
-            "localhost:8080 secret",
-        ):
+        cases = (
+            ("localhost:secret@evil.com", "credentials, a query, or a fragment"),
+            ("dns:///localhost:secret@evil.com", "credentials, a query, or a fragment"),
+            ("localhost:8080?token=secret", "credentials, a query, or a fragment"),
+            ("localhost:8080#secret", "credentials, a query, or a fragment"),
+            ("localhost:8080\nsecret", "whitespace or non-printable"),
+            ("localhost:\x00secret", "whitespace or non-printable"),
+            ("localhost:8080\udcffsecret", "whitespace or non-printable"),
+            ("localhost:8080 secret", "whitespace or non-printable"),
+        )
+        for endpoint, expected_pattern in cases:
             with self.subTest(endpoint=endpoint):
                 dashboard.get_dashboard_service_stub.cache_clear()
                 with mock.patch.object(os, "environ", {"XMANAGER_DASHBOARD_ENDPOINT": endpoint}):
-                    with self.assertRaises(ValueError) as ctx:
+                    with self.assertRaisesRegex(ValueError, expected_pattern) as ctx:
                         dashboard.get_dashboard_service_stub()
                 self.assertNotIn("secret", str(ctx.exception))
                 self.mock_insecure.assert_not_called()
