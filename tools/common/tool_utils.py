@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn, TextIO
 
+from tools.versioning.semver import parse_semver
+
 DEFAULT_BACKEND = "spanner"
 _LOGGER = logging.getLogger(__name__)
 
@@ -626,27 +628,6 @@ def build_and_push_images(config: DeploymentConfig) -> None:
 MIN_HELM_VERSION = "3.14.0"
 
 
-def parse_semver_prefix(raw: str) -> tuple[int, int, int]:
-    """Extracts a (major, minor, patch) integer tuple from a version string.
-
-    Args:
-        raw: Version string to parse (e.g. 'v3.14.2+g0a1b2c' or 'v3.14').
-
-    Returns:
-        Tuple of (major, minor, patch) integers, zero-padded if fewer than 3 parts.
-
-    Raises:
-        ValueError: If raw contains no numeric version segments.
-    """
-    version_part = raw.split("+")[0].split("-")[0]
-    parts = [int(p) for p in re.findall(r"\d+", version_part)[:3]]
-    if not parts:
-        raise ValueError(f"Could not parse semantic version from '{raw}'.")
-    while len(parts) < 3:
-        parts.append(0)
-    return parts[0], parts[1], parts[2]
-
-
 def verify_helm_min_version(min_version: str = MIN_HELM_VERSION) -> str:
     """Verifies the installed Helm CLI meets min_version (required for --reset-then-reuse-values).
 
@@ -666,7 +647,9 @@ def verify_helm_min_version(min_version: str = MIN_HELM_VERSION) -> str:
         log_cmd=False,
         log_on_error=False,
     ).stdout.strip()
-    if parse_semver_prefix(out) < parse_semver_prefix(min_version):
+    if parse_semver(out, allow_partial=True, default=None) < parse_semver(
+        min_version, allow_partial=True, default=None
+    ):
         raise RuntimeError(f"Helm version must be >= {min_version} (found: {out}).")
     return out
 

@@ -22,7 +22,6 @@ from tools.release.semver_engine import (
     calculate_version_recommendation,
     format_bumped_version,
     is_semver_tag,
-    parse_semver,
 )
 
 
@@ -38,14 +37,6 @@ class SemverEngineTest(unittest.TestCase):
         for tag in ("nightly-2026-11-09.115", "1.2.3-rc1", "1.2", "x1.2.3", "", None, 123):
             with self.subTest(tag=tag):
                 self.assertFalse(is_semver_tag(tag))  # type: ignore[arg-type]
-
-    def test_parse_semver(self) -> None:
-        self.assertEqual(parse_semver("0.5.0"), (0, 5, 0))
-        self.assertEqual(parse_semver("v1.2.3"), (1, 2, 3))
-        self.assertEqual(parse_semver("invalid"), (0, 0, 0))
-        self.assertEqual(parse_semver(""), (0, 0, 0))
-        self.assertEqual(parse_semver(None), (0, 0, 0))  # type: ignore[arg-type]
-        self.assertEqual(parse_semver(123), (0, 0, 0))  # type: ignore[arg-type]
 
     def test_format_bumped_version(self) -> None:
         self.assertEqual(format_bumped_version(0, 5, 0, "minor"), "0.6.0")
@@ -201,15 +192,6 @@ class SemverEngineTest(unittest.TestCase):
         self.assertEqual(rec.recommended_version, "0.5.0")
         self.assertEqual(rec.rationale, ["No changes detected between releases."])
 
-    def test_parse_semver_whitespace(self) -> None:
-        self.assertEqual(parse_semver("  v1.2.3  "), (1, 2, 3))
-        self.assertEqual(parse_semver("  2.4.6\n"), (2, 4, 6))
-
-    def test_parse_semver_git_refs(self) -> None:
-        self.assertEqual(parse_semver("refs/tags/v1.2.3"), (1, 2, 3))
-        self.assertEqual(parse_semver("origin/tags/v2.4.6"), (2, 4, 6))
-        self.assertEqual(parse_semver("refs/tags/0.5.0"), (0, 5, 0))
-
     def test_format_bumped_version_explicit_and_invalid(self) -> None:
         self.assertEqual(format_bumped_version(1, 2, 3, "major"), "2.0.0")
         self.assertEqual(format_bumped_version(1, 2, 3, "minor"), "1.3.0")
@@ -309,10 +291,6 @@ class SemverEngineTest(unittest.TestCase):
         ]
         rec_win = calculate_version_recommendation("0.5.0", commits_win, [])
         self.assertTrue(rec_win.has_migrations)
-
-    def test_parse_semver_prefix_not_stripped_from_words(self) -> None:
-        self.assertEqual(parse_semver("validation-1.0.0"), (0, 0, 0))
-        self.assertEqual(parse_semver("value-1.0.0"), (0, 0, 0))
 
     def test_calculate_version_recommendation_none_base_tag(self) -> None:
         commits = [

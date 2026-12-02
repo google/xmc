@@ -20,7 +20,6 @@ import contextlib
 import json
 import os
 import pathlib
-import re
 import shlex
 import shutil
 import subprocess
@@ -61,6 +60,7 @@ from tools.dev_env.upgrade_dev_env import (  # noqa: E402
     step_restart,
     wait_for_deployments_ready,
 )
+from tools.versioning.semver import parse_semver  # noqa: E402
 
 # ANSI Color Codes
 BOLD = "\033[1m"
@@ -149,18 +149,6 @@ def load_and_validate_config(config_path: str) -> DeploymentConfig:
         error_exit(str(e))
 
 
-def parse_version(v: str) -> tuple[int, ...]:
-    """Parses a version string into a tuple of integers.
-
-    Args:
-        v: The version string (e.g., "1.12.2").
-
-    Returns:
-        A tuple of integers representing the version.
-    """
-    return tuple(map(int, re.findall(r"\d+", v)[:3]))
-
-
 def _find_off_path_binary(binary: str) -> pathlib.Path | None:
     """Searches well-known user install directories for an executable binary.
 
@@ -231,7 +219,9 @@ def _check_terraform_version() -> None:
         if not tf_version:
             error_exit("Could not detect Terraform version from JSON output.")
 
-        if parse_version(tf_version) < parse_version("1.12.2"):
+        if parse_semver(tf_version, allow_partial=True, default=None) < parse_semver(
+            "1.12.2", allow_partial=True, default=None
+        ):
             error_exit(f"Terraform version must be >= 1.12.2. Found: {tf_version}")
     except Exception as e:
         error_exit(f"Failed to check Terraform version: {e}")

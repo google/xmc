@@ -49,7 +49,6 @@ from tools.common.tool_utils import (
     log_info,
     parse_bool_flag,
     parse_positive_int,
-    parse_semver_prefix,
     parse_yaml_vars,
     positive_int_arg,
     run_command,
@@ -1335,15 +1334,6 @@ class TestComponentProfileAndFlags(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 deploy_component_profile(cfg)
             mock_run.assert_not_called()
-
-    def test_parse_semver_prefix(self):
-        self.assertEqual(parse_semver_prefix("v3.14.2+g0a1b2c"), (3, 14, 2))
-        self.assertEqual(parse_semver_prefix("v3.14"), (3, 14, 0))
-        self.assertEqual(parse_semver_prefix("3"), (3, 0, 0))
-        self.assertEqual(parse_semver_prefix("v3.14-rc1"), (3, 14, 0))
-        self.assertEqual(parse_semver_prefix("v3.14+build2"), (3, 14, 0))
-        with self.assertRaises(ValueError):
-            parse_semver_prefix("invalid")
 
     @patch("tools.common.tool_utils.run_command")
     def test_verify_helm_min_version(self, mock_run):
