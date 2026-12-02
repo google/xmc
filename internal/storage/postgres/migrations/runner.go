@@ -158,28 +158,47 @@ func pingOnce(ctx context.Context, ping func(context.Context) error) error {
 	return ping(pingCtx)
 }
 
+func waitWithContext(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	timer := time.NewTimer(d)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 // pingWithRetry pings the database once when timeout <= 0, or retries with exponential backoff until timeout expires.
 func pingWithRetry(ctx context.Context, ping func(context.Context) error, timeout time.Duration) error {
+	return pingWithRetryBackoff(ctx, ping, timeout, initialPingBackoff, maxPingBackoff, waitWithContext)
+}
+
+func pingWithRetryBackoff(
+	ctx context.Context,
+	ping func(context.Context) error,
+	timeout, initialBackoff, maxBackoff time.Duration,
+	waitFn func(context.Context, time.Duration) error,
+) error {
 	if timeout <= 0 {
 		return pingOnce(ctx, ping)
 	}
 	deadlineCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	backoff := initialPingBackoff
+	backoff := initialBackoff
 	for {
 		lastErr := pingOnce(deadlineCtx, ping)
 		if lastErr == nil {
 			return nil
 		}
-		timer := time.NewTimer(backoff)
-		select {
-		case <-deadlineCtx.Done():
-			timer.Stop()
+		if err := waitFn(deadlineCtx, backoff); err != nil {
 			return lastErr
-		case <-timer.C:
 		}
-		backoff = min(backoff*2, maxPingBackoff)
+		backoff = min(backoff*2, maxBackoff)
 	}
 }
 

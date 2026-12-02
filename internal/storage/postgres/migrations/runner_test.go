@@ -540,28 +540,72 @@ func TestPingWithRetry(t *testing.T) {
 		}
 	})
 
-	t.Run("retries transient error until success", func(t *testing.T) {
+	t.Run("retries transient error with capped exponential backoff until success", func(t *testing.T) {
 		calls := 0
-		err := pingWithRetry(ctx, func(context.Context) error {
-			calls++
-			if calls < 2 {
-				return boom
-			}
-			return nil
-		}, 2*time.Second)
-		if err != nil || calls != 2 {
-			t.Fatalf("pingWithRetry(transient) = %v (calls=%d), want nil (calls=2)", err, calls)
+		var gotBackoffs []time.Duration
+		err := pingWithRetryBackoff(
+			ctx,
+			func(context.Context) error {
+				calls++
+				if calls < 5 {
+					return boom
+				}
+				return nil
+			},
+			time.Minute,
+			500*time.Millisecond,
+			2*time.Second,
+			func(_ context.Context, d time.Duration) error {
+				gotBackoffs = append(gotBackoffs, d)
+				return nil
+			},
+		)
+		if err != nil || calls != 5 {
+			t.Fatalf("pingWithRetryBackoff(transient) = %v (calls=%d), want nil (calls=5)", err, calls)
+		}
+		wantBackoffs := []time.Duration{
+			500 * time.Millisecond,
+			1 * time.Second,
+			2 * time.Second,
+			2 * time.Second,
+		}
+		if diff := cmp.Diff(wantBackoffs, gotBackoffs); diff != "" {
+			t.Fatalf("backoff durations mismatch (-want +got):\n%s", diff)
 		}
 	})
 
 	t.Run("stops and returns last error when timeout expires", func(t *testing.T) {
 		calls := 0
-		err := pingWithRetry(ctx, func(context.Context) error {
-			calls++
-			return boom
-		}, 50*time.Millisecond)
+		err := pingWithRetryBackoff(
+			ctx,
+			func(context.Context) error {
+				calls++
+				return boom
+			},
+			time.Minute,
+			500*time.Millisecond,
+			5*time.Second,
+			func(context.Context, time.Duration) error {
+				return context.DeadlineExceeded
+			},
+		)
 		if !errors.Is(err, boom) || calls != 1 {
-			t.Fatalf("pingWithRetry(expired) = %v (calls=%d), want %v (calls=1)", err, calls, boom)
+			t.Fatalf("pingWithRetryBackoff(expired) = %v (calls=%d), want %v (calls=1)", err, calls, boom)
+		}
+	})
+
+	t.Run("stops and returns last error when parent context is canceled", func(t *testing.T) {
+		cancelCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		calls := 0
+		err := pingWithRetry(cancelCtx, func(context.Context) error {
+			calls++
+			cancel()
+			return boom
+		}, time.Minute)
+		if !errors.Is(err, boom) || calls != 1 {
+			t.Fatalf("pingWithRetry(canceled) = %v (calls=%d), want %v (calls=1)", err, calls, boom)
 		}
 	})
 }
