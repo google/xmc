@@ -132,10 +132,13 @@ When creating a new PR or populating its description:
    TAG=agy
    CONV=<conversation_id>
    ```
-   Then validate the body and fix every reported violation (missing sections or `TAG=agy`, assumption bullets lacking the `<assumption> — <why> — <impact if wrong>` form) before the confirmation gate:
-   ```bash
-   ./tools/pr_review/check_pr_body.py --body-file pr_body.md
-   ```
+   Before the confirmation gate, cross-check the drafted body and run the validator:
+   - **Verify `## Key Changes` against the actual diff**: Confirm every file or test target claimed as added or modified appears in `git diff --name-only <base>...HEAD`.
+   - **Avoid volatile SHAs and line counts**: Do NOT hardcode volatile local head commit SHAs or exact `analyze_diff_size.py` line counts in `## Verification & Testing` (CI's `Check PR Diff Size` reports live counts automatically, and hardcoded head SHAs or counts go stale on every incremental review commit; upstream/third-party commit SHAs and inline `reply_pr_comment.py` fix-SHA replies remain allowed).
+   - **Validate structure**: Run `./tools/pr_review/check_pr_body.py --body-file pr_body.md` and fix every reported violation (missing sections or `TAG=agy`, assumption bullets lacking the `<assumption> — <why> — <impact if wrong>` form):
+     ```bash
+     ./tools/pr_review/check_pr_body.py --body-file pr_body.md
+     ```
 
 7. **Mandatory User Confirmation Gate Before PR Creation**:
    NEVER execute `gh pr create` (draft or non-draft) without explicit, affirmative user confirmation in the current conversation turn. Phrases like "proceed with next phase" authorize local work and verification, but DO NOT authorize opening a remote Pull Request. The agent MUST present `pr_body.md`, the planned PR title, body preview, and list of changes to the user for review and explicitly ask:
@@ -197,11 +200,12 @@ Pull Requests in XMC MUST always be created as Draft PRs by default.
 ### Rules & Guardrails:
 1. **Draft State Default**: All newly created PRs remain in Draft state throughout development, testing, and automated review iterations.
 2. **Generic Authorizations Insufficient**: General instructions like "proceed", "continue", "finish", "all done", "looks good", or "resolve comments" authorize local fixes or test verification, but **DO NOT authorize converting a Draft PR to Open**.
-3. **Mandatory Confirmation Prompt**: Even after all CI checks pass (`./tools/pr_review/wait_for_ci.py <pr_number>` exits `0`) and 100% of review comments are resolved, the agent MUST NOT run `gh pr ready`. Instead, the agent reports completion and explicitly asks:
+3. **Pre-Conversion Description Reconciliation**: Before asking the user to convert a Draft PR to Open, if follow-up commits were pushed after PR creation, reconcile the live PR description against `git diff origin/<baseRefName>...HEAD` per [Reconcile Live PR Description & Tradeoffs](../xmc_address_pr_comment/SKILL.md#reconcile-live-pr-description--tradeoffs-adopt-items-only).
+4. **Mandatory Confirmation Prompt**: Even after all CI checks pass (`./tools/pr_review/wait_for_ci.py <pr_number>` exits `0`) and 100% of review comments are resolved, the agent MUST NOT run `gh pr ready`. Instead, the agent reports completion and explicitly asks:
    > *"All CI checks have passed and all review comments have been resolved for Draft PR #<pr_number>."*
    > 
    > *"Would you like me to convert Pull Request #<pr_number> from Draft to Open (ready for review)? (Y/n)"*
-4. **Execution on Explicit Affirmation Only**:
+5. **Execution on Explicit Affirmation Only**:
    - Run `gh pr ready <pr_number>` **ONLY IF** the user explicitly confirms (e.g., "yes", "Y", "convert to open", "mark ready for review").
    - If the user declines ("no"), does not respond to the question, or provides any other instruction, the PR **MUST REMAIN in Draft state**.
 
