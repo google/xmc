@@ -15,8 +15,8 @@ limitations under the License.
 -->
 <div class="plot-card-wrapper">
   @if (isSummaryBox()) {
-    @if (summaryValue(); as summary) {
-      <xmc-summary-box [summary]="summary" [title]="plotTitle()" />
+    @for (summary of summaryValues(); track $index) {
+      <xmc-summary-box [summary]="summary" [title]="summaryTitle(summary)" />
     }
   } @else {
     <mat-card class="plot-card" appearance="outlined">

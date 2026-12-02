@@ -95,6 +95,32 @@ describe('PlotCardComponent', () => {
     expect(await summaryHarness!.getValue()).toBe('0.65');
   });
 
+  it('should render one summary box per metric of a multi-metric SUMMARY_BOX plot', async () => {
+    host.spec.set({
+      plotId: 'loss_kpi',
+      title: 'Loss (latest)',
+      type: PlotType.SUMMARY_BOX,
+      data: { metrics: ['train/loss', 'eval/loss'] },
+    });
+    host.data.set({
+      plotId: 'loss_kpi',
+      type: 'SUMMARY_BOX',
+      summaryData: { metricName: 'eval/loss', latestValue: 0.17 },
+      summaryList: [
+        { metricName: 'eval/loss', latestValue: 0.17 },
+        { metricName: 'train/loss', latestValue: 0.1067 },
+      ],
+    });
+    fixture.detectChanges();
+
+    const boxes = await harness.getSummaryBoxHarnesses();
+    expect(boxes.length).toBe(2);
+    expect(await boxes[0].getTitle()).toBe('Loss (latest) · eval/loss');
+    expect(await boxes[0].getValue()).toBe('0.17');
+    expect(await boxes[1].getTitle()).toBe('Loss (latest) · train/loss');
+    expect(await boxes[1].getValue()).toBe('0.1067');
+  });
+
   it('should reactively switch between SCATTER canvas and SUMMARY_BOX without errors', async () => {
     expect(await harness.isSummaryBox()).toBeFalse();
     expect(await harness.hasCanvas()).toBeTrue();
