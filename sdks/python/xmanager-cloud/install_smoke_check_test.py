@@ -66,6 +66,23 @@ class ModulesToCheckTest(InstallSmokeCheckTestCase):
         self.assertIn("xm_cloud.cli.login_command", shipped)
         self.assertEqual(sorted(m for m in modules if m.startswith("xm_cloud.cli.")), shipped)
 
+    def test_imports_every_shipped_xm_cloud_module(self) -> None:
+        # Derived from src/xm_cloud, so a new shipped module cannot be missed.
+        pkg_dir = Path(__file__).resolve().parent / "src" / "xm_cloud"
+        shipped: list[str] = []
+        for path in sorted(pkg_dir.rglob("*.py")):
+            if path.stem.endswith("_test") or path.stem.startswith("_"):
+                continue
+            rel = path.relative_to(pkg_dir.parent).with_suffix("")
+            shipped.append(".".join(rel.parts))
+        layout = build_staging.SourceLayout(proto_root=self.root, xdash_dir=self.root)
+        with mock.patch.object(build_staging, "expected_proto_modules", return_value=[]):
+            modules = install_smoke_check.modules_to_check(layout)
+
+        self.assertIn("xm_cloud.artifact", shipped)
+        for mod in shipped:
+            self.assertIn(mod, modules)
+
     def test_imports_every_shipped_xmanager_cloud_module(self) -> None:
         # Derived from src/xmanager_cloud, so a new shipped module cannot be missed.
         pkg_dir = Path(__file__).resolve().parent / "src" / "xmanager_cloud"
