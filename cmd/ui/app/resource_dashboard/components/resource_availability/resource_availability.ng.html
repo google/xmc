@@ -40,8 +40,15 @@
     <div class="availability-content" data-testid="availability-content">
       <div class="accelerator-cards-grid" data-testid="availability-kpi-cards">
         @for (card of acceleratorCards(); track card.resourceType) {
-          <div class="kpi-card" data-testid="accelerator-card">
-            <div class="kpi-card-header">
+          <button
+            type="button"
+            class="kpi-card"
+            data-testid="accelerator-card"
+            [class.selected]="selectedAccelerator() === card.resourceType"
+            [attr.aria-pressed]="selectedAccelerator() === card.resourceType"
+            (click)="toggleAcceleratorFilter(card.resourceType)"
+          >
+            <span class="kpi-card-header">
               <span class="kpi-title mono" data-testid="card-title">{{ card.resourceType }}</span>
               <span
                 class="kpi-free-badge"
@@ -50,8 +57,8 @@
                 [title]="card.freeCapacity + ' Free Nominal'"
                 >{{ formatCompact(card.freeCapacity) }} Free</span
               >
-            </div>
-            <div class="kpi-hero">
+            </span>
+            <span class="kpi-hero">
               <span
                 class="kpi-hero-primary"
                 data-testid="kpi-allocated"
@@ -64,15 +71,32 @@
                 [title]="card.totalCapacity + ' Total Nominal'"
                 >/ {{ formatCompact(card.totalCapacity) }} Nominal</span
               >
-            </div>
-            <div class="kpi-subtitle" data-testid="kpi-subtitle">
+            </span>
+            <span class="kpi-subtitle" data-testid="kpi-subtitle">
               <span data-testid="card-queues"
                 >{{ card.queueCount }} {{ card.queueCount === 1 ? 'queue' : 'queues' }}</span
               >
-            </div>
-          </div>
+            </span>
+          </button>
         }
       </div>
+
+      @if (selectedAccelerator(); as activeFilter) {
+        <div class="active-filter-bar" data-testid="active-accelerator-filter">
+          <span class="active-filter-label">
+            Filtered by <span class="mono">{{ activeFilter }}</span>
+          </span>
+          <button
+            mat-stroked-button
+            type="button"
+            data-testid="clear-accelerator-filter-btn"
+            (click)="selectedAccelerator.set(null)"
+          >
+            <mat-icon aria-hidden="true">close</mat-icon>
+            Clear filter
+          </button>
+        </div>
+      }
 
       <div class="table-wrapper">
         <table class="availability-table" data-testid="availability-table">
@@ -87,7 +111,10 @@
             </tr>
           </thead>
           <tbody>
-            @for (row of rows(); track row.resourceType + '|' + row.queueName + '|' + $index) {
+            @for (
+              row of visibleRows();
+              track row.resourceType + '|' + row.queueName + '|' + $index
+            ) {
               <tr data-testid="availability-row">
                 <td class="mono">{{ row.resourceType }}</td>
                 <td>

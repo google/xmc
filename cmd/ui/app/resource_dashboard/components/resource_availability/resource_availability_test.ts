@@ -302,4 +302,121 @@ describe('ResourceAvailabilityComponent', () => {
 
     expect(response$.observed).toBeFalse();
   });
+
+  it('should filter table rows when a KPI card is clicked, switch filters across cards, and clear via toggle or clear button', async () => {
+    state.resourceService.getClusterQueues.and.returnValue(
+      of({
+        queues: [
+          createQueue('a100-queue', [
+            {
+              resourceType: 'nvidia.com/gpu: nvidia-tesla-a100',
+              totalCapacity: 8,
+              freeCapacity: 2,
+              freeCapacityWithBorrowing: 12,
+            },
+          ]),
+          createQueue('alpha-h100-queue', [BASE_CAPACITY]),
+          createQueue('zeta-h100-queue', [BASE_CAPACITY]),
+        ],
+      }),
+    );
+
+    bootstrap(TestHostComponent);
+    await flush();
+
+    const harness = await getHarness(ResourceAvailabilityHarness);
+    const cards = await harness.getAcceleratorCards();
+    expect(cards.length).toBe(2);
+    expect(await cards[0].isSelected()).toBeFalse();
+    expect(await cards[1].isSelected()).toBeFalse();
+    expect(await harness.hasClearFilterButton()).toBeFalse();
+    expect((await harness.getTableRows()).length).toBe(3);
+
+    // Filter by card 0 (a100)
+    await cards[0].click();
+    await flush();
+
+    expect(await cards[0].isSelected()).toBeTrue();
+    expect(await cards[1].isSelected()).toBeFalse();
+    expect(await harness.hasClearFilterButton()).toBeTrue();
+    const a100Rows = await harness.getTableRows();
+    expect(a100Rows.length).toBe(1);
+    expect((await a100Rows[0].getCellTexts())[1]).toBe('a100-queue');
+
+    // Switch directly to card 1 (h100)
+    await cards[1].click();
+    await flush();
+
+    expect(await cards[0].isSelected()).toBeFalse();
+    expect(await cards[1].isSelected()).toBeTrue();
+    expect(await harness.hasClearFilterButton()).toBeTrue();
+    const h100Rows = await harness.getTableRows();
+    expect(h100Rows.length).toBe(2);
+    expect((await h100Rows[0].getCellTexts())[1]).toBe('alpha-h100-queue');
+    expect((await h100Rows[1].getCellTexts())[1]).toBe('zeta-h100-queue');
+
+    // Clicking the active card again restores all rows
+    await cards[1].click();
+    await flush();
+
+    expect(await cards[1].isSelected()).toBeFalse();
+    expect(await harness.hasClearFilterButton()).toBeFalse();
+    expect((await harness.getTableRows()).length).toBe(3);
+
+    // Selecting again and clearing via the clear-filter button restores all rows
+    await cards[0].click();
+    await flush();
+    expect((await harness.getTableRows()).length).toBe(1);
+
+    await harness.clickClearFilter();
+    await flush();
+
+    expect(await cards[0].isSelected()).toBeFalse();
+    expect(await harness.hasClearFilterButton()).toBeFalse();
+    expect((await harness.getTableRows()).length).toBe(3);
+  });
+
+  it('should reset accelerator filter on refresh when the selected accelerator disappears', async () => {
+    state.resourceService.getClusterQueues.and.returnValue(
+      of({
+        queues: [
+          createQueue('a100-queue', [
+            {
+              resourceType: 'nvidia.com/gpu: nvidia-tesla-a100',
+              totalCapacity: 8,
+              freeCapacity: 2,
+            },
+          ]),
+          createQueue('h100-queue', [BASE_CAPACITY]),
+        ],
+      }),
+    );
+
+    bootstrap(TestHostComponent);
+    await flush();
+
+    const harness = await getHarness(ResourceAvailabilityHarness);
+    const cards = await harness.getAcceleratorCards();
+    await cards[0].click();
+    await flush();
+    expect(await cards[0].isSelected()).toBeTrue();
+    expect((await harness.getTableRows()).length).toBe(1);
+
+    state.resourceService.getClusterQueues.and.returnValue(
+      of({
+        queues: [createQueue('h100-queue', [BASE_CAPACITY])],
+      }),
+    );
+
+    await harness.clickRefresh();
+    await flush();
+
+    expect(await harness.hasClearFilterButton()).toBeFalse();
+    const refreshedCards = await harness.getAcceleratorCards();
+    expect(refreshedCards.length).toBe(1);
+    expect(await refreshedCards[0].isSelected()).toBeFalse();
+    const refreshedRows = await harness.getTableRows();
+    expect(refreshedRows.length).toBe(1);
+    expect((await refreshedRows[0].getCellTexts())[1]).toBe('h100-queue');
+  });
 });

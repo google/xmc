@@ -44,6 +44,14 @@ export class AcceleratorCardHarness extends ComponentHarness {
     return this.getTrimmedText(this.totalEl);
   }
 
+  async click(): Promise<void> {
+    await (await this.host()).click();
+  }
+
+  async isSelected(): Promise<boolean> {
+    return (await (await this.host()).getAttribute('aria-pressed')) === 'true';
+  }
+
   private async getTrimmedText(locator: () => Promise<TestElement>): Promise<string> {
     return (await (await locator()).text()).trim();
   }
@@ -62,6 +70,8 @@ export class AvailabilityRowHarness extends ComponentHarness {
   }
 }
 
+const CLEAR_FILTER_BTN_SELECTOR = '[data-testid="clear-accelerator-filter-btn"]';
+
 /** Test harness for ResourceAvailabilityComponent. */
 export class ResourceAvailabilityHarness extends ComponentHarness {
   static hostSelector = 'xmc-rod-resource-availability';
@@ -70,6 +80,8 @@ export class ResourceAvailabilityHarness extends ComponentHarness {
   private readonly emptyEl = this.locatorForOptional('[data-testid="availability-empty"]');
   private readonly contentEl = this.locatorForOptional('[data-testid="availability-content"]');
   private readonly refreshBtn = this.locatorFor('[data-testid="availability-refresh-btn"]');
+  private readonly optionalClearFilterBtn = this.locatorForOptional(CLEAR_FILTER_BTN_SELECTOR);
+  private readonly clearFilterBtn = this.locatorFor(CLEAR_FILTER_BTN_SELECTOR);
   private readonly cards = this.locatorForAll(AcceleratorCardHarness);
   private readonly rows = this.locatorForAll(AvailabilityRowHarness);
 
@@ -99,5 +111,13 @@ export class ResourceAvailabilityHarness extends ComponentHarness {
 
   async isRefreshDisabled(): Promise<boolean> {
     return (await (await this.refreshBtn()).getProperty<boolean>('disabled')) ?? false;
+  }
+
+  async hasClearFilterButton(): Promise<boolean> {
+    return (await this.optionalClearFilterBtn()) !== null;
+  }
+
+  async clickClearFilter(): Promise<void> {
+    await (await this.clearFilterBtn()).click();
   }
 }
