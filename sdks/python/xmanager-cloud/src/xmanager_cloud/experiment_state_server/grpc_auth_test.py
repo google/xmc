@@ -61,8 +61,13 @@ class EndpointAndSanitizationTest(unittest.TestCase):
     def test_sanitize_target_strips_userinfo_query_fragment_and_control_chars(self) -> None:
         cases = [
             ("user:secret@grpc.example.com:443/path?tok=1#frag", "grpc.example.com:443/path"),
-            ("user:p?ss@127.0.0.1:1", "127.0.0.1:1"),
-            ("dns:///user:s3cr?t@grpc.example.com:443?x=1", "dns:///grpc.example.com:443"),
+            ("user:p?ss@127.0.0.1:1", "<redacted-target>"),
+            ("https://grpc.example.com:443?api_key=foo@LEAKED", "<redacted-target>"),
+            ("grpc.example.com:443#frag@SECRET", "<redacted-target>"),
+            ("user:secret@grpc.example.com:443?next=https://evil.com", "<redacted-target>"),
+            ("user:s3cr://et@grpc.example.com:443", "<redacted-target>"),
+            ("dns:///user:s3cr?t@grpc.example.com:443?x=1", "<redacted-target>"),
+            ("dns:///user:pass@grpc.example.com:443?x=1", "dns:///grpc.example.com:443"),
             ("dns://8.8.8.8/user:pass@grpc.example.com:443", "dns://8.8.8.8/grpc.example.com:443"),
             (
                 "dns://8.8.8.8//user:secret@grpc.example.com:443",
@@ -116,6 +121,12 @@ class AuthMetadataAndAuditInterceptorTest(unittest.TestCase):
 
         grpc_auth.AuthMetadataPlugin(failing_provider)(mock.MagicMock(), cb)
         cb.assert_called_once_with(None, err)
+
+    def test_auth_metadata_plugin_does_not_double_invoke_callback_on_callback_error(self) -> None:
+        cb = mock.MagicMock(side_effect=RuntimeError("cb failed"))
+        with self.assertRaisesRegex(RuntimeError, "cb failed"):
+            grpc_auth.AuthMetadataPlugin(lambda: "abc")(mock.MagicMock(), cb)
+        cb.assert_called_once_with([("authorization", "Bearer abc")], None)
 
     def test_audit_interceptor_appends_email_preserving_existing_and_none_metadata(self) -> None:
         details_existing = _ClientCallDetails(method="/svc/M", timeout=None, metadata=[("k", "v")])
@@ -218,7 +229,9 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
     def test_build_secure_channel_does_not_open_channel_on_invalid_email(self) -> None:
         with mock.patch.object(grpc, "secure_channel") as sec_ch:
             with self.assertRaisesRegex(ValueError, "invalid header characters"):
-                grpc_auth._build_secure_channel("grpc.example.com:443", lambda: "tok", "bad\r\n")
+                grpc_auth._build_secure_channel(
+                    "grpc.example.com:443", lambda: "tok", "bad\r\nemail"
+                )
         sec_ch.assert_not_called()
 
     def test_build_secure_channel_closes_channel_if_intercept_fails(self) -> None:

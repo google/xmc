@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -26,6 +27,7 @@ import grpc
 _LOGGER = logging.getLogger(__name__)
 
 _CHANNEL_READY_TIMEOUT_SEC = 5.0
+_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*$")
 
 
 def _is_valid_header_value(value: str) -> bool:
@@ -49,24 +51,27 @@ def _parse_grpc_endpoint(endpoint: str) -> tuple[bool, str]:
     return False, stripped
 
 
-def _strip_userinfo(segment: str) -> str:
-    """Removes a leading `userinfo@` prefix from a host/authority segment."""
-    return segment.rsplit("@", 1)[1] if "@" in segment else segment
-
-
 def _sanitize_target_for_log(target: str) -> str:
     """Strips userinfo, query, fragment, and control chars for safe logging."""
     cleaned = "".join(ch for ch in target if 32 <= ord(ch) < 127)
     scheme, sep, rest = cleaned.partition("://")
+    if sep and not _URI_SCHEME_RE.fullmatch(scheme):
+        return "<redacted-target>"
     if not sep:
         scheme, rest = "", cleaned
-    segments = [_strip_userinfo(seg) for seg in rest.split("/")]
-    sanitized = f"{scheme}{sep}{'/'.join(segments)}"
-    return sanitized.split("#", 1)[0].split("?", 1)[0]
+    segments: list[str] = []
+    for seg in rest.split("/"):
+        before_qf = seg.split("#", 1)[0].split("?", 1)[0]
+        if "@" in seg and "@" not in before_qf:
+            return "<redacted-target>"
+        segments.append(before_qf.rsplit("@", 1)[-1])
+        if len(before_qf) < len(seg):
+            break
+    return f"{scheme}{sep}{'/'.join(segments)}"
 
 
 def get_xmanager_endpoint(env: Mapping[str, str] | None = None) -> str:
-    """Returns `XMANAGER_ENDPOINT` from `env` (or `os.environ`); raises `RuntimeError` if unset."""
+    """Returns `XMANAGER_ENDPOINT` from `env` (or `os.environ`); raises `RuntimeError` if unset or blank."""
     source = os.environ if env is None else env
     if endpoint := source.get("XMANAGER_ENDPOINT", "").strip():
         return endpoint
@@ -97,9 +102,10 @@ class AuthMetadataPlugin(grpc.AuthMetadataPlugin):  # type: ignore[misc]
             cleaned = token.strip() if isinstance(token, str) else ""
             if not _is_valid_token(cleaned):
                 raise ValueError("Bearer token is empty or contains invalid header characters.")
-            callback([("authorization", f"Bearer {cleaned}")], None)
         except Exception as exc:
             callback(None, exc)
+        else:
+            callback([("authorization", f"Bearer {cleaned}")], None)
 
 
 class AuditMetadataInterceptor(grpc.UnaryUnaryClientInterceptor):  # type: ignore[misc]
