@@ -301,6 +301,25 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(list(request.update_mask.paths), ["chart_layout"])
         self.assertFalse(dash.to_proto().HasField("chart_layout"))
 
+    def test_dashboard_update_clears_scalar_and_repeated_fields_on_none(self) -> None:
+        plot = dashboard.create_plot(title="Plot 1")
+        chart = dashboard.create_chart(title="Chart 1", experiment_id=123, plots=[plot])
+        proto = dashboard_pb2.Dashboard(
+            name="dashboards/789",
+            title="Title",
+            description="To clear",
+            chart_ids=["cid-1"],
+        )
+        dash = dashboard.Dashboard(proto, charts=[chart], stub=self.mock_stub)
+        self.mock_stub.UpdateDashboard.side_effect = lambda req, timeout=None: req.dashboard
+
+        dash.update(description=None, chart_ids=None)
+        request = self.mock_stub.UpdateDashboard.call_args.args[0]
+        self.assertEqual(list(request.update_mask.paths), ["description", "chart_ids"])
+        self.assertEqual(dash.to_proto().description, "")
+        self.assertEqual(list(dash.chart_ids), [])
+        self.assertEqual(list(dash.charts), [])
+
     def test_dashboard_update_empty_kwargs_raises(self) -> None:
         dash = dashboard.Dashboard(dashboard_pb2.Dashboard(title="Keep"), stub=self.mock_stub)
         with self.assertRaisesRegex(ValueError, "At least one field"):
@@ -403,6 +422,31 @@ class GetDashboardServiceStubTest(unittest.TestCase):
             self.assertIsNotNone(stub)
             self.mock_insecure.assert_called_once_with("localhost:8080")
             self.mock_secure.assert_not_called()
+
+    def test_leading_and_trailing_spaces_are_trimmed(self) -> None:
+        with mock.patch.dict(
+            os.environ, {"XMANAGER_DASHBOARD_ENDPOINT": "  localhost:8080\t"}, clear=True
+        ):
+            stub = dashboard.get_dashboard_service_stub()
+            self.assertIsNotNone(stub)
+            self.mock_insecure.assert_called_once_with("localhost:8080")
+            self.mock_secure.assert_not_called()
+
+    def test_endpoint_change_returns_distinct_cached_stub(self) -> None:
+        with mock.patch.dict(
+            os.environ, {"XMANAGER_DASHBOARD_ENDPOINT": "localhost:8080"}, clear=True
+        ):
+            local_stub = dashboard.get_dashboard_service_stub()
+            self.mock_insecure.assert_called_once_with("localhost:8080")
+
+        with mock.patch.dict(
+            os.environ, {"XMANAGER_DASHBOARD_ENDPOINT": "remote.example.com:443"}, clear=True
+        ):
+            remote_stub = dashboard.get_dashboard_service_stub()
+            self.mock_secure.assert_called_once_with(
+                "remote.example.com:443", self.mock_creds.return_value
+            )
+        self.assertIsNot(local_stub, remote_stub)
 
     def test_local_endpoints_use_insecure_channel(self) -> None:
         for endpoint in (

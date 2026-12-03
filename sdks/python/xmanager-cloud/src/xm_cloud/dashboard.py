@@ -39,19 +39,20 @@ _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "::", "0.0.0.0"})
 
 def _validate_endpoint(raw: str) -> str:
     """Validates an endpoint read from ``XMANAGER_DASHBOARD_ENDPOINT``."""
-    if not raw or not raw.strip(" \t"):
+    cleaned = raw.strip(" \t")
+    if not cleaned:
         return _DEFAULT_DASHBOARD_ENDPOINT
-    if any(ch.isspace() or not ch.isprintable() for ch in raw):
+    if any(ch.isspace() or not ch.isprintable() for ch in cleaned):
         raise ValueError(
             "Invalid XMANAGER_DASHBOARD_ENDPOINT: whitespace or non-printable"
             " characters are not allowed."
         )
-    if any(ch in raw for ch in "@?#"):
+    if any(ch in cleaned for ch in "@?#"):
         raise ValueError(
             "Invalid XMANAGER_DASHBOARD_ENDPOINT: credentials, a query, or a"
             " fragment are not allowed."
         )
-    return raw
+    return cleaned
 
 
 def _is_ipv6_address(text: str) -> bool:
@@ -88,27 +89,43 @@ def _is_local_endpoint(endpoint: str) -> bool:
 
 
 @functools.lru_cache
-def get_dashboard_service_stub() -> api_pb2_grpc.DashboardServiceStub:
-    """Returns a cached gRPC stub for DashboardService.
-
-    Uses an insecure channel for validated local/loopback endpoints and a TLS
-    channel for remote or non-local endpoints.
-
-    Returns:
-        A cached ``DashboardServiceStub`` bound to ``XMANAGER_DASHBOARD_ENDPOINT``
-        (defaulting to ``localhost:8080``).
-
-    Raises:
-        ValueError: If ``XMANAGER_DASHBOARD_ENDPOINT`` contains whitespace,
-            non-printable characters, credentials, a query, or a fragment.
-    """
-    raw_endpoint = os.environ.get("XMANAGER_DASHBOARD_ENDPOINT", "")
-    endpoint = _validate_endpoint(raw_endpoint)
+def _get_cached_stub(endpoint: str) -> api_pb2_grpc.DashboardServiceStub:
+    """Returns a cached DashboardServiceStub keyed by validated endpoint."""
     if _is_local_endpoint(endpoint):
         channel = grpc.insecure_channel(endpoint)
     else:
         channel = grpc.secure_channel(endpoint, grpc.ssl_channel_credentials())
     return api_pb2_grpc.DashboardServiceStub(channel)
+
+
+class _DashboardServiceStubGetter:
+    """Callable accessor for the endpoint-keyed cached DashboardService stub."""
+
+    def __call__(self) -> api_pb2_grpc.DashboardServiceStub:
+        """Returns a cached gRPC stub for DashboardService.
+
+        Uses an insecure channel for validated local/loopback endpoints and a TLS
+        channel for remote or non-local endpoints. Cached per validated endpoint
+        so updating ``XMANAGER_DASHBOARD_ENDPOINT`` takes effect immediately.
+
+        Returns:
+            A cached ``DashboardServiceStub`` bound to ``XMANAGER_DASHBOARD_ENDPOINT``
+            (defaulting to ``localhost:8080``).
+
+        Raises:
+            ValueError: If ``XMANAGER_DASHBOARD_ENDPOINT`` contains whitespace,
+                non-printable characters, credentials, a query, or a fragment.
+        """
+        raw_endpoint = os.environ.get("XMANAGER_DASHBOARD_ENDPOINT", "")
+        endpoint = _validate_endpoint(raw_endpoint)
+        return _get_cached_stub(endpoint)
+
+    def cache_clear(self) -> None:
+        """Clears the cached ``DashboardServiceStub`` instances."""
+        _get_cached_stub.cache_clear()
+
+
+get_dashboard_service_stub = _DashboardServiceStubGetter()
 
 
 class Plot:
@@ -178,6 +195,10 @@ def _apply_dashboard_field(proto: dashboard_pb2.Dashboard, key: str, value: Any)
     if field_desc is None:
         raise ValueError(f"Unknown field {key!r} for Dashboard.")
 
+    if value is None:
+        proto.ClearField(key)
+        return
+
     if _is_repeated_field(field_desc):
         if not isinstance(value, Iterable) or isinstance(value, (str, bytes, Mapping)):
             raise TypeError(
@@ -190,9 +211,6 @@ def _apply_dashboard_field(proto: dashboard_pb2.Dashboard, key: str, value: Any)
         return
 
     if field_desc.type == field_desc.TYPE_MESSAGE:
-        if value is None:
-            proto.ClearField(key)
-            return
         getattr(proto, key).CopyFrom(value)
         return
 
