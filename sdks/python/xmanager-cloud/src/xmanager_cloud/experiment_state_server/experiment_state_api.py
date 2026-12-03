@@ -140,6 +140,8 @@ def get_experiment_state_api() -> ExperimentStateGRpcApi:
 
     Callers should avoid calling `close()` on the shared singleton instance; if
     it has been closed, subsequent calls transparently recreate a fresh client.
+    A cached `xmc login` token is captured when the client connects, so after it
+    expires, re-run `xmc login` and restart the process.
 
     Returns:
         Singleton `ExperimentStateGRpcApi` instance for the current process.

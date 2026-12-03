@@ -212,7 +212,9 @@ def load_cached_cli_token(
         cred_path = cli_credentials.credentials_path(source)
         deployments = cli_credentials.load_credentials(cred_path)
     except cli_credentials.AuthError as exc:
-        _LOGGER.warning("Ignoring XMC CLI credentials: %s", exc)
+        # AuthError text can echo XMC_CREDENTIALS_FILE; drop control chars from logs.
+        safe_msg = "".join(ch for ch in str(exc) if ch.isprintable())
+        _LOGGER.warning("Ignoring XMC CLI credentials: %s", safe_msg)
         return None
 
     entry = deployments.get(origin)
@@ -257,7 +259,7 @@ def _env_user_email(env: Mapping[str, str]) -> str | None:
 
 def _email_from_token(token: str | None) -> str | None:
     """Returns the bearer token's JWT identity, warning once if it has none."""
-    if not token:
+    if not token or not _is_valid_token(token):
         return None
     if email := extract_email_from_jwt(token):
         return email
@@ -345,9 +347,9 @@ def _email_from_adc() -> str:
         RuntimeError: If no email can be resolved from ADC.
     """
     try:
-        creds, _ = google.auth.default(scopes=list(_USERINFO_SCOPES))
         request = _BoundedTimeoutRequest()
         with contextlib.closing(request.session):
+            creds, _ = google.auth.default(scopes=list(_USERINFO_SCOPES), request=request)
             if not creds.valid:
                 creds.refresh(request)
             if sa_email := _clean_identity(getattr(creds, "service_account_email", None)):
@@ -367,7 +369,8 @@ def get_current_user_email(
 ) -> str:
     """Retrieves the email of the current authenticated user.
 
-    Checks `XMC_USER_EMAIL`, `XMC_AUTH_TOKEN`, cached `xmc login` credentials,
+    Uses `XMC_USER_EMAIL`, else the JWT claims of the bearer token (`XMC_AUTH_TOKEN`
+    if set and header-safe, otherwise the cached `xmc login` token), else the
     Application Default Credentials service account email, ADC ID token claims,
     and finally the OpenID Connect userinfo endpoint.
 
@@ -418,7 +421,14 @@ class AuditMetadataInterceptor(grpc.UnaryUnaryClientInterceptor):  # type: ignor
     """gRPC client interceptor attaching `x-goog-user-email` audit metadata."""
 
     def __init__(self, user_email: str) -> None:
-        """Initializes with optional `user_email`; raises `ValueError` if unsafe or too long."""
+        """Initializes the interceptor with an optional audit email.
+
+        Args:
+            user_email: Email or subject to attach as `x-goog-user-email`; empty omits it.
+
+        Raises:
+            ValueError: If `user_email` is not header-safe or exceeds `_MAX_IDENTITY_LEN`.
+        """
         cleaned = user_email.strip()
         if cleaned and not _clean_identity(cleaned):
             raise ValueError("user_email contains invalid header characters or is too long.")
