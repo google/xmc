@@ -373,15 +373,19 @@ class PushRepoStateTest(unittest.TestCase):
                 self.assertTrue(any("Failed to reset HEAD" in msg for msg in logs.output))
 
     def test_pure_python_git_oserror_closes_repo_handle(self) -> None:
-        with self.subTest(case="head_commit_oserror"):
-            fake_repo = mock.MagicMock(spec=git.Repo)
-            type(fake_repo.head).commit = mock.PropertyMock(side_effect=OSError("unreadable HEAD"))
-            with mock.patch.object(git, "Repo", return_value=fake_repo):
-                self.assertEqual(
-                    snapshot_code.push_repo_state(1, str(self.root)),
-                    snapshot_code.RepoStateSnapshot(),
-                )
-            fake_repo.close.assert_called_once()
+        for label, exc in (
+            ("head_commit_oserror", OSError("unreadable HEAD")),
+            ("head_commit_git_not_found", git.GitCommandNotFound("git", "not found")),
+        ):
+            with self.subTest(case=label):
+                fake_repo = mock.MagicMock(spec=git.Repo)
+                type(fake_repo.head).commit = mock.PropertyMock(side_effect=exc)
+                with mock.patch.object(git, "Repo", return_value=fake_repo):
+                    self.assertEqual(
+                        snapshot_code.push_repo_state(1, str(self.root)),
+                        snapshot_code.RepoStateSnapshot(),
+                    )
+                fake_repo.close.assert_called_once()
 
         with self.subTest(case="active_branch_oserror"):
             fake_repo = mock.MagicMock(spec=git.Repo)

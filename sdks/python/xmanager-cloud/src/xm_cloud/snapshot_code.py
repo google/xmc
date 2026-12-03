@@ -147,7 +147,7 @@ def _open_repo_at_head(
         return None
     try:
         return repo, repo.head.commit
-    except (ValueError, OSError):
+    except (git.GitError, ValueError, OSError):
         repo.close()
         _LOGGER.warning(
             "Failed to push repo state for experiment %d: repository has no readable commits.",
@@ -159,7 +159,7 @@ def _open_repo_at_head(
 def _stash_head(repo: git.Repo) -> str | None:
     try:
         result = str(repo.git.rev_parse("--verify", "-q", "refs/stash")).strip()
-    except git.GitCommandError:
+    except git.CommandError:
         return None
     return result or None
 
@@ -192,7 +192,7 @@ def _restore_repo_state(
         repo.head.reset(original_head, index=True, working_tree=True)
         if original_branch is not None and repo.head.is_detached:
             repo.head.reference = original_branch
-    except (git.GitCommandError, OSError):
+    except (git.CommandError, OSError):
         _LOGGER.error(
             "Failed to reset HEAD after snapshotting for experiment %d."
             " Your changes are saved in the git stash.",
@@ -201,7 +201,7 @@ def _restore_repo_state(
         return
     try:
         repo.git.stash("pop", "--index")
-    except git.GitCommandError:
+    except git.CommandError:
         _LOGGER.error(
             "Failed to restore local changes after snapshotting for experiment %d."
             " Your changes are saved in the git stash. Run `git stash pop` to recover them.",
@@ -266,7 +266,7 @@ def push_repo_state(experiment_id: int, repo_path: str | None = None) -> RepoSta
                 saved_stash = _stash_working_tree(repo)
                 if saved_stash:
                     commit_hash = _commit_stashed_snapshot(repo, experiment_id)
-        except (git.GitCommandError, OSError, TypeError) as err:
+        except (git.CommandError, OSError, TypeError) as err:
             _LOGGER.warning(
                 "Failed to create snapshot commit for experiment %d (%s).",
                 experiment_id,
@@ -277,7 +277,7 @@ def push_repo_state(experiment_id: int, repo_path: str | None = None) -> RepoSta
             repo.git.push(
                 "origin", f"{commit_hash}:{ref}", "-f", "--no-verify", **_git_push_kwargs()
             )
-        except git.GitCommandError as err:
+        except git.CommandError as err:
             _LOGGER.warning(
                 "Failed to push repo state for experiment %d: git push failed (exit %s).",
                 experiment_id,
