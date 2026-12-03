@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import configparser
 import dataclasses
 import logging
 import os
@@ -31,7 +32,6 @@ _LOGGER = logging.getLogger(__name__)
 _SHELL_NAMES = frozenset({"bash", "fish", "zsh"})
 _MAX_LAUNCH_SCRIPT_BYTES = 1 << 20
 _GIT_PUSH_TIMEOUT_SECONDS = 120
-_HTTP_SCHEMES = frozenset({"http", "https", "git+http", "git+https"})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -57,29 +57,37 @@ def _escape_single_line(value: str) -> str:
 
 
 def _strip_url_credentials(url: str) -> str | None:
+    helper, sep, inner = url.partition("::")
+    if sep and helper and not any(ch in helper for ch in "/[:"):
+        sanitized = _strip_url_credentials(inner)
+        return f"{helper}::{sanitized}" if sanitized is not None else None
+    if "://" not in url and not url.startswith("//"):
+        authority = url.split("/", 1)[0]
+        if "@" not in authority:
+            return url
+        if url.startswith("git@") and authority.count("@") == 1:
+            url = "https://" + url.removeprefix("git@").replace(":", "/", 1)
+        else:
+            return None
     try:
         parsed = urllib.parse.urlsplit(url)
         port = parsed.port if parsed.netloc else None
     except ValueError:
         return None
-    if not parsed.scheme or not parsed.netloc:
+    if not parsed.netloc:
         return url
     host = parsed.hostname or ""
     if ":" in host:
         host = f"[{host}]"
     netloc = f"{host}:{port}" if port is not None else host
-    is_http = parsed.scheme.lower() in _HTTP_SCHEMES
-    query, fragment = ("", "") if is_http else (parsed.query, parsed.fragment)
-    return urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, query, fragment))
+    return urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
 
 
 def _get_origin_url(repo: git.Repo) -> str | None:
     try:
         git_url = repo.remotes.origin.url
-    except (AttributeError, IndexError, StopIteration, ValueError):
+    except (AttributeError, IndexError, StopIteration, ValueError, configparser.Error):
         return None
-    if git_url.startswith("git@"):
-        git_url = "https://" + git_url.removeprefix("git@").replace(":", "/", 1)
     return _strip_url_credentials(git_url)
 
 
@@ -156,7 +164,7 @@ def _restore_repo_state(
         repo.head.reset(original_head, index=True, working_tree=True)
         if original_branch is not None and repo.head.is_detached:
             repo.head.reference = original_branch
-    except git.GitCommandError:
+    except (git.GitCommandError, OSError):
         _LOGGER.error(
             "Failed to reset HEAD after snapshotting for experiment %d."
             " Your changes are saved in the git stash.",
@@ -171,6 +179,13 @@ def _restore_repo_state(
             " Your changes are saved in the git stash. Run `git stash pop` to recover them.",
             experiment_id,
         )
+
+
+def _git_push_kwargs() -> dict[str, object]:
+    kwargs: dict[str, object] = {"env": {"GIT_TERMINAL_PROMPT": "0"}}
+    if sys.platform != "win32":
+        kwargs["kill_after_timeout"] = _GIT_PUSH_TIMEOUT_SECONDS
+    return kwargs
 
 
 def _print_snapshot_instructions(
@@ -222,19 +237,17 @@ def push_repo_state(experiment_id: int, repo_path: str | None = None) -> RepoSta
                 saved_stash = _stash_working_tree(repo)
                 if saved_stash:
                     commit_hash = _commit_stashed_snapshot(repo, experiment_id)
-        except git.GitCommandError as err:
+        except (git.GitCommandError, OSError) as err:
             _LOGGER.warning(
-                "Failed to create snapshot commit for experiment %d (exit %s).",
+                "Failed to create snapshot commit for experiment %d (%s).",
                 experiment_id,
-                err.status,
+                getattr(err, "status", type(err).__name__),
             )
             return RepoStateSnapshot(commit_hash=commit_hash, repo_root=repo_root)
         try:
-            push_kwargs = {
-                "env": {"GIT_TERMINAL_PROMPT": "0"},
-                "kill_after_timeout": _GIT_PUSH_TIMEOUT_SECONDS,
-            }
-            repo.git.push("origin", f"{commit_hash}:{ref}", "-f", "--no-verify", **push_kwargs)
+            repo.git.push(
+                "origin", f"{commit_hash}:{ref}", "-f", "--no-verify", **_git_push_kwargs()
+            )
         except git.GitCommandError as err:
             _LOGGER.warning(
                 "Failed to push repo state for experiment %d: git push failed (exit %s).",
@@ -296,7 +309,8 @@ def _get_file_url(commit_url: str, launch_script_path: str, repo_root: str) -> s
         return launch_script_path
     if relative_path == os.pardir or relative_path.startswith(f"{os.pardir}{os.sep}"):
         return launch_script_path
-    encoded_rel = urllib.parse.quote(relative_path.replace(os.sep, "/"), safe="/")
+    posix_rel = relative_path.replace(os.sep, "/")
+    encoded_rel = urllib.parse.quote(posix_rel, safe="/", errors="surrogateescape")
     return f"{commit_url.rstrip('/')}/{encoded_rel}"
 
 
