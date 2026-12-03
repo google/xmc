@@ -131,8 +131,8 @@ def _resolve_server(lookup_env: Mapping[str, str], *, explicit: bool) -> str | N
         if explicit:
             # The message may echo the configured endpoint, so log only the type.
             _LOGGER.warning(
-                "Cannot resolve the XMC deployment for the cached CLI token (%s); "
-                "check the endpoint or set XMC_API_URL.",
+                "Cannot map the endpoint to an `xmc login` deployment (%s); use a "
+                "`grpc.`-prefixed host or an `https://` URL, or set XMC_AUTH_TOKEN.",
                 type(exc).__name__,
             )
         return None
@@ -143,9 +143,10 @@ def resolve_xmc_origin(endpoint: str, env: Mapping[str, str] | None = None) -> s
 
     Delegates normalization to `xm_cloud.cli.credentials.resolve_server` with
     `endpoint` in place of any ambient `XMANAGER_ENDPOINT`, so cache keys match
-    `xmc login`. As in `xmc login`, a loopback endpoint (`localhost`,
+    `xmc login`. As in `xmc login`, a scheme-less loopback target (`localhost`,
     `127.0.0.1`, `::1`, e.g. a port-forward) has no deployment of its own and
-    resolves to `XMC_API_URL`, `XMANAGER_UI_URL`, or `XMC_DOMAIN` from `env`.
+    resolves to `XMC_API_URL`, `XMANAGER_UI_URL`, or `XMC_DOMAIN` from `env`;
+    an `https://` loopback URL keys its own origin.
 
     Args:
         endpoint: gRPC endpoint target string.
@@ -229,7 +230,7 @@ def extract_email_from_jwt(token: str) -> str | None:
     Returns:
         First header-safe string value (at most `_MAX_IDENTITY_LEN` characters)
         among `email`, `preferred_username`, or `sub`, or None if the token
-        cannot be decoded.
+        cannot be decoded, its payload is not an object, or no claim qualifies.
     """
     try:
         payload = google_jwt.decode(token, verify=False)
@@ -243,23 +244,43 @@ def extract_email_from_jwt(token: str) -> str | None:
     return None
 
 
+def _env_user_email(env: Mapping[str, str]) -> str | None:
+    """Returns a valid `XMC_USER_EMAIL`, warning once if it is set but invalid."""
+    raw_email = env.get("XMC_USER_EMAIL", "").strip()
+    if not raw_email:
+        return None
+    if cleaned := _clean_identity(raw_email):
+        return cleaned
+    _LOGGER.warning("Ignoring XMC_USER_EMAIL containing invalid header characters.")
+    return None
+
+
+def _email_from_token(token: str | None) -> str | None:
+    """Returns the bearer token's JWT identity, warning once if it has none."""
+    if not token:
+        return None
+    if email := extract_email_from_jwt(token):
+        return email
+    _LOGGER.warning(
+        "No identity claim in the bearer token (XMC_AUTH_TOKEN or cached `xmc login` "
+        "token); resolving the audit email from Application Default Credentials."
+    )
+    return None
+
+
 def _email_from_env_or_cli(
     env: Mapping[str, str],
     endpoint: str | None = None,
 ) -> str | None:
-    """Resolves user email from environment variables or cached CLI JWT."""
-    if raw_email := env.get("XMC_USER_EMAIL", "").strip():
-        if cleaned := _clean_identity(raw_email):
-            return cleaned
-        _LOGGER.warning("Ignoring XMC_USER_EMAIL containing invalid header characters.")
-    if auth_token := env.get("XMC_AUTH_TOKEN", "").strip():
-        if extracted := extract_email_from_jwt(auth_token):
-            return extracted
-        _LOGGER.warning("XMC_AUTH_TOKEN is set but no identity claim could be extracted from it.")
-        return None
-    if cached_token := load_cached_cli_token(endpoint=endpoint, env=env):
-        return extract_email_from_jwt(cached_token)
-    return None
+    """Resolves user email from `XMC_USER_EMAIL` or the bearer token's JWT claims.
+
+    The bearer token is `XMC_AUTH_TOKEN` if set, else the cached `xmc login` token
+    for `endpoint`, matching the token `create_grpc_channel` sends.
+    """
+    if env_email := _env_user_email(env):
+        return env_email
+    token = env.get("XMC_AUTH_TOKEN", "").strip() or load_cached_cli_token(endpoint, env)
+    return _email_from_token(token)
 
 
 def _fetch_userinfo_email(creds: Any) -> str:
@@ -281,17 +302,28 @@ def _fetch_userinfo_email(creds: Any) -> str:
     return userinfo_email
 
 
-def _bounded_timeout_request(transport: Callable[..., Any]) -> Callable[..., Any]:
-    """Wraps a google-auth transport so every call uses `_HTTP_TIMEOUT_SEC`."""
-
-    def request(url: str, method: str = "GET", **kwargs: Any) -> Any:
-        kwargs["timeout"] = _HTTP_TIMEOUT_SEC
-        return transport(url, method=method, **kwargs)
-
-    return request
+def _bounded_timeout(timeout: Any) -> float:
+    """Returns `timeout` capped at `_HTTP_TIMEOUT_SEC` (the cap if not a number)."""
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        return _HTTP_TIMEOUT_SEC
+    return min(float(timeout), _HTTP_TIMEOUT_SEC)
 
 
-def _email_from_id_token(raw_id_token: str, request: Callable[..., Any]) -> str | None:
+# google-auth is untyped in the repository mypy environment.
+class _BoundedTimeoutRequest(auth_requests.Request):  # type: ignore[misc]
+    """google-auth transport that caps every request at `_HTTP_TIMEOUT_SEC`.
+
+    Subclassing keeps the `Request` type and `.session` that google-auth needs
+    (e.g. for metadata-server mTLS), unlike a wrapper function.
+    """
+
+    def __call__(self, url: str, method: str = "GET", *args: Any, **kwargs: Any) -> Any:
+        """Sends the request via `Request.__call__` with a bounded `timeout`."""
+        kwargs["timeout"] = _bounded_timeout(kwargs.get("timeout"))
+        return super().__call__(url, method, *args, **kwargs)
+
+
+def _email_from_id_token(raw_id_token: str, request: Any) -> str | None:
     """Returns the `email` claim of a verified ADC ID token, or None."""
     try:
         claims = id_token.verify_oauth2_token(raw_id_token, request)
@@ -314,9 +346,8 @@ def _email_from_adc() -> str:
     """
     try:
         creds, _ = google.auth.default(scopes=list(_USERINFO_SCOPES))
-        transport = auth_requests.Request()
-        with contextlib.closing(transport.session):
-            request = _bounded_timeout_request(transport)
+        request = _BoundedTimeoutRequest()
+        with contextlib.closing(request.session):
             if not creds.valid:
                 creds.refresh(request)
             if sa_email := _clean_identity(getattr(creds, "service_account_email", None)):
@@ -387,10 +418,10 @@ class AuditMetadataInterceptor(grpc.UnaryUnaryClientInterceptor):  # type: ignor
     """gRPC client interceptor attaching `x-goog-user-email` audit metadata."""
 
     def __init__(self, user_email: str) -> None:
-        """Initializes with optional `user_email`; raises `ValueError` on invalid header chars."""
+        """Initializes with optional `user_email`; raises `ValueError` if unsafe or too long."""
         cleaned = user_email.strip()
-        if cleaned and not _is_valid_header_value(cleaned):
-            raise ValueError("user_email contains invalid header characters.")
+        if cleaned and not _clean_identity(cleaned):
+            raise ValueError("user_email contains invalid header characters or is too long.")
         self._user_email = cleaned
 
     def intercept_unary_unary(
@@ -448,11 +479,7 @@ def _resolve_channel_identity(endpoint: str, source: Mapping[str, str]) -> tuple
         raise RuntimeError(
             "No authentication token available; set XMC_AUTH_TOKEN or run `xmc login`."
         )
-    raw_email = source.get("XMC_USER_EMAIL", "").strip()
-    env_email = _clean_identity(raw_email)
-    if raw_email and not env_email:
-        _LOGGER.warning("Ignoring XMC_USER_EMAIL containing invalid header characters.")
-    if resolved_email := env_email or extract_email_from_jwt(auth_token):
+    if resolved_email := _env_user_email(source) or _email_from_token(auth_token):
         return auth_token, resolved_email
     return auth_token, _email_from_adc()
 

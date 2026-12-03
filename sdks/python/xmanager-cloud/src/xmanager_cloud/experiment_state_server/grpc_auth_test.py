@@ -33,6 +33,7 @@ import grpc
 from google.auth import exceptions as google_auth_exceptions
 from google.auth.transport import requests as auth_requests
 from google.oauth2 import id_token
+from xm_cloud.cli import login_command
 
 from xmanager_cloud.experiment_state_server import grpc_auth
 
@@ -201,84 +202,32 @@ class CachedCliTokenTest(unittest.TestCase):
             }
             self.assertEqual(grpc_auth.load_cached_cli_token(env=env), "tok-123")
             self.assertIsNone(grpc_auth.load_cached_cli_token(endpoint="", env=env))
+            api_url_env = {
+                "XMC_CREDENTIALS_FILE": str(cred_path),
+                "XMC_API_URL": "https://xmc.example.com",
+            }
+            self.assertEqual(grpc_auth.load_cached_cli_token(env=api_url_env), "tok-123")
             with self.assertNoLogs(grpc_auth._LOGGER, level="WARNING"):
                 self.assertIsNone(
                     grpc_auth.load_cached_cli_token(env={"XMC_CREDENTIALS_FILE": str(cred_path)})
                 )
 
-    def test_resolves_deployment_from_api_url_when_endpoint_is_none(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            cred_path = pathlib.Path(tmp) / "credentials.json"
-            _write_creds(
-                cred_path,
-                {
-                    "https://xmc.example.com": {
-                        "access_token": "tok-api-url",
-                        "expires_at": self._future_epoch(600.0),
-                    }
-                },
-            )
-            env = {
-                "XMC_CREDENTIALS_FILE": str(cred_path),
-                "XMC_API_URL": "https://xmc.example.com",
-            }
-            self.assertEqual(grpc_auth.load_cached_cli_token(env=env), "tok-api-url")
-
-    def test_explicit_endpoint_selects_its_own_deployment_token(self) -> None:
-        future = self._future_epoch(600.0)
-        with tempfile.TemporaryDirectory() as tmp:
-            cred_path = pathlib.Path(tmp) / "credentials.json"
-            _write_creds(
-                cred_path,
-                {
-                    "https://other.example.com": {
-                        "access_token": "OTHER-TOK",
-                        "expires_at": future,
-                    },
-                    "https://target.example.com": {
-                        "access_token": "TARGET-TOK",
-                        "expires_at": future,
-                    },
-                },
-            )
-            env = {
-                "XMC_CREDENTIALS_FILE": str(cred_path),
-                "XMANAGER_ENDPOINT": "grpc.other.example.com:443",
-            }
-            self.assertEqual(grpc_auth.load_cached_cli_token(env=env), "OTHER-TOK")
-            self.assertEqual(
-                grpc_auth.load_cached_cli_token("grpc.target.example.com:443", env=env),
-                "TARGET-TOK",
-            )
-
-    def test_applies_xmc_login_expiry_skew_and_max_lifetime(self) -> None:
-        cases = [
-            (20.0, None, True),
-            (grpc_auth._CLI_TOKEN_EXPIRY_SKEW_SEC + 15.0, "tok", False),
-            (float(grpc_auth._CLI_TOKEN_MAX_LIFETIME_SEC) - 60.0, "tok", False),
-            (float(grpc_auth._CLI_TOKEN_MAX_LIFETIME_SEC) + 3600.0, None, False),
-        ]
-        for delta, expected, warns in cases:
-            with self.subTest(delta=delta), tempfile.TemporaryDirectory() as tmp:
-                cred_path = pathlib.Path(tmp) / "credentials.json"
-                _write_creds(
-                    cred_path,
-                    {
-                        "https://xmc.example.com": {
-                            "access_token": "tok",
-                            "expires_at": self._future_epoch(delta),
-                        }
-                    },
+    def test_validity_window_matches_xmc_login_live_expiry(self) -> None:
+        for expires_at in (
+            self._future_epoch(29.0),
+            self._future_epoch(31.0),
+            self._future_epoch(login_command._MAX_EXPIRES_IN_SECONDS - 5.0),
+            self._future_epoch(login_command._MAX_EXPIRES_IN_SECONDS + 5.0),
+            1e308,
+            float("nan"),
+            True,
+        ):
+            with self.subTest(expires_at=expires_at):
+                entry = {"access_token": "tok", "expires_at": expires_at}
+                ours = grpc_auth._extract_valid_token(entry, "https://xmc.example.com")
+                self.assertEqual(
+                    ours is not None, login_command._live_expiry(expires_at) is not None
                 )
-                env = {"XMC_CREDENTIALS_FILE": str(cred_path)}
-                logs_ctx = (
-                    self.assertLogs(grpc_auth._LOGGER, level="WARNING")
-                    if warns
-                    else self.assertNoLogs(grpc_auth._LOGGER, level="WARNING")
-                )
-                with logs_ctx:
-                    token = grpc_auth.load_cached_cli_token("grpc.xmc.example.com", env=env)
-                self.assertEqual(token, expected)
 
     def test_ignores_expired_token_and_logs_xmc_login_hint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -447,9 +396,7 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
         creds = mock.MagicMock(valid=True, spec=["valid", "id_token"])
         creds.id_token = "bad-id-token"
         response = _make_http_response(200, {"email": "userinfo@example.com"})
-        session = mock.MagicMock()
-        session.__enter__.return_value = session
-        session.get.return_value = response
+        session = _make_session(response)
 
         with (
             mock.patch.object(google.auth, "default", return_value=(creds, "proj")),
@@ -476,9 +423,7 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
     def test_get_current_user_email_does_not_leak_userinfo_body_on_http_error(self) -> None:
         creds = mock.MagicMock(valid=True, spec=["valid"])
         response = _make_http_response(401, text="secret-upstream-token-dump")
-        session = mock.MagicMock()
-        session.__enter__.return_value = session
-        session.get.return_value = response
+        session = _make_session(response)
 
         with (
             mock.patch.object(google.auth, "default", return_value=(creds, "proj")),
@@ -508,9 +453,7 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
             service_account_email="bad\r\nsa@proj.iam.gserviceaccount.com",
         )
         response = _make_http_response(200, {"email": "fallback@example.com"})
-        session = mock.MagicMock()
-        session.__enter__.return_value = session
-        session.get.return_value = response
+        session = _make_session(response)
         with (
             mock.patch.object(google.auth, "default", return_value=(creds, "proj")),
             mock.patch.object(auth_requests, "AuthorizedSession", return_value=session),
@@ -540,9 +483,7 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
         ]
         for label, resp, expected_cause in cases:
             with self.subTest(case=label):
-                session = mock.MagicMock()
-                session.__enter__.return_value = session
-                session.get.return_value = resp
+                session = _make_session(resp)
                 with (
                     mock.patch.object(google.auth, "default", return_value=(creds, "proj")),
                     mock.patch.object(auth_requests, "AuthorizedSession", return_value=session),
@@ -592,31 +533,69 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
                     self.assertEqual(grpc_auth.get_current_user_email({}), "ui@example.com")
                 session.get.assert_called_once()
 
-    def test_adc_lookup_bounds_google_auth_timeouts_and_closes_its_session(self) -> None:
-        transport = mock.MagicMock()
-        creds = mock.MagicMock(valid=False, service_account_email="sa@proj.iam.gserviceaccount.com")
-        creds.refresh.side_effect = lambda request: request(
-            "https://oauth2.googleapis.com/token", method="POST", timeout=120
-        )
+    def test_bounded_timeout_request_caps_google_auth_timeouts(self) -> None:
+        session = mock.MagicMock()
+        request = grpc_auth._BoundedTimeoutRequest(session=session)
+        self.assertIsInstance(request, auth_requests.Request)
+        for given, sent in ((120, grpc_auth._HTTP_TIMEOUT_SEC), (3, 3.0), (None, 10.0)):
+            with self.subTest(given=given):
+                request("https://oauth2.example/token", method="POST", timeout=given)
+                self.assertEqual(session.request.call_args.kwargs["timeout"], sent)
+
+    def test_adc_lookup_uses_bounded_request_for_refresh_and_id_token_and_closes_it(self) -> None:
+        request = mock.MagicMock()
+        creds = mock.MagicMock(valid=False, spec=["valid", "refresh", "id_token"])
+        creds.id_token = "raw-id-token"
         with (
             mock.patch.object(google.auth, "default", return_value=(creds, "proj")),
-            mock.patch.object(auth_requests, "Request", return_value=transport),
+            mock.patch.object(grpc_auth, "_BoundedTimeoutRequest", return_value=request),
+            mock.patch.object(
+                id_token, "verify_oauth2_token", return_value={"email": "id@example.com"}
+            ) as verify,
         ):
-            self.assertEqual(
-                grpc_auth.get_current_user_email({}), "sa@proj.iam.gserviceaccount.com"
+            self.assertEqual(grpc_auth.get_current_user_email({}), "id@example.com")
+        creds.refresh.assert_called_once_with(request)
+        verify.assert_called_once_with("raw-id-token", request)
+        request.session.close.assert_called_once()
+
+    def test_get_current_user_email_uses_explicit_endpoint_and_ignores_cache_for_opaque_token(
+        self,
+    ) -> None:
+        future = datetime.datetime.now(datetime.UTC).timestamp() + 600.0
+        creds = mock.MagicMock(valid=True, service_account_email="adc@proj.iam.gserviceaccount.com")
+        with tempfile.TemporaryDirectory() as tmp:
+            cred_path = pathlib.Path(tmp) / "credentials.json"
+            _write_creds(
+                cred_path,
+                {
+                    f"https://{host}.example.com": {
+                        "access_token": _make_jwt({"email": f"{host}@example.com"}),
+                        "expires_at": future,
+                    }
+                    for host in ("other", "target")
+                },
             )
-        transport.assert_called_once_with(
-            "https://oauth2.googleapis.com/token",
-            method="POST",
-            timeout=grpc_auth._HTTP_TIMEOUT_SEC,
-        )
-        transport.session.close.assert_called_once()
+            env = {
+                "XMC_CREDENTIALS_FILE": str(cred_path),
+                "XMANAGER_ENDPOINT": "grpc.other.example.com:443",
+            }
+            self.assertEqual(
+                grpc_auth.get_current_user_email(env, endpoint="grpc.target.example.com"),
+                "target@example.com",
+            )
+            with mock.patch.object(google.auth, "default", return_value=(creds, "proj")):
+                email = grpc_auth.get_current_user_email({**env, "XMC_AUTH_TOKEN": "opaque"})
+            self.assertEqual(email, "adc@proj.iam.gserviceaccount.com")
 
     def test_identities_longer_than_the_cap_are_rejected(self) -> None:
         long_sub = "u" * (grpc_auth._MAX_IDENTITY_LEN + 1)
         self.assertIsNone(grpc_auth.extract_email_from_jwt(_make_jwt({"sub": long_sub})))
         at_cap = "u" * grpc_auth._MAX_IDENTITY_LEN
         self.assertEqual(grpc_auth.extract_email_from_jwt(_make_jwt({"sub": at_cap})), at_cap)
+        with self.assertLogs(grpc_auth._LOGGER, level="WARNING"):
+            self.assertIsNone(grpc_auth._env_user_email({"XMC_USER_EMAIL": long_sub}))
+        with self.assertRaisesRegex(ValueError, "too long"):
+            grpc_auth.AuditMetadataInterceptor(long_sub)
 
 
 class AuthMetadataAndAuditInterceptorTest(unittest.TestCase):
@@ -866,37 +845,6 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
             continuation.call_args.args[0].metadata, [("x-goog-user-email", "cli@example.com")]
         )
 
-    def test_explicit_endpoint_does_not_leak_ambient_xmanager_endpoint_cli_email(self) -> None:
-        other_tok = _make_jwt({"email": "other-deployment@example.com"})
-        future = datetime.datetime.now(datetime.UTC).timestamp() + 600.0
-        creds = mock.MagicMock(
-            valid=True, service_account_email="adc-sa@proj.iam.gserviceaccount.com"
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            cred_path = pathlib.Path(tmp) / "credentials.json"
-            _write_creds(
-                cred_path,
-                {"https://other.example.com": {"access_token": other_tok, "expires_at": future}},
-            )
-            env = {
-                "XMC_CREDENTIALS_FILE": str(cred_path),
-                "XMANAGER_ENDPOINT": "grpc.other.example.com:443",
-                "XMC_AUTH_TOKEN": "opaque-tok",
-            }
-            with (
-                mock.patch.object(google.auth, "default", return_value=(creds, "proj")),
-                self._patch_grpc_stack() as m,
-            ):
-                grpc_auth.create_grpc_channel("grpc.target.example.com:443", env=env)
-        continuation = mock.MagicMock()
-        m["intercept"].call_args.args[1].intercept_unary_unary(
-            continuation, _ClientCallDetails("/svc/M", None, None), "req"
-        )
-        self.assertEqual(
-            continuation.call_args.args[0].metadata,
-            [("x-goog-user-email", "adc-sa@proj.iam.gserviceaccount.com")],
-        )
-
     def _bearer_and_email(self, m: dict[str, mock.MagicMock]) -> tuple[Any, Any]:
         """Invokes the wired auth plugin and audit interceptor of a patched channel."""
         cb = mock.MagicMock()
@@ -963,20 +911,26 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
         self.assertEqual(sum("XMC_USER_EMAIL" in line for line in logs.output), 1)
 
     def test_secure_channel_propagates_identity_resolution_failure(self) -> None:
-        with mock.patch.object(google.auth, "default", side_effect=OSError("no adc")):
+        with (
+            mock.patch.object(google.auth, "default", side_effect=OSError("no adc")),
+            self.assertLogs(grpc_auth._LOGGER, level="WARNING") as logs,
+        ):
             with self.assertRaisesRegex(RuntimeError, "Failed to get current user email"):
                 grpc_auth.create_grpc_channel(
                     "grpc.example.com:443", env={"XMC_AUTH_TOKEN": "opaque-tok"}
                 )
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("No identity claim in the bearer token", logs.output[0])
 
     def test_rejects_missing_auth_token_and_cli_credentials(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             missing_creds = pathlib.Path(tmp) / "missing.json"
-            with self.assertRaisesRegex(RuntimeError, "No authentication token available"):
-                grpc_auth.create_grpc_channel(
-                    "grpc.example.com:443",
-                    env={"XMC_CREDENTIALS_FILE": str(missing_creds)},
-                )
+            env = {"XMC_CREDENTIALS_FILE": str(missing_creds), "XMC_API_URL": "https://x.example"}
+            with (
+                self.assertNoLogs(grpc_auth._LOGGER, level="WARNING"),
+                self.assertRaisesRegex(RuntimeError, "No authentication token available"),
+            ):
+                grpc_auth.create_grpc_channel("grpc.example.com:443", env=env)
 
     def test_rejects_invalid_xmc_auth_token(self) -> None:
         for bad_token in ("tok\r\ninjected", "tok bad", "tok\x00bad", "tok-\u03c0"):
