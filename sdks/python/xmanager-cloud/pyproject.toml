@@ -55,7 +55,7 @@ classifiers = [
 # - GitPython and psutil: used by xm_cloud.snapshot_code to snapshot git repo
 #   state and resolve the invoking user command.
 dependencies = [
-    "GitPython>=3.1.0",
+    "GitPython>=3.1.41",
     "google-auth>=2.28.0",
     "googleapis-common-protos>=1.63.1,<1.75.4",
     "grpcio>=1.70.0",

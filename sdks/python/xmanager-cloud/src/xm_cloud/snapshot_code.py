@@ -56,17 +56,21 @@ def _escape_single_line(value: str) -> str:
     return terminal_text.escape_nonprintable(value).replace("\n", "\\n")
 
 
-def _strip_url_credentials(url: str) -> str | None:
-    helper, sep, inner = url.partition("::")
-    if sep and helper and not any(ch in helper for ch in "/[:"):
-        sanitized = _strip_url_credentials(inner)
-        return f"{helper}::{sanitized}" if sanitized is not None else None
+def _sanitize_url_no_helper(url: str) -> str | None:
     if "://" not in url and not url.startswith("//"):
         authority = url.split("/", 1)[0]
         if "@" not in authority:
-            return url
-        if url.startswith("git@") and authority.count("@") == 1:
-            url = "https://" + url.removeprefix("git@").replace(":", "/", 1)
+            return None if any(ch in url for ch in "@?#") else url
+        host_and_path = url.removeprefix("git@")
+        host, sep, _ = host_and_path.partition(":")
+        if (
+            url.startswith("git@")
+            and authority.count("@") == 1
+            and sep
+            and host
+            and "/" not in host
+        ):
+            url = "https://" + host_and_path.replace(":", "/", 1)
         else:
             return None
     try:
@@ -75,7 +79,7 @@ def _strip_url_credentials(url: str) -> str | None:
     except ValueError:
         return None
     if not parsed.netloc:
-        return url
+        return None if (any(ch in url for ch in "@?#") or "://" in url) else url
     host = parsed.hostname or ""
     if ":" in host:
         host = f"[{host}]"
@@ -83,10 +87,20 @@ def _strip_url_credentials(url: str) -> str | None:
     return urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
 
 
+def _strip_url_credentials(url: str) -> str | None:
+    helper, sep, inner = url.partition("::")
+    if sep and helper and not any(ch in helper for ch in "/[:"):
+        if helper.lower() == "ext" or "::" in inner:
+            return None
+        sanitized = _sanitize_url_no_helper(inner)
+        return f"{helper}::{sanitized}" if sanitized is not None else None
+    return _sanitize_url_no_helper(url)
+
+
 def _get_origin_url(repo: git.Repo) -> str | None:
     try:
         git_url = repo.remotes.origin.url
-    except (AttributeError, IndexError, StopIteration, ValueError, configparser.Error):
+    except (AttributeError, IndexError, StopIteration, ValueError, configparser.Error, OSError):
         return None
     return _strip_url_credentials(git_url)
 
@@ -122,10 +136,11 @@ def _open_repo_at_head(
         return None
     try:
         return repo, repo.head.commit
-    except ValueError:
+    except (ValueError, OSError):
         repo.close()
         _LOGGER.warning(
-            "Failed to push repo state for experiment %d: repository has no commits.", experiment_id
+            "Failed to push repo state for experiment %d: repository has no readable commits.",
+            experiment_id,
         )
         return None
 
@@ -226,18 +241,19 @@ def push_repo_state(experiment_id: int, repo_path: str | None = None) -> RepoSta
     if opened is None:
         return RepoStateSnapshot()
     repo, original_head = opened
-    original_branch = None if repo.head.is_detached else repo.active_branch
     commit_hash = str(original_head.hexsha)
     repo_root = _repo_root(repo)
     ref = f"refs/xm-snapshots/launch-{experiment_id}"
+    original_branch: git.Head | None = None
     saved_stash = False
     try:
         try:
+            original_branch = None if repo.head.is_detached else repo.active_branch
             if not repo.bare and repo.is_dirty(untracked_files=True):
                 saved_stash = _stash_working_tree(repo)
                 if saved_stash:
                     commit_hash = _commit_stashed_snapshot(repo, experiment_id)
-        except (git.GitCommandError, OSError) as err:
+        except (git.GitCommandError, OSError, TypeError) as err:
             _LOGGER.warning(
                 "Failed to create snapshot commit for experiment %d (%s).",
                 experiment_id,
