@@ -20,7 +20,6 @@ import contextlib
 import datetime
 import json
 import logging
-import math
 import os
 import re
 from collections.abc import Callable, Mapping
@@ -28,7 +27,7 @@ from typing import Any
 
 import google.auth
 import grpc
-from google.auth import jwt as google_jwt
+from google.auth import exceptions as google_auth_exceptions, jwt as google_jwt
 from google.auth.transport import requests as auth_requests
 from google.oauth2 import id_token
 from xm_cloud.cli import credentials as cli_credentials
@@ -38,7 +37,12 @@ _LOGGER = logging.getLogger(__name__)
 _CHANNEL_READY_TIMEOUT_SEC = 5.0
 _HTTP_TIMEOUT_SEC = 10.0
 _MAX_HTTP_RESPONSE_BYTES = 64 * 1024
-_CLI_TOKEN_EXPIRY_BUFFER_SEC = 60.0
+# Same validity window as `xm_cloud.cli.login_command._live_expiry`, so a token
+# `xmc login --status` reports as live is the token this client sends.
+_CLI_TOKEN_EXPIRY_SKEW_SEC = 30.0
+_CLI_TOKEN_MAX_LIFETIME_SEC = 365 * 24 * 60 * 60
+# Upper bound on an identity sent as `x-goog-user-email` metadata.
+_MAX_IDENTITY_LEN = 1024
 _URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*$")
 _USERINFO_SCOPES = (
     "openid",
@@ -55,6 +59,16 @@ def _is_valid_header_value(value: str) -> bool:
 def _is_valid_token(value: str) -> bool:
     """Returns True if `value` is a non-empty printable ASCII token without whitespace."""
     return bool(value) and value.isascii() and all(33 <= ord(ch) < 127 for ch in value)
+
+
+def _clean_identity(value: Any) -> str | None:
+    """Returns stripped `value` if it is a header-safe identity of bounded length."""
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if len(cleaned) > _MAX_IDENTITY_LEN or not _is_valid_header_value(cleaned):
+        return None
+    return cleaned
 
 
 def _parse_grpc_endpoint(endpoint: str) -> tuple[bool, str]:
@@ -105,11 +119,33 @@ def get_xmanager_endpoint(env: Mapping[str, str] | None = None) -> str:
     )
 
 
+def _resolve_server(lookup_env: Mapping[str, str], *, explicit: bool) -> str | None:
+    """Returns `cli_credentials.resolve_server(lookup_env)`, or None on `AuthError`.
+
+    Logs a warning only for an `explicit` endpoint: with no endpoint and no
+    deployment configured, ADC-only callers have no cached token to look up.
+    """
+    try:
+        return cli_credentials.resolve_server(lookup_env)
+    except cli_credentials.AuthError as exc:
+        if explicit:
+            # The message may echo the configured endpoint, so log only the type.
+            _LOGGER.warning(
+                "Cannot resolve the XMC deployment for the cached CLI token (%s); "
+                "check the endpoint or set XMC_API_URL.",
+                type(exc).__name__,
+            )
+        return None
+
+
 def resolve_xmc_origin(endpoint: str, env: Mapping[str, str] | None = None) -> str | None:
     """Resolves the normalized XMC deployment origin URL for `endpoint`.
 
-    Delegates normalization to `xm_cloud.cli.credentials.resolve_server` so
-    cache keys match `xmc login` and `xdash.auth`.
+    Delegates normalization to `xm_cloud.cli.credentials.resolve_server` with
+    `endpoint` in place of any ambient `XMANAGER_ENDPOINT`, so cache keys match
+    `xmc login`. As in `xmc login`, a loopback endpoint (`localhost`,
+    `127.0.0.1`, `::1`, e.g. a port-forward) has no deployment of its own and
+    resolves to `XMC_API_URL`, `XMANAGER_UI_URL`, or `XMC_DOMAIN` from `env`.
 
     Args:
         endpoint: gRPC endpoint target string.
@@ -124,28 +160,27 @@ def resolve_xmc_origin(endpoint: str, env: Mapping[str, str] | None = None) -> s
         return None
     lookup_env = dict(os.environ if env is None else env)
     lookup_env["XMANAGER_ENDPOINT"] = stripped
-    try:
-        return cli_credentials.resolve_server(lookup_env)
-    except cli_credentials.AuthError:
-        return None
+    return _resolve_server(lookup_env, explicit=True)
 
 
 def _extract_valid_token(entry: Mapping[str, Any], origin: str) -> str | None:
-    """Extracts a non-expired access token from a cached deployment entry."""
+    """Extracts a live access token from a cached deployment entry.
+
+    Applies the `xmc login` validity window: `expires_at` must be an int or
+    float (not a bool) later than now plus `_CLI_TOKEN_EXPIRY_SKEW_SEC` and at
+    most `_CLI_TOKEN_MAX_LIFETIME_SEC` from now.
+    """
     token = entry.get("access_token")
     expires_at = entry.get("expires_at")
     if not isinstance(token, str) or not _is_valid_token(token.strip()):
         return None
     if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
         return None
-    try:
-        expires_float = float(expires_at)
-    except OverflowError:
-        return None
-    if not math.isfinite(expires_float):
-        return None
     now_epoch = datetime.datetime.now(datetime.UTC).timestamp()
-    if expires_float <= now_epoch + _CLI_TOKEN_EXPIRY_BUFFER_SEC:
+    # NaN, infinity, and oversized values such as `1e308` or `10**400` are corrupt.
+    if not expires_at <= now_epoch + _CLI_TOKEN_MAX_LIFETIME_SEC:
+        return None
+    if not expires_at > now_epoch + _CLI_TOKEN_EXPIRY_SKEW_SEC:
         _LOGGER.warning("Ignoring expired XMC CLI token for %s. Run `xmc login`.", origin)
         return None
     return token.strip()
@@ -158,15 +193,18 @@ def load_cached_cli_token(
     """Returns a valid cached CLI bearer token for `endpoint`, if available.
 
     Args:
-        endpoint: Optional gRPC endpoint override.
+        endpoint: Optional gRPC endpoint override. When None, the deployment is
+            resolved from `env` exactly as `xmc login` does.
         env: Environment mapping to inspect (defaults to `os.environ`).
 
     Returns:
         Cached bearer token string if present and unexpired, else None.
     """
     source = os.environ if env is None else env
-    target_endpoint = source.get("XMANAGER_ENDPOINT", "").strip() if endpoint is None else endpoint
-    origin = resolve_xmc_origin(target_endpoint, source)
+    if endpoint is None:
+        origin = _resolve_server(source, explicit=False)
+    else:
+        origin = resolve_xmc_origin(endpoint, source)
     if not origin:
         return None
     try:
@@ -189,8 +227,9 @@ def extract_email_from_jwt(token: str) -> str | None:
         token: Raw JWT string.
 
     Returns:
-        First non-empty printable ASCII string value among `email`,
-        `preferred_username`, or `sub`, or None if the token cannot be decoded.
+        First header-safe string value (at most `_MAX_IDENTITY_LEN` characters)
+        among `email`, `preferred_username`, or `sub`, or None if the token
+        cannot be decoded.
     """
     try:
         payload = google_jwt.decode(token, verify=False)
@@ -199,9 +238,8 @@ def extract_email_from_jwt(token: str) -> str | None:
     if not isinstance(payload, dict):
         return None
     for claim in ("email", "preferred_username", "sub"):
-        val = payload.get(claim)
-        if isinstance(val, str) and _is_valid_header_value(val.strip()):
-            return val.strip()
+        if identity := _clean_identity(payload.get(claim)):
+            return identity
     return None
 
 
@@ -211,8 +249,8 @@ def _email_from_env_or_cli(
 ) -> str | None:
     """Resolves user email from environment variables or cached CLI JWT."""
     if raw_email := env.get("XMC_USER_EMAIL", "").strip():
-        if _is_valid_header_value(raw_email):
-            return raw_email
+        if cleaned := _clean_identity(raw_email):
+            return cleaned
         _LOGGER.warning("Ignoring XMC_USER_EMAIL containing invalid header characters.")
     if auth_token := env.get("XMC_AUTH_TOKEN", "").strip():
         if extracted := extract_email_from_jwt(auth_token):
@@ -236,11 +274,60 @@ def _fetch_userinfo_email(creds: Any) -> str:
         with contextlib.closing(response):
             if response.status_code != 200:
                 raise RuntimeError(f"Failed to retrieve userinfo: HTTP {response.status_code}")
-            userinfo_email = _read_bounded_json(response).get("email")
-    if not isinstance(userinfo_email, str) or not _is_valid_header_value(userinfo_email.strip()):
+            userinfo_email = _clean_identity(_read_bounded_json(response).get("email"))
+    if not userinfo_email:
         raise RuntimeError("Email not found in userinfo response.")
     _LOGGER.info("Using userinfo endpoint email.")
-    return userinfo_email.strip()
+    return userinfo_email
+
+
+def _bounded_timeout_request(transport: Callable[..., Any]) -> Callable[..., Any]:
+    """Wraps a google-auth transport so every call uses `_HTTP_TIMEOUT_SEC`."""
+
+    def request(url: str, method: str = "GET", **kwargs: Any) -> Any:
+        kwargs["timeout"] = _HTTP_TIMEOUT_SEC
+        return transport(url, method=method, **kwargs)
+
+    return request
+
+
+def _email_from_id_token(raw_id_token: str, request: Callable[..., Any]) -> str | None:
+    """Returns the `email` claim of a verified ADC ID token, or None."""
+    try:
+        claims = id_token.verify_oauth2_token(raw_id_token, request)
+    except (ValueError, google_auth_exceptions.GoogleAuthError) as exc:
+        _LOGGER.debug(
+            "ADC id_token verification failed (%s); falling back to userinfo.",
+            type(exc).__name__,
+        )
+        return None
+    if claim_email := _clean_identity(claims.get("email")):
+        _LOGGER.info("Using ID token email.")
+    return claim_email
+
+
+def _email_from_adc() -> str:
+    """Resolves the ADC identity: service account, ID token claim, then userinfo.
+
+    Raises:
+        RuntimeError: If no email can be resolved from ADC.
+    """
+    try:
+        creds, _ = google.auth.default(scopes=list(_USERINFO_SCOPES))
+        transport = auth_requests.Request()
+        with contextlib.closing(transport.session):
+            request = _bounded_timeout_request(transport)
+            if not creds.valid:
+                creds.refresh(request)
+            if sa_email := _clean_identity(getattr(creds, "service_account_email", None)):
+                _LOGGER.info("Using service account email.")
+                return sa_email
+            raw_id_token = getattr(creds, "id_token", None)
+            if raw_id_token and (claim_email := _email_from_id_token(raw_id_token, request)):
+                return claim_email
+        return _fetch_userinfo_email(creds)
+    except Exception as exc:
+        raise RuntimeError("Failed to get current user email") from exc
 
 
 def get_current_user_email(
@@ -266,37 +353,12 @@ def get_current_user_email(
     source = os.environ if env is None else env
     if email := _email_from_env_or_cli(source, endpoint=endpoint):
         return email
-
-    try:
-        creds, _ = google.auth.default(scopes=list(_USERINFO_SCOPES))
-        request = auth_requests.Request()
-        if not creds.valid:
-            creds.refresh(request)
-        sa_email = getattr(creds, "service_account_email", None)
-        if isinstance(sa_email, str) and _is_valid_header_value(sa_email.strip()):
-            _LOGGER.info("Using service account email.")
-            return sa_email.strip()
-        if raw_id_token := getattr(creds, "id_token", None):
-            try:
-                claims = id_token.verify_oauth2_token(raw_id_token, request)
-            except ValueError as exc:
-                _LOGGER.debug(
-                    "ADC id_token verification failed (%s); falling back to userinfo.",
-                    type(exc).__name__,
-                )
-            else:
-                claim_email = claims.get("email")
-                if isinstance(claim_email, str) and _is_valid_header_value(claim_email.strip()):
-                    _LOGGER.info("Using ID token email.")
-                    return claim_email.strip()
-        return _fetch_userinfo_email(creds)
-    except Exception as exc:
-        raise RuntimeError("Failed to get current user email") from exc
+    return _email_from_adc()
 
 
 # grpcio ships no type stubs in the repository mypy environment.
 class AuthMetadataPlugin(grpc.AuthMetadataPlugin):  # type: ignore[misc]
-    """gRPC AuthMetadataPlugin attaching fresh bearer tokens to RPC calls."""
+    """gRPC AuthMetadataPlugin attaching the provider's bearer token to every RPC."""
 
     def __init__(self, token_provider: Callable[[], str]) -> None:
         """Initializes the plugin with zero-arg `token_provider`."""
@@ -373,7 +435,11 @@ def _connect_channel(channel: grpc.Channel) -> grpc.Channel:
 
 
 def _resolve_channel_identity(endpoint: str, source: Mapping[str, str]) -> tuple[str, str]:
-    """Resolves bearer token (explicit or cached CLI) and audit email."""
+    """Resolves bearer token (explicit or cached CLI) and audit email.
+
+    The email comes from `XMC_USER_EMAIL`, then the bearer token's JWT claims,
+    then ADC (`_email_from_adc`), so the credentials file is read at most once.
+    """
     explicit_token = source.get("XMC_AUTH_TOKEN", "").strip()
     if explicit_token and not _is_valid_token(explicit_token):
         raise ValueError("XMC_AUTH_TOKEN contains invalid header characters.")
@@ -383,13 +449,12 @@ def _resolve_channel_identity(endpoint: str, source: Mapping[str, str]) -> tuple
             "No authentication token available; set XMC_AUTH_TOKEN or run `xmc login`."
         )
     raw_email = source.get("XMC_USER_EMAIL", "").strip()
-    if raw_email and not _is_valid_header_value(raw_email):
+    env_email = _clean_identity(raw_email)
+    if raw_email and not env_email:
         _LOGGER.warning("Ignoring XMC_USER_EMAIL containing invalid header characters.")
-        raw_email = ""
-    resolved_email = raw_email or (extract_email_from_jwt(auth_token) or "")
-    if resolved_email:
+    if resolved_email := env_email or extract_email_from_jwt(auth_token):
         return auth_token, resolved_email
-    return auth_token, get_current_user_email(source, endpoint=endpoint)
+    return auth_token, _email_from_adc()
 
 
 def create_grpc_channel(
