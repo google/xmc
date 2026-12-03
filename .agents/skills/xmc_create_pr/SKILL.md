@@ -133,7 +133,7 @@ When creating a new PR or populating its description:
    CONV=<conversation_id>
    ```
    Before the confirmation gate, cross-check the drafted body and run the validator:
-   - **Verify `## Key Changes` against the actual diff**: Confirm every file or test target claimed as added or modified appears in `git diff --name-only <base>...HEAD`.
+   - **Verify `## Key Changes` against the actual diff**: Confirm every file or test target claimed as added or modified appears in `git diff --name-only origin/<baseRefName>...HEAD`.
    - **Avoid volatile SHAs and line counts**: Do NOT hardcode volatile local head commit SHAs or exact `analyze_diff_size.py` line counts in `## Verification & Testing` (CI's `Check PR Diff Size` reports live counts automatically, and hardcoded head SHAs or counts go stale on every incremental review commit; upstream/third-party commit SHAs and inline `reply_pr_comment.py` fix-SHA replies remain allowed).
    - **Validate structure**: Run `./tools/pr_review/check_pr_body.py --body-file pr_body.md` and fix every reported violation (missing sections or `TAG=agy`, assumption bullets lacking the `<assumption> — <why> — <impact if wrong>` form):
      ```bash
