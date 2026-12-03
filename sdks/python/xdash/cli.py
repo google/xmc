@@ -60,8 +60,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     preset_parser.add_argument(
         "--dashboard-id",
-        default="vcc_comparison",
-        help="Resource ID slug for the preset dashboard",
+        default=None,
+        help="Optional custom dashboard ID (default: server-assigned UUID)",
     )
     preset_parser.add_argument(
         "--title",
@@ -75,7 +75,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Create a new dashboard with optional experiment charts",
     )
     create_dash_parser.add_argument("--title", required=True, help="Dashboard title")
-    create_dash_parser.add_argument("--dashboard-id", default="", help="Custom dashboard ID slug")
+    create_dash_parser.add_argument(
+        "--dashboard-id",
+        default=None,
+        help="Optional custom dashboard ID (default: server-assigned UUID)",
+    )
     create_dash_parser.add_argument("--description", default="", help="Dashboard description")
     create_dash_parser.add_argument(
         "--xids",
@@ -114,9 +118,10 @@ def _build_parser() -> argparse.ArgumentParser:
     get_parser.add_argument(
         "name",
         help=(
-            "charts/<chart_id> or dashboards/<dashboard_id> (e.g. dashboards/vcc_comparison). "
-            "Chart IDs are server-assigned; take one from the Chart IDs line of "
-            "`get dashboards/...` or the name create-chart prints"
+            "charts/<chart_id> or dashboards/<dashboard_id>. IDs are server-assigned by "
+            "default; take a dashboard ID from `list` or the name create-preset/create-dashboard "
+            "prints, and a chart ID from the Chart IDs line of `get dashboards/...` or the name "
+            "create-chart prints"
         ),
     )
 
@@ -181,7 +186,7 @@ def _handle_create_dashboard(client: DashboardClient, args: argparse.Namespace) 
     for created_chart in client.create_charts(charts):
         builder.add_chart_id(chart_id_from_name(created_chart.name))
 
-    created = client.create_dashboard(builder.build(), dashboard_id=dash_id or None)
+    created = client.create_dashboard(builder.build(), dashboard_id=dash_id)
     sys.stdout.write(f"Created dashboard: {created.name} (title: {created.title})\n")
     return 0
 

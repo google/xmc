@@ -232,6 +232,20 @@ func TestCreateDashboard_DuplicateInlineChartIDReturnsAlreadyExists(t *testing.T
 	}
 }
 
+func TestCreateDashboard_DuplicateIDReturnsAlreadyExists(t *testing.T) {
+	ctx := context.Background()
+	repo, _ := setupDashboardRepository(ctx, t)
+
+	if err := repo.CreateChart(ctx, blankChartProto(chartID1, 100, 1)); err != nil {
+		t.Fatalf("CreateChart(existing) failed: %v", err)
+	}
+
+	base := blankDashboardProto("dashboards/dup-dash")
+	base.ChartIds = []string{chartID1}
+	inlineChart := blankChartProto(chartID2, 100, 1)
+	storagetest.AssertDuplicateDashboardRejected(ctx, t, repo, base, inlineChart)
+}
+
 func TestCreateChart_DuplicateIDReturnsAlreadyExists(t *testing.T) {
 	workUnitChart := blankChartProto(chartID1, 100, 1)
 	tests := []struct {

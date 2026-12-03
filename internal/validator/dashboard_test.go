@@ -288,6 +288,16 @@ func TestValidateCreateDashboardRequest(t *testing.T) {
 			wantErr: grpcerr.ErrInvalidArgument,
 		},
 		{
+			name: "invalid_dashboard_id_whitespace_only",
+			req: &spb.CreateDashboardRequest{
+				DashboardId: "   \t\n  ",
+				Dashboard: &spb.Dashboard{
+					Title: "Valid Dashboard",
+				},
+			},
+			wantErr: grpcerr.ErrInvalidArgument,
+		},
+		{
 			name: "invalid_dashboard_name_format",
 			req: &spb.CreateDashboardRequest{
 				Dashboard: &spb.Dashboard{

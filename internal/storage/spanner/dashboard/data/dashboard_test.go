@@ -56,8 +56,24 @@ func TestDashboardProtoToInsertMutations_Success(t *testing.T) {
 		t.Fatalf("DashboardProtoToInsertMutations failed: %v", err)
 	}
 
-	if len(mutations) != 2 {
-		t.Errorf("Expected 2 mutations (dashboard + chart link), got %d", len(mutations))
+	layoutBytes, err := proto.Marshal(dash.GetChartLayout())
+	if err != nil {
+		t.Fatalf("proto.Marshal(ChartLayout) failed: %v", err)
+	}
+	posBytes, err := proto.Marshal(dash.GetChartLayout().GetPositions()[0])
+	if err != nil {
+		t.Fatalf("proto.Marshal(GridPosition) failed: %v", err)
+	}
+	want := []*spanner.Mutation{
+		spanner.Insert(dashboardschema.DashboardsTableName,
+			[]string{"DashboardId", "Title", "Description", "Owner", "ChartLayout", "CreatedAt", "UpdatedAt"},
+			[]any{"test-data-1", "Test Dashboard Title", "Test Description", "user@example.com", layoutBytes, spanner.CommitTimestamp, spanner.CommitTimestamp}),
+		spanner.InsertOrUpdate(dashboardschema.DashboardChartsTableName,
+			[]string{"DashboardId", "DashboardChartId", "ChartId", "GridPosition", "CreatedAt"},
+			[]any{"test-data-1", "f47ac10b-58cc-4372-a567-0e02b2c3d479", "f47ac10b-58cc-4372-a567-0e02b2c3d479", posBytes, spanner.CommitTimestamp}),
+	}
+	if diff := cmp.Diff(want, mutations, cmp.AllowUnexported(spanner.Mutation{})); diff != "" {
+		t.Errorf("DashboardProtoToInsertMutations() mismatch (-want +got):\n%s", diff)
 	}
 }
 
