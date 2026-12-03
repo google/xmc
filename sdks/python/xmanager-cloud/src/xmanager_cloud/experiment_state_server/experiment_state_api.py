@@ -376,6 +376,14 @@ def get_experiment_state_api() -> ExperimentStateGRpcApi:
 
     Returns:
         Singleton `ExperimentStateGRpcApi` instance for the current process.
+
+    Raises:
+        RuntimeError: If connecting to the Experiment State Server or
+            resolving authentication fails.
+        ValueError: If the endpoint target or authentication configuration
+            is invalid.
+        grpc.FutureTimeoutError: If an insecure `http://` or fallback
+            channel times out waiting to become ready.
     """
     global _API_SINGLETON
     with _API_SINGLETON_LOCK:

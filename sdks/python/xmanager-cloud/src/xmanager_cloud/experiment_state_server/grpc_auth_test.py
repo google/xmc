@@ -928,6 +928,34 @@ class ChannelBuildersAndCreateGrpcChannelTest(unittest.TestCase):
         self.assertEqual(provider._client_sa, "sa@proj.iam.gserviceaccount.com")
         self.assertEqual(provider._audience, "client-123")
 
+    def test_rejects_empty_or_scheme_only_endpoint(self) -> None:
+        for bad_endpoint in ("", "   ", "http://", "https://", "HTTP://   "):
+            with self.subTest(endpoint=bad_endpoint):
+                with self.assertRaisesRegex(ValueError, "target cannot be empty"):
+                    grpc_auth.create_grpc_channel(bad_endpoint, env={})
+
+    def test_insecure_flag_without_http_falls_back_when_adc_and_iap_missing(self) -> None:
+        insecure_ch = mock.MagicMock()
+        with (
+            mock.patch.object(grpc_auth, "load_cached_cli_token", return_value=None),
+            mock.patch.object(
+                grpc_auth,
+                "get_current_user_email",
+                side_effect=RuntimeError("no adc credentials"),
+            ),
+            mock.patch.object(
+                grpc_auth, "_build_insecure_channel", return_value=insecure_ch
+            ) as build_insec,
+            mock.patch.object(grpc, "channel_ready_future", return_value=mock.MagicMock()),
+            self.assertLogs(grpc_auth._LOGGER, level="WARNING") as logs,
+        ):
+            ch = grpc_auth.create_grpc_channel("localhost:8080", env={"XMC_INSECURE_GRPC": "true"})
+        self.assertIs(ch, insecure_ch)
+        self.assertEqual(build_insec.call_args.args[0], "localhost:8080")
+        self.assertEqual(build_insec.call_args.args[1](), "")
+        self.assertEqual(build_insec.call_args.args[2], "")
+        self.assertIn("RuntimeError", "\n".join(logs.output))
+
     def test_insecure_channel_defaults_empty_email_when_identity_resolution_fails(self) -> None:
         insecure_ch = mock.MagicMock()
         with (

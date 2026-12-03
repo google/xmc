@@ -616,7 +616,7 @@ def _resolve_channel_identity(
     endpoint: str,
     source: Mapping[str, str],
     *,
-    insecure_allowed: bool = False,
+    allow_missing_email: bool = False,
 ) -> tuple[str, str | None, str]:
     """Resolves explicit token, effective bearer token, and audit email."""
     explicit_token = source.get("XMC_AUTH_TOKEN", "").strip()
@@ -632,7 +632,7 @@ def _resolve_channel_identity(
     try:
         user_email = get_current_user_email(source, endpoint=endpoint)
     except RuntimeError as exc:
-        if not insecure_allowed:
+        if not allow_missing_email:
             raise
         _LOGGER.warning(
             "Failed to resolve user email for insecure channel (%s); defaulting to empty.",
@@ -640,6 +640,20 @@ def _resolve_channel_identity(
         )
         user_email = ""
     return explicit_token, auth_token, user_email
+
+
+def _connect_insecure_channel(
+    endpoint: str,
+    target: str,
+    source: Mapping[str, str],
+) -> grpc.Channel:
+    """Builds and connects an insecure gRPC channel with safe token/email resolution."""
+    explicit_token, auth_token, user_email = _resolve_channel_identity(
+        endpoint, source, allow_missing_email=True
+    )
+    token = explicit_token or auth_token
+    token_provider = _resolve_token_provider(token, True, source)
+    return _connect_channel(_build_insecure_channel(target, token_provider, user_email))
 
 
 def create_grpc_channel(
@@ -660,30 +674,35 @@ def create_grpc_channel(
             not enabled via `http://`, `XMANAGER_INSECURE_GRPC`, or
             `XMC_INSECURE_GRPC`, or if required auth configuration/identity
             cannot be resolved.
-        ValueError: If `XMC_AUTH_TOKEN`, `IAP_CLIENT_ID`, or `XMC_CLIENT_SA`
-            contains invalid characters.
+        ValueError: If `endpoint` has an empty target or `XMC_AUTH_TOKEN`,
+            `IAP_CLIENT_ID`, or `XMC_CLIENT_SA` contains invalid characters.
         grpc.FutureTimeoutError: If an insecure `http://` or fallback channel
             times out waiting to become ready.
     """
     source = os.environ if env is None else env
     use_http, target = _parse_grpc_endpoint(endpoint)
+    if not target:
+        raise ValueError("gRPC endpoint target cannot be empty.")
     insecure_allowed = (
         use_http
         or source.get("XMANAGER_INSECURE_GRPC", "").strip().lower() in _TRUTHY_VALUES
         or source.get("XMC_INSECURE_GRPC", "").strip().lower() in _TRUTHY_VALUES
     )
-    explicit_token, auth_token, user_email = _resolve_channel_identity(
-        endpoint, source, insecure_allowed=insecure_allowed
-    )
-    token_provider = _resolve_token_provider(auth_token, use_http, source)
-
     if use_http:
-        return _connect_channel(_build_insecure_channel(target, token_provider, user_email))
+        return _connect_insecure_channel(endpoint, target, source)
     try:
+        _, auth_token, user_email = _resolve_channel_identity(
+            endpoint, source, allow_missing_email=False
+        )
+        token_provider = _resolve_token_provider(auth_token, False, source)
         return _connect_channel(_build_secure_channel(target, token_provider, user_email))
+    except ValueError:
+        raise
     except Exception as exc:
         safe_target = _sanitize_target_for_log(target)
         if not insecure_allowed:
+            if isinstance(exc, RuntimeError):
+                raise
             raise RuntimeError(
                 f"Failed to establish secure gRPC connection to {safe_target}"
             ) from exc
@@ -693,6 +712,4 @@ def create_grpc_channel(
             safe_target,
             type(exc).__name__,
         )
-        fallback_token = explicit_token or load_cached_cli_token(f"http://{target}", source)
-        fallback_provider = _resolve_token_provider(fallback_token, True, source)
-        return _connect_channel(_build_insecure_channel(target, fallback_provider, user_email))
+        return _connect_insecure_channel(f"http://{target}", target, source)
