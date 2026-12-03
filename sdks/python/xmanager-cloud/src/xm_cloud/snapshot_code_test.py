@@ -240,8 +240,8 @@ class PushRepoStateTest(unittest.TestCase):
         self.assertEqual(work_repo.head.commit.hexsha, original_sha)
         self.assertFalse(work_repo.head.is_detached)
         self.assertEqual(work_repo.active_branch.name, original_branch)
-        # Branch ref itself was never moved (snapshot committed on detached HEAD).
-        self.assertEqual(work_repo.branches[original_branch].commit.hexsha, original_sha)
+        # Branch reflog stays at 1 entry (initial commit): snapshot committed on detached HEAD.
+        self.assertEqual(len(work_repo.branches[original_branch].log()), 1)
         self.assertEqual([d.a_path for d in work_repo.index.diff("HEAD")], ["staged.txt"])
         self.assertEqual([d.a_path for d in work_repo.index.diff(None)], ["tracked.txt"])
         self.assertEqual(work_repo.untracked_files, ["untracked.txt"])
@@ -557,15 +557,17 @@ class SnapshotLaunchScriptTest(unittest.TestCase):
         for argv in (
             ["xmanager", "launch", str(script)],
             ["xmc", "launch", "--zone=us-central1", str(script)],
+            ["xmc", "launch", "--config=other.py", str(script)],
         ):
-            with self.subTest(argv=argv), mock.patch.object(sys, "argv", argv):
-                result = snapshot_code.snapshot_launch_script(repo_state)
-            self.assertEqual(result.launch_script_path, str(script))
-            self.assertEqual(
-                result.launch_script_url,
-                "https://github.com/google/xmc/commit/abc123/my%20folder/launch%20script.py",
-            )
-            self.assertEqual(result.launch_script_content, "print('hello')\n")
+            with self.subTest(argv=argv):
+                with mock.patch.object(sys, "argv", argv):
+                    result = snapshot_code.snapshot_launch_script(repo_state)
+                self.assertEqual(result.launch_script_path, str(script))
+                self.assertEqual(
+                    result.launch_script_url,
+                    "https://github.com/google/xmc/commit/abc123/my%20folder/launch%20script.py",
+                )
+                self.assertEqual(result.launch_script_content, "print('hello')\n")
 
     def test_non_utf8_posix_path_percent_encodes_without_crashing(self) -> None:
         bad_path = os.path.join(str(self.root), os.fsdecode(b"launch_\xff.py"))
