@@ -45,6 +45,26 @@ on:
         required: false
         default: ''
         type: string
+      environment:
+        description: 'Target XMC environment name (default: xmc-nightly)'
+        required: false
+        default: 'xmc-nightly'
+        type: string
+      deployment_name:
+        description: 'Target Cluster Toolkit deployment name (default: xmc-nightly)'
+        required: false
+        default: 'xmc-nightly'
+        type: string
+      github_environment:
+        description: 'GitHub Actions environment providing GCP/IAP secrets (default: xmc-nightly)'
+        required: false
+        default: 'xmc-nightly'
+        type: string
+      alert_profile:
+        description: 'Nightly failure alert profile (default: examples-e2e)'
+        required: false
+        default: 'examples-e2e'
+        type: string
   workflow_call:
     inputs:
       queue_name:
@@ -71,6 +91,26 @@ on:
         description: 'Optional xmanager PyPI version override (e.g. 0.8.5.post1; defaults to requirements.txt)'
         required: false
         default: ''
+        type: string
+      environment:
+        description: 'Target XMC environment name (default: xmc-nightly)'
+        required: false
+        default: 'xmc-nightly'
+        type: string
+      deployment_name:
+        description: 'Target Cluster Toolkit deployment name (default: xmc-nightly)'
+        required: false
+        default: 'xmc-nightly'
+        type: string
+      github_environment:
+        description: 'GitHub Actions environment providing GCP/IAP secrets (default: xmc-nightly)'
+        required: false
+        default: 'xmc-nightly'
+        type: string
+      alert_profile:
+        description: 'Nightly failure alert profile (default: examples-e2e)'
+        required: false
+        default: 'examples-e2e'
         type: string
     outputs:
       launched_xids:
@@ -99,7 +139,7 @@ jobs:
   build-example-images:
     name: 'Build Example Container Images'
     runs-on: 'ubuntu-latest'
-    environment: xmc-nightly
+    environment: ${{ inputs.github_environment || 'xmc-nightly' }}
     timeout-minutes: 15
 
     permissions:
@@ -153,7 +193,7 @@ jobs:
     name: 'Run & Verify: ${{ matrix.example.name }}'
     needs: [build-example-images]
     runs-on: 'ubuntu-latest'
-    environment: xmc-nightly
+    environment: ${{ inputs.github_environment || 'xmc-nightly' }}
     timeout-minutes: ${{ fromJSON(format('{0}', inputs.timeout_minutes || 30)) }}
 
     permissions:
@@ -295,9 +335,9 @@ jobs:
       PROJECT_ID: '${{ secrets.GCP_PROJECT_ID }}'
       REGION: '${{ secrets.GCP_REGION }}'
       DOMAIN_NAME: '${{ secrets.GCP_DOMAIN_NAME }}'
-      XMC_DOMAIN: 'xmc-nightly.${{ secrets.GCP_DOMAIN_NAME }}'
-      XMANAGER_ENDPOINT: 'grpc.xmc-nightly.${{ secrets.GCP_DOMAIN_NAME }}:443'
-      XMANAGER_UI_URL: 'https://xmc-nightly.${{ secrets.GCP_DOMAIN_NAME }}'
+      XMC_DOMAIN: "${{ inputs.environment || 'xmc-nightly' }}.${{ secrets.GCP_DOMAIN_NAME }}"
+      XMANAGER_ENDPOINT: "grpc.${{ inputs.environment || 'xmc-nightly' }}.${{ secrets.GCP_DOMAIN_NAME }}:443"
+      XMANAGER_UI_URL: "https://${{ inputs.environment || 'xmc-nightly' }}.${{ secrets.GCP_DOMAIN_NAME }}"
       IAP_CLIENT_ID: '${{ secrets.GCP_IAP_CLIENT_ID }}'
       XMC_CLIENT_SA: '${{ secrets.GCP_SERVICE_ACCOUNT }}'
       QUEUE_NAME: ${{ inputs.queue_name || 'cpu-queue' }}
@@ -339,7 +379,7 @@ jobs:
         if: steps.filter-check.outputs.should_run == 'true'
         uses: 'google-github-actions/get-gke-credentials@64bc7249bbcf78056bb92f14d3cedc2da193946c' # v2.3.5
         with:
-          cluster_name: 'xmc-xmc-nightly-xmc-nightly'
+          cluster_name: "xmc-${{ inputs.deployment_name || 'xmc-nightly' }}-${{ inputs.environment || 'xmc-nightly' }}"
           location: '${{ secrets.GCP_REGION }}'
 
       - name: 'Set up Python 3.13'
@@ -574,7 +614,7 @@ jobs:
             echo "| **Verify Step** | \`${VERIFY_OUTCOME}\` |"
             echo "| **Experiment / Dashboard ID** | \`${XID:-N/A}\` |"
             if [ -n "${XID:-}" ] && [ "${XID}" != "skipped" ] && [ "${XID}" != "N/A" ]; then
-              echo "| **Web UI Link** | https://xmc-nightly.${DOMAIN_NAME}/experiments/${XID} |"
+              echo "| **Web UI Link** | https://${XMC_DOMAIN}/experiments/${XID} |"
             fi
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
@@ -638,6 +678,7 @@ jobs:
       - name: 'Alert Repository OWNERS on GitHub Issue'
         uses: 'actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea' # v7.0.1
         env:
+          ALERT_PROFILE: "${{ inputs.alert_profile || 'examples-e2e' }}"
           NEEDS_CONTEXT: ${{ toJson(needs) }}
           XID: '${{ needs.aggregate-results.outputs.launched_xids }}'
           ABSENCE_LIST: ${{ vars.ABSENCE_LIST }}
