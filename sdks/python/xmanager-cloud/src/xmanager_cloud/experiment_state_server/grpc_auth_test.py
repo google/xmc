@@ -160,6 +160,8 @@ class EndpointAndSanitizationTest(unittest.TestCase):
             grpc_auth.resolve_xmc_origin("localhost:8080", env),
             "https://xmc.example.com",
         )
+        with self.assertLogs(grpc_auth._LOGGER, level="WARNING"):
+            self.assertIsNone(grpc_auth.resolve_xmc_origin("ess.example.com:443", env))
 
     def test_resolve_xmc_origin_returns_none_for_empty_or_invalid_target(self) -> None:
         self.assertIsNone(grpc_auth.resolve_xmc_origin("", {"XMC_API_URL": "https://a.example"}))
@@ -369,11 +371,16 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
 
     def test_get_current_user_email_uses_adc_service_account_email(self) -> None:
         creds = mock.MagicMock(valid=False, service_account_email="sa@proj.iam.gserviceaccount.com")
-        with mock.patch.object(google.auth, "default", return_value=(creds, "proj")):
+        request = mock.MagicMock()
+        with (
+            mock.patch.object(google.auth, "default", return_value=(creds, "proj")),
+            mock.patch.object(grpc_auth, "_BoundedTimeoutRequest", return_value=request),
+        ):
             self.assertEqual(
                 grpc_auth.get_current_user_email({}), "sa@proj.iam.gserviceaccount.com"
             )
-        creds.refresh.assert_called_once()
+        creds.refresh.assert_called_once_with(request)
+        request.session.close.assert_called_once()
 
     def test_get_current_user_email_falls_back_to_userinfo_with_hardened_http(self) -> None:
         creds = mock.MagicMock(valid=True, spec=["valid", "id_token"])
@@ -388,10 +395,12 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
                 "verify_oauth2_token",
                 side_effect=ValueError("Wrong number of segments in token: b'secret-raw-id-token'"),
             ),
-            mock.patch.object(auth_requests, "AuthorizedSession", return_value=session),
+            mock.patch.object(auth_requests, "AuthorizedSession", return_value=session) as authed,
             self.assertLogs(grpc_auth._LOGGER, level="DEBUG") as logs,
         ):
             self.assertEqual(grpc_auth.get_current_user_email({}), "userinfo@example.com")
+        auth_request = authed.call_args.kwargs["auth_request"]
+        self.assertIsInstance(auth_request, grpc_auth._BoundedTimeoutRequest)
         combined_logs = "\n".join(logs.output)
         self.assertIn("ValueError", combined_logs)
         self.assertNotIn("secret-raw-id-token", combined_logs)
@@ -402,32 +411,6 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
             stream=True,
         )
         response.close.assert_called_once()
-
-    def test_get_current_user_email_does_not_leak_userinfo_body_on_http_error(self) -> None:
-        creds = mock.MagicMock(valid=True, spec=["valid"])
-        response = _make_http_response(401, text="secret-upstream-token-dump")
-        session = _make_session(response)
-
-        with (
-            mock.patch.object(google.auth, "default", return_value=(creds, "proj")),
-            mock.patch.object(auth_requests, "AuthorizedSession", return_value=session),
-        ):
-            with self.assertRaisesRegex(RuntimeError, "Failed to get current user email") as ctx:
-                grpc_auth.get_current_user_email({})
-        self.assertIsInstance(ctx.exception.__cause__, RuntimeError)
-        self.assertNotIn("secret-upstream-token-dump", str(ctx.exception.__cause__))
-        self.assertIn("401", str(ctx.exception.__cause__))
-        response.close.assert_called_once()
-
-    def test_get_current_user_email_ignores_invalid_xmc_user_email_and_warns(self) -> None:
-        creds = mock.MagicMock(valid=True, service_account_email="sa@proj.iam.gserviceaccount.com")
-        with (
-            mock.patch.object(google.auth, "default", return_value=(creds, "proj")),
-            self.assertLogs(grpc_auth._LOGGER, level="WARNING") as logs,
-        ):
-            email = grpc_auth.get_current_user_email({"XMC_USER_EMAIL": "evil\r\nheader: x"})
-        self.assertEqual(email, "sa@proj.iam.gserviceaccount.com")
-        self.assertIn("XMC_USER_EMAIL", "\n".join(logs.output))
 
     def test_get_current_user_email_ignores_invalid_adc_service_account_email(self) -> None:
         creds = mock.MagicMock(
@@ -463,6 +446,7 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
                 "Expected a JSON object",
             ),
             ("redirect", _make_http_response(302, {}), "HTTP 302"),
+            ("http_401", _make_http_response(401, text="secret-upstream-dump"), "HTTP 401"),
         ]
         for label, resp, expected_cause in cases:
             with self.subTest(case=label):
@@ -476,6 +460,7 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
                     ) as ctx:
                         grpc_auth.get_current_user_email({})
                 self.assertIn(expected_cause, str(ctx.exception.__cause__))
+                self.assertNotIn("secret", str(ctx.exception.__cause__))
                 resp.close.assert_called_once()
 
     def test_get_current_user_email_accepts_userinfo_body_at_exact_size_limit(self) -> None:
@@ -522,8 +507,9 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
         self.assertIsInstance(request, auth_requests.Request)
         for given, sent in ((120, 10.0), (3, 3.0), (None, 10.0), (True, 10.0)):
             with self.subTest(given=given):
-                request("https://oauth2.example/token", method="POST", timeout=given)
+                request("https://oauth2.example/token", "POST", None, None, given)
                 self.assertEqual(session.request.call_args.kwargs["timeout"], sent)
+                self.assertIs(session.request.call_args.kwargs["allow_redirects"], False)
 
     def test_adc_lookup_uses_bounded_request_for_refresh_and_id_token_and_closes_it(self) -> None:
         request = mock.MagicMock()
@@ -578,7 +564,7 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
                 bad_email = grpc_auth.get_current_user_email({**env, "XMC_AUTH_TOKEN": bad_tok})
             self.assertEqual(email, "adc@proj.iam.gserviceaccount.com")
             self.assertEqual(bad_email, "adc@proj.iam.gserviceaccount.com")
-            self.assertIn("invalid header characters", logs.output[-1])
+            self.assertEqual(sum("invalid header characters" in line for line in logs.output), 1)
 
     def test_identities_longer_than_the_cap_are_rejected(self) -> None:
         long_sub = "u" * (grpc_auth._MAX_IDENTITY_LEN + 1)

@@ -289,9 +289,9 @@ def _email_from_env_or_cli(
     return _email_from_token(token)
 
 
-def _fetch_userinfo_email(creds: Any) -> str:
+def _fetch_userinfo_email(creds: Any, request: Any) -> str:
     """Fetches the authenticated user's email from Google's OIDC userinfo API."""
-    with auth_requests.AuthorizedSession(creds) as authed_session:
+    with auth_requests.AuthorizedSession(creds, auth_request=request) as authed_session:
         response = authed_session.get(
             _USERINFO_URL,
             timeout=_HTTP_TIMEOUT_SEC,
@@ -317,16 +317,25 @@ def _bounded_timeout(timeout: Any) -> float:
 
 # google-auth is untyped in the repository mypy environment.
 class _BoundedTimeoutRequest(auth_requests.Request):  # type: ignore[misc]
-    """google-auth transport that caps every request at `_HTTP_TIMEOUT_SEC`.
+    """google-auth transport with a `_HTTP_TIMEOUT_SEC` per-request timeout and no redirects.
 
+    The timeout bounds each connect and socket read, not the whole request.
     Subclassing keeps the `Request` type and `.session` that google-auth needs
     (e.g. for metadata-server mTLS), unlike a wrapper function.
     """
 
-    def __call__(self, url: str, method: str = "GET", *args: Any, **kwargs: Any) -> Any:
-        """Sends the request via `Request.__call__` with a bounded `timeout`."""
-        kwargs["timeout"] = _bounded_timeout(kwargs.get("timeout"))
-        return super().__call__(url, method, *args, **kwargs)
+    def __call__(
+        self,
+        url: str,
+        method: str = "GET",
+        body: Any = None,
+        headers: Any = None,
+        timeout: Any = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Sends the request via `Request.__call__` with a bounded timeout and no redirects."""
+        kwargs.setdefault("allow_redirects", False)
+        return super().__call__(url, method, body, headers, _bounded_timeout(timeout), **kwargs)
 
 
 def _email_from_id_token(raw_id_token: str, request: Any) -> str | None:
@@ -362,7 +371,7 @@ def _email_from_adc() -> str:
             raw_id_token = getattr(creds, "id_token", None)
             if raw_id_token and (claim_email := _email_from_id_token(raw_id_token, request)):
                 return claim_email
-        return _fetch_userinfo_email(creds)
+            return _fetch_userinfo_email(creds, request)
     except Exception as exc:
         raise RuntimeError("Failed to get current user email") from exc
 
