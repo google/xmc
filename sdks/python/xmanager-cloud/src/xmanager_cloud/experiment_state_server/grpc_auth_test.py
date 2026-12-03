@@ -168,6 +168,8 @@ class EndpointAndSanitizationTest(unittest.TestCase):
         self.assertIsNone(grpc_auth.resolve_xmc_origin("   ", {"XMC_API_URL": "https://a.example"}))
         with self.assertLogs(grpc_auth._LOGGER, level="WARNING") as logs:
             self.assertIsNone(grpc_auth.resolve_xmc_origin("not-a-valid-host/with/path", {}))
+        api_env = {"XMC_API_URL": "https://a.example"}
+        self.assertIsNone(grpc_auth.resolve_xmc_origin("dns://8.8.8.8/localhost:443", api_env))
         self.assertIn("AuthError", "\n".join(logs.output))
         self.assertNotIn("not-a-valid-host", "\n".join(logs.output))
 
@@ -352,12 +354,10 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
             grpc_auth.get_current_user_email({"XMC_USER_EMAIL": "env@example.com"}),
             "env@example.com",
         )
-
-    def test_get_current_user_email_uses_auth_token_jwt(self) -> None:
-        tok = _make_jwt({"email": "jwt@example.com"})
-        self.assertEqual(
-            grpc_auth.get_current_user_email({"XMC_AUTH_TOKEN": tok}), "jwt@example.com"
-        )
+        env = {"XMC_USER_EMAIL": "evil\r\nx", "XMC_AUTH_TOKEN": _make_jwt({"email": "j@x.com"})}
+        with self.assertLogs(grpc_auth._LOGGER, level="WARNING") as logs:
+            self.assertEqual(grpc_auth.get_current_user_email(env), "j@x.com")
+        self.assertIn("XMC_USER_EMAIL", logs.output[0])
 
     def test_get_current_user_email_warns_on_undecodable_auth_token_and_falls_back(self) -> None:
         creds = mock.MagicMock(valid=True, service_account_email="sa@proj.iam.gserviceaccount.com")
@@ -387,9 +387,11 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
         creds.id_token = "bad-id-token"
         response = _make_http_response(200, {"email": "userinfo@example.com"})
         session = _make_session(response)
+        request = mock.MagicMock()
 
         with (
             mock.patch.object(google.auth, "default", return_value=(creds, "proj")),
+            mock.patch.object(grpc_auth, "_BoundedTimeoutRequest", return_value=request),
             mock.patch.object(
                 id_token,
                 "verify_oauth2_token",
@@ -399,8 +401,8 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
             self.assertLogs(grpc_auth._LOGGER, level="DEBUG") as logs,
         ):
             self.assertEqual(grpc_auth.get_current_user_email({}), "userinfo@example.com")
-        auth_request = authed.call_args.kwargs["auth_request"]
-        self.assertIsInstance(auth_request, grpc_auth._BoundedTimeoutRequest)
+        authed.assert_called_once_with(creds, auth_request=request)
+        request.session.close.assert_called_once()
         combined_logs = "\n".join(logs.output)
         self.assertIn("ValueError", combined_logs)
         self.assertNotIn("secret-raw-id-token", combined_logs)
@@ -849,14 +851,21 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
             env = {
                 "XMC_CREDENTIALS_FILE": str(cred_path),
                 "XMANAGER_ENDPOINT": "grpc.other.example.com:443",
+                "XMC_API_URL": "https://target.example.com",
             }
             with self._patch_grpc_stack() as m:
                 grpc_auth.create_grpc_channel("grpc.target.example.com:443", env=env)
-        bearer, metadata = self._bearer_and_email(m)
+                explicit_auth = self._bearer_and_email(m)
+                for loopback in ("localhost:50051", "127.0.0.1:1", "[::1]:1"):
+                    grpc_auth.create_grpc_channel(loopback, env=env)
+                    self.assertEqual(self._bearer_and_email(m), explicit_auth)
+        bearer, metadata = explicit_auth
         self.assertEqual(bearer, [("authorization", f"Bearer {target_tok}")])
         self.assertEqual(metadata, [("x-goog-user-email", "target@example.com")])
 
-    def test_opaque_cached_or_explicit_token_resolves_email_via_adc_once(self) -> None:
+    def test_opaque_cached_or_explicit_token_resolves_email_via_adc_reading_creds_once(
+        self,
+    ) -> None:
         future = datetime.datetime.now(datetime.UTC).timestamp() + 600.0
         creds = mock.MagicMock(valid=True, service_account_email="adc@proj.iam.gserviceaccount.com")
         with tempfile.TemporaryDirectory() as tmp:

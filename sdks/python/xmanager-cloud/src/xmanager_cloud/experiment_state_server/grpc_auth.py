@@ -122,13 +122,13 @@ def get_xmanager_endpoint(env: Mapping[str, str] | None = None) -> str:
 def _resolve_server(lookup_env: Mapping[str, str], *, explicit: bool) -> str | None:
     """Returns `cli_credentials.resolve_server(lookup_env)`, or None on `AuthError`.
 
-    Logs a warning only for an `explicit` endpoint: with no endpoint and no
-    deployment configured, ADC-only callers have no cached token to look up.
+    Warns for an `explicit` endpoint or an invalid configured value, but not when
+    nothing is configured (ADC-only callers have no cached token to look up).
     """
     try:
         return cli_credentials.resolve_server(lookup_env)
     except cli_credentials.AuthError as exc:
-        if explicit:
+        if explicit or str(exc) != cli_credentials.NO_SERVER_MESSAGE:
             # The message may echo the configured endpoint, so log only the type.
             _LOGGER.warning(
                 "Cannot map the endpoint to an `xmc login` deployment (%s); use a "
@@ -146,7 +146,8 @@ def resolve_xmc_origin(endpoint: str, env: Mapping[str, str] | None = None) -> s
     `xmc login`. As in `xmc login`, a scheme-less loopback target (`localhost`,
     `127.0.0.1`, `::1`, e.g. a port-forward) has no deployment of its own and
     resolves to `XMC_API_URL`, `XMANAGER_UI_URL`, or `XMC_DOMAIN` from `env`;
-    an `https://` loopback URL keys its own origin.
+    an `https://` loopback URL keys its own origin. A `dns://<authority>/`
+    target resolves through that DNS server, so it never maps to a deployment.
 
     Args:
         endpoint: gRPC endpoint target string.
@@ -157,7 +158,7 @@ def resolve_xmc_origin(endpoint: str, env: Mapping[str, str] | None = None) -> s
         or invalid.
     """
     stripped = endpoint.strip()
-    if not stripped:
+    if not stripped or re.match(r"(?i)dns://[^/]", stripped):
         return None
     lookup_env = dict(os.environ if env is None else env)
     lookup_env["XMANAGER_ENDPOINT"] = stripped
