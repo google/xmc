@@ -560,6 +560,10 @@ def _prompt_required_value(env: Mapping[str, str], var_name: str, warning_msg: s
     if value := env.get(var_name, "").strip():
         return value
     _LOGGER.warning("%s", warning_msg)
+    if not (sys.stdin and sys.stdin.isatty()):
+        raise RuntimeError(
+            f"{var_name} is required; stdin is not a TTY. Set the {var_name} environment variable."
+        )
     sys.stdout.flush()
     sys.stderr.flush()
     try:
@@ -611,6 +615,8 @@ def _connect_channel(channel: grpc.Channel) -> grpc.Channel:
 def _resolve_channel_identity(
     endpoint: str,
     source: Mapping[str, str],
+    *,
+    insecure_allowed: bool = False,
 ) -> tuple[str, str | None, str]:
     """Resolves explicit token, effective bearer token, and audit email."""
     explicit_token = source.get("XMC_AUTH_TOKEN", "").strip()
@@ -618,11 +624,21 @@ def _resolve_channel_identity(
         raise ValueError("XMC_AUTH_TOKEN contains invalid header characters.")
     auth_token = explicit_token or load_cached_cli_token(endpoint, source)
     raw_email = source.get("XMC_USER_EMAIL", "").strip()
-    user_email = (
-        (raw_email if _is_valid_header_value(raw_email) else "")
-        or (auth_token and extract_email_from_jwt(auth_token))
-        or get_current_user_email(source, endpoint=endpoint)
+    resolved_email = (raw_email if _is_valid_header_value(raw_email) else "") or (
+        (auth_token and extract_email_from_jwt(auth_token)) or ""
     )
+    if resolved_email:
+        return explicit_token, auth_token, resolved_email
+    try:
+        user_email = get_current_user_email(source, endpoint=endpoint)
+    except RuntimeError as exc:
+        if not insecure_allowed:
+            raise
+        _LOGGER.warning(
+            "Failed to resolve user email for insecure channel (%s); defaulting to empty.",
+            type(exc).__name__,
+        )
+        user_email = ""
     return explicit_token, auth_token, user_email
 
 
@@ -656,7 +672,9 @@ def create_grpc_channel(
         or source.get("XMANAGER_INSECURE_GRPC", "").strip().lower() in _TRUTHY_VALUES
         or source.get("XMC_INSECURE_GRPC", "").strip().lower() in _TRUTHY_VALUES
     )
-    explicit_token, auth_token, user_email = _resolve_channel_identity(endpoint, source)
+    explicit_token, auth_token, user_email = _resolve_channel_identity(
+        endpoint, source, insecure_allowed=insecure_allowed
+    )
     token_provider = _resolve_token_provider(auth_token, use_http, source)
 
     if use_http:

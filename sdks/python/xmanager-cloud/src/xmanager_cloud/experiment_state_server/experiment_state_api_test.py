@@ -227,6 +227,12 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
         self._api.close()
         self.assertTrue(self._fake_channel.closed)
 
+    def test_context_manager_closes_channel_on_exit(self) -> None:
+        with experiment_state_api.ExperimentStateGRpcApi(endpoint="grpc.example.com:443") as client:
+            self.assertIsInstance(client, experiment_state_api.ExperimentStateGRpcApi)
+            self.assertFalse(self._fake_channel.closed)
+        self.assertTrue(self._fake_channel.closed)
+
     def test_init_without_endpoint_resolves_xmanager_endpoint_from_env(self) -> None:
         self._create_stub_mock.reset_mock()
         with mock.patch.dict(
@@ -235,15 +241,17 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
             experiment_state_api.ExperimentStateGRpcApi()
         self._create_stub_mock.assert_called_once_with("grpc.env.example.com:443")
 
-    def test_get_experiment_state_api_caches_singleton_instance(self) -> None:
-        experiment_state_api.get_experiment_state_api.cache_clear()
-        self.addCleanup(experiment_state_api.get_experiment_state_api.cache_clear)
+    def test_get_experiment_state_api_caches_and_recreates_after_close(self) -> None:
+        self.enterContext(mock.patch.object(experiment_state_api, "_API_SINGLETON", None))
         with mock.patch.dict(
             os.environ, {"XMANAGER_ENDPOINT": "grpc.cached.example.com"}, clear=True
         ):
             first = experiment_state_api.get_experiment_state_api()
             second = experiment_state_api.get_experiment_state_api()
-        self.assertIs(first, second)
+            self.assertIs(first, second)
+            first.close()
+            recreated = experiment_state_api.get_experiment_state_api()
+            self.assertIsNot(recreated, first)
 
     def test_reexports_auth_primitives_from_grpc_auth(self) -> None:
         self.assertIs(experiment_state_api.get_current_user_email, grpc_auth.get_current_user_email)

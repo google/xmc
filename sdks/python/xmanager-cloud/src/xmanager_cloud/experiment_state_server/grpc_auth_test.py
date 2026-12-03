@@ -928,8 +928,44 @@ class ChannelBuildersAndCreateGrpcChannelTest(unittest.TestCase):
         self.assertEqual(provider._client_sa, "sa@proj.iam.gserviceaccount.com")
         self.assertEqual(provider._audience, "client-123")
 
-    def test_prompts_for_missing_iap_client_id_and_client_sa(self) -> None:
+    def test_insecure_channel_defaults_empty_email_when_identity_resolution_fails(self) -> None:
+        insecure_ch = mock.MagicMock()
         with (
+            mock.patch.object(grpc_auth, "load_cached_cli_token", return_value=None),
+            mock.patch.object(
+                grpc_auth,
+                "get_current_user_email",
+                side_effect=RuntimeError("no adc credentials"),
+            ),
+            mock.patch.object(
+                grpc_auth, "_build_insecure_channel", return_value=insecure_ch
+            ) as build_insec,
+            mock.patch.object(grpc, "channel_ready_future", return_value=mock.MagicMock()),
+            self.assertLogs(grpc_auth._LOGGER, level="WARNING") as logs,
+        ):
+            ch = grpc_auth.create_grpc_channel("http://localhost:8080", env={})
+        self.assertIs(ch, insecure_ch)
+        self.assertEqual(build_insec.call_args.args[2], "")
+        self.assertIn("RuntimeError", "\n".join(logs.output))
+        self.assertNotIn("no adc credentials", "\n".join(logs.output))
+
+    def test_secure_channel_propagates_identity_resolution_failure(self) -> None:
+        with (
+            mock.patch.object(grpc_auth, "load_cached_cli_token", return_value=None),
+            mock.patch.object(
+                grpc_auth,
+                "get_current_user_email",
+                side_effect=RuntimeError("no adc credentials"),
+            ),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "no adc credentials"):
+                grpc_auth.create_grpc_channel("grpc.example.com:443", env={})
+
+    def test_prompts_for_missing_iap_client_id_and_client_sa(self) -> None:
+        fake_tty = mock.MagicMock()
+        fake_tty.isatty.return_value = True
+        with (
+            mock.patch.object(grpc_auth.sys, "stdin", fake_tty),
             mock.patch(
                 "builtins.input", side_effect=["aud-prompt", "sa@proj.iam.gserviceaccount.com"]
             ),
@@ -941,8 +977,23 @@ class ChannelBuildersAndCreateGrpcChannelTest(unittest.TestCase):
         self.assertEqual(provider._audience, "aud-prompt")
         self.assertEqual(provider._client_sa, "sa@proj.iam.gserviceaccount.com")
 
-    def test_prompt_raises_runtime_error_on_eof_or_empty_input(self) -> None:
+    def test_prompt_raises_runtime_error_when_stdin_is_not_a_tty(self) -> None:
+        fake_non_tty = mock.MagicMock()
+        fake_non_tty.isatty.return_value = False
         with (
+            mock.patch.object(grpc_auth.sys, "stdin", fake_non_tty),
+            mock.patch("builtins.input") as mock_input,
+            self.assertLogs(grpc_auth._LOGGER, level="WARNING"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "stdin is not a TTY"):
+                grpc_auth._resolve_token_provider(None, False, {})
+        mock_input.assert_not_called()
+
+    def test_prompt_raises_runtime_error_on_eof_or_empty_input(self) -> None:
+        fake_tty = mock.MagicMock()
+        fake_tty.isatty.return_value = True
+        with (
+            mock.patch.object(grpc_auth.sys, "stdin", fake_tty),
             mock.patch("builtins.input", side_effect=EOFError()),
             self.assertLogs(grpc_auth._LOGGER, level="WARNING"),
         ):
@@ -950,6 +1001,7 @@ class ChannelBuildersAndCreateGrpcChannelTest(unittest.TestCase):
                 grpc_auth._resolve_token_provider(None, False, {})
 
         with (
+            mock.patch.object(grpc_auth.sys, "stdin", fake_tty),
             mock.patch("builtins.input", return_value="   "),
             self.assertLogs(grpc_auth._LOGGER, level="WARNING"),
         ):

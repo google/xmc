@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-import functools
+import threading
 from typing import Any
 
 import grpc
@@ -72,10 +72,36 @@ class ExperimentStateGRpcApi:
         """
         target = grpc_auth.get_xmanager_endpoint() if endpoint is None else endpoint
         self._stub, self._channel = _create_experiment_state_server_stub(target)
+        self._closed = False
+
+    @property
+    def closed(self) -> bool:
+        """Whether the underlying gRPC channel has been closed."""
+        return self._closed
 
     def close(self) -> None:
         """Closes the underlying gRPC channel."""
+        self._closed = True
         self._channel.close()
+
+    def __enter__(self) -> ExperimentStateGRpcApi:
+        """Enters the context manager and returns this client instance.
+
+        Returns:
+            This `ExperimentStateGRpcApi` instance.
+        """
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        """Exits the context manager and closes the underlying gRPC channel.
+
+        Args:
+            exc_type: Exception type if raised inside the `with` block.
+            exc_val: Exception instance if raised inside the `with` block.
+            exc_tb: Traceback if raised inside the `with` block.
+        """
+        del exc_type, exc_val, exc_tb
+        self.close()
 
     def create_experiment(
         self, request: experiment_state_service_pb2.CreateExperimentRequest
@@ -338,11 +364,21 @@ class ExperimentStateGRpcApi:
         return self._stub.BatchStopWorkUnits(request)
 
 
-@functools.lru_cache(maxsize=1)
+_API_SINGLETON: ExperimentStateGRpcApi | None = None
+_API_SINGLETON_LOCK = threading.Lock()
+
+
 def get_experiment_state_api() -> ExperimentStateGRpcApi:
     """Returns a process-cached Experiment State Server gRPC client.
+
+    Callers should avoid calling `close()` on the shared singleton instance; if
+    it has been closed, subsequent calls transparently recreate a fresh client.
 
     Returns:
         Singleton `ExperimentStateGRpcApi` instance for the current process.
     """
-    return ExperimentStateGRpcApi()
+    global _API_SINGLETON
+    with _API_SINGLETON_LOCK:
+        if _API_SINGLETON is None or _API_SINGLETON.closed:
+            _API_SINGLETON = ExperimentStateGRpcApi()
+        return _API_SINGLETON
