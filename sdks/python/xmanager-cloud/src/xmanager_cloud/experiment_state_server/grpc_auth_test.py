@@ -73,6 +73,9 @@ class EndpointAndSanitizationTest(unittest.TestCase):
             ("grpc.example.com:443#frag@SECRET", "<redacted-target>"),
             ("user:s3cr://et@grpc.example.com:443", "<redacted-target>"),
             ("dns:///user:s3cr://et@grpc.example.com:443", "<redacted-target>"),
+            ("grpc.example.com:443?api_key=secret", "<redacted-target>"),
+            ("grpc.example.com:443#secret", "<redacted-target>"),
+            ("dns:///https://nested.example.com", "<redacted-target>"),
             ("bad_scheme://grpc.example.com:443", "<redacted-target>"),
         ]
         for raw, expected in cases:
