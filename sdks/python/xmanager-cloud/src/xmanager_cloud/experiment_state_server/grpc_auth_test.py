@@ -58,25 +58,22 @@ class EndpointAndSanitizationTest(unittest.TestCase):
             (True, "https://nested.example.com"),
         )
 
-    def test_sanitize_target_strips_userinfo_query_fragment_and_control_chars(self) -> None:
+    def test_sanitize_target_strips_control_chars_and_redacts_sensitive_targets(self) -> None:
         cases = [
-            ("user:secret@grpc.example.com:443/path?tok=1#frag", "grpc.example.com:443/path"),
+            ("grpc.example.com:443", "grpc.example.com:443"),
+            ("dns:///grpc.example.com:443", "dns:///grpc.example.com:443"),
+            ("dns://8.8.8.8/grpc.example.com:443", "dns://8.8.8.8/grpc.example.com:443"),
+            ("grpc.example.com:443\r\nFAKE LOG", "grpc.example.com:443FAKE LOG"),
+            ("user:secret@grpc.example.com:443/path?tok=1#frag", "<redacted-target>"),
             ("user:p?ss@127.0.0.1:1", "<redacted-target>"),
+            ("user:p@ss?w@rd@grpc.example.com:443", "<redacted-target>"),
+            ("user:s3cr?t/foo@127.0.0.1:1", "<redacted-target>"),
+            ("user:sec/ret@grpc.example.com:443", "<redacted-target>"),
             ("https://grpc.example.com:443?api_key=foo@LEAKED", "<redacted-target>"),
             ("grpc.example.com:443#frag@SECRET", "<redacted-target>"),
-            ("user:secret@grpc.example.com:443?next=https://evil.com", "<redacted-target>"),
             ("user:s3cr://et@grpc.example.com:443", "<redacted-target>"),
-            ("dns:///user:s3cr?t@grpc.example.com:443?x=1", "<redacted-target>"),
-            ("dns:///user:pass@grpc.example.com:443?x=1", "dns:///grpc.example.com:443"),
-            ("dns://8.8.8.8/user:pass@grpc.example.com:443", "dns://8.8.8.8/grpc.example.com:443"),
-            (
-                "dns://8.8.8.8//user:secret@grpc.example.com:443",
-                "dns://8.8.8.8//grpc.example.com:443",
-            ),
-            ("dns:////user:secret@grpc.example.com:443", "dns:////grpc.example.com:443"),
-            ("https://user:secret@grpc.example.com:443/path", "https://grpc.example.com:443/path"),
-            ("dns://user:pass@8.8.8.8", "dns://8.8.8.8"),
-            ("grpc.example.com:443\r\nFAKE LOG", "grpc.example.com:443FAKE LOG"),
+            ("dns:///user:s3cr://et@grpc.example.com:443", "<redacted-target>"),
+            ("bad_scheme://grpc.example.com:443", "<redacted-target>"),
         ]
         for raw, expected in cases:
             with self.subTest(raw=raw):
@@ -338,7 +335,7 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
         with self._patch_grpc_stack(ready_side_effect=timeout_err) as m:
             with self.assertRaisesRegex(
                 RuntimeError,
-                r"Failed to establish secure gRPC connection to grpc\.example\.com:443",
+                r"Failed to establish secure gRPC connection to <redacted-target>",
             ) as ctx:
                 grpc_auth.create_grpc_channel(
                     "user:topsecret@grpc.example.com:443?api_key=leak",

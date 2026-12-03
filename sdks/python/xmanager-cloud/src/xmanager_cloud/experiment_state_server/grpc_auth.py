@@ -52,22 +52,14 @@ def _parse_grpc_endpoint(endpoint: str) -> tuple[bool, str]:
 
 
 def _sanitize_target_for_log(target: str) -> str:
-    """Strips userinfo, query, fragment, and control chars for safe logging."""
+    """Strips control chars and redacts targets containing userinfo, query, or fragment."""
     cleaned = "".join(ch for ch in target if 32 <= ord(ch) < 127)
-    scheme, sep, rest = cleaned.partition("://")
-    if sep and not _URI_SCHEME_RE.fullmatch(scheme):
+    if any(ch in cleaned for ch in ("@", "?", "#")):
         return "<redacted-target>"
-    if not sep:
-        scheme, rest = "", cleaned
-    segments: list[str] = []
-    for seg in rest.split("/"):
-        before_qf = seg.split("#", 1)[0].split("?", 1)[0]
-        if "@" in seg and "@" not in before_qf:
-            return "<redacted-target>"
-        segments.append(before_qf.rsplit("@", 1)[-1])
-        if len(before_qf) < len(seg):
-            break
-    return f"{scheme}{sep}{'/'.join(segments)}"
+    scheme, sep, rest = cleaned.partition("://")
+    if sep and (not _URI_SCHEME_RE.fullmatch(scheme) or "://" in rest):
+        return "<redacted-target>"
+    return cleaned
 
 
 def get_xmanager_endpoint(env: Mapping[str, str] | None = None) -> str:

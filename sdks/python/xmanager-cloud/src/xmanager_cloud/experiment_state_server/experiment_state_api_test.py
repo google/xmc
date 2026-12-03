@@ -80,18 +80,14 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
         super().setUp()
         self._channels: list[_FakeGrpcChannel] = []
 
-        def _make_stub(endpoint: str) -> tuple[Any, _FakeGrpcChannel]:
+        def _make_channel(endpoint: str) -> _FakeGrpcChannel:
             del endpoint
             ch = _FakeGrpcChannel()
             self._channels.append(ch)
-            return experiment_state_service_pb2_grpc.ExperimentStateServiceStub(ch), ch
+            return ch
 
-        self._create_stub_mock = self.enterContext(
-            mock.patch.object(
-                experiment_state_api,
-                "_create_experiment_state_server_stub",
-                side_effect=_make_stub,
-            )
+        self._create_channel_mock = self.enterContext(
+            mock.patch.object(grpc_auth, "create_grpc_channel", side_effect=_make_channel)
         )
         self._api = experiment_state_api.ExperimentStateGRpcApi(endpoint="grpc.example.com:443")
         self._fake_channel = self._channels[-1]
@@ -159,16 +155,16 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
         self.assertTrue(ch.closed)
 
     def test_init_without_endpoint_resolves_xmanager_endpoint_from_env(self) -> None:
-        self._create_stub_mock.reset_mock()
+        self._create_channel_mock.reset_mock()
         with mock.patch.dict(
             os.environ, {"XMANAGER_ENDPOINT": "grpc.env.example.com:443"}, clear=True
         ):
             experiment_state_api.ExperimentStateGRpcApi()
-        self._create_stub_mock.assert_called_once_with("grpc.env.example.com:443")
+        self._create_channel_mock.assert_called_once_with("grpc.env.example.com:443")
 
     def test_get_experiment_state_api_caches_and_recreates_after_close(self) -> None:
         self.enterContext(mock.patch.object(experiment_state_api, "_API_SINGLETON", None))
-        self._create_stub_mock.reset_mock()
+        self._create_channel_mock.reset_mock()
         with mock.patch.dict(
             os.environ, {"XMANAGER_ENDPOINT": "grpc.cached.example.com"}, clear=True
         ):
@@ -186,7 +182,7 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
             self.assertFalse(recreated.closed)
             self.assertFalse(recreated_ch.closed)
         self.assertEqual(
-            self._create_stub_mock.call_args_list,
+            self._create_channel_mock.call_args_list,
             [mock.call("grpc.cached.example.com"), mock.call("grpc.cached.example.com")],
         )
 
@@ -211,6 +207,20 @@ class CreateStubTest(unittest.TestCase):
         create_ch.assert_called_once_with("grpc.example.com:443")
         self.assertIsInstance(stub, experiment_state_service_pb2_grpc.ExperimentStateServiceStub)
         self.assertIs(channel, fake_channel)
+
+    def test_closes_channel_if_stub_construction_fails(self) -> None:
+        fake_channel = _FakeGrpcChannel()
+        with (
+            mock.patch.object(grpc_auth, "create_grpc_channel", return_value=fake_channel),
+            mock.patch.object(
+                experiment_state_service_pb2_grpc,
+                "ExperimentStateServiceStub",
+                side_effect=RuntimeError("stub failed"),
+            ),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "stub failed"):
+                experiment_state_api._create_experiment_state_server_stub("grpc.example.com:443")
+        self.assertTrue(fake_channel.closed)
 
 
 if __name__ == "__main__":

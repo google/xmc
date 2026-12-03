@@ -42,7 +42,11 @@ def _create_experiment_state_server_stub(
 ) -> tuple[Any, grpc.Channel]:
     """Creates a ready gRPC stub and channel for the Experiment State Server."""
     channel = grpc_auth.create_grpc_channel(endpoint)
-    return experiment_state_service_pb2_grpc.ExperimentStateServiceStub(channel), channel
+    try:
+        return experiment_state_service_pb2_grpc.ExperimentStateServiceStub(channel), channel
+    except BaseException:
+        channel.close()
+        raise
 
 
 class ExperimentStateGRpcApi:
