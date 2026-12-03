@@ -14,7 +14,7 @@
 
 import { Component, signal } from '@angular/core';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
-import { of, Subject } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 
 import { ListClusterQueuesResponse, QueueOverview, QueueResourceCapacity } from 'app/protos/rod';
 import { ResourceService } from 'app/service/resource_service';
@@ -38,6 +38,11 @@ function createQueue(
     queueName,
     queueCapacity: capacities,
   };
+}
+
+async function getRowMatrix(harness: ResourceAvailabilityHarness): Promise<string[][]> {
+  const rows = await harness.getTableRows();
+  return Promise.all(rows.map((row) => row.getCellTexts()));
 }
 
 @Component({
@@ -237,7 +242,7 @@ describe('ResourceAvailabilityComponent', () => {
     expect(await rows[1].getCellTexts()).toEqual(['tpu-v5p', '—', '0', '0', '0', '0']);
   });
 
-  it('should format large quota values compactly in KPI cards', async () => {
+  it('should format large quota values compactly in KPI cards and table cells with exact hover titles', async () => {
     state.resourceService.getClusterQueues.and.returnValue(
       of({
         queues: [
@@ -245,8 +250,8 @@ describe('ResourceAvailabilityComponent', () => {
             {
               resourceType: 'nvidia.com/gpu: nvidia-h100-80gb',
               totalCapacity: 100_000_000,
-              freeCapacity: 100_000_000,
-              freeCapacityWithBorrowing: 100_000_000,
+              freeCapacity: 25_000_000,
+              freeCapacityWithBorrowing: 120_000_000,
             },
           ]),
         ],
@@ -259,10 +264,234 @@ describe('ResourceAvailabilityComponent', () => {
     const harness = await getHarness(ResourceAvailabilityHarness);
     const cards = await harness.getAcceleratorCards();
     expect(cards.length).toBe(1);
-    expect(await cards[0].getAllocatedText()).toBe('0 Allocated');
-    expect(await cards[0].getFreeText()).toBe('100M Free');
+    expect(await cards[0].getAllocatedText()).toBe('75M Allocated');
+    expect(await cards[0].getFreeText()).toBe('25M Free');
     expect(await cards[0].getTotalText()).toBe('/ 100M Nominal');
     expect(await cards[0].getQueuesText()).toBe('1 queue');
+
+    const rows = await harness.getTableRows();
+    expect(rows.length).toBe(1);
+    expect(await rows[0].getCellTexts()).toEqual([
+      'nvidia.com/gpu: nvidia-h100-80gb',
+      'large-quota-queue',
+      '75M',
+      '25M',
+      '100M',
+      '120M',
+    ]);
+    expect(await rows[0].getCellTitles()).toEqual([
+      null,
+      null,
+      '75,000,000',
+      '25,000,000',
+      '100,000,000',
+      '120,000,000',
+    ]);
+  });
+
+  it('should sort by text and numeric columns with direction toggling and deterministic tie-breaking', async () => {
+    state.resourceService.getClusterQueues.and.returnValue(
+      of({
+        queues: [
+          createQueue('b-queue', [
+            {
+              resourceType: 'tpu-v5p',
+              totalCapacity: 16,
+              freeCapacity: 8,
+              freeCapacityWithBorrowing: 16,
+            },
+          ]),
+          createQueue('a-queue', [
+            {
+              resourceType: 'tpu-v5p',
+              totalCapacity: 16,
+              freeCapacity: 8,
+              freeCapacityWithBorrowing: 8,
+            },
+          ]),
+          createQueue('c-queue', [
+            {
+              resourceType: 'a100',
+              totalCapacity: 32,
+              freeCapacity: 4,
+              freeCapacityWithBorrowing: 32,
+            },
+          ]),
+        ],
+      }),
+    );
+
+    bootstrap(TestHostComponent);
+    await flush();
+
+    const harness = await getHarness(ResourceAvailabilityHarness);
+    expect(await harness.getHeaderAriaSorts()).toEqual([
+      'ascending',
+      'none',
+      'none',
+      'none',
+      'none',
+      'none',
+    ]);
+
+    // Click numeric column: defaults to descending; ties break by resourceType then queueName.
+    await harness.clickSortColumn('freeCapacity');
+    await flush();
+    expect(await harness.getHeaderAriaSorts()).toEqual([
+      'none',
+      'none',
+      'none',
+      'descending',
+      'none',
+      'none',
+    ]);
+    expect(await getRowMatrix(harness)).toEqual([
+      ['tpu-v5p', 'a-queue', '8', '8', '16', '8'],
+      ['tpu-v5p', 'b-queue', '8', '8', '16', '16'],
+      ['a100', 'c-queue', '28', '4', '32', '32'],
+    ]);
+
+    // Click same numeric column again: toggles to ascending.
+    await harness.clickSortColumn('freeCapacity');
+    await flush();
+    expect(await harness.getHeaderAriaSorts()).toEqual([
+      'none',
+      'none',
+      'none',
+      'ascending',
+      'none',
+      'none',
+    ]);
+    expect(await getRowMatrix(harness)).toEqual([
+      ['a100', 'c-queue', '28', '4', '32', '32'],
+      ['tpu-v5p', 'a-queue', '8', '8', '16', '8'],
+      ['tpu-v5p', 'b-queue', '8', '8', '16', '16'],
+    ]);
+
+    // Click text column: defaults to ascending, then toggles to descending.
+    await harness.clickSortColumn('queueName');
+    await flush();
+    expect(await harness.getHeaderAriaSorts()).toEqual([
+      'none',
+      'ascending',
+      'none',
+      'none',
+      'none',
+      'none',
+    ]);
+    expect(await getRowMatrix(harness)).toEqual([
+      ['tpu-v5p', 'a-queue', '8', '8', '16', '8'],
+      ['tpu-v5p', 'b-queue', '8', '8', '16', '16'],
+      ['a100', 'c-queue', '28', '4', '32', '32'],
+    ]);
+
+    await harness.clickSortColumn('queueName');
+    await flush();
+    expect(await harness.getHeaderAriaSorts()).toEqual([
+      'none',
+      'descending',
+      'none',
+      'none',
+      'none',
+      'none',
+    ]);
+    expect(await getRowMatrix(harness)).toEqual([
+      ['a100', 'c-queue', '28', '4', '32', '32'],
+      ['tpu-v5p', 'b-queue', '8', '8', '16', '16'],
+      ['tpu-v5p', 'a-queue', '8', '8', '16', '8'],
+    ]);
+  });
+
+  it('should filter by text query and allow resetting empty filter matches', async () => {
+    state.resourceService.getClusterQueues.and.returnValue(
+      of({
+        queues: [
+          createQueue('busy-h100-queue', [
+            {
+              resourceType: 'nvidia-h100',
+              totalCapacity: 16,
+              freeCapacity: 0,
+              freeCapacityWithBorrowing: 0,
+            },
+          ]),
+          createQueue('borrowable-h100-queue', [
+            {
+              resourceType: 'nvidia-h100',
+              totalCapacity: 16,
+              freeCapacity: 0,
+              freeCapacityWithBorrowing: 4,
+            },
+          ]),
+          createQueue('free-tpu-queue', [
+            {
+              resourceType: 'tpu-v5p',
+              totalCapacity: 8,
+              freeCapacity: 4,
+              freeCapacityWithBorrowing: 4,
+            },
+          ]),
+        ],
+      }),
+    );
+
+    bootstrap(TestHostComponent);
+    await flush();
+
+    const harness = await getHarness(ResourceAvailabilityHarness);
+    expect((await harness.getTableRows()).length).toBe(3);
+
+    // Case-insensitive filter on accelerator type or queue name.
+    await harness.setFilterQuery('TPU');
+    await flush();
+    expect(await getRowMatrix(harness)).toEqual([
+      ['tpu-v5p', 'free-tpu-queue', '4', '4', '8', '4'],
+    ]);
+
+    // Query with zero matches shows no-matches state while preserving KPI cards.
+    await harness.setFilterQuery('nonexistent-accelerator');
+    await flush();
+    expect(await harness.hasNoMatches()).toBeTrue();
+    expect((await harness.getTableRows()).length).toBe(0);
+    expect((await harness.getAcceleratorCards()).length).toBe(2);
+
+    // Reset filters restores all rows.
+    await harness.clickResetFilters();
+    await flush();
+    expect(await harness.hasNoMatches()).toBeFalse();
+    expect((await harness.getTableRows()).length).toBe(3);
+  });
+
+  it('should display last-updated timestamp after load and inline error banner with retry on failure', async () => {
+    state.resourceService.getClusterQueues.and.returnValue(
+      throwError(() => new Error('network down')),
+    );
+
+    bootstrap(TestHostComponent);
+    await flush();
+
+    const harness = await getHarness(ResourceAvailabilityHarness);
+    expect(await harness.getErrorText()).toContain('Failed to load resource availability.');
+    expect(await harness.getLastUpdatedText()).toBeNull();
+    expect(await harness.isEmpty()).toBeFalse();
+
+    // Retry succeeds and populates timestamp + rows.
+    state.resourceService.getClusterQueues.and.returnValue(of({ queues: [createQueue()] }));
+    await harness.clickRetry();
+    await flush();
+
+    expect(await harness.getErrorText()).toBeNull();
+    expect(await harness.getLastUpdatedText()).toMatch(/^Updated \d{2}:\d{2}:\d{2}$/);
+    expect((await harness.getTableRows()).length).toBe(1);
+
+    // Subsequent refresh error shows banner while preserving already-loaded rows.
+    state.resourceService.getClusterQueues.and.returnValue(
+      throwError(() => new Error('transient timeout')),
+    );
+    await harness.clickRefresh();
+    await flush();
+
+    expect(await harness.getErrorText()).toContain('Failed to load resource availability.');
+    expect((await harness.getTableRows()).length).toBe(1);
   });
 
   it('should refresh availability when refresh button is clicked', async () => {
