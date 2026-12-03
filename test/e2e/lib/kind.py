@@ -20,7 +20,7 @@ import logging
 import os
 
 from test.e2e.lib.command import TEARDOWN_TIMEOUT_SECONDS, run_cmd
-from test.e2e.lib.config import E2EConfig
+from test.e2e.lib.config import DatabaseBackend, E2EConfig
 
 logger = logging.getLogger("xmc_e2e_runner")
 
@@ -120,7 +120,10 @@ class KindClusterManager:
             os.path.expanduser("~/.config/gcloud/application_default_credentials.json"),
         )
         if not os.path.isfile(adc_file):
-            if "SPANNER_EMULATOR_HOST" in os.environ:
+            if (
+                "SPANNER_EMULATOR_HOST" in os.environ
+                or self.cfg.db_backend == DatabaseBackend.POSTGRES
+            ):
                 os.makedirs(self.cfg.temp_dir, exist_ok=True)
                 dummy_path = os.path.join(self.cfg.temp_dir, "dummy-credentials.json")
                 if not os.path.exists(dummy_path):
@@ -213,14 +216,33 @@ class KindClusterManager:
         )
 
     def _apply_manifests(self) -> None:
-        """Applies Redis, Dex OIDC, and Gateway Proxy manifests."""
-        logger.info("Applying Redis, Dex, and Gateway Proxy...")
-        manifests_dir = os.path.join(self.cfg.workspace_root, "test", "e2e", "manifests")
+        """Applies Redis, Dex OIDC, Gateway Proxy, and optional Postgres manifests."""
         manifests = ["redis.yaml", "dex.yaml", "gateway_proxy.yaml"]
+        if self.cfg.db_backend == DatabaseBackend.POSTGRES:
+            manifests.append("postgres.yaml")
+        logger.info("Applying manifests: %s...", ", ".join(manifests))
+        manifests_dir = os.path.join(self.cfg.workspace_root, "test", "e2e", "manifests")
         cmd = ["kubectl", "apply"]
         for manifest in manifests:
             cmd.extend(["-f", os.path.join(manifests_dir, manifest)])
         run_cmd(cmd)
+
+    def wait_for_postgres(self) -> None:
+        """Waits for the in-KinD PostgreSQL deployment to finish rolling out."""
+        logger.info("=== [Postgres] Waiting for in-KinD PostgreSQL to become Ready ===")
+        run_cmd(
+            [
+                "kubectl",
+                "--context",
+                self.cfg.kube_context,
+                "rollout",
+                "status",
+                "deployment/postgres",
+                "-n",
+                "xmc",
+                "--timeout=180s",
+            ]
+        )
 
     def load_images(self, images: list[str]) -> None:
         """Loads Docker images into KinD nodes in a single batch."""

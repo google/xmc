@@ -20,7 +20,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from test.e2e.lib.config import E2EConfig
+from test.e2e.lib.config import DatabaseBackend, E2EConfig
 from test.e2e.lib.helm_deployer import HelmDeployer
 
 
@@ -89,6 +89,52 @@ class TestHelmDeployer(unittest.TestCase):
         self.assertIn('postgres_migrator_custom_image: "postgres_migrator_image:latest"', values)
         self.assertIn('componentsDeployment:\n  probeInterval: "2s"', values)
 
+    def test_generate_values_file_for_postgres(self) -> None:
+        pg_cfg = E2EConfig(
+            project_id="test-proj",
+            spanner_instance="test-inst",
+            cluster_name="test-cluster",
+            kind_bin="kind",
+            workspace_root="/workspace",
+            screenshots_dir=self.screenshots_dir,
+            db_backend=DatabaseBackend.POSTGRES,
+            temp_dir=self.tmp_dir.name,
+        )
+        pg_deployer = HelmDeployer(pg_cfg)
+        pg_deployer._generate_values_file()
+
+        with open(pg_deployer.values_file, encoding="utf-8") as f:
+            values = f.read()
+
+        self.assertIn('backend: "postgres"', values)
+        self.assertIn("experimentalPostgres: true", values)
+        self.assertIn('host: "postgres-service.xmc.svc.cluster.local"', values)
+        self.assertIn('essDatabase: "xmc_ess"', values)
+        self.assertIn('xidDatabase: "xmc_xid"', values)
+        self.assertIn('sslMode: "disable"', values)
+        self.assertIn("runMigrations: true", values)
+        self.assertNotIn("spannerDatabaseName", values)
+
+    @patch("test.e2e.lib.helm_deployer.run_cmd")
+    def test_wait_for_rollouts_waits_for_postgres_migrations_job(self, mock_run) -> None:
+        self.cfg.db_backend = DatabaseBackend.POSTGRES
+        self.deployer._wait_for_rollouts()
+
+        expected_wait = [
+            "kubectl",
+            "--context",
+            "kind-test-cluster",
+            "wait",
+            "--for=condition=complete",
+            "job",
+            "-l",
+            "app=postgres-migrations",
+            "-n",
+            "xmc",
+            "--timeout=180s",
+        ]
+        self.assertEqual(mock_run.call_args_list[0].args[0], expected_wait)
+
     @patch("test.e2e.lib.helm_deployer.run_cmd")
     def test_wait_for_rollouts_success(self, mock_run) -> None:
         self.deployer._wait_for_rollouts()
@@ -149,6 +195,7 @@ class TestHelmDeployer(unittest.TestCase):
         for ns in ("xmc", "dex", "jobset-system", "kueue-system", "cpu-queue", "preemption-queue"):
             self.assertIn(f"=== PODS (ns: {ns}) ===", diagnostics)
             self.assertIn(f"=== EVENTS (ns: {ns}) ===", diagnostics)
+        self.assertIn("=== JOBS (ns: xmc) ===", diagnostics)
         self.assertIn("--- Logs for pod: mock-pod-1 ---", diagnostics)
 
     @patch("test.e2e.lib.helm_deployer.run_cmd")

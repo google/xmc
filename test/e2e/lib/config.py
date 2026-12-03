@@ -46,6 +46,22 @@ DEFAULT_DEX_URL = os.environ.get("XMC_DEX_URL", "http://localhost:5556")
 DEFAULT_DEX_CLIENT_ID = "xmc-client"
 DEFAULT_DEX_CLIENT_SECRET = "xmc-client-secret"
 
+# In-KinD PostgreSQL defaults matching test/e2e/manifests/postgres.yaml
+POSTGRES_E2E_HOST = "postgres-service.xmc.svc.cluster.local"
+POSTGRES_E2E_PORT = 5432
+POSTGRES_E2E_USER = "xmc"
+POSTGRES_E2E_PASSWORD = "e2e-postgres-password"
+POSTGRES_E2E_ESS_DATABASE = "xmc_ess"
+POSTGRES_E2E_XID_DATABASE = "xmc_xid"
+POSTGRES_E2E_SSL_MODE = "disable"
+
+
+class DatabaseBackend(str, enum.Enum):
+    """Database backend used by the XMC stack under test."""
+
+    SPANNER = "spanner"
+    POSTGRES = "postgres"
+
 
 # TODO: Decouple virtualenv provisioning from test execution and make dependencies
 # parametrizable (e.g., via E2EConfig, requirements files, or a dedicated
@@ -113,6 +129,7 @@ class E2EConfig:
     skip_build: bool = False
     test_script: str | None = None
     tier: E2ETier = E2ETier.UI
+    db_backend: DatabaseBackend = DatabaseBackend.SPANNER
     ess_db: str = ""
     xid_db: str = ""
     temp_dir: str = ""
@@ -120,12 +137,22 @@ class E2EConfig:
     def __post_init__(self) -> None:
         if isinstance(self.tier, str):
             self.tier = E2ETier(self.tier)
+        if isinstance(self.db_backend, str):
+            self.db_backend = DatabaseBackend(self.db_backend)
         ts = int(time.time())
         suffix = uuid.uuid4().hex[:6]
         if not self.ess_db:
-            self.ess_db = f"e2e-ess-{ts}-{suffix}"
+            self.ess_db = (
+                POSTGRES_E2E_ESS_DATABASE
+                if self.db_backend == DatabaseBackend.POSTGRES
+                else f"e2e-ess-{ts}-{suffix}"
+            )
         if not self.xid_db:
-            self.xid_db = f"e2e-xid-{ts}-{suffix}"
+            self.xid_db = (
+                POSTGRES_E2E_XID_DATABASE
+                if self.db_backend == DatabaseBackend.POSTGRES
+                else f"e2e-xid-{ts}-{suffix}"
+            )
         if not self.temp_dir:
             self.temp_dir = os.path.join(tempfile.gettempdir(), f"xmc_e2e_{suffix}")
 
@@ -213,6 +240,12 @@ def parse_args(args: list[str] | None = None) -> E2EConfig:
         default=os.environ.get("XMC_E2E_TIER", E2ETier.UI.value),
         help="E2E test tier determining dependency set ('ui' or 'workload', default: ui)",
     )
+    parser.add_argument(
+        "--db-backend",
+        choices=[b.value for b in DatabaseBackend],
+        default=os.environ.get("XMC_E2E_DB_BACKEND", DatabaseBackend.SPANNER.value),
+        help="Database backend for the XMC stack ('spanner' or 'postgres', default: spanner)",
+    )
 
     parsed = parser.parse_args(args)
     return E2EConfig(
@@ -227,4 +260,5 @@ def parse_args(args: list[str] | None = None) -> E2EConfig:
         skip_build=parsed.skip_build,
         test_script=parsed.test_script,
         tier=E2ETier(parsed.tier),
+        db_backend=DatabaseBackend(parsed.db_backend),
     )

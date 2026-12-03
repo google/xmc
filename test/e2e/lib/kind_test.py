@@ -21,7 +21,7 @@ import unittest
 from unittest.mock import patch
 
 from test.e2e.lib.command import TEARDOWN_TIMEOUT_SECONDS
-from test.e2e.lib.config import E2EConfig
+from test.e2e.lib.config import DatabaseBackend, E2EConfig
 from test.e2e.lib.kind import KindClusterManager
 
 
@@ -216,6 +216,50 @@ class TestKindClusterManager(unittest.TestCase):
                 os.path.join("/workspace", "test", "e2e", "manifests", "dex.yaml"),
                 "-f",
                 os.path.join("/workspace", "test", "e2e", "manifests", "gateway_proxy.yaml"),
+            ]
+        )
+
+    @patch.dict(os.environ, {}, clear=True)
+    @patch("os.path.isfile", return_value=False)
+    @patch.object(KindClusterManager, "exists", return_value=False)
+    @patch("test.e2e.lib.kind.run_cmd")
+    def test_setup_postgres_uses_dummy_credentials_and_applies_postgres_manifest(
+        self, mock_run, mock_exists, mock_isfile
+    ):
+        self.cfg.db_backend = DatabaseBackend.POSTGRES
+        self.mgr.setup()
+
+        dummy_cred = os.path.join(self.tmp_dir.name, "dummy-credentials.json")
+        self.assertTrue(os.path.exists(dummy_cred))
+        mock_run.assert_any_call(
+            [
+                "kubectl",
+                "apply",
+                "-f",
+                os.path.join("/workspace", "test", "e2e", "manifests", "redis.yaml"),
+                "-f",
+                os.path.join("/workspace", "test", "e2e", "manifests", "dex.yaml"),
+                "-f",
+                os.path.join("/workspace", "test", "e2e", "manifests", "gateway_proxy.yaml"),
+                "-f",
+                os.path.join("/workspace", "test", "e2e", "manifests", "postgres.yaml"),
+            ]
+        )
+
+    @patch("test.e2e.lib.kind.run_cmd")
+    def test_wait_for_postgres_checks_deployment_rollout(self, mock_run):
+        self.mgr.wait_for_postgres()
+        mock_run.assert_called_once_with(
+            [
+                "kubectl",
+                "--context",
+                "kind-test-cluster",
+                "rollout",
+                "status",
+                "deployment/postgres",
+                "-n",
+                "xmc",
+                "--timeout=180s",
             ]
         )
 

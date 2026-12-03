@@ -81,7 +81,7 @@ def main() -> int:
     except Exception:
         logger.exception("E2E harness error outside the lifecycle phases")
         return int(Outcome.HARNESS_ERROR)
-    append_step_summary(result)
+    append_step_summary(result, db_backend=cfg.db_backend)
     return int(result.outcome)
 
 

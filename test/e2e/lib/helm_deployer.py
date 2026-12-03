@@ -24,7 +24,15 @@ import subprocess
 from typing import TextIO
 
 from test.e2e.lib.command import run_cmd
-from test.e2e.lib.config import E2EConfig
+from test.e2e.lib.config import (
+    POSTGRES_E2E_HOST,
+    POSTGRES_E2E_PASSWORD,
+    POSTGRES_E2E_PORT,
+    POSTGRES_E2E_SSL_MODE,
+    POSTGRES_E2E_USER,
+    DatabaseBackend,
+    E2EConfig,
+)
 from test.e2e.lib.controller_installer import ControllerInstaller
 
 logger = logging.getLogger("xmc_e2e_runner")
@@ -102,8 +110,41 @@ class HelmDeployer:
                         with open(file_path, "w", encoding="utf-8") as f:
                             f.write(patched_content)
 
+    def _database_values_block(self) -> str:
+        """Returns the Helm values YAML snippet for the configured database backend."""
+        if self.cfg.db_backend == DatabaseBackend.POSTGRES:
+            return f"""
+database:
+  backend: "postgres"
+  experimentalPostgres: true
+  postgres:
+    host: "{POSTGRES_E2E_HOST}"
+    port: {POSTGRES_E2E_PORT}
+    user: "{POSTGRES_E2E_USER}"
+    password: "{POSTGRES_E2E_PASSWORD}"
+    essDatabase: "{self.cfg.ess_db}"
+    xidDatabase: "{self.cfg.xid_db}"
+    sslMode: "{POSTGRES_E2E_SSL_MODE}"
+    runMigrations: true
+
+xidService:
+  hpa:
+    minReplicas: 1
+    maxReplicas: 1"""
+
+        return f"""
+experimentStateServer:
+  spannerDatabaseName: "projects/{self.cfg.project_id}/instances/{self.cfg.spanner_instance}/databases/{self.cfg.ess_db}"
+
+xidService:
+  spannerDatabaseName: "projects/{self.cfg.project_id}/instances/{self.cfg.spanner_instance}/databases/{self.cfg.xid_db}"
+  hpa:
+    minReplicas: 1
+    maxReplicas: 1"""
+
     def _generate_values_file(self) -> None:
-        """Generates dynamic Helm values connecting to local Dex and Spanner."""
+        """Generates dynamic Helm values connecting to local Dex and the selected DB backend."""
+        database_values = self._database_values_block()
         values_content = f"""
 projectId: "{self.cfg.project_id}"
 environment: "dev"
@@ -124,15 +165,7 @@ postgres_migrator_custom_image: "postgres_migrator_image:latest"
 componentsDeployment:
   probeInterval: "2s"
   probeTimeout: "2s"
-
-experimentStateServer:
-  spannerDatabaseName: "projects/{self.cfg.project_id}/instances/{self.cfg.spanner_instance}/databases/{self.cfg.ess_db}"
-
-xidService:
-  spannerDatabaseName: "projects/{self.cfg.project_id}/instances/{self.cfg.spanner_instance}/databases/{self.cfg.xid_db}"
-  hpa:
-    minReplicas: 1
-    maxReplicas: 1
+{database_values}
 
 essDeployment:
   enabled: true
@@ -193,9 +226,12 @@ ui:
             logger.warning("Failed to capture cluster diagnostics: %s", e)
 
     def _write_namespace_diagnostics(self, df: TextIO, ns: str) -> None:
-        """Writes the pods, events, and recent container logs of a namespace to df."""
+        """Writes the pods, jobs, events, and recent container logs of a namespace to df."""
         df.write(f"=== PODS (ns: {ns}) ===\n")
         df.write(self._kubectl_report("get", "pods", "-n", ns, "-o", "wide"))
+        if ns == "xmc":
+            df.write(f"=== JOBS (ns: {ns}) ===\n")
+            df.write(self._kubectl_report("get", "jobs", "-n", ns, "-o", "wide"))
         df.write(f"=== EVENTS (ns: {ns}) ===\n")
         df.write(
             self._kubectl_report("get", "events", "-n", ns, "--sort-by=.metadata.creationTimestamp")
@@ -222,11 +258,32 @@ ui:
         context = f"kind-{self.cfg.cluster_name}"
         return run_cmd(["kubectl", "--context", context, *args], check=False, capture_output=True)
 
+    def _wait_for_postgres_migrations(self, context: str) -> None:
+        """Waits for the Helm PostgreSQL schema migrations Job to complete."""
+        logger.info("Waiting for PostgreSQL schema migrations Job to complete...")
+        run_cmd(
+            [
+                "kubectl",
+                "--context",
+                context,
+                "wait",
+                "--for=condition=complete",
+                "job",
+                "-l",
+                "app=postgres-migrations",
+                "-n",
+                "xmc",
+                "--timeout=180s",
+            ]
+        )
+
     def _wait_for_rollouts(self) -> None:
-        """Waits for deployments across namespaces to complete rollouts."""
+        """Waits for migrations (on Postgres) and deployments across namespaces to complete."""
         logger.info("Waiting for core pods to reach Ready status...")
         context = f"kind-{self.cfg.cluster_name}"
         try:
+            if self.cfg.db_backend == DatabaseBackend.POSTGRES:
+                self._wait_for_postgres_migrations(context)
             run_cmd(
                 [
                     "kubectl",
