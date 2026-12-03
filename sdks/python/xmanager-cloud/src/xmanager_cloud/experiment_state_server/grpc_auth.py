@@ -25,7 +25,6 @@ import grpc
 
 _LOGGER = logging.getLogger(__name__)
 
-_DEFAULT_XMANAGER_ENDPOINT = "dns:///grpc.api.alpha.xmanageriso.dev"
 _CHANNEL_READY_TIMEOUT_SEC = 5.0
 
 
@@ -57,25 +56,24 @@ def _strip_userinfo(segment: str) -> str:
 
 def _sanitize_target_for_log(target: str) -> str:
     """Strips userinfo, query, fragment, and control chars for safe logging."""
-    cleaned = "".join(ch for ch in target.split("#", 1)[0].split("?", 1)[0] if 32 <= ord(ch) < 127)
-    if "://" not in cleaned:
-        authority, sep, path = cleaned.partition("/")
-        return f"{_strip_userinfo(authority)}{sep}{path}"
-    scheme, rest = cleaned.split("://", 1)
-    authority, sep, path = rest.partition("/")
-    authority = _strip_userinfo(authority)
-    if sep:
-        head, tail_sep, tail = path.partition("/")
-        path = f"{_strip_userinfo(head)}{tail_sep}{tail}"
-    return f"{scheme}://{authority}{sep}{path}"
+    cleaned = "".join(ch for ch in target if 32 <= ord(ch) < 127)
+    scheme, sep, rest = cleaned.partition("://")
+    if not sep:
+        scheme, rest = "", cleaned
+    segments = [_strip_userinfo(seg) for seg in rest.split("/")]
+    sanitized = f"{scheme}{sep}{'/'.join(segments)}"
+    return sanitized.split("#", 1)[0].split("?", 1)[0]
 
 
 def get_xmanager_endpoint(env: Mapping[str, str] | None = None) -> str:
-    """Returns `XMANAGER_ENDPOINT` if non-empty, else the default XMC endpoint."""
+    """Returns `XMANAGER_ENDPOINT` from `env` (or `os.environ`); raises `RuntimeError` if unset."""
     source = os.environ if env is None else env
     if endpoint := source.get("XMANAGER_ENDPOINT", "").strip():
         return endpoint
-    return _DEFAULT_XMANAGER_ENDPOINT
+    raise RuntimeError(
+        "XMANAGER_ENDPOINT is not set. Set XMANAGER_ENDPOINT to your "
+        "Experiment State Server gRPC target."
+    )
 
 
 # grpcio ships no type stubs in the repository mypy environment.
@@ -83,7 +81,7 @@ class AuthMetadataPlugin(grpc.AuthMetadataPlugin):  # type: ignore[misc]
     """gRPC AuthMetadataPlugin attaching fresh bearer tokens to RPC calls."""
 
     def __init__(self, token_provider: Callable[[], str]) -> None:
-        """Initializes the plugin with a zero-arg bearer token provider."""
+        """Initializes the plugin with zero-arg `token_provider`."""
         super().__init__()
         self._token_provider = token_provider
 
@@ -92,7 +90,7 @@ class AuthMetadataPlugin(grpc.AuthMetadataPlugin):  # type: ignore[misc]
         context: grpc.AuthMetadataContext,
         callback: grpc.AuthMetadataPluginCallback,
     ) -> None:
-        """Invokes `callback` with the authorization header or any raised error."""
+        """Calls `callback` with `[('authorization', 'Bearer <token>')]` or any error."""
         del context
         try:
             token = self._token_provider()
@@ -108,7 +106,7 @@ class AuditMetadataInterceptor(grpc.UnaryUnaryClientInterceptor):  # type: ignor
     """gRPC client interceptor attaching `x-goog-user-email` audit metadata."""
 
     def __init__(self, user_email: str) -> None:
-        """Initializes the interceptor, rejecting invalid header characters."""
+        """Initializes with optional `user_email`; raises `ValueError` on invalid header chars."""
         cleaned = user_email.strip()
         if cleaned and not _is_valid_header_value(cleaned):
             raise ValueError("user_email contains invalid header characters.")
@@ -120,7 +118,7 @@ class AuditMetadataInterceptor(grpc.UnaryUnaryClientInterceptor):  # type: ignor
         client_call_details: Any,
         request: Any,
     ) -> Any:
-        """Appends `x-goog-user-email` metadata and invokes `continuation`."""
+        """Appends `x-goog-user-email` (when non-empty) and returns `continuation(...)`."""
         metadata = list(client_call_details.metadata or [])
         if self._user_email:
             metadata.append(("x-goog-user-email", self._user_email))
@@ -133,18 +131,23 @@ def _build_secure_channel(
     user_email: str,
 ) -> grpc.Channel:
     """Builds a TLS gRPC channel with bearer auth and audit interceptors."""
+    interceptor = AuditMetadataInterceptor(user_email)
     channel_creds = grpc.ssl_channel_credentials()
     call_creds = grpc.metadata_call_credentials(AuthMetadataPlugin(token_provider))
     composite_creds = grpc.composite_channel_credentials(channel_creds, call_creds)
     channel = grpc.secure_channel(endpoint, composite_creds)
-    return grpc.intercept_channel(channel, AuditMetadataInterceptor(user_email))
+    try:
+        return grpc.intercept_channel(channel, interceptor)
+    except BaseException:
+        channel.close()
+        raise
 
 
 def _connect_channel(channel: grpc.Channel) -> grpc.Channel:
-    """Waits for `channel` to become ready, closing it on failure."""
+    """Waits for `channel` to become ready, closing it on failure or interrupt."""
     try:
         grpc.channel_ready_future(channel).result(_CHANNEL_READY_TIMEOUT_SEC)
-    except Exception:
+    except BaseException:
         channel.close()
         raise
     return channel
@@ -181,7 +184,8 @@ def create_grpc_channel(
         RuntimeError: If `XMC_AUTH_TOKEN` is missing or the secure TLS
             connection fails to become ready.
         ValueError: If `endpoint` is empty, uses an unsupported `http://`
-            scheme, or `XMC_AUTH_TOKEN` contains invalid header characters.
+            scheme, contains invalid target characters, or `XMC_AUTH_TOKEN`
+            contains invalid header characters.
     """
     source = os.environ if env is None else env
     use_http, target = _parse_grpc_endpoint(endpoint)
@@ -189,13 +193,11 @@ def create_grpc_channel(
         raise ValueError("gRPC endpoint target cannot be empty.")
     if use_http:
         raise ValueError("Insecure http:// gRPC endpoints are not supported yet.")
+    if not _is_valid_token(target):
+        raise ValueError("gRPC endpoint target contains invalid characters.")
     explicit_token, user_email = _resolve_explicit_credentials(source)
     try:
         return _connect_channel(_build_secure_channel(target, lambda: explicit_token, user_email))
-    except ValueError:
-        raise
     except Exception as exc:
-        if isinstance(exc, RuntimeError):
-            raise
         safe_target = _sanitize_target_for_log(target)
         raise RuntimeError(f"Failed to establish secure gRPC connection to {safe_target}") from exc

@@ -48,7 +48,9 @@ def _create_experiment_state_server_stub(
 class ExperimentStateGRpcApi:
     """Convenience wrapper for the Experiment State Server gRPC API.
 
-    Proto service definition: `api/protos/experiment/api.proto`.
+    Proto service definition: `api/protos/experiment/api.proto`. Each RPC
+    method takes its typed protobuf `request` message and returns the server's
+    typed protobuf response message (raising `grpc.RpcError` on RPC failure).
     """
 
     def __init__(self, endpoint: str | None = None) -> None:

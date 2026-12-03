@@ -15,10 +15,10 @@
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
 # The xmanager_cloud package (version guard + experiment_state_server gRPC client
-# & auth) needs PyPI dependencies (`packaging`, `grpcio`, `google-auth`, compiled
-# protos) that Bazel does not provide, so src/xmanager_cloud/**/*_test.py runs
-# against the installed wheel and sdist in .github/workflows/xmanager-cloud-package.yml
-# instead. The xm_cloud CLI uses only the standard library; its tests run in both places.
+# & auth) needs PyPI dependencies (`packaging`, `grpcio`, compiled protos) that
+# Bazel does not provide, so src/xmanager_cloud/**/*_test.py runs against the
+# installed wheel and sdist in .github/workflows/xmanager-cloud-package.yml instead.
+# The xm_cloud CLI uses only the standard library; its tests run in both places.
 
 py_library(
     name = "xm_cloud_cli",

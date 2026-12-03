@@ -78,18 +78,23 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self._fake_channel = _FakeGrpcChannel()
-        self._real_stub = experiment_state_service_pb2_grpc.ExperimentStateServiceStub(
-            self._fake_channel
-        )
+        self._channels: list[_FakeGrpcChannel] = []
+
+        def _make_stub(endpoint: str) -> tuple[Any, _FakeGrpcChannel]:
+            del endpoint
+            ch = _FakeGrpcChannel()
+            self._channels.append(ch)
+            return experiment_state_service_pb2_grpc.ExperimentStateServiceStub(ch), ch
+
         self._create_stub_mock = self.enterContext(
             mock.patch.object(
                 experiment_state_api,
                 "_create_experiment_state_server_stub",
-                return_value=(self._real_stub, self._fake_channel),
+                side_effect=_make_stub,
             )
         )
         self._api = experiment_state_api.ExperimentStateGRpcApi(endpoint="grpc.example.com:443")
+        self._fake_channel = self._channels[-1]
 
     def test_delegates_core_experiment_state_rpcs_with_real_protos(self) -> None:
         cases = [
@@ -139,14 +144,19 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
                 handler.assert_called_once_with(request)
 
     def test_close_closes_underlying_channel(self) -> None:
+        self.assertFalse(self._api.closed)
         self._api.close()
+        self.assertTrue(self._api.closed)
         self.assertTrue(self._fake_channel.closed)
 
     def test_context_manager_closes_channel_on_exit(self) -> None:
         with experiment_state_api.ExperimentStateGRpcApi(endpoint="grpc.example.com:443") as client:
+            ch = self._channels[-1]
             self.assertIsInstance(client, experiment_state_api.ExperimentStateGRpcApi)
-            self.assertFalse(self._fake_channel.closed)
-        self.assertTrue(self._fake_channel.closed)
+            self.assertFalse(client.closed)
+            self.assertFalse(ch.closed)
+        self.assertTrue(client.closed)
+        self.assertTrue(ch.closed)
 
     def test_init_without_endpoint_resolves_xmanager_endpoint_from_env(self) -> None:
         self._create_stub_mock.reset_mock()
@@ -158,15 +168,27 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
 
     def test_get_experiment_state_api_caches_and_recreates_after_close(self) -> None:
         self.enterContext(mock.patch.object(experiment_state_api, "_API_SINGLETON", None))
+        self._create_stub_mock.reset_mock()
         with mock.patch.dict(
             os.environ, {"XMANAGER_ENDPOINT": "grpc.cached.example.com"}, clear=True
         ):
             first = experiment_state_api.get_experiment_state_api()
+            first_ch = self._channels[-1]
             second = experiment_state_api.get_experiment_state_api()
             self.assertIs(first, second)
             first.close()
+            self.assertTrue(first.closed)
+            self.assertTrue(first_ch.closed)
             recreated = experiment_state_api.get_experiment_state_api()
+            recreated_ch = self._channels[-1]
             self.assertIsNot(recreated, first)
+            self.assertIsNot(recreated_ch, first_ch)
+            self.assertFalse(recreated.closed)
+            self.assertFalse(recreated_ch.closed)
+        self.assertEqual(
+            self._create_stub_mock.call_args_list,
+            [mock.call("grpc.cached.example.com"), mock.call("grpc.cached.example.com")],
+        )
 
     def test_reexports_auth_primitives_from_grpc_auth(self) -> None:
         self.assertIs(experiment_state_api.AuthMetadataPlugin, grpc_auth.AuthMetadataPlugin)

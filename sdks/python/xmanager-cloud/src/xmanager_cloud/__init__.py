@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""XManager on Cloud (XMC) gRPC client protos.
+"""XManager on Cloud (XMC) gRPC client and generated protos.
 
 Generated modules live under `xmanager_cloud.experiment_state_server.proto`,
 `xmanager_cloud.xid_service.proto`, and `xmanager_cloud.dashboard_service.proto`.

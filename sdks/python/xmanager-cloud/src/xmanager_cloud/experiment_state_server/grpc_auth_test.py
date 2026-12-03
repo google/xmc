@@ -16,8 +16,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 import unittest
 from collections import namedtuple
+from typing import Any
 from unittest import mock
 
 import grpc
@@ -36,11 +39,11 @@ class EndpointAndSanitizationTest(unittest.TestCase):
             "grpc.my-xmc.dev:443",
         )
 
-    def test_get_xmanager_endpoint_falls_back_to_default(self) -> None:
-        self.assertEqual(
-            grpc_auth.get_xmanager_endpoint({}),
-            grpc_auth._DEFAULT_XMANAGER_ENDPOINT,
-        )
+    def test_get_xmanager_endpoint_raises_when_unset_or_blank(self) -> None:
+        for env in ({}, {"XMANAGER_ENDPOINT": "   "}):
+            with self.subTest(env=env):
+                with self.assertRaisesRegex(RuntimeError, "XMANAGER_ENDPOINT is not set"):
+                    grpc_auth.get_xmanager_endpoint(env)
 
     def test_parse_grpc_endpoint_handles_case_and_single_scheme(self) -> None:
         self.assertEqual(
@@ -56,26 +59,23 @@ class EndpointAndSanitizationTest(unittest.TestCase):
         )
 
     def test_sanitize_target_strips_userinfo_query_fragment_and_control_chars(self) -> None:
-        self.assertEqual(
-            grpc_auth._sanitize_target_for_log("user:secret@grpc.example.com:443/path?tok=1#frag"),
-            "grpc.example.com:443/path",
-        )
-        self.assertEqual(
-            grpc_auth._sanitize_target_for_log("dns:///user:pass@grpc.example.com:443?x=1"),
-            "dns:///grpc.example.com:443",
-        )
-        self.assertEqual(
-            grpc_auth._sanitize_target_for_log("dns://8.8.8.8/user:pass@grpc.example.com:443"),
-            "dns://8.8.8.8/grpc.example.com:443",
-        )
-        self.assertEqual(
-            grpc_auth._sanitize_target_for_log("xds:///user:pass@grpc.example.com:443"),
-            "xds:///grpc.example.com:443",
-        )
-        self.assertEqual(
-            grpc_auth._sanitize_target_for_log("grpc.example.com:443\r\nFAKE LOG"),
-            "grpc.example.com:443FAKE LOG",
-        )
+        cases = [
+            ("user:secret@grpc.example.com:443/path?tok=1#frag", "grpc.example.com:443/path"),
+            ("user:p?ss@127.0.0.1:1", "127.0.0.1:1"),
+            ("dns:///user:s3cr?t@grpc.example.com:443?x=1", "dns:///grpc.example.com:443"),
+            ("dns://8.8.8.8/user:pass@grpc.example.com:443", "dns://8.8.8.8/grpc.example.com:443"),
+            (
+                "dns://8.8.8.8//user:secret@grpc.example.com:443",
+                "dns://8.8.8.8//grpc.example.com:443",
+            ),
+            ("dns:////user:secret@grpc.example.com:443", "dns:////grpc.example.com:443"),
+            ("https://user:secret@grpc.example.com:443/path", "https://grpc.example.com:443/path"),
+            ("dns://user:pass@8.8.8.8", "dns://8.8.8.8"),
+            ("grpc.example.com:443\r\nFAKE LOG", "grpc.example.com:443FAKE LOG"),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(grpc_auth._sanitize_target_for_log(raw), expected)
 
 
 class AuthMetadataAndAuditInterceptorTest(unittest.TestCase):
@@ -86,12 +86,21 @@ class AuthMetadataAndAuditInterceptorTest(unittest.TestCase):
         grpc_auth.AuthMetadataPlugin(lambda: "abc")(mock.MagicMock(), cb)
         cb.assert_called_once_with([("authorization", "Bearer abc")], None)
 
-    def test_auth_metadata_plugin_rejects_empty_and_control_char_tokens(self) -> None:
-        for bad_tok in ("", "   ", "tok\r\nbad", "tok-\u03c0"):
+    def test_auth_metadata_plugin_rejects_invalid_and_non_string_tokens(self) -> None:
+        bad_tokens: tuple[object, ...] = (
+            "",
+            "   ",
+            "tok bad",
+            "tok\x00bad",
+            "tok\r\nbad",
+            "tok-\u03c0",
+            None,
+        )
+        for bad_tok in bad_tokens:
             with self.subTest(bad_tok=bad_tok):
                 cb = mock.MagicMock()
 
-                def _provider(value: str = bad_tok) -> str:
+                def _provider(value: object = bad_tok) -> Any:
                     return value
 
                 grpc_auth.AuthMetadataPlugin(_provider)(mock.MagicMock(), cb)
@@ -129,105 +138,191 @@ class AuthMetadataAndAuditInterceptorTest(unittest.TestCase):
             continuation_none.call_args.args[0].metadata, [("x-goog-user-email", "u@example.com")]
         )
 
-    def test_audit_interceptor_omits_empty_and_rejects_invalid_email(self) -> None:
+    def test_audit_interceptor_omits_empty_email(self) -> None:
         details = _ClientCallDetails(method="/svc/M", timeout=None, metadata=[("k", "v")])
         continuation = mock.MagicMock(return_value="resp")
         grpc_auth.AuditMetadataInterceptor("").intercept_unary_unary(continuation, details, "req")
         self.assertEqual(continuation.call_args.args[0].metadata, [("k", "v")])
 
-        with self.assertRaises(ValueError):
-            grpc_auth.AuditMetadataInterceptor("bad\r\nemail")
+    def test_audit_interceptor_rejects_invalid_email(self) -> None:
+        for bad_email in ("bad\r\nemail", "bad\x00email", "user-\u03c0"):
+            with self.subTest(bad_email=bad_email):
+                with self.assertRaisesRegex(ValueError, "invalid header characters"):
+                    grpc_auth.AuditMetadataInterceptor(bad_email)
 
 
 class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
-    """Tests for _build_secure_channel and create_grpc_channel."""
+    """Tests for _build_secure_channel, _connect_channel, and create_grpc_channel."""
 
-    def test_build_secure_channel_wires_tls_call_creds_and_audit_interceptor(self) -> None:
-        ssl_creds = mock.MagicMock()
-        call_creds = mock.MagicMock()
-        comp_creds = mock.MagicMock()
-        raw_ch = mock.MagicMock()
-        intercepted = mock.MagicMock()
+    @contextlib.contextmanager
+    def _patch_grpc_stack(self, ready_side_effect: Any = None) -> Any:
+        mocks: dict[str, mock.MagicMock] = {
+            "ssl_creds": mock.MagicMock(),
+            "call_creds": mock.MagicMock(),
+            "comp_creds": mock.MagicMock(),
+            "raw_ch": mock.MagicMock(),
+            "intercepted": mock.MagicMock(),
+            "ready": mock.MagicMock(),
+        }
+        if ready_side_effect is not None:
+            mocks["ready"].result.side_effect = ready_side_effect
         with (
-            mock.patch.object(grpc, "ssl_channel_credentials", return_value=ssl_creds),
+            mock.patch.object(grpc, "ssl_channel_credentials", return_value=mocks["ssl_creds"]),
             mock.patch.object(
-                grpc, "metadata_call_credentials", return_value=call_creds
+                grpc, "metadata_call_credentials", return_value=mocks["call_creds"]
             ) as meta_creds,
             mock.patch.object(
-                grpc, "composite_channel_credentials", return_value=comp_creds
+                grpc, "composite_channel_credentials", return_value=mocks["comp_creds"]
             ) as composite,
-            mock.patch.object(grpc, "secure_channel", return_value=raw_ch) as sec_ch,
-            mock.patch.object(grpc, "intercept_channel", return_value=intercepted) as intercept,
+            mock.patch.object(grpc, "secure_channel", return_value=mocks["raw_ch"]) as sec_ch,
+            mock.patch.object(
+                grpc, "intercept_channel", return_value=mocks["intercepted"]
+            ) as intercept,
+            mock.patch.object(grpc, "channel_ready_future", return_value=mocks["ready"]) as ready_f,
         ):
+            mocks.update(
+                meta_creds=meta_creds,
+                composite=composite,
+                sec_ch=sec_ch,
+                intercept=intercept,
+                ready_fn=ready_f,
+            )
+            yield mocks
+
+    def test_build_secure_channel_wires_tls_call_creds_and_audit_interceptor(self) -> None:
+        with self._patch_grpc_stack() as m:
             ch = grpc_auth._build_secure_channel(
                 "grpc.example.com:443", lambda: "tok", "u@example.com"
             )
-        self.assertIs(ch, intercepted)
-        self.assertIsInstance(meta_creds.call_args.args[0], grpc_auth.AuthMetadataPlugin)
-        composite.assert_called_once_with(ssl_creds, call_creds)
-        sec_ch.assert_called_once_with("grpc.example.com:443", comp_creds)
-        self.assertIs(intercept.call_args.args[0], raw_ch)
-        self.assertIsInstance(intercept.call_args.args[1], grpc_auth.AuditMetadataInterceptor)
+        self.assertIs(ch, m["intercepted"])
+        m["composite"].assert_called_once_with(m["ssl_creds"], m["call_creds"])
+        m["sec_ch"].assert_called_once_with("grpc.example.com:443", m["comp_creds"])
+        self.assertIs(m["intercept"].call_args.args[0], m["raw_ch"])
+
+        plugin = m["meta_creds"].call_args.args[0]
+        self.assertIsInstance(plugin, grpc_auth.AuthMetadataPlugin)
+        cb = mock.MagicMock()
+        plugin(mock.MagicMock(), cb)
+        cb.assert_called_once_with([("authorization", "Bearer tok")], None)
+
+        interceptor = m["intercept"].call_args.args[1]
+        self.assertIsInstance(interceptor, grpc_auth.AuditMetadataInterceptor)
+        continuation = mock.MagicMock(return_value="ok")
+        interceptor.intercept_unary_unary(
+            continuation, _ClientCallDetails("/svc/M", None, None), "req"
+        )
+        self.assertEqual(
+            continuation.call_args.args[0].metadata, [("x-goog-user-email", "u@example.com")]
+        )
+
+    def test_build_secure_channel_does_not_open_channel_on_invalid_email(self) -> None:
+        with mock.patch.object(grpc, "secure_channel") as sec_ch:
+            with self.assertRaisesRegex(ValueError, "invalid header characters"):
+                grpc_auth._build_secure_channel("grpc.example.com:443", lambda: "tok", "bad\r\n")
+        sec_ch.assert_not_called()
+
+    def test_build_secure_channel_closes_channel_if_intercept_fails(self) -> None:
+        with self._patch_grpc_stack() as m:
+            m["intercept"].side_effect = RuntimeError("boom")
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                grpc_auth._build_secure_channel("grpc.example.com:443", lambda: "tok", "")
+        m["raw_ch"].close.assert_called_once()
+
+    def test_connect_channel_closes_on_keyboard_interrupt(self) -> None:
+        channel = mock.MagicMock()
+        ready = mock.MagicMock()
+        ready.result.side_effect = KeyboardInterrupt()
+        with mock.patch.object(grpc, "channel_ready_future", return_value=ready):
+            with self.assertRaises(KeyboardInterrupt):
+                grpc_auth._connect_channel(channel)
+        channel.close.assert_called_once()
 
     def test_creates_secure_channel_with_explicit_token_and_email(self) -> None:
-        raw_channel = mock.MagicMock()
-        ready = mock.MagicMock()
-        with (
-            mock.patch.object(
-                grpc_auth, "_build_secure_channel", return_value=raw_channel
-            ) as build,
-            mock.patch.object(grpc, "channel_ready_future", return_value=ready),
-        ):
+        with self._patch_grpc_stack() as m:
             channel = grpc_auth.create_grpc_channel(
                 "https://grpc.example.com:443",
                 env={"XMC_AUTH_TOKEN": "tok-123", "XMC_USER_EMAIL": "u@example.com"},
             )
-        self.assertIs(channel, raw_channel)
-        self.assertEqual(build.call_args.args[0], "grpc.example.com:443")
-        self.assertEqual(build.call_args.args[1](), "tok-123")
-        self.assertEqual(build.call_args.args[2], "u@example.com")
+        self.assertIs(channel, m["intercepted"])
+        self.assertEqual(m["sec_ch"].call_args.args[0], "grpc.example.com:443")
+        m["ready_fn"].assert_called_once_with(m["intercepted"])
+        m["ready"].result.assert_called_once_with(grpc_auth._CHANNEL_READY_TIMEOUT_SEC)
+
+        cb = mock.MagicMock()
+        m["meta_creds"].call_args.args[0](mock.MagicMock(), cb)
+        cb.assert_called_once_with([("authorization", "Bearer tok-123")], None)
+
+        continuation = mock.MagicMock()
+        m["intercept"].call_args.args[1].intercept_unary_unary(
+            continuation, _ClientCallDetails("/svc/M", None, None), "req"
+        )
+        self.assertEqual(
+            continuation.call_args.args[0].metadata, [("x-goog-user-email", "u@example.com")]
+        )
+
+    def test_create_grpc_channel_reads_os_environ_when_env_is_none(self) -> None:
+        with (
+            mock.patch.dict(os.environ, {"XMC_AUTH_TOKEN": "env-tok"}, clear=True),
+            self._patch_grpc_stack() as m,
+        ):
+            channel = grpc_auth.create_grpc_channel("grpc.example.com:443")
+        self.assertIs(channel, m["intercepted"])
+        cb = mock.MagicMock()
+        m["meta_creds"].call_args.args[0](mock.MagicMock(), cb)
+        cb.assert_called_once_with([("authorization", "Bearer env-tok")], None)
 
     def test_ignores_invalid_xmc_user_email_with_warning(self) -> None:
-        raw_channel = mock.MagicMock()
         with (
-            mock.patch.object(
-                grpc_auth, "_build_secure_channel", return_value=raw_channel
-            ) as build,
-            mock.patch.object(grpc, "channel_ready_future", return_value=mock.MagicMock()),
+            self._patch_grpc_stack() as m,
             self.assertLogs(grpc_auth._LOGGER, level="WARNING") as logs,
         ):
             grpc_auth.create_grpc_channel(
                 "grpc.example.com:443",
                 env={"XMC_AUTH_TOKEN": "tok-123", "XMC_USER_EMAIL": "evil\r\nheader: x"},
             )
-        self.assertEqual(build.call_args.args[2], "")
+        continuation = mock.MagicMock()
+        m["intercept"].call_args.args[1].intercept_unary_unary(
+            continuation, _ClientCallDetails("/svc/M", None, None), "req"
+        )
+        self.assertEqual(continuation.call_args.args[0].metadata, [])
         self.assertIn("XMC_USER_EMAIL", "\n".join(logs.output))
 
-    def test_rejects_missing_or_invalid_xmc_auth_token(self) -> None:
+    def test_rejects_missing_xmc_auth_token(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "XMC_AUTH_TOKEN is required"):
             grpc_auth.create_grpc_channel("grpc.example.com:443", env={})
-        with self.assertRaises(ValueError):
-            grpc_auth.create_grpc_channel(
-                "grpc.example.com:443", env={"XMC_AUTH_TOKEN": "tok\r\ninjected"}
-            )
 
-    def test_rejects_empty_scheme_only_or_http_endpoint(self) -> None:
+    def test_rejects_invalid_xmc_auth_token(self) -> None:
+        for bad_token in ("tok\r\ninjected", "tok bad", "tok\x00bad", "tok-\u03c0"):
+            with self.subTest(bad_token=bad_token):
+                with self.assertRaisesRegex(ValueError, "invalid header characters"):
+                    grpc_auth.create_grpc_channel(
+                        "grpc.example.com:443", env={"XMC_AUTH_TOKEN": bad_token}
+                    )
+
+    def test_rejects_empty_or_scheme_only_endpoint(self) -> None:
         for bad_endpoint in ("", "   ", "http://", "https://", "HTTP://   "):
             with self.subTest(endpoint=bad_endpoint):
                 with self.assertRaisesRegex(ValueError, "target cannot be empty"):
                     grpc_auth.create_grpc_channel(bad_endpoint, env={"XMC_AUTH_TOKEN": "tok"})
+
+    def test_rejects_http_endpoint(self) -> None:
         with self.assertRaisesRegex(ValueError, "http://"):
             grpc_auth.create_grpc_channel("http://localhost:8080", env={"XMC_AUTH_TOKEN": "tok"})
 
-    def test_closes_failed_secure_channel_and_sanitizes_target_in_error(self) -> None:
-        raw_channel = mock.MagicMock()
-        ready = mock.MagicMock()
-        timeout_err = grpc.FutureTimeoutError()
-        ready.result.side_effect = timeout_err
-        with (
-            mock.patch.object(grpc_auth, "_build_secure_channel", return_value=raw_channel),
-            mock.patch.object(grpc, "channel_ready_future", return_value=ready),
+    def test_rejects_invalid_target_characters_without_echoing_target(self) -> None:
+        for bad_target in (
+            "user:secret@grpc.example.com\ud800",
+            "https://   grpc.example.com:443",
+            "user:secret@grpc.example.com\x00:443",
         ):
+            with self.subTest(bad_target=repr(bad_target)):
+                with self.assertRaisesRegex(ValueError, "invalid characters") as ctx:
+                    grpc_auth.create_grpc_channel(bad_target, env={"XMC_AUTH_TOKEN": "tok"})
+                self.assertNotIn("secret", str(ctx.exception))
+
+    def test_closes_failed_secure_channel_and_sanitizes_target_in_error(self) -> None:
+        timeout_err = grpc.FutureTimeoutError()
+        with self._patch_grpc_stack(ready_side_effect=timeout_err) as m:
             with self.assertRaisesRegex(
                 RuntimeError,
                 r"Failed to establish secure gRPC connection to grpc\.example\.com:443",
@@ -236,10 +331,12 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
                     "user:topsecret@grpc.example.com:443?api_key=leak",
                     env={"XMC_AUTH_TOKEN": "tok-123", "XMC_USER_EMAIL": "u@example.com"},
                 )
+        m["ready_fn"].assert_called_once_with(m["intercepted"])
+        m["ready"].result.assert_called_once_with(grpc_auth._CHANNEL_READY_TIMEOUT_SEC)
         self.assertNotIn("topsecret", str(ctx.exception))
         self.assertNotIn("leak", str(ctx.exception))
         self.assertIs(ctx.exception.__cause__, timeout_err)
-        raw_channel.close.assert_called_once()
+        m["intercepted"].close.assert_called_once()
 
 
 if __name__ == "__main__":
