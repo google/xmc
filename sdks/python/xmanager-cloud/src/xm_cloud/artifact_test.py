@@ -586,6 +586,8 @@ class ProcessArtifactPayloadTest(unittest.TestCase):
                 default_url="http://default",
                 additional_info_input=invalid_info,
             )
+        with self.assertRaisesRegex(TypeError, "additional_info must be a dict"):
+            artifact._convert_legacy_additional_info("", invalid_info, {}, None)
 
 
 class CreateArtifactTest(unittest.TestCase):

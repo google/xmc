@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Sequence
+from types import MappingProxyType
 from typing import Any
 from urllib import parse as urllib_parse
 
@@ -44,6 +45,14 @@ _REQUIRED_PAYLOAD_FIELDS: dict[str, tuple[str, str]] = {
 _LIFECYCLE_PHASE_PREFIX = "LIFECYCLE_PHASE_"
 _ARTIFACT_SUFFIX = "_artifact"
 _MAX_INT32 = (1 << 31) - 1
+
+_PAYLOAD_ONEOF_FIELDS: MappingProxyType[str, Any] = MappingProxyType(
+    {
+        field.name: field
+        for field in artifact_pb2.ArtifactPayload.DESCRIPTOR.oneofs_by_name["type"].fields
+    }
+)
+_PAYLOAD_KEYS: frozenset[str] = frozenset(_PAYLOAD_ONEOF_FIELDS.keys())
 
 
 def _get_xmanager_ui_url() -> str:
@@ -84,13 +93,6 @@ def _default_artifact_url(parent_resource_name: str) -> str:
     """Builds the default UI URL pointing at the parent experiment or work unit."""
     ui_url = _get_xmanager_ui_url()
     return f"{ui_url}/{parent_resource_name}"
-
-
-def _payload_oneof_fields() -> dict[str, Any]:
-    """Returns the field descriptors for the `ArtifactPayload.type` oneof."""
-    payload_descriptor = artifact_pb2.ArtifactPayload.DESCRIPTOR
-    oneof_descriptor = payload_descriptor.oneofs_by_name["type"]
-    return {field.name: field for field in oneof_descriptor.fields}
 
 
 class Artifact:
@@ -167,11 +169,9 @@ class Artifact:
         return None
 
     @property
-    def _payload_keys(self) -> set[str]:
+    def _payload_keys(self) -> frozenset[str]:
         """Returns all valid field names in the `ArtifactPayload.type` oneof."""
-        payload_descriptor = self._proto.payload.DESCRIPTOR
-        oneof_descriptor = payload_descriptor.oneofs_by_name["type"]
-        return {field.name for field in oneof_descriptor.fields}
+        return _PAYLOAD_KEYS
 
     def __getattr__(self, name: str) -> Any:
         """Provides dynamic attribute access to active and inactive payload fields.
@@ -187,7 +187,6 @@ class Artifact:
         Raises:
             AttributeError: If `name` does not match any payload oneof field.
         """
-        payload_keys = self._payload_keys
         active_type = self._proto.payload.WhichOneof("type")
 
         if active_type is not None and active_type == name:
@@ -195,12 +194,12 @@ class Artifact:
 
         if name.endswith(_ARTIFACT_SUFFIX):
             payload_type = name[: -len(_ARTIFACT_SUFFIX)]
-            if payload_type in payload_keys:
+            if payload_type in _PAYLOAD_KEYS:
                 if active_type == payload_type:
                     return getattr(self._proto.payload, active_type)
                 return None
 
-        if name in payload_keys:
+        if name in _PAYLOAD_KEYS:
             return None
 
         raise AttributeError(f"'{self.__class__.__name__}' object has no attribute '{name}'")
@@ -234,12 +233,17 @@ def _convert_legacy_additional_info(
         additional_info_title = additional_info_input.get("title", "")
         additional_info_text = additional_info_input.get("text", "")
         additional_info_code_block = additional_info_input.get("code_block", "")
-    else:
+    elif isinstance(additional_info_input, artifact_pb2.Artifact.AdditionalInfo):
         additional_info_title = additional_info_input.title
         content_type = additional_info_input.WhichOneof("content")
         additional_info_text = additional_info_input.text if content_type == "text" else ""
         additional_info_code_block = (
             additional_info_input.code_block if content_type == "code_block" else ""
+        )
+    else:
+        raise TypeError(
+            "additional_info must be a dict or Artifact.AdditionalInfo, "
+            f"got {type(additional_info_input).__name__}"
         )
 
     resolved_title = title or additional_info_title
@@ -355,9 +359,9 @@ def _extract_metadata(
     return metadata
 
 
-def _count_present_payload_keys(payload_keys: set[str], kwargs: dict[str, Any]) -> set[str]:
+def _count_present_payload_keys(payload_keys: frozenset[str], kwargs: dict[str, Any]) -> set[str]:
     """Returns the effective set of payload keys present in `kwargs`."""
-    present_keys = payload_keys.intersection(kwargs.keys())
+    present_keys = set(payload_keys.intersection(kwargs.keys()))
     if "code_source" in present_keys and "url" in kwargs:
         return present_keys - {"url"}
     return present_keys
@@ -382,9 +386,7 @@ def _process_artifact_payload(
     ):
         legacy_url = kwargs.pop("url")
 
-    payload_fields = _payload_oneof_fields()
-    payload_keys = set(payload_fields.keys())
-    present_keys = _count_present_payload_keys(payload_keys, kwargs)
+    present_keys = _count_present_payload_keys(_PAYLOAD_KEYS, kwargs)
 
     if len(present_keys) > 1:
         raise ValueError(
@@ -398,17 +400,17 @@ def _process_artifact_payload(
 
     if additional_info_input is not None:
         title = _convert_legacy_additional_info(title, additional_info_input, kwargs, legacy_url)
-        present_keys = _count_present_payload_keys(payload_keys, kwargs)
+        present_keys = _count_present_payload_keys(_PAYLOAD_KEYS, kwargs)
 
     if not present_keys:
         raise ValueError(
             "Could not determine artifact payload type. "
-            f"Must provide one of: {sorted(payload_keys)} "
+            f"Must provide one of: {sorted(_PAYLOAD_KEYS)} "
             "or a legacy 'additional_info' containing text/code_block."
         )
 
     payload_key = next(iter(present_keys))
-    field_desc = payload_fields[payload_key]
+    field_desc = _PAYLOAD_ONEOF_FIELDS[payload_key]
     payload_proto = _build_payload_proto(payload_key, field_desc, title, kwargs)
     payload_kwargs: dict[str, Any] = {payload_key: payload_proto}
     payload = artifact_pb2.ArtifactPayload(**payload_kwargs)
@@ -440,9 +442,7 @@ def _map_lifecycle_phase(
     if isinstance(lifecycle_phase, int):
         if lifecycle_phase not in artifact_pb2.Artifact.LifecyclePhase.values():
             raise ValueError(f"Invalid lifecycle_phase: {lifecycle_phase!r}")
-        return artifact_pb2.Artifact.LifecyclePhase.Value(
-            artifact_pb2.Artifact.LifecyclePhase.Name(lifecycle_phase)
-        )
+        return lifecycle_phase
     raise TypeError(f"Invalid lifecycle_phase type: {type(lifecycle_phase)}")
 
 
@@ -678,8 +678,7 @@ def update_artifact(
     additional_info_input = kwargs.pop("additional_info", None)
     url_legacy = _extract_legacy_url_for_update(kwargs, additional_info_input)
 
-    payload_keys = set(_payload_oneof_fields().keys())
-    has_payload_args = bool(payload_keys.intersection(kwargs.keys()))
+    has_payload_args = bool(_PAYLOAD_KEYS.intersection(kwargs.keys()))
 
     if has_payload_args or additional_info_input is not None:
         title = kwargs.pop("title", "")
