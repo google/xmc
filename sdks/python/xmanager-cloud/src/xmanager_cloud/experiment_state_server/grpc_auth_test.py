@@ -150,7 +150,7 @@ class EndpointAndSanitizationTest(unittest.TestCase):
             "https://example.com",
         )
 
-    def test_resolve_xmc_origin_uses_api_url_only_for_localhost(self) -> None:
+    def test_resolve_xmc_origin_uses_api_url_only_for_loopback_targets(self) -> None:
         env = {"XMC_API_URL": "https://xmc.example.com:443"}
         self.assertEqual(
             grpc_auth.resolve_xmc_origin("grpc.other.example.com:443", env),
@@ -340,7 +340,7 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
             grpc_auth.extract_email_from_jwt(_make_jwt({"email": "evil\r\nheader: x"}))
         )
         self.assertIsNone(grpc_auth.extract_email_from_jwt(_make_jwt({"email": "user-\u00e9"})))
-        deep_json = "[" * 2000 + "]" * 2000
+        deep_json = '{"a":' * 100_000 + "1" + "}" * 100_000
         self.assertIsNone(grpc_auth.extract_email_from_jwt(_make_jwt(deep_json)))
 
     def test_get_current_user_email_prefers_env_var(self) -> None:
@@ -621,7 +621,7 @@ class AuthMetadataAndAuditInterceptorTest(unittest.TestCase):
     def test_audit_interceptor_appends_email_preserving_existing_and_none_metadata(self) -> None:
         details_existing = _ClientCallDetails(method="/svc/M", timeout=None, metadata=[("k", "v")])
         continuation_existing = mock.MagicMock(return_value="resp")
-        res = grpc_auth.AuditMetadataInterceptor("u@example.com").intercept_unary_unary(
+        res = grpc_auth.AuditMetadataInterceptor(" u@example.com ").intercept_unary_unary(
             continuation_existing, details_existing, "req"
         )
         self.assertEqual(res, "resp")
@@ -726,8 +726,8 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
 
     def test_build_secure_channel_closes_channel_if_intercept_fails(self) -> None:
         with self._patch_grpc_stack() as m:
-            m["intercept"].side_effect = RuntimeError("boom")
-            with self.assertRaisesRegex(RuntimeError, "boom"):
+            m["intercept"].side_effect = KeyboardInterrupt()
+            with self.assertRaises(KeyboardInterrupt):
                 grpc_auth._build_secure_channel("grpc.example.com:443", lambda: "tok", "")
         m["raw_ch"].close.assert_called_once()
 
@@ -922,7 +922,7 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
                 grpc_auth.create_grpc_channel("grpc.example.com:443", env=env)
 
     def test_rejects_invalid_xmc_auth_token(self) -> None:
-        for bad_token in ("tok\r\ninjected", "tok bad", "tok\x00bad", "tok-\u03c0"):
+        for bad_token in ("tok\r\ninjected", "tok bad", "tok\x00bad", "tok-\u03c0", "t" * 16385):
             with self.subTest(bad_token=bad_token):
                 with self.assertRaisesRegex(ValueError, "invalid header characters"):
                     grpc_auth.create_grpc_channel(
