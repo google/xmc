@@ -144,7 +144,8 @@ def resolve_xmc_origin(endpoint: str, env: Mapping[str, str] | None = None) -> s
     Delegates normalization to `xm_cloud.cli.credentials.resolve_server` with
     `endpoint` in place of any ambient `XMANAGER_ENDPOINT`, so cache keys match
     `xmc login`. As in `xmc login`, a scheme-less loopback target (`localhost`,
-    `127.0.0.1`, `::1`, e.g. a port-forward) has no deployment of its own and
+    `127.0.0.1`, `::1`, e.g. a port-forward, also behind `dns:///` or
+    `dns://<authority>/`) has no deployment of its own and
     resolves to `XMC_API_URL`, `XMANAGER_UI_URL`, or `XMC_DOMAIN` from `env`;
     an `https://` loopback URL keys its own origin.
 

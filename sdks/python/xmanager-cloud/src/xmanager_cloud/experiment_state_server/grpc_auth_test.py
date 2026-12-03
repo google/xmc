@@ -162,6 +162,12 @@ class EndpointAndSanitizationTest(unittest.TestCase):
         )
         with self.assertLogs(grpc_auth._LOGGER, level="WARNING"):
             self.assertIsNone(grpc_auth.resolve_xmc_origin("ess.example.com:443", env))
+        for dns_target in ("dns:///localhost:1", "DNS://8.8.8.8/[::1]:1"):
+            self.assertEqual(
+                grpc_auth.resolve_xmc_origin(dns_target, env), "https://xmc.example.com"
+            )
+        dns_grpc = grpc_auth.resolve_xmc_origin("dns://8.8.8.8/grpc.dep.example.com", env)
+        self.assertEqual(dns_grpc, "https://dep.example.com")
 
     def test_resolve_xmc_origin_returns_none_for_empty_or_invalid_target(self) -> None:
         self.assertIsNone(grpc_auth.resolve_xmc_origin("", {"XMC_API_URL": "https://a.example"}))
@@ -818,7 +824,9 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
         )
         return cb.call_args.args[0], continuation.call_args.args[0].metadata
 
-    def test_explicit_endpoint_sends_its_own_cached_token_not_ambient_deployment(self) -> None:
+    def test_explicit_endpoint_uses_its_own_token_and_loopback_uses_api_url_deployment(
+        self,
+    ) -> None:
         future = datetime.datetime.now(datetime.UTC).timestamp() + 600.0
         target_tok = _make_jwt({"email": "target@example.com"})
         with tempfile.TemporaryDirectory() as tmp:
