@@ -35,6 +35,7 @@ from xmanager_cloud.experiment_state_server.proto import (
 # `xmanager_cloud.experiment_state_server.experiment_state_api`.
 AuditMetadataInterceptor = grpc_auth.AuditMetadataInterceptor
 AuthMetadataPlugin = grpc_auth.AuthMetadataPlugin
+get_current_user_email = grpc_auth.get_current_user_email
 
 
 def _create_experiment_state_server_stub(
