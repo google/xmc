@@ -44,7 +44,6 @@ _CLI_TOKEN_MAX_LIFETIME_SEC = 365 * 24 * 60 * 60
 # Upper bound on an identity sent as `x-goog-user-email` metadata.
 _MAX_IDENTITY_LEN = 1024
 _DEPLOYMENT_ENV_VARS = ("XMANAGER_ENDPOINT", "XMC_API_URL", "XMANAGER_UI_URL", "XMC_DOMAIN")
-_DNS_LOOPBACK_RE = re.compile(r"(?i)dns://[^/]+/(localhost|127\.0\.0\.1|\[?::1\]?)(:\d*)?$")
 _URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*$")
 _USERINFO_SCOPES = (
     "openid",
@@ -99,8 +98,6 @@ def _read_bounded_json(response: Any) -> dict[str, Any]:
     """Reads a UTF-8 JSON object from `response` enforcing `_MAX_HTTP_RESPONSE_BYTES`."""
     buf = bytearray()
     for chunk in response.iter_content(chunk_size=8192):
-        if not chunk:
-            continue
         buf.extend(chunk)
         if len(buf) > _MAX_HTTP_RESPONSE_BYTES:
             raise RuntimeError("HTTP response body exceeded maximum allowed size.")
@@ -124,20 +121,18 @@ def get_xmanager_endpoint(env: Mapping[str, str] | None = None) -> str:
 def _resolve_server(lookup_env: Mapping[str, str]) -> str | None:
     """Returns `cli_credentials.resolve_server(lookup_env)`, or None if it fails.
 
-    Also None for a `dns://<authority>/` loopback target, which that DNS server
-    (not the local host) resolves. Warns when a configured value cannot be
-    mapped, but not when nothing is configured (ADC-only callers).
+    Warns when a configured value cannot be mapped, but not when nothing is
+    configured (ADC-only callers have no cached token to look up).
     """
-    if _DNS_LOOPBACK_RE.match(lookup_env.get("XMANAGER_ENDPOINT", "").strip()):
-        return None
     try:
         return cli_credentials.resolve_server(lookup_env)
     except cli_credentials.AuthError as exc:
         if any(lookup_env.get(name, "").strip() for name in _DEPLOYMENT_ENV_VARS):
             # The message may echo the configured endpoint, so log only the type.
             _LOGGER.warning(
-                "Cannot map the configured XMC deployment to an `xmc login` token (%s); use "
-                "a `grpc.`-prefixed host or an `https://` URL, or set XMC_AUTH_TOKEN.",
+                "Cannot map the configured XMC deployment to an `xmc login` token (%s); use a "
+                "`grpc.` host or `https://` URL, set XMC_API_URL for a loopback target, or "
+                "set XMC_AUTH_TOKEN.",
                 type(exc).__name__,
             )
         return None
@@ -151,8 +146,7 @@ def resolve_xmc_origin(endpoint: str, env: Mapping[str, str] | None = None) -> s
     `xmc login`. As in `xmc login`, a scheme-less loopback target (`localhost`,
     `127.0.0.1`, `::1`, e.g. a port-forward) has no deployment of its own and
     resolves to `XMC_API_URL`, `XMANAGER_UI_URL`, or `XMC_DOMAIN` from `env`;
-    an `https://` loopback URL keys its own origin, and a `dns://<authority>/`
-    loopback target maps to no deployment.
+    an `https://` loopback URL keys its own origin.
 
     Args:
         endpoint: gRPC endpoint target string.

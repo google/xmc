@@ -168,11 +168,6 @@ class EndpointAndSanitizationTest(unittest.TestCase):
         self.assertIsNone(grpc_auth.resolve_xmc_origin("   ", {"XMC_API_URL": "https://a.example"}))
         with self.assertLogs(grpc_auth._LOGGER, level="WARNING") as logs:
             self.assertIsNone(grpc_auth.resolve_xmc_origin("not-a-valid-host/with/path", {}))
-        api_env = {"XMC_API_URL": "https://a.example"}
-        for target in ("DNS://8.8.8.8/localhost:443", "dns://8.8.8.8/[::1]"):
-            self.assertIsNone(grpc_auth.resolve_xmc_origin(target, api_env))
-        dns_grpc = grpc_auth.resolve_xmc_origin("dns://8.8.8.8/grpc.dep.example.com", api_env)
-        self.assertEqual(dns_grpc, "https://dep.example.com")
         self.assertIn("AuthError", "\n".join(logs.output))
         self.assertNotIn("not-a-valid-host", "\n".join(logs.output))
 
@@ -214,8 +209,10 @@ class CachedCliTokenTest(unittest.TestCase):
                 "XMC_API_URL": "https://xmc.example.com",
             }
             self.assertEqual(grpc_auth.load_cached_cli_token(env=api_url_env), "tok-123")
-            dns_env = {**api_url_env, "XMANAGER_ENDPOINT": "dns://8.8.8.8/localhost:1"}
-            self.assertIsNone(grpc_auth.load_cached_cli_token(env=dns_env))
+            for unmappable in ({"XMC_API_URL": "not a url"}, {"XMANAGER_ENDPOINT": "localhost:1"}):
+                with self.subTest(env=unmappable), self.assertLogs(grpc_auth._LOGGER, "WARNING"):
+                    bad_env = {"XMC_CREDENTIALS_FILE": str(cred_path), **unmappable}
+                    self.assertIsNone(grpc_auth.load_cached_cli_token(env=bad_env))
             with self.assertNoLogs(grpc_auth._LOGGER, level="WARNING"):
                 self.assertIsNone(
                     grpc_auth.load_cached_cli_token(env={"XMC_CREDENTIALS_FILE": str(cred_path)})
