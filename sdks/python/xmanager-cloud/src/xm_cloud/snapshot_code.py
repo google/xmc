@@ -92,7 +92,11 @@ def _sanitize_url_no_helper(url: str) -> str | None:
 def _strip_url_credentials(url: str) -> str | None:
     if "::" in url.split("[", 1)[0]:
         helper, _, inner = url.partition("::")
-        if not _REMOTE_HELPER_RE.fullmatch(helper) or helper.lower() == "ext" or "::" in inner:
+        if (
+            not _REMOTE_HELPER_RE.fullmatch(helper)
+            or helper.lower() == "ext"
+            or "::" in inner.split("[", 1)[0]
+        ):
             return None
         sanitized = _sanitize_url_no_helper(inner)
         return f"{helper}::{sanitized}" if sanitized is not None else None
@@ -117,7 +121,12 @@ def _get_commit_url(repo: git.Repo, commit_hash: str) -> str | None:
         return None
     repo_path = parsed.path.rstrip("/").removesuffix(".git")
     repo_url = urllib.parse.urlunsplit(("https", parsed.netloc, repo_path, "", ""))
-    segment = "-/commit" if "gitlab" in hostname else "commit"
+    if "gitlab" in hostname:
+        segment = "-/commit"
+    elif "bitbucket" in hostname:
+        segment = "commits"
+    else:
+        segment = "commit"
     return f"{repo_url}/{segment}/{commit_hash}"
 
 
@@ -163,6 +172,8 @@ def _stash_working_tree(repo: git.Repo) -> bool:
 
 
 def _commit_stashed_snapshot(repo: git.Repo, experiment_id: int) -> str:
+    # Detach HEAD before committing so a crash/SIGKILL never moves the active branch ref.
+    repo.git.checkout("--detach")
     repo.git.stash("apply", "--index")
     repo.git.add(A=True)
     repo.index.commit(
@@ -283,7 +294,7 @@ def push_repo_state(experiment_id: int, repo_path: str | None = None) -> RepoSta
 
 
 def _is_interactive_shell(process: psutil.Process) -> bool:
-    if process.name() not in _SHELL_NAMES:
+    if process.name().lower().removesuffix(".exe") not in _SHELL_NAMES:
         return False
     cmdline = process.cmdline()
     return bool(cmdline) and all(arg.startswith("-") for arg in cmdline[1:])
@@ -333,9 +344,9 @@ def _get_file_url(commit_url: str, launch_script_path: str, repo_root: str) -> s
 
 
 def _resolve_launch_script_path() -> str:
-    launch_script_path = sys.argv[2] if len(sys.argv) > 2 else ""
-    if launch_script_path.endswith(".py"):
-        return launch_script_path
+    for arg in sys.argv[1:]:
+        if not arg.startswith("-") and arg.endswith(".py"):
+            return arg
     main_file_path = getattr(sys.modules.get("__main__"), "__file__", None)
     if (
         isinstance(main_file_path, str)

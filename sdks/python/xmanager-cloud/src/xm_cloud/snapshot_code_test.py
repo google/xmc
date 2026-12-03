@@ -66,14 +66,17 @@ class OriginAndCommitUrlTest(unittest.TestCase):
 
     def test_origin_and_commit_url_normalization(self) -> None:
         gh, gl = "https://github.com/g/r", "https://gitlab.ex/t/r"
+        bb = "https://bitbucket.org/t/r"
         gm, v6 = "https://github.com/o/gitlab-m", "https://[::1]:8443/o/r"
         cases = [
             (f"{gh}.git", f"{gh}.git", f"{gh}/commit/abc"),
             ("git@github.com:g/r.git", f"{gh}.git", f"{gh}/commit/abc"),
             ("git@gitlab.ex:t/r.git", f"{gl}.git", f"{gl}/-/commit/abc"),
+            ("git@bitbucket.org:t/r.git", f"{bb}.git", f"{bb}/commits/abc"),
             (f"{gm}.git", f"{gm}.git", f"{gm}/commit/abc"),
             ("https://u:sec@github.com/g/r.git?tok=x#f", f"{gh}.git", f"{gh}/commit/abc"),
             ("https://pat@[::1]:8443/o/r.git", f"{v6}.git", f"{v6}/commit/abc"),
+            ("git::https://pat@[::1]:8443/o/r.git", f"git::{v6}.git", None),
             ("//u:sec@github.com/g/r.git?tok=x#f", "//github.com/g/r.git", None),
             ("ssh://u:sec@github.com:22/g/r.git?t=1#s", "ssh://github.com:22/g/r.git", None),
             ("git+https://u:sec@github.com/g/r.git?t=1", "git+https://github.com/g/r.git", None),
@@ -237,6 +240,8 @@ class PushRepoStateTest(unittest.TestCase):
         self.assertEqual(work_repo.head.commit.hexsha, original_sha)
         self.assertFalse(work_repo.head.is_detached)
         self.assertEqual(work_repo.active_branch.name, original_branch)
+        # Branch ref itself was never moved (snapshot committed on detached HEAD).
+        self.assertEqual(work_repo.branches[original_branch].commit.hexsha, original_sha)
         self.assertEqual([d.a_path for d in work_repo.index.diff("HEAD")], ["staged.txt"])
         self.assertEqual([d.a_path for d in work_repo.index.diff(None)], ["tracked.txt"])
         self.assertEqual(work_repo.untracked_files, ["untracked.txt"])
@@ -459,9 +464,13 @@ class PushRepoStateTest(unittest.TestCase):
 
 class FindUserCommandTest(unittest.TestCase):
     def test_returns_child_of_interactive_shell_with_no_args_or_flags(self) -> None:
-        for cmdline in (["bash"], ["zsh", "-i", "-l"]):
-            with self.subTest(cmdline=cmdline):
-                shell = _make_fake_process(100, cmdline[0], cmdline, parent=None)
+        for name, cmdline in (
+            ("bash", ["bash"]),
+            ("zsh", ["zsh", "-i", "-l"]),
+            ("BASH.EXE", ["bash"]),
+        ):
+            with self.subTest(name=name, cmdline=cmdline):
+                shell = _make_fake_process(100, name, cmdline, parent=None)
                 launcher = _make_fake_process(101, "python", ["xmc", "run.py"], parent=shell)
                 child = _make_fake_process(102, "python", ["python", "run.py"], parent=launcher)
                 with (
@@ -545,15 +554,18 @@ class SnapshotLaunchScriptTest(unittest.TestCase):
             commit_url="https://github.com/google/xmc/commit/abc123",
             repo_root=str(self.root),
         )
-        with mock.patch.object(sys, "argv", ["xmanager", "launch", str(script)]):
-            result = snapshot_code.snapshot_launch_script(repo_state)
-
-        self.assertEqual(result.launch_script_path, str(script))
-        self.assertEqual(
-            result.launch_script_url,
-            "https://github.com/google/xmc/commit/abc123/my%20folder/launch%20script.py",
-        )
-        self.assertEqual(result.launch_script_content, "print('hello')\n")
+        for argv in (
+            ["xmanager", "launch", str(script)],
+            ["xmc", "launch", "--zone=us-central1", str(script)],
+        ):
+            with self.subTest(argv=argv), mock.patch.object(sys, "argv", argv):
+                result = snapshot_code.snapshot_launch_script(repo_state)
+            self.assertEqual(result.launch_script_path, str(script))
+            self.assertEqual(
+                result.launch_script_url,
+                "https://github.com/google/xmc/commit/abc123/my%20folder/launch%20script.py",
+            )
+            self.assertEqual(result.launch_script_content, "print('hello')\n")
 
     def test_non_utf8_posix_path_percent_encodes_without_crashing(self) -> None:
         bad_path = os.path.join(str(self.root), os.fsdecode(b"launch_\xff.py"))
