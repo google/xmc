@@ -19,6 +19,7 @@ import configparser
 import dataclasses
 import logging
 import os
+import re
 import stat
 import sys
 import urllib.parse
@@ -32,6 +33,7 @@ _LOGGER = logging.getLogger(__name__)
 _SHELL_NAMES = frozenset({"bash", "fish", "zsh"})
 _MAX_LAUNCH_SCRIPT_BYTES = 1 << 20
 _GIT_PUSH_TIMEOUT_SECONDS = 120
+_REMOTE_HELPER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+._-]*$")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -88,9 +90,9 @@ def _sanitize_url_no_helper(url: str) -> str | None:
 
 
 def _strip_url_credentials(url: str) -> str | None:
-    helper, sep, inner = url.partition("::")
-    if sep and helper and not any(ch in helper for ch in "/[:"):
-        if helper.lower() == "ext" or "::" in inner:
+    if "::" in url.split("[", 1)[0]:
+        helper, _, inner = url.partition("::")
+        if not _REMOTE_HELPER_RE.fullmatch(helper) or helper.lower() == "ext" or "::" in inner:
             return None
         sanitized = _sanitize_url_no_helper(inner)
         return f"{helper}::{sanitized}" if sanitized is not None else None
@@ -321,7 +323,7 @@ def _get_file_url(commit_url: str, launch_script_path: str, repo_root: str) -> s
         relative_path = os.path.relpath(
             os.path.realpath(launch_script_path), os.path.realpath(repo_root)
         )
-    except ValueError:
+    except (ValueError, OSError):
         return launch_script_path
     if relative_path == os.pardir or relative_path.startswith(f"{os.pardir}{os.sep}"):
         return launch_script_path
