@@ -43,10 +43,11 @@ type ExperimentReader interface {
 	GetExperiment(ctx context.Context, name string) (*spb.Experiment, error)
 }
 
-// StudyReconcileScheduler schedules and postpones delayed study reconcile ticks.
+// StudyReconcileScheduler schedules, postpones, and cancels delayed study reconcile ticks.
 type StudyReconcileScheduler interface {
 	AddDelayedMessage(ctx context.Context, data string, delay time.Duration, dedupKey string) (scheduled bool, err error)
 	PostponeDelayedMessage(ctx context.Context, data string, minDelay time.Duration, dedupKey string) (scheduled bool, err error)
+	CancelDelayedMessage(ctx context.Context, dedupKey string) (cancelled bool, err error)
 }
 
 // NewESSReconciler returns a ReconcileFunc that re-reads each ticked experiment from ESS using
@@ -99,6 +100,15 @@ func NewESSReconciler(reader ExperimentReader, engine study.StudyEngine, schedul
 			"max_trial_budget", exp.GetStudyConfig().GetMaxTrialBudget())
 		return defaultReconcileTickDelay, nil
 	}, nil
+}
+
+func cancelReconcileTick(ctx context.Context, scheduler StudyReconcileScheduler, xid int64) {
+	cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), scheduleTimeout)
+	defer cancel()
+	if _, err := scheduler.CancelDelayedMessage(cancelCtx, strconv.FormatInt(xid, 10)); err != nil {
+		// Log only the Redis cancellation error; never log study config or payload contents.
+		logging.Warn(ctx, "Failed to cancel pending study reconcile tick", "error", err)
+	}
 }
 
 func scheduleReconcileTick(ctx context.Context, scheduler StudyReconcileScheduler, name string, xid int64, delay time.Duration) error {

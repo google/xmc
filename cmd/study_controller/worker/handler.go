@@ -168,6 +168,14 @@ func (h *Handler) HandleTask(ctx context.Context, workerID, data string) rediscl
 		return redisclient.TaskResult{WasRunSuccessful: false, ShouldBeRetried: true, Error: err}
 	}
 	nextTick, releaseErr, err := h.reconcileWithLease(ctx, workerID, xid, lease)
+	if errors.Is(err, study.ErrInvalidStudyConfig) && ctx.Err() == nil {
+		if h.scheduler != nil {
+			cancelReconcileTick(ctx, h.scheduler, xid)
+		}
+		reconcileTicksTotal.WithLabelValues(outcomeInvalidStudy).Inc()
+		logging.Warn(ctx, "Dropping invalid study config tick", "worker_id", workerID)
+		return redisclient.TaskResult{WasRunSuccessful: false, ShouldBeRetried: false, Error: err}
+	}
 	if nextTick > 0 && h.scheduler != nil {
 		var schedErr error
 		if releaseErr != nil && !errors.Is(releaseErr, redislock.ErrLeaseLost) {
@@ -180,11 +188,6 @@ func (h *Handler) HandleTask(ctx context.Context, workerID, data string) rediscl
 		}
 	}
 	if err != nil {
-		if errors.Is(err, study.ErrInvalidStudyConfig) && ctx.Err() == nil {
-			reconcileTicksTotal.WithLabelValues(outcomeInvalidStudy).Inc()
-			logging.Warn(ctx, "Dropping invalid study config tick", "worker_id", workerID)
-			return redisclient.TaskResult{WasRunSuccessful: false, ShouldBeRetried: false, Error: err}
-		}
 		reconcileTicksTotal.WithLabelValues(outcomeRetryError).Inc()
 		logErr := err
 		if errors.Is(err, study.ErrInvalidStudyConfig) {

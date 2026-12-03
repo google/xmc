@@ -42,6 +42,10 @@ type FakeClient struct {
 	// AddDelayedMessageCalls counts their invocations.
 	AddDelayedMessageError error
 	AddDelayedMessageCalls int
+	// CancelDelayedMessageError injects errors for CancelDelayedMessage calls;
+	// CancelDelayedMessageCalls counts its invocations.
+	CancelDelayedMessageError error
+	CancelDelayedMessageCalls int
 	// Backlog and BacklogError are returned by BacklogLength.
 	Backlog      int64
 	BacklogError error
@@ -200,6 +204,27 @@ func (c *FakeClient) PostponeDelayedMessage(ctx context.Context, data string, mi
 		return true, nil
 	}
 	c.DelayedMessages[dedupKey] = msg
+	return true, nil
+}
+
+// CancelDelayedMessage validates dedupKey and removes any pending delayed message for dedupKey.
+func (c *FakeClient) CancelDelayedMessage(ctx context.Context, dedupKey string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := validateDedupKey(dedupKey); err != nil {
+		return false, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.CancelDelayedMessageCalls++
+	if c.CancelDelayedMessageError != nil {
+		return false, c.CancelDelayedMessageError
+	}
+	if _, exists := c.DelayedMessages[dedupKey]; !exists {
+		return false, nil
+	}
+	delete(c.DelayedMessages, dedupKey)
 	return true, nil
 }
 
