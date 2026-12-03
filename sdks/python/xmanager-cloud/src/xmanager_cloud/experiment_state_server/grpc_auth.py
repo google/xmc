@@ -43,6 +43,8 @@ _CLI_TOKEN_EXPIRY_SKEW_SEC = 30.0
 _CLI_TOKEN_MAX_LIFETIME_SEC = 365 * 24 * 60 * 60
 # Upper bound on an identity sent as `x-goog-user-email` metadata.
 _MAX_IDENTITY_LEN = 1024
+_DEPLOYMENT_ENV_VARS = ("XMANAGER_ENDPOINT", "XMC_API_URL", "XMANAGER_UI_URL", "XMC_DOMAIN")
+_DNS_LOOPBACK_RE = re.compile(r"(?i)dns://[^/]+/(localhost|127\.0\.0\.1|\[?::1\]?)(:\d*)?$")
 _URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*$")
 _USERINFO_SCOPES = (
     "openid",
@@ -119,20 +121,23 @@ def get_xmanager_endpoint(env: Mapping[str, str] | None = None) -> str:
     )
 
 
-def _resolve_server(lookup_env: Mapping[str, str], *, explicit: bool) -> str | None:
-    """Returns `cli_credentials.resolve_server(lookup_env)`, or None on `AuthError`.
+def _resolve_server(lookup_env: Mapping[str, str]) -> str | None:
+    """Returns `cli_credentials.resolve_server(lookup_env)`, or None if it fails.
 
-    Warns for an `explicit` endpoint or an invalid configured value, but not when
-    nothing is configured (ADC-only callers have no cached token to look up).
+    Also None for a `dns://<authority>/` loopback target, which that DNS server
+    (not the local host) resolves. Warns when a configured value cannot be
+    mapped, but not when nothing is configured (ADC-only callers).
     """
+    if _DNS_LOOPBACK_RE.match(lookup_env.get("XMANAGER_ENDPOINT", "").strip()):
+        return None
     try:
         return cli_credentials.resolve_server(lookup_env)
     except cli_credentials.AuthError as exc:
-        if explicit or str(exc) != cli_credentials.NO_SERVER_MESSAGE:
+        if any(lookup_env.get(name, "").strip() for name in _DEPLOYMENT_ENV_VARS):
             # The message may echo the configured endpoint, so log only the type.
             _LOGGER.warning(
-                "Cannot map the endpoint to an `xmc login` deployment (%s); use a "
-                "`grpc.`-prefixed host or an `https://` URL, or set XMC_AUTH_TOKEN.",
+                "Cannot map the configured XMC deployment to an `xmc login` token (%s); use "
+                "a `grpc.`-prefixed host or an `https://` URL, or set XMC_AUTH_TOKEN.",
                 type(exc).__name__,
             )
         return None
@@ -146,8 +151,8 @@ def resolve_xmc_origin(endpoint: str, env: Mapping[str, str] | None = None) -> s
     `xmc login`. As in `xmc login`, a scheme-less loopback target (`localhost`,
     `127.0.0.1`, `::1`, e.g. a port-forward) has no deployment of its own and
     resolves to `XMC_API_URL`, `XMANAGER_UI_URL`, or `XMC_DOMAIN` from `env`;
-    an `https://` loopback URL keys its own origin. A `dns://<authority>/`
-    target resolves through that DNS server, so it never maps to a deployment.
+    an `https://` loopback URL keys its own origin, and a `dns://<authority>/`
+    loopback target maps to no deployment.
 
     Args:
         endpoint: gRPC endpoint target string.
@@ -158,11 +163,11 @@ def resolve_xmc_origin(endpoint: str, env: Mapping[str, str] | None = None) -> s
         or invalid.
     """
     stripped = endpoint.strip()
-    if not stripped or re.match(r"(?i)dns://[^/]", stripped):
+    if not stripped:
         return None
     lookup_env = dict(os.environ if env is None else env)
     lookup_env["XMANAGER_ENDPOINT"] = stripped
-    return _resolve_server(lookup_env, explicit=True)
+    return _resolve_server(lookup_env)
 
 
 def _extract_valid_token(entry: Mapping[str, Any], origin: str) -> str | None:
@@ -203,10 +208,7 @@ def load_cached_cli_token(
         Cached bearer token string if present and unexpired, else None.
     """
     source = os.environ if env is None else env
-    if endpoint is None:
-        origin = _resolve_server(source, explicit=False)
-    else:
-        origin = resolve_xmc_origin(endpoint, source)
+    origin = _resolve_server(source) if endpoint is None else resolve_xmc_origin(endpoint, source)
     if not origin:
         return None
     try:

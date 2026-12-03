@@ -169,7 +169,10 @@ class EndpointAndSanitizationTest(unittest.TestCase):
         with self.assertLogs(grpc_auth._LOGGER, level="WARNING") as logs:
             self.assertIsNone(grpc_auth.resolve_xmc_origin("not-a-valid-host/with/path", {}))
         api_env = {"XMC_API_URL": "https://a.example"}
-        self.assertIsNone(grpc_auth.resolve_xmc_origin("dns://8.8.8.8/localhost:443", api_env))
+        for target in ("DNS://8.8.8.8/localhost:443", "dns://8.8.8.8/[::1]"):
+            self.assertIsNone(grpc_auth.resolve_xmc_origin(target, api_env))
+        dns_grpc = grpc_auth.resolve_xmc_origin("dns://8.8.8.8/grpc.dep.example.com", api_env)
+        self.assertEqual(dns_grpc, "https://dep.example.com")
         self.assertIn("AuthError", "\n".join(logs.output))
         self.assertNotIn("not-a-valid-host", "\n".join(logs.output))
 
@@ -211,6 +214,8 @@ class CachedCliTokenTest(unittest.TestCase):
                 "XMC_API_URL": "https://xmc.example.com",
             }
             self.assertEqual(grpc_auth.load_cached_cli_token(env=api_url_env), "tok-123")
+            dns_env = {**api_url_env, "XMANAGER_ENDPOINT": "dns://8.8.8.8/localhost:1"}
+            self.assertIsNone(grpc_auth.load_cached_cli_token(env=dns_env))
             with self.assertNoLogs(grpc_auth._LOGGER, level="WARNING"):
                 self.assertIsNone(
                     grpc_auth.load_cached_cli_token(env={"XMC_CREDENTIALS_FILE": str(cred_path)})
@@ -275,46 +280,32 @@ class CachedCliTokenTest(unittest.TestCase):
 
     def test_ignores_non_finite_overflow_boolean_and_invalid_token_entries(self) -> None:
         future = self._future_epoch(600.0)
+        corrupt = {
+            "bool": ("tok", True),
+            "str": ("tok", "bad"),
+            "nan": ("tok", float("nan")),
+            "inf": ("tok", float("inf")),
+            "big": ("tok", 1e308),
+            "huge": ("tok", 10**400),
+            "empty": ("   ", future),
+            "int": (123, future),
+            "null": (None, future),
+            "crlf": ("a\r\nb", future),
+            "nonascii": ("tok-\u03c0", future),
+        }
         with tempfile.TemporaryDirectory() as tmp:
             cred_path = pathlib.Path(tmp) / "credentials.json"
-            _write_creds(
-                cred_path,
-                {
-                    "https://ok.example.com": {"access_token": "tok-ok", "expires_at": future},
-                    "https://bool.example.com": {"access_token": "tok", "expires_at": True},
-                    "https://str.example.com": {"access_token": "tok", "expires_at": "bad"},
-                    "https://nan.example.com": {"access_token": "tok", "expires_at": float("nan")},
-                    "https://inf.example.com": {"access_token": "tok", "expires_at": float("inf")},
-                    "https://big.example.com": {"access_token": "tok", "expires_at": 1e308},
-                    "https://huge.example.com": {"access_token": "tok", "expires_at": 10**400},
-                    "https://empty.example.com": {"access_token": "   ", "expires_at": future},
-                    "https://int.example.com": {"access_token": 123, "expires_at": future},
-                    "https://null.example.com": {"access_token": None, "expires_at": future},
-                    "https://crlf.example.com": {"access_token": "a\r\nb", "expires_at": future},
-                    "https://nonascii.example.com": {
-                        "access_token": "tok-\u03c0",
-                        "expires_at": future,
-                    },
-                },
-            )
+            deployments: dict[str, object] = {
+                f"https://{host}.example.com": {"access_token": tok, "expires_at": exp}
+                for host, (tok, exp) in corrupt.items()
+            }
+            deployments["https://ok.example.com"] = {"access_token": "tok-ok", "expires_at": future}
+            _write_creds(cred_path, deployments)
             env = {"XMC_CREDENTIALS_FILE": str(cred_path)}
             self.assertEqual(
                 grpc_auth.load_cached_cli_token("grpc.ok.example.com", env=env), "tok-ok"
             )
-            for host in (
-                "bool",
-                "str",
-                "nan",
-                "inf",
-                "big",
-                "huge",
-                "empty",
-                "int",
-                "null",
-                "crlf",
-                "nonascii",
-                "missing",
-            ):
+            for host in [*corrupt, "missing"]:
                 with self.subTest(host=host):
                     # Corrupt entries are rejected by their guard, not reported as expired.
                     with self.assertNoLogs(grpc_auth._LOGGER, level="WARNING"):
