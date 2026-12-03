@@ -18,6 +18,7 @@ import {
   computed,
   DestroyRef,
   inject,
+  linkedSignal,
   OnInit,
   signal,
 } from '@angular/core';
@@ -134,6 +135,22 @@ export class ResourceAvailabilityComponent implements OnInit {
     return Array.from(byType.values()).sort((a, b) => a.resourceType.localeCompare(b.resourceType));
   });
 
+  protected readonly selectedAccelerator = linkedSignal<AcceleratorCardSummary[], string | null>({
+    source: this.acceleratorCards,
+    computation: (cards, previous) => {
+      const current = previous?.value ?? null;
+      return current !== null && cards.some((card) => card.resourceType === current)
+        ? current
+        : null;
+    },
+  });
+
+  protected readonly visibleRows = computed<AcceleratorQuotaRow[]>(() => {
+    const selected = this.selectedAccelerator();
+    const allRows = this.rows();
+    return selected === null ? allRows : allRows.filter((row) => row.resourceType === selected);
+  });
+
   ngOnInit(): void {
     this.loadAvailability();
   }
@@ -141,6 +158,11 @@ export class ResourceAvailabilityComponent implements OnInit {
   /** Formats large quota counts compactly (e.g. 100000000 -> "100M") for KPI cards. */
   protected formatCompact(value: number): string {
     return COMPACT_NUMBER_FORMATTER.format(value);
+  }
+
+  /** Toggles table filtering for the given accelerator resource type. */
+  protected toggleAcceleratorFilter(resourceType: string): void {
+    this.selectedAccelerator.update((current) => (current === resourceType ? null : resourceType));
   }
 
   /** Fetches cluster queue capacities from the backend. */

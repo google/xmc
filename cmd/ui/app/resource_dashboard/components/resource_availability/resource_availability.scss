@@ -48,6 +48,10 @@
 }
 
 .kpi-card {
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
   background: #fff;
   border: 1px solid #dadce0;
   border-radius: 8px;
@@ -55,6 +59,44 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease,
+    box-shadow 150ms ease;
+
+  &:hover {
+    border-color: #aecbfa;
+    box-shadow: 0 1px 4px rgba(60, 64, 67, 0.12);
+  }
+
+  &:focus-visible {
+    outline: 2px solid #1a73e8;
+    outline-offset: 2px;
+  }
+
+  &.selected {
+    background-color: #f4f8ff;
+    border-color: #1a73e8;
+    box-shadow: 0 0 0 1px #1a73e8;
+  }
+}
+
+.active-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  background-color: #f4f8ff;
+  border: 1px solid #d2e3fc;
+  border-radius: 8px;
+}
+
+.active-filter-label {
+  font-size: 13px;
+  color: #3c4043;
 }
 
 .kpi-card-header {
