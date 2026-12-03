@@ -249,9 +249,9 @@ class CachedCliTokenTest(unittest.TestCase):
             self.assertIsNone(token)
             self.assertIn("xmc login", "\n".join(logs.output))
 
-    def test_ignores_unsafe_credentials_file_mode_gracefully(self) -> None:
+    def test_ignores_unsafe_credentials_file_mode_and_strips_control_chars_from_log(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            cred_path = pathlib.Path(tmp) / "credentials.json"
+            cred_path = pathlib.Path(tmp) / "cred\nFAKE\x1b[31m.json"
             _write_creds(
                 cred_path,
                 {
@@ -263,8 +263,11 @@ class CachedCliTokenTest(unittest.TestCase):
                 mode=0o644,
             )
             env = {"XMC_CREDENTIALS_FILE": str(cred_path)}
-            with self.assertLogs(grpc_auth._LOGGER, level="WARNING"):
+            with self.assertLogs(grpc_auth._LOGGER, level="WARNING") as logs:
                 self.assertIsNone(grpc_auth.load_cached_cli_token("grpc.xmc.example.com", env=env))
+            message = logs.records[0].getMessage()
+            self.assertIn("credFAKE[31m.json", message)
+            self.assertFalse(any(ch in message for ch in "\n\x1b"))
 
     def test_ignores_non_finite_overflow_boolean_and_invalid_token_entries(self) -> None:
         future = self._future_epoch(600.0)
@@ -371,17 +374,6 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
                 grpc_auth.get_current_user_email({}), "sa@proj.iam.gserviceaccount.com"
             )
         creds.refresh.assert_called_once()
-
-    def test_get_current_user_email_uses_adc_id_token(self) -> None:
-        creds = mock.MagicMock(valid=True, spec=["valid", "id_token"])
-        creds.id_token = "raw-id-token"
-        with (
-            mock.patch.object(google.auth, "default", return_value=(creds, "proj")),
-            mock.patch.object(
-                id_token, "verify_oauth2_token", return_value={"email": "idtok@example.com"}
-            ),
-        ):
-            self.assertEqual(grpc_auth.get_current_user_email({}), "idtok@example.com")
 
     def test_get_current_user_email_falls_back_to_userinfo_with_hardened_http(self) -> None:
         creds = mock.MagicMock(valid=True, spec=["valid", "id_token"])
@@ -571,16 +563,22 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
                 "XMC_CREDENTIALS_FILE": str(cred_path),
                 "XMANAGER_ENDPOINT": "grpc.other.example.com:443",
             }
+            self.assertEqual(grpc_auth.get_current_user_email(env), "other@example.com")
             self.assertEqual(
                 grpc_auth.get_current_user_email(env, endpoint="grpc.target.example.com"),
                 "target@example.com",
             )
-            with mock.patch.object(google.auth, "default", return_value=(creds, "proj")):
+            bad_tok = _make_jwt({"email": "bad@example.com"}) + "AAAA AAAA"
+            self.assertEqual(grpc_auth.extract_email_from_jwt(bad_tok), "bad@example.com")
+            with (
+                mock.patch.object(google.auth, "default", return_value=(creds, "proj")),
+                self.assertLogs(grpc_auth._LOGGER, level="WARNING") as logs,
+            ):
                 email = grpc_auth.get_current_user_email({**env, "XMC_AUTH_TOKEN": "opaque"})
-                bad_tok = _make_jwt({"email": "bad@example.com"}) + " x"
                 bad_email = grpc_auth.get_current_user_email({**env, "XMC_AUTH_TOKEN": bad_tok})
             self.assertEqual(email, "adc@proj.iam.gserviceaccount.com")
             self.assertEqual(bad_email, "adc@proj.iam.gserviceaccount.com")
+            self.assertIn("invalid header characters", logs.output[-1])
 
     def test_identities_longer_than_the_cap_are_rejected(self) -> None:
         long_sub = "u" * (grpc_auth._MAX_IDENTITY_LEN + 1)

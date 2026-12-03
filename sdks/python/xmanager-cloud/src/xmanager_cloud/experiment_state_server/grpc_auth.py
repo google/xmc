@@ -258,8 +258,11 @@ def _env_user_email(env: Mapping[str, str]) -> str | None:
 
 
 def _email_from_token(token: str | None) -> str | None:
-    """Returns the bearer token's JWT identity, warning once if it has none."""
-    if not token or not _is_valid_token(token):
+    """Returns the bearer token's JWT identity; warns once if the token yields none."""
+    if not token:
+        return None
+    if not _is_valid_token(token):
+        _LOGGER.warning("Ignoring a bearer token with invalid header characters for the email.")
         return None
     if email := extract_email_from_jwt(token):
         return email
@@ -276,8 +279,9 @@ def _email_from_env_or_cli(
 ) -> str | None:
     """Resolves user email from `XMC_USER_EMAIL` or the bearer token's JWT claims.
 
-    The bearer token is `XMC_AUTH_TOKEN` if set, else the cached `xmc login` token
-    for `endpoint`, matching the token `create_grpc_channel` sends.
+    The bearer token is `XMC_AUTH_TOKEN` if set (even if it is not header-safe,
+    in which case it yields no identity), else the cached `xmc login` token for
+    `endpoint`, matching the token `create_grpc_channel` sends.
     """
     if env_email := _env_user_email(env):
         return env_email
@@ -370,7 +374,8 @@ def get_current_user_email(
     """Retrieves the email of the current authenticated user.
 
     Uses `XMC_USER_EMAIL`, else the JWT claims of the bearer token (`XMC_AUTH_TOKEN`
-    if set and header-safe, otherwise the cached `xmc login` token), else the
+    if set, otherwise the cached `xmc login` token; a non-header-safe
+    `XMC_AUTH_TOKEN` is ignored with a warning), else the
     Application Default Credentials service account email, ADC ID token claims,
     and finally the OpenID Connect userinfo endpoint.
 
