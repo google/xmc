@@ -54,11 +54,34 @@ class UiUrlValidationTest(unittest.TestCase):
             "https://user:secret-tok@xmc.example.com",
             "https://xmc.example.com?token=secret-tok",
             "https://xmc.example.com#secret-tok",
+            "https://xmc.example.com?",
+            "https://xmc.example.com#",
         ):
             with mock.patch.dict(os.environ, {"XMANAGER_UI_URL": bad_url}, clear=True):
-                with self.assertRaises(ValueError) as ctx:
+                with self.assertRaisesRegex(
+                    ValueError, "credentials, a query, or a fragment"
+                ) as ctx:
                     artifact._get_xmanager_ui_url()
                 self.assertNotIn("secret-tok", str(ctx.exception))
+
+    def test_rejects_malformed_url_hostless_url_and_invalid_ports_without_echoing(self) -> None:
+        for bad_url in (
+            "https://[secret-host]",
+            "https://xmc.example.com:99999",
+            "https://xmc.example.com:notaport",
+        ):
+            with mock.patch.dict(os.environ, {"XMANAGER_UI_URL": bad_url}, clear=True):
+                with self.assertRaisesRegex(ValueError, "malformed URL or invalid port") as ctx:
+                    artifact._get_xmanager_ui_url()
+                self.assertNotIn("secret-host", str(ctx.exception))
+        with mock.patch.dict(
+            os.environ, {"XMANAGER_UI_URL": "https://xmc.example.com:0"}, clear=True
+        ):
+            with self.assertRaisesRegex(ValueError, "port must be between 1 and 65535"):
+                artifact._get_xmanager_ui_url()
+        with mock.patch.dict(os.environ, {"XMANAGER_UI_URL": "https://:8080"}, clear=True):
+            with self.assertRaisesRegex(ValueError, "must be an http:// or https:// URL"):
+                artifact._get_xmanager_ui_url()
 
     def test_rejects_crlf_and_non_printable_characters(self) -> None:
         for bad_url in (
@@ -69,11 +92,11 @@ class UiUrlValidationTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "whitespace or non-printable"):
                     artifact._get_xmanager_ui_url()
 
-    def test_rejects_lone_surrogate_without_unicode_encode_error(self) -> None:
+    def test_rejects_lone_surrogate_as_non_printable(self) -> None:
         with mock.patch.dict(
             os.environ, {"XMANAGER_UI_URL": "https://xmc.example.com/\udcff"}, clear=True
         ):
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "whitespace or non-printable"):
                 artifact._get_xmanager_ui_url()
 
 
@@ -855,6 +878,32 @@ class UpdateArtifactTest(unittest.TestCase):
         request = self.stub.update_artifact.call_args.args[0]
         self.assertEqual(request.artifact.payload.code_source.code_url, "https://code.example.com")
         self.assertEqual(request.artifact.url.url, "https://code.example.com")
+        self.assertEqual(set(request.update_mask.paths), {"payload", "url", "additional_info"})
+
+    def test_update_legacy_additional_info_code_block_with_url_proto_sets_code_url(self) -> None:
+        self.stub.update_artifact.return_value = artifact_pb2.Artifact(
+            name="artifacts/456",
+            payload=artifact_pb2.ArtifactPayload(
+                code_source=artifact_pb2.CodeSourceArtifact(
+                    title="Legacy Code", code_block="print(2)", code_url="https://code.example.com"
+                )
+            ),
+        )
+
+        artifact.update_artifact(
+            stub=self.stub,
+            artifact_resource_name="artifacts/456",
+            additional_info=artifact_pb2.Artifact.AdditionalInfo(
+                title="Legacy Code", code_block="print(2)"
+            ),
+            url=url_pb2.Url(url="https://code.example.com"),
+        )
+
+        request = self.stub.update_artifact.call_args.args[0]
+        self.assertEqual(request.artifact.payload.code_source.code_block, "print(2)")
+        self.assertEqual(request.artifact.payload.code_source.code_url, "https://code.example.com")
+        self.assertEqual(request.artifact.url.url, "https://code.example.com")
+        self.assertEqual(request.artifact.additional_info.code_block, "print(2)")
         self.assertEqual(set(request.update_mask.paths), {"payload", "url", "additional_info"})
 
     def test_update_legacy_url_proto_alone(self) -> None:

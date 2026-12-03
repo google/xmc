@@ -64,22 +64,19 @@ def _get_xmanager_ui_url() -> str:
         raise ValueError(
             "Invalid XMANAGER_UI_URL: whitespace or non-printable characters are not allowed."
         )
-    try:
-        raw.encode("utf-8")
-    except UnicodeEncodeError:
-        raise ValueError("Invalid XMANAGER_UI_URL: must be valid UTF-8.") from None
-    parsed = urllib_parse.urlsplit(raw)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise ValueError("Invalid XMANAGER_UI_URL: must be an http:// or https:// URL.")
-    if (
-        parsed.username is not None
-        or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
-    ):
+    if any(ch in raw for ch in "@?#"):
         raise ValueError(
             "Invalid XMANAGER_UI_URL: credentials, a query, or a fragment are not allowed."
         )
+    try:
+        parsed = urllib_parse.urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        raise ValueError("Invalid XMANAGER_UI_URL: malformed URL or invalid port.") from None
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Invalid XMANAGER_UI_URL: must be an http:// or https:// URL.")
+    if port is not None and port < 1:
+        raise ValueError("Invalid XMANAGER_UI_URL: port must be between 1 and 65535.")
     return raw.rstrip("/")
 
 
