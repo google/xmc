@@ -577,6 +577,24 @@ class ProcessArtifactPayloadTest(unittest.TestCase):
                 additional_info_input={"title": "Empty"},
             )
 
+    def test_legacy_additional_info_dict_with_both_text_and_code_block_raises(self) -> None:
+        with self.assertRaisesRegex(ValueError, "cannot specify both text and code_block"):
+            artifact._process_artifact_payload(
+                title="",
+                kwargs={},
+                default_url="http://default",
+                additional_info_input={"text": "hello", "code_block": "print(1)"},
+            )
+
+    def test_legacy_additional_info_empty_code_block_does_not_steal_sibling_url(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Cannot specify both legacy"):
+            artifact._process_artifact_payload(
+                title="",
+                kwargs={"url": "http://sibling"},
+                default_url="http://default",
+                additional_info_input={"text": "hello", "code_block": ""},
+            )
+
     def test_legacy_additional_info_invalid_type_raises_type_error(self) -> None:
         invalid_info: Any = "invalid"
         with self.assertRaisesRegex(TypeError, "additional_info must be a dict"):

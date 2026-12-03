@@ -53,6 +53,11 @@ _PAYLOAD_ONEOF_FIELDS: MappingProxyType[str, Any] = MappingProxyType(
     }
 )
 _PAYLOAD_KEYS: frozenset[str] = frozenset(_PAYLOAD_ONEOF_FIELDS.keys())
+_LIFECYCLE_PHASE_BY_NAME: MappingProxyType[str, int] = MappingProxyType(
+    dict(artifact_pb2.Artifact.LifecyclePhase.items())
+)
+_LIFECYCLE_PHASE_VALUES: frozenset[int] = frozenset(artifact_pb2.Artifact.LifecyclePhase.values())
+_DATA_TYPE_VALUES: frozenset[int] = frozenset(artifact_pb2.Artifact.DataType.values())
 
 
 def _get_xmanager_ui_url() -> str:
@@ -168,11 +173,6 @@ class Artifact:
             return self._proto.additional_info
         return None
 
-    @property
-    def _payload_keys(self) -> frozenset[str]:
-        """Returns all valid field names in the `ArtifactPayload.type` oneof."""
-        return _PAYLOAD_KEYS
-
     def __getattr__(self, name: str) -> Any:
         """Provides dynamic attribute access to active and inactive payload fields.
 
@@ -211,9 +211,9 @@ def _extract_url_str(value: Any) -> str:
 
 
 def _has_legacy_code_block(additional_info_input: Any) -> bool:
-    """Returns whether `additional_info_input` specifies a `code_block`."""
+    """Returns whether `additional_info_input` specifies a non-empty `code_block`."""
     if isinstance(additional_info_input, dict):
-        return "code_block" in additional_info_input
+        return bool(additional_info_input.get("code_block"))
     if isinstance(additional_info_input, artifact_pb2.Artifact.AdditionalInfo):
         return additional_info_input.WhichOneof("content") == "code_block"
     raise TypeError(
@@ -247,6 +247,8 @@ def _convert_legacy_additional_info(
         )
 
     resolved_title = title or additional_info_title
+    if additional_info_text and additional_info_code_block:
+        raise ValueError("legacy additional_info cannot specify both text and code_block")
     if additional_info_text:
         kwargs["text"] = additional_info_text
         return resolved_title
@@ -431,16 +433,18 @@ def _map_lifecycle_phase(
         raise TypeError(f"Invalid lifecycle_phase type: {type(lifecycle_phase)}")
     if isinstance(lifecycle_phase, str):
         # Exact Python dict lookup avoids upb C-string NUL truncation in Enum.Value().
-        by_name = dict(artifact_pb2.Artifact.LifecyclePhase.items())
-        if lifecycle_phase in by_name:
-            return by_name[lifecycle_phase]
+        if lifecycle_phase in _LIFECYCLE_PHASE_BY_NAME:
+            return _LIFECYCLE_PHASE_BY_NAME[lifecycle_phase]
         if lifecycle_phase.startswith(_LIFECYCLE_PHASE_PREFIX):
             short_name = lifecycle_phase.removeprefix(_LIFECYCLE_PHASE_PREFIX)
-            if not short_name.startswith(_LIFECYCLE_PHASE_PREFIX) and short_name in by_name:
-                return by_name[short_name]
+            if (
+                not short_name.startswith(_LIFECYCLE_PHASE_PREFIX)
+                and short_name in _LIFECYCLE_PHASE_BY_NAME
+            ):
+                return _LIFECYCLE_PHASE_BY_NAME[short_name]
         raise ValueError(f"Invalid lifecycle_phase: {lifecycle_phase!r}")
     if isinstance(lifecycle_phase, int):
-        if lifecycle_phase not in artifact_pb2.Artifact.LifecyclePhase.values():
+        if lifecycle_phase not in _LIFECYCLE_PHASE_VALUES:
             raise ValueError(f"Invalid lifecycle_phase: {lifecycle_phase!r}")
         return lifecycle_phase
     raise TypeError(f"Invalid lifecycle_phase type: {type(lifecycle_phase)}")
@@ -450,7 +454,7 @@ def _validate_data_type(data_type: Any) -> int:
     """Validates a deprecated `Artifact.DataType` enum value."""
     if isinstance(data_type, bool) or not isinstance(data_type, int):
         raise TypeError(f"Invalid data_type type: {type(data_type)}")
-    if data_type not in artifact_pb2.Artifact.DataType.values():
+    if data_type not in _DATA_TYPE_VALUES:
         raise ValueError(f"Invalid data_type: {data_type!r}")
     return data_type
 
