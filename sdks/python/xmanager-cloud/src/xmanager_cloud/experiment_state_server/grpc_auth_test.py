@@ -823,6 +823,11 @@ class ChannelBuildersAndCreateGrpcChannelTest(unittest.TestCase):
             ok_future = mock.MagicMock()
 
             with (
+                mock.patch.object(
+                    grpc_auth,
+                    "get_current_user_email",
+                    side_effect=RuntimeError("no adc"),
+                ),
                 mock.patch.object(grpc_auth, "_build_secure_channel", return_value=secure_ch),
                 mock.patch.object(
                     grpc_auth, "_build_insecure_channel", return_value=insecure_ch
@@ -839,6 +844,7 @@ class ChannelBuildersAndCreateGrpcChannelTest(unittest.TestCase):
         self.assertIs(ch, insecure_ch)
         secure_ch.close.assert_called_once()
         self.assertEqual(build_insec.call_args.args[1](), "")
+        self.assertEqual(build_insec.call_args.args[2], "")
         self.assertIn("FutureTimeoutError", "\n".join(logs.output))
 
     def test_insecure_fallback_warning_redacts_target_and_exception_text(self) -> None:
