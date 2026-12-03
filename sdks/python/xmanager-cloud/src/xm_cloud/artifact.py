@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 from collections.abc import Sequence
 from typing import Any
+from urllib import parse as urllib_parse
 
 from google.protobuf import field_mask_pb2, message
 from xmanager_cloud.experiment_state_server import experiment_state_api
@@ -42,16 +43,49 @@ _REQUIRED_PAYLOAD_FIELDS: dict[str, tuple[str, str]] = {
 
 _LIFECYCLE_PHASE_PREFIX = "LIFECYCLE_PHASE_"
 _ARTIFACT_SUFFIX = "_artifact"
+_MAX_INT32 = (1 << 31) - 1
 
 
 def _get_xmanager_ui_url() -> str:
-    """Returns the configured XManager UI base URL, or an empty string."""
-    return os.environ.get("XMANAGER_UI_URL", "")
+    """Returns the validated XManager UI base URL, or an empty string if unset.
+
+    Returns:
+        Normalized base URL without a trailing slash, or `""` when
+        `XMANAGER_UI_URL` is unset or empty.
+
+    Raises:
+        ValueError: If `XMANAGER_UI_URL` contains unsafe characters, a
+            disallowed scheme, credentials, a query string, or a fragment.
+    """
+    raw = os.environ.get("XMANAGER_UI_URL", "").strip()
+    if not raw:
+        return ""
+    if any(ch.isspace() or not ch.isprintable() for ch in raw):
+        raise ValueError(
+            "Invalid XMANAGER_UI_URL: whitespace or non-printable characters are not allowed."
+        )
+    try:
+        raw.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("Invalid XMANAGER_UI_URL: must be valid UTF-8.") from None
+    parsed = urllib_parse.urlsplit(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Invalid XMANAGER_UI_URL: must be an http:// or https:// URL.")
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(
+            "Invalid XMANAGER_UI_URL: credentials, a query, or a fragment are not allowed."
+        )
+    return raw.rstrip("/")
 
 
 def _default_artifact_url(parent_resource_name: str) -> str:
     """Builds the default UI URL pointing at the parent experiment or work unit."""
-    ui_url = _get_xmanager_ui_url().rstrip("/")
+    ui_url = _get_xmanager_ui_url()
     return f"{ui_url}/{parent_resource_name}"
 
 
@@ -97,7 +131,12 @@ class Artifact:
 
     @property
     def lifecycle_phase(self) -> str:
-        """Returns the proto enum name of the artifact's lifecycle phase."""
+        """Returns the proto enum name of the artifact's lifecycle phase.
+
+        Raises:
+            ValueError: If the underlying proto holds an unrecognized
+                `LifecyclePhase` enum integer.
+        """
         return artifact_pb2.Artifact.LifecyclePhase.Name(self._proto.lifecycle_phase)
 
     def __repr__(self) -> str:
@@ -106,16 +145,21 @@ class Artifact:
             artifact_id: int | None = self.id
         except ValueError:
             artifact_id = None
+        try:
+            phase: str = self.lifecycle_phase
+        except ValueError:
+            phase = str(self._proto.lifecycle_phase)
         return (
             f"Artifact(id={artifact_id}, name={self.name!r}, type={self.type}, "
-            f"lifecycle_phase={self.lifecycle_phase})"
+            f"lifecycle_phase={phase})"
         )
 
     @property
     def payload_value(self) -> Any | None:
         """Returns the active payload sub-message, or None if unspecified."""
-        if self.type != "unspecified":
-            return getattr(self._proto.payload, self.type)
+        active_type = self._proto.payload.WhichOneof("type")
+        if active_type is not None:
+            return getattr(self._proto.payload, active_type)
         return None
 
     @property
@@ -147,14 +191,16 @@ class Artifact:
             AttributeError: If `name` does not match any payload oneof field.
         """
         payload_keys = self._payload_keys
-        if self.type == name:
-            return self.payload_value
+        active_type = self._proto.payload.WhichOneof("type")
+
+        if active_type is not None and active_type == name:
+            return getattr(self._proto.payload, active_type)
 
         if name.endswith(_ARTIFACT_SUFFIX):
             payload_type = name[: -len(_ARTIFACT_SUFFIX)]
-            if self.type == payload_type:
-                return self.payload_value
             if payload_type in payload_keys:
+                if active_type == payload_type:
+                    return getattr(self._proto.payload, active_type)
                 return None
 
         if name in payload_keys:
@@ -221,6 +267,13 @@ def _extract_initial_payload_args(
     if field_name is None:
         raise ValueError(f"{payload_key} payload must be a dictionary, got {type(value)}")
     if field_name == "url":
+        if isinstance(value, url_pb2.Url):
+            args: dict[str, Any] = {"url": value.url}
+            if value.display_name:
+                args["display_name"] = value.display_name
+            if value.icon:
+                args["icon"] = value.icon
+            return args
         return {field_name: _extract_url_str(value)}
     return {field_name: value}
 
@@ -378,23 +431,40 @@ def _map_lifecycle_phase(
     if isinstance(lifecycle_phase, bool):
         raise TypeError(f"Invalid lifecycle_phase type: {type(lifecycle_phase)}")
     if isinstance(lifecycle_phase, str):
-        try:
-            return artifact_pb2.Artifact.LifecyclePhase.Value(lifecycle_phase)
-        except ValueError:
-            if lifecycle_phase.startswith(_LIFECYCLE_PHASE_PREFIX):
-                short_name = lifecycle_phase[len(_LIFECYCLE_PHASE_PREFIX) :]
-                try:
-                    return artifact_pb2.Artifact.LifecyclePhase.Value(short_name)
-                except ValueError:
-                    pass
-            raise ValueError(f"Invalid lifecycle_phase: {lifecycle_phase}") from None
+        # Exact Python dict lookup avoids upb C-string NUL truncation in Enum.Value().
+        by_name = dict(artifact_pb2.Artifact.LifecyclePhase.items())
+        if lifecycle_phase in by_name:
+            return by_name[lifecycle_phase]
+        if lifecycle_phase.startswith(_LIFECYCLE_PHASE_PREFIX):
+            short_name = lifecycle_phase.removeprefix(_LIFECYCLE_PHASE_PREFIX)
+            if not short_name.startswith(_LIFECYCLE_PHASE_PREFIX) and short_name in by_name:
+                return by_name[short_name]
+        raise ValueError(f"Invalid lifecycle_phase: {lifecycle_phase!r}")
     if isinstance(lifecycle_phase, int):
         if lifecycle_phase not in artifact_pb2.Artifact.LifecyclePhase.values():
-            raise ValueError(f"Invalid lifecycle_phase: {lifecycle_phase}")
+            raise ValueError(f"Invalid lifecycle_phase: {lifecycle_phase!r}")
         return artifact_pb2.Artifact.LifecyclePhase.Value(
             artifact_pb2.Artifact.LifecyclePhase.Name(lifecycle_phase)
         )
     raise TypeError(f"Invalid lifecycle_phase type: {type(lifecycle_phase)}")
+
+
+def _validate_data_type(data_type: Any) -> int:
+    """Validates a deprecated `Artifact.DataType` enum value."""
+    if isinstance(data_type, bool) or not isinstance(data_type, int):
+        raise TypeError(f"Invalid data_type type: {type(data_type)}")
+    if data_type not in artifact_pb2.Artifact.DataType.values():
+        raise ValueError(f"Invalid data_type: {data_type!r}")
+    return data_type
+
+
+def _validate_page_size(page_size: Any) -> int:
+    """Validates `page_size` is a non-negative 32-bit integer (and not a `bool`)."""
+    if isinstance(page_size, bool) or not isinstance(page_size, int):
+        raise TypeError(f"Invalid page_size type: {type(page_size)}")
+    if page_size < 0 or page_size > _MAX_INT32:
+        raise ValueError(f"Invalid page_size: {page_size!r} (must be between 0 and {_MAX_INT32})")
+    return page_size
 
 
 def _build_legacy_url_proto(metadata: dict[str, str]) -> url_pb2.Url:
@@ -428,9 +498,11 @@ def create_artifact(
 
     Raises:
         TypeError: If unexpected keyword arguments or an invalid
-            `lifecycle_phase` / `additional_info` type is provided.
-        ValueError: If payload arguments are missing, ambiguous, or invalid, or
-            if `lifecycle_phase` is an unrecognized enum value.
+            `lifecycle_phase`, `data_type`, or `additional_info` type is
+            provided.
+        ValueError: If payload arguments are missing, ambiguous, or invalid, if
+            `lifecycle_phase` or `data_type` is an unrecognized enum value, or
+            if `XMANAGER_UI_URL` is malformed.
     """
     lifecycle_phase = kwargs.pop("lifecycle_phase", "INPUT")
     mime_type = kwargs.pop("mime_type", None)
@@ -457,11 +529,11 @@ def create_artifact(
         mime_type=mime_type or "",
         acls=acls,
         tags=tags,
-        notes=notes,
+        notes=notes or "",
         payload=payload,
     )
     if data_type is not None:
-        artifact_proto.data_type = data_type
+        artifact_proto.data_type = _validate_data_type(data_type)
     if additional_info is not None:
         artifact_proto.additional_info.CopyFrom(additional_info)
 
@@ -498,12 +570,17 @@ def list_artifacts(
         A tuple `(artifacts, next_page_token)` where `artifacts` is a list of
         `artifact_pb2.Artifact` messages and `next_page_token` is the token for
         the next page.
+
+    Raises:
+        TypeError: If `page_size` is a `bool` or not an `int`.
+        ValueError: If `page_size` is negative or exceeds the int32 maximum.
     """
+    validated_page_size = _validate_page_size(page_size)
     request = experiment_state_service_pb2.ListArtifactsRequest(
         parent=parent_resource_name,
         filter=filter_query or "",
         page_token=page_token or "",
-        page_size=page_size,
+        page_size=validated_page_size,
     )
     response = (
         stub.list_artifacts(request) if strongly_consistent else stub.search_artifacts(request)
@@ -536,13 +613,42 @@ def _collect_common_update_fields(
         update_kwargs["lifecycle_phase"] = _map_lifecycle_phase(lifecycle_phase)
         paths.append("lifecycle_phase")
 
-    for field_name in ("mime_type", "acls", "tags", "notes", "data_type"):
+    data_type = kwargs.pop("data_type", None)
+    if data_type is not None:
+        update_kwargs["data_type"] = _validate_data_type(data_type)
+        paths.append("data_type")
+
+    for field_name in ("mime_type", "acls", "tags", "notes"):
         value = kwargs.pop(field_name, None)
         if value is not None:
             update_kwargs[field_name] = value
             paths.append(field_name)
 
     return update_kwargs, paths
+
+
+def _extract_legacy_url_for_update(
+    kwargs: dict[str, Any],
+    additional_info_input: Any | None,
+) -> url_pb2.Url | None:
+    """Extracts a standalone legacy `url_pb2.Url` when it is not a `code_source` sibling."""
+    url_val = kwargs.get("url")
+    if not isinstance(url_val, url_pb2.Url):
+        return None
+    has_code_source = "code_source" in kwargs or (
+        additional_info_input is not None and _has_legacy_code_block(additional_info_input)
+    )
+    if has_code_source:
+        return None
+    return kwargs.pop("url")
+
+
+def _default_update_url(artifact_resource_name: str) -> str:
+    """Computes the fallback UI URL for an update when a parent prefix is present."""
+    if "/artifacts" not in artifact_resource_name:
+        return ""
+    parent_resource_name = artifact_resource_name.split("/artifacts")[0]
+    return _default_artifact_url(parent_resource_name)
 
 
 def update_artifact(
@@ -554,7 +660,8 @@ def update_artifact(
 
     Args:
         stub: The Experiment State Server gRPC API client.
-        artifact_resource_name: Resource name of the artifact to update.
+        artifact_resource_name: Resource name of the artifact to update
+            (`artifacts/{aid}`, or legacy `experiments/{xid}/artifacts/{aid}`).
         **kwargs: Mutable fields to update (`lifecycle_phase`, `mime_type`,
             `acls`, `tags`, `notes`, `data_type`, `url`, `title`,
             `additional_info`, or a payload key).
@@ -563,34 +670,31 @@ def update_artifact(
         An `Artifact` wrapper around the updated protobuf message.
 
     Raises:
-        TypeError: If unexpected keyword arguments or an invalid
-            `lifecycle_phase` / `additional_info` type is provided.
-        ValueError: If no updatable fields are specified, or if payload or
-            `lifecycle_phase` values are invalid.
+        TypeError: If unexpected keyword arguments (including `title` without a
+            payload or `additional_info`) or an invalid `lifecycle_phase`,
+            `data_type`, or `additional_info` type is provided.
+        ValueError: If no updatable fields are specified, if payload,
+            `lifecycle_phase`, or `data_type` values are invalid, or if
+            `XMANAGER_UI_URL` is malformed.
     """
-    parent_resource_name = artifact_resource_name.split("/artifacts")[0]
     update_kwargs, paths = _collect_common_update_fields(kwargs)
-
-    url_legacy = kwargs.pop("url", None)
-    if url_legacy is not None and not isinstance(url_legacy, url_pb2.Url):
-        kwargs["url"] = url_legacy
-        url_legacy = None
-
-    title = kwargs.pop("title", "")
     additional_info_input = kwargs.pop("additional_info", None)
+    url_legacy = _extract_legacy_url_for_update(kwargs, additional_info_input)
 
     payload_keys = set(_payload_oneof_fields().keys())
     has_payload_args = bool(payload_keys.intersection(kwargs.keys()))
 
     if has_payload_args or additional_info_input is not None:
-        default_url = _default_artifact_url(parent_resource_name)
+        title = kwargs.pop("title", "")
+        default_url = _default_update_url(artifact_resource_name)
         payload, additional_info, metadata = _process_artifact_payload(
             title, kwargs, default_url, additional_info_input
         )
         update_kwargs["payload"] = payload
         paths.append("payload")
-        update_kwargs["url"] = _build_legacy_url_proto(metadata)
-        paths.append("url")
+        if metadata["url"]:
+            update_kwargs["url"] = _build_legacy_url_proto(metadata)
+            paths.append("url")
         if additional_info is not None:
             update_kwargs["additional_info"] = additional_info
             paths.append("additional_info")

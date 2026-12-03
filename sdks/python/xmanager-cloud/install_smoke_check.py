@@ -20,11 +20,11 @@ installed and no `xmanager`:
     <venv>/bin/python sdks/python/xmanager-cloud/install_smoke_check.py
 
 It imports every generated proto module, the `xmanager_cloud.experiment_state_server`
-client/auth modules, the bundled xdash SDK, the xm_cloud CLI, and the xdash and xmc
-console scripts, requires each to load from the virtualenv rather than the repository,
-and checks that no `*_test.py` module was packaged. Prints a JSON summary and exits 0
-on success, 1 when a check fails, and 2 when the repository's proto or xdash sources
-cannot be found.
+client/auth modules, `xm_cloud.artifact`, the bundled xdash SDK, the xm_cloud CLI, and
+the xdash and xmc console scripts, requires each to load from the virtualenv rather than
+the repository, and checks that no `*_test.py` module was packaged. Prints a JSON summary
+and exits 0 on success, 1 when a check fails, and 2 when the repository's proto or xdash
+sources cannot be found.
 """
 
 from __future__ import annotations
