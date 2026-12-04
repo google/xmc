@@ -66,42 +66,57 @@ class ModulesToCheckTest(InstallSmokeCheckTestCase):
         self.assertIn("xm_cloud.cli.login_command", shipped)
         self.assertEqual(sorted(m for m in modules if m.startswith("xm_cloud.cli.")), shipped)
 
-    def test_imports_every_shipped_xm_cloud_module(self) -> None:
-        # Derived from src/xm_cloud, so a new shipped module cannot be missed.
-        pkg_dir = Path(__file__).resolve().parent / "src" / "xm_cloud"
-        shipped: list[str] = []
+    def _assert_imports_every_shipped_module(
+        self,
+        package: str,
+        required: tuple[str, ...],
+        *,
+        excluded: frozenset[str] = frozenset(),
+    ) -> None:
+        pkg_dir = Path(__file__).resolve().parent / "src" / package
+        shipped_set: set[str] = set()
         for path in sorted(pkg_dir.rglob("*.py")):
-            if path.stem.endswith("_test") or path.stem.startswith("_"):
+            if build_staging.is_test_module(path.stem):
                 continue
-            rel = path.relative_to(pkg_dir.parent).with_suffix("")
-            shipped.append(".".join(rel.parts))
+            rel = path.relative_to(pkg_dir.parent)
+            parts = rel.parts[:-1] if path.stem == "__init__" else rel.with_suffix("").parts
+            mod_name = ".".join(parts)
+            if mod_name not in excluded:
+                shipped_set.add(mod_name)
+        shipped = sorted(shipped_set)
         layout = build_staging.SourceLayout(proto_root=self.root, xdash_dir=self.root)
         with mock.patch.object(build_staging, "expected_proto_modules", return_value=[]):
             modules = install_smoke_check.modules_to_check(layout)
+        actual = sorted(m for m in modules if m == package or m.startswith(f"{package}."))
+        for mod in required:
+            self.assertIn(mod, shipped)
+        self.assertEqual(actual, shipped)
 
-        self.assertIn("xm_cloud.artifact", shipped)
-        self.assertIn("xm_cloud.dashboard", shipped)
-        self.assertIn("xm_cloud.snapshot_code", shipped)
-        for mod in shipped:
-            self.assertIn(mod, modules)
+    def test_imports_every_shipped_xm_cloud_module(self) -> None:
+        self._assert_imports_every_shipped_module(
+            "xm_cloud",
+            required=(
+                "xm_cloud",
+                "xm_cloud.artifact",
+                "xm_cloud.cli",
+                "xm_cloud.cli.login_command",
+                "xm_cloud.dashboard",
+                "xm_cloud.snapshot_code",
+            ),
+        )
 
     def test_imports_every_shipped_xmanager_cloud_module(self) -> None:
-        # Derived from src/xmanager_cloud, so a new shipped module cannot be missed.
-        pkg_dir = Path(__file__).resolve().parent / "src" / "xmanager_cloud"
-        shipped: list[str] = []
-        for path in sorted(pkg_dir.rglob("*.py")):
-            if path.stem.endswith("_test") or path.stem.startswith("_"):
-                continue
-            rel = path.relative_to(pkg_dir.parent).with_suffix("")
-            shipped.append(".".join(rel.parts))
-        layout = build_staging.SourceLayout(proto_root=self.root, xdash_dir=self.root)
-        with mock.patch.object(build_staging, "expected_proto_modules", return_value=[]):
-            modules = install_smoke_check.modules_to_check(layout)
-
-        self.assertIn("xmanager_cloud.experiment_state_server.experiment_state_api", shipped)
-        self.assertIn("xmanager_cloud.experiment_state_server.grpc_auth", shipped)
-        for mod in shipped:
-            self.assertIn(mod, modules)
+        self._assert_imports_every_shipped_module(
+            "xmanager_cloud",
+            required=(
+                "xmanager_cloud",
+                "xmanager_cloud.experiment_state_server",
+                "xmanager_cloud.experiment_state_server.experiment_state_api",
+                "xmanager_cloud.experiment_state_server.grpc_auth",
+            ),
+            # _version_guard is private and imported transitively by xmanager_cloud.__init__.
+            excluded=frozenset({"xmanager_cloud._version_guard"}),
+        )
 
 
 class ImportFailuresTest(InstallSmokeCheckTestCase):

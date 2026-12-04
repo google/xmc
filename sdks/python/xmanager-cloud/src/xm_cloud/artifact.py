@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from typing import Any
 
 from xmanager_cloud.experiment_state_server import experiment_state_api
@@ -27,6 +26,8 @@ from xmanager_cloud.experiment_state_server.proto import (
 
 _ARTIFACT_SUFFIX = "_artifact"
 _MAX_INT32 = (1 << 31) - 1
+_MAX_INT64 = (1 << 63) - 1
+_MAX_INT64_DIGITS = len(str(_MAX_INT64))
 
 _PAYLOAD_KEYS: frozenset[str] = frozenset(
     field.name for field in artifact_pb2.ArtifactPayload.DESCRIPTOR.oneofs_by_name["type"].fields
@@ -51,19 +52,39 @@ class Artifact:
 
     @property
     def id(self) -> int:
-        """Returns the integer artifact ID parsed from the resource name.
+        """Returns the positive int64 artifact ID parsed from the resource name.
+
+        Accepts canonical (`artifacts/{aid}`) and legacy parent-qualified
+        (`experiments/{xid}/.../artifacts/{aid}`) resource names.
 
         Raises:
-            ValueError: If the artifact name is empty or its trailing segment
-                is not an integer.
+            ValueError: If the artifact name is empty, does not end in an
+                `artifacts/{aid}` collection segment, or has a non-canonical or
+                out-of-range artifact ID.
         """
-        if not self._proto.name:
+        resource_name = self._proto.name
+        if not resource_name:
             raise ValueError("Artifact name is empty.")
-        return int(self._proto.name.split("/")[-1])
+        if any(ch.isspace() or not ch.isprintable() for ch in resource_name):
+            raise ValueError("Invalid artifact resource name.")
+        parts = resource_name.split("/")
+        if len(parts) < 2 or parts[-2] != "artifacts" or not all(parts):
+            raise ValueError("Invalid artifact resource name.")
+        raw_id = parts[-1]
+        if (
+            not (raw_id.isascii() and raw_id.isdigit())
+            or raw_id.startswith("0")
+            or len(raw_id) > _MAX_INT64_DIGITS
+        ):
+            raise ValueError("Invalid artifact resource name.")
+        artifact_id = int(raw_id)
+        if artifact_id > _MAX_INT64:
+            raise ValueError("Invalid artifact resource name.")
+        return artifact_id
 
     @property
     def type(self) -> str:
-        """Returns the name of the active field in the payload oneof."""
+        """Returns the name of the active payload oneof field, or `"unspecified"` if unset."""
         return self._proto.payload.WhichOneof("type") or "unspecified"
 
     @property
@@ -113,30 +134,42 @@ class Artifact:
         Raises:
             AttributeError: If `name` does not match any payload oneof field.
         """
-        active_type = self._proto.payload.WhichOneof("type")
+        payload_type = name if name in _PAYLOAD_KEYS else name.removesuffix(_ARTIFACT_SUFFIX)
+        if payload_type not in _PAYLOAD_KEYS:
+            raise AttributeError(f"'{self.__class__.__name__}' object has no attribute '{name}'")
+        proto = object.__getattribute__(self, "_proto")
+        active_type = proto.payload.WhichOneof("type")
+        return getattr(proto.payload, active_type) if active_type == payload_type else None
 
-        if active_type is not None and active_type == name:
-            return getattr(self._proto.payload, active_type)
 
-        if name.endswith(_ARTIFACT_SUFFIX):
-            payload_type = name[: -len(_ARTIFACT_SUFFIX)]
-            if payload_type in _PAYLOAD_KEYS:
-                if active_type == payload_type:
-                    return getattr(self._proto.payload, active_type)
-                return None
+def _validate_resource_name(value: Any, field_name: str) -> str:
+    """Validates a required non-empty printable resource name string."""
+    if not isinstance(value, str):
+        raise TypeError(f"{field_name} must be a str, got {type(value).__name__}")
+    if not value or any(ch.isspace() or not ch.isprintable() for ch in value):
+        raise ValueError(f"{field_name} must be a non-empty printable string.")
+    return value
 
-        if name in _PAYLOAD_KEYS:
-            return None
 
-        raise AttributeError(f"'{self.__class__.__name__}' object has no attribute '{name}'")
+def _validate_optional_str(value: Any, field_name: str) -> str:
+    """Validates an optional string argument, mapping `None` to `""`."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise TypeError(f"{field_name} must be a str or None, got {type(value).__name__}")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(f"{field_name} must be valid UTF-8.") from None
+    return value
 
 
 def _validate_page_size(page_size: Any) -> int:
     """Validates `page_size` is a non-negative 32-bit integer (and not a `bool`)."""
     if isinstance(page_size, bool) or not isinstance(page_size, int):
-        raise TypeError(f"Invalid page_size type: {type(page_size)}")
+        raise TypeError(f"Invalid page_size type: {type(page_size).__name__}")
     if page_size < 0 or page_size > _MAX_INT32:
-        raise ValueError(f"Invalid page_size: {page_size!r} (must be between 0 and {_MAX_INT32})")
+        raise ValueError(f"Invalid page_size: must be between 0 and {_MAX_INT32}")
     return page_size
 
 
@@ -148,7 +181,8 @@ def list_artifacts(
     strongly_consistent: bool = False,
     page_size: int = 100,
     page_token: str | None = None,
-) -> tuple[Sequence[artifact_pb2.Artifact], str | None]:
+    timeout: float | None = None,
+) -> tuple[list[artifact_pb2.Artifact], str]:
     """Lists artifacts for the given parent resource (experiment or work unit).
 
     Args:
@@ -161,6 +195,7 @@ def list_artifacts(
             staleness, lower latency and database load).
         page_size: Maximum number of artifacts to return per page.
         page_token: Optional pagination token from a previous call.
+        timeout: Optional gRPC deadline in seconds forwarded to the stub.
 
     Returns:
         A tuple `(artifacts, next_page_token)` where `artifacts` is a list of
@@ -168,19 +203,27 @@ def list_artifacts(
         the next page (empty string when there are no further pages).
 
     Raises:
-        TypeError: If `page_size` is a `bool` or not an `int`.
-        ValueError: If `page_size` is negative or exceeds the int32 maximum.
+        TypeError: If `parent_resource_name`, `filter_query`, `page_token`, or
+            `page_size` has an invalid type.
+        ValueError: If `parent_resource_name` is empty or non-printable, if
+            `filter_query` or `page_token` is not valid UTF-8, or if `page_size`
+            is negative or exceeds the int32 maximum.
         grpc.RpcError: If the underlying Experiment State Server RPC fails.
     """
+    validated_parent = _validate_resource_name(parent_resource_name, "parent_resource_name")
+    validated_filter = _validate_optional_str(filter_query, "filter_query")
+    validated_token = _validate_optional_str(page_token, "page_token")
     validated_page_size = _validate_page_size(page_size)
     request = experiment_state_service_pb2.ListArtifactsRequest(
-        parent=parent_resource_name,
-        filter=filter_query or "",
-        page_token=page_token or "",
+        parent=validated_parent,
+        filter=validated_filter,
+        page_token=validated_token,
         page_size=validated_page_size,
     )
     response = (
-        stub.list_artifacts(request) if strongly_consistent else stub.search_artifacts(request)
+        stub.list_artifacts(request, timeout=timeout)
+        if strongly_consistent
+        else stub.search_artifacts(request, timeout=timeout)
     )
     return list(response.artifacts), response.next_page_token
 
@@ -188,14 +231,23 @@ def list_artifacts(
 def delete_artifact(
     stub: experiment_state_api.ExperimentStateGRpcApi,
     artifact_name: str,
+    *,
+    timeout: float | None = None,
 ) -> None:
     """Deletes an artifact.
 
     Args:
         stub: The Experiment State Server gRPC API client.
         artifact_name: Resource name of the artifact (`artifacts/{aid}`).
+        timeout: Optional gRPC deadline in seconds forwarded to the stub.
 
     Raises:
+        TypeError: If `artifact_name` is not a `str`.
+        ValueError: If `artifact_name` is empty or non-printable.
         grpc.RpcError: If the underlying Experiment State Server RPC fails.
     """
-    stub.delete_artifact(experiment_state_service_pb2.DeleteArtifactRequest(name=artifact_name))
+    validated_name = _validate_resource_name(artifact_name, "artifact_name")
+    stub.delete_artifact(
+        experiment_state_service_pb2.DeleteArtifactRequest(name=validated_name),
+        timeout=timeout,
+    )
