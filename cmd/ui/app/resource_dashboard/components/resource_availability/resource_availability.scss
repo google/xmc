@@ -33,11 +33,62 @@
   color: #202124;
 }
 
+.last-updated {
+  margin-left: auto;
+  font-size: 12px;
+  color: #5f6368;
+  font-variant-numeric: tabular-nums;
+}
+.table-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
 .state-message {
   padding: 32px;
   text-align: center;
   color: #5f6368;
   font-size: 14px;
+}
+.filtered-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.table-toolbar {
+  margin-bottom: 12px;
+}
+.filter-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 240px;
+  max-width: 360px;
+}
+.filter-search-icon {
+  position: absolute;
+  left: 10px;
+  font-size: 18px;
+  width: 18px;
+  height: 18px;
+  color: #5f6368;
+  pointer-events: none;
+}
+.filter-input {
+  width: 100%;
+  padding: 7px 10px 7px 34px;
+  border: 1px solid #dadce0;
+  border-radius: 6px;
+  font-size: 13px;
+  color: #202124;
+  &:focus {
+    outline: 2px solid transparent;
+    border-color: #1a73e8;
+    box-shadow: 0 0 0 1px #1a73e8;
+  }
 }
 
 .accelerator-cards-grid {
@@ -193,6 +244,37 @@
   .num-col {
     text-align: right;
     font-variant-numeric: tabular-nums;
+  }
+}
+
+.sort-header-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  &:hover {
+    color: #202124;
+  }
+
+  &:focus-visible {
+    outline: 2px solid #1a73e8;
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+}
+
+.sort-icon {
+  font-size: 16px;
+  width: 16px;
+  height: 16px;
+  color: #9aa0a6;
+  &.sort-icon-active {
+    color: #1a73e8;
   }
 }
 
