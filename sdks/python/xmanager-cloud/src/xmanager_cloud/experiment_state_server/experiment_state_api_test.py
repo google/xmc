@@ -63,14 +63,14 @@ class _FakeGrpcChannel:
         handler = mock.MagicMock(name=rpc_name)
         self.handlers[rpc_name] = handler
 
-        def _invoke(request: Any) -> Any:
+        def _invoke(request: Any, **kwargs: Any) -> Any:
             if request.DESCRIPTOR.full_name != input_type:
                 raise TypeError(f"{rpc_name}: expected {input_type} request")
             if request_serializer is not None:
                 raw_req = request_serializer(request)
                 if not isinstance(raw_req, bytes):
                     raise TypeError(f"{rpc_name}: request_serializer did not return bytes")
-            response = handler(request)
+            response = handler(request, **kwargs)
             if response_deserializer is not None:
                 roundtrip = response_deserializer(response.SerializeToString())
                 if type(roundtrip) is not type(response):
@@ -150,7 +150,8 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
         self._assert_delegates([(method, req, resp) for method, _, req, resp in cases])
 
     def _assert_delegates(self, cases: list[tuple[str, Any, Any]]) -> None:
-        """Asserts each wrapper forwards the caller's request object and returns the response."""
+        """Asserts each wrapper forwards its request and timeout, returns the response,
+        and propagates the RPC's `grpc.RpcError` unchanged."""
         for method_name, request, expected_response in cases:
             with self.subTest(method=method_name):
                 handler = self._fake_channel.handlers[_rpc_name(method_name)]
@@ -158,6 +159,13 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
                 self.assertIs(getattr(self._api, method_name)(request), expected_response)
                 handler.assert_called_once()
                 self.assertIs(handler.call_args.args[0], request)
+                self.assertEqual(handler.call_args.kwargs, {"timeout": None})
+                getattr(self._api, method_name)(request, timeout=7.5)
+                self.assertEqual(handler.call_args.kwargs, {"timeout": 7.5})
+                handler.side_effect = rpc_error = grpc.RpcError()
+                with self.assertRaises(grpc.RpcError) as ctx:
+                    getattr(self._api, method_name)(request)
+                self.assertIs(ctx.exception, rpc_error)
 
     def test_delegates_remaining_experiment_state_rpcs_with_real_protos(self) -> None:
         api = experiment_state_service_pb2
@@ -190,13 +198,6 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
             ("batch_stop_work_units", api.BatchStopWorkUnitsRequest(), operations_pb2.Operation()),
         ]
         self._assert_delegates(cases)
-
-    def test_wrappers_propagate_rpc_errors_unchanged(self) -> None:
-        rpc_error = grpc.RpcError()
-        self._fake_channel.handlers["DeleteArtifact"].side_effect = rpc_error
-        with self.assertRaises(grpc.RpcError) as ctx:
-            self._api.delete_artifact(experiment_state_service_pb2.DeleteArtifactRequest())
-        self.assertIs(ctx.exception, rpc_error)
 
     def test_fake_channel_pins_each_rpc_request_type(self) -> None:
         # The wrappers and the generated stub accept any message; this guard
