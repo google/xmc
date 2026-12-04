@@ -212,8 +212,8 @@ def load_cached_cli_token(
     try:
         cred_path = cli_credentials.credentials_path(source)
         deployments = cli_credentials.load_credentials(cred_path)
-    except cli_credentials.AuthError as exc:
-        # AuthError text can echo XMC_CREDENTIALS_FILE; drop control chars from logs.
+    except (cli_credentials.AuthError, ValueError) as exc:
+        # Error text can echo XMC_CREDENTIALS_FILE; drop control chars from logs.
         safe_msg = "".join(ch for ch in str(exc) if ch.isprintable())
         _LOGGER.warning("Ignoring XMC CLI credentials: %s", safe_msg)
         return None
