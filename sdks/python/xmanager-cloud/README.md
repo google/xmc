@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > This package is under construction and is **not published to PyPI yet**. Today it ships the
 > XMC gRPC client protos, the `experiment_state_server` gRPC client & auth layer, the
-> `xm_cloud.artifact` read/delete helpers, the bundled `xdash` SDK, `xm_cloud.dashboard`,
+> `xm_cloud.artifact` create/read/delete helpers, the bundled `xdash` SDK, `xm_cloud.dashboard`,
 > `xm_cloud.snapshot_code`, and the `xmc login` / `xmc logout` commands. The `xm_cloud` launcher,
 > the remaining `xmc` commands, and the `xmanager` dependency arrive in later changes. Until then,
 > set up launch environments with
@@ -15,7 +15,7 @@
 | Top-level module | Source | Contents |
 | :--- | :--- | :--- |
 | `xmanager_cloud` | [`src/xmanager_cloud/`](src/xmanager_cloud/) plus protos compiled at build time | `experiment_state_server.experiment_state_api` gRPC client & auth, plus `experiment_state_server.proto`, `xid_service.proto`, and `dashboard_service.proto` generated `*_pb2` / `*_pb2_grpc` modules |
-| `xm_cloud` | [`src/xm_cloud/`](src/xm_cloud/) | `xm_cloud.artifact` read/delete helpers, dashboard wrappers (`xm_cloud.dashboard`: `Plot`, `Chart`, `Dashboard`), code/launch-script snapshotting (`xm_cloud.snapshot_code`), and the `xmc` console script ([Command-line interface](#command-line-interface)) |
+| `xm_cloud` | [`src/xm_cloud/`](src/xm_cloud/) | `xm_cloud.artifact` create/read/delete helpers, dashboard wrappers (`xm_cloud.dashboard`: `Plot`, `Chart`, `Dashboard`), code/launch-script snapshotting (`xm_cloud.snapshot_code`), and the `xmc` console script ([Command-line interface](#command-line-interface)) |
 | `xdash` | [`sdks/python/xdash/`](../xdash/), copied at build time | Dashboard SDK and the `xdash` console script ([README](../xdash/README.md)) |
 
 The generated modules keep the import paths that `install_xmanager.py` and the examples use

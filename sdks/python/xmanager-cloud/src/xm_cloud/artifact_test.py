@@ -15,6 +15,7 @@
 """Unit tests for xm_cloud.artifact against compiled protobuf messages."""
 
 import copy
+import os
 import pickle
 import unittest
 from typing import Any
@@ -26,7 +27,9 @@ from xmanager_cloud.experiment_state_server import experiment_state_api
 from xmanager_cloud.experiment_state_server.proto import (
     api_pb2 as experiment_state_service_pb2,
     artifact_pb2,
+    url_pb2,
 )
+from xmanager_cloud.xid_service.proto import messages_pb2 as xid_messages_pb2
 
 from xm_cloud import artifact
 
@@ -527,6 +530,413 @@ class DeleteArtifactTest(unittest.TestCase):
             experiment_state_service_pb2.DeleteArtifactRequest(name="artifacts/456"),
             timeout=None,
         )
+
+
+class CreateArtifactTest(unittest.TestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.stub = mock.create_autospec(experiment_state_api.ExperimentStateGRpcApi, instance=True)
+        self.enterContext(mock.patch.dict(os.environ, {}, clear=True))
+
+    def _stub_created(self, proto: artifact_pb2.Artifact) -> None:
+        self.stub.reset_mock(return_value=True, side_effect=True)
+        self.stub.create_artifact.return_value = proto
+
+    def test_create_text_artifact_with_full_metadata_and_ui_url(self) -> None:
+        returned = artifact_pb2.Artifact(
+            name="artifacts/456",
+            lifecycle_phase=artifact_pb2.Artifact.LifecyclePhase.INPUT,
+            payload=artifact_pb2.ArtifactPayload(
+                text=artifact_pb2.TextArtifact(text="returned", title="My Title")
+            ),
+        )
+        self._stub_created(returned)
+        acls = xid_messages_pb2.XidAcls(
+            readers=[xid_messages_pb2.XidAcls.Role(user="user@example.com")]
+        )
+        with mock.patch.dict(
+            os.environ, {"XMANAGER_UI_URL": "  https://xmc.example.com:65535/  "}, clear=True
+        ):
+            art = artifact.create_artifact(
+                self.stub,
+                "experiments/123",
+                text="hello",
+                title="My Title",
+                mime_type="text/plain",
+                tags=["tag1"],
+                notes="note1",
+                data_type=artifact_pb2.Artifact.DataType.TEXT,
+                acls=acls,
+            )
+
+        self.assertEqual((art.id, art.name, art.text.text), (456, "artifacts/456", "returned"))
+        expected = experiment_state_service_pb2.CreateArtifactRequest(
+            parent="experiments/123",
+            artifact=artifact_pb2.Artifact(
+                url=url_pb2.Url(url="https://xmc.example.com:65535/experiments/123"),
+                lifecycle_phase=artifact_pb2.Artifact.LifecyclePhase.INPUT,
+                mime_type="text/plain",
+                acls=acls,
+                tags=["tag1"],
+                notes="note1",
+                data_type=artifact_pb2.Artifact.DataType.TEXT,
+                payload=artifact_pb2.ArtifactPayload(
+                    text=artifact_pb2.TextArtifact(text="hello", title="My Title")
+                ),
+            ),
+        )
+        self.stub.create_artifact.assert_called_once_with(expected, timeout=None)
+
+    def test_create_text_dict_preserves_dict_title_and_blank_ui_url(self) -> None:
+        for env in ({}, {"XMANAGER_UI_URL": "   "}, {"XMANAGER_UI_URL": "http://localhost:8080/"}):
+            with self.subTest(env=env):
+                self._stub_created(artifact_pb2.Artifact(name="artifacts/1"))
+                with mock.patch.dict(os.environ, env, clear=True):
+                    art = artifact.create_artifact(
+                        self.stub,
+                        "experiments/123",
+                        text={"text": "body", "title": "Dict Title"},
+                        title="Outer Title",
+                    )
+                self.assertEqual(art.id, 1)
+                prefix = env.get("XMANAGER_UI_URL", "").strip().rstrip("/")
+                expected = experiment_state_service_pb2.CreateArtifactRequest(
+                    parent="experiments/123",
+                    artifact=artifact_pb2.Artifact(
+                        url=url_pb2.Url(url=f"{prefix}/experiments/123"),
+                        lifecycle_phase=artifact_pb2.Artifact.LifecyclePhase.INPUT,
+                        payload=artifact_pb2.ArtifactPayload(
+                            text=artifact_pb2.TextArtifact(text="body", title="Dict Title")
+                        ),
+                    ),
+                )
+                self.stub.create_artifact.assert_called_once_with(expected, timeout=None)
+
+    def test_create_url_code_source_managed_xprof_and_chart_payloads(self) -> None:
+        cases: list[tuple[str, dict[str, Any], artifact_pb2.ArtifactPayload, url_pb2.Url]] = [
+            (
+                "url_with_metadata",
+                {"url": "https://dash.example.com", "display_name": "Dash", "icon": "link"},
+                artifact_pb2.ArtifactPayload(
+                    url=artifact_pb2.UrlArtifact(
+                        url="https://dash.example.com", display_name="Dash", icon="link"
+                    )
+                ),
+                url_pb2.Url(url="https://dash.example.com", display_name="Dash", icon="link"),
+            ),
+            (
+                "url_dict_minimal",
+                {"url": {"url": "https://minimal.example.com"}},
+                artifact_pb2.ArtifactPayload(
+                    url=artifact_pb2.UrlArtifact(url="https://minimal.example.com")
+                ),
+                url_pb2.Url(url="https://minimal.example.com"),
+            ),
+            (
+                "code_source_with_sibling_url",
+                {"code_source": "print(1)", "url": "https://code.example.com", "title": "Code"},
+                artifact_pb2.ArtifactPayload(
+                    code_source=artifact_pb2.CodeSourceArtifact(
+                        title="Code", code_block="print(1)", code_url="https://code.example.com"
+                    )
+                ),
+                url_pb2.Url(url="https://code.example.com"),
+            ),
+            (
+                "code_source_without_url_uses_default",
+                {"code_source": "x = 1", "title": "Code"},
+                artifact_pb2.ArtifactPayload(
+                    code_source=artifact_pb2.CodeSourceArtifact(title="Code", code_block="x = 1")
+                ),
+                url_pb2.Url(url="/experiments/123"),
+            ),
+            (
+                "code_source_dict_preserves_explicit_code_url",
+                {
+                    "code_source": {"code_block": "x = 1", "code_url": "https://explicit"},
+                    "url": "https://sibling",
+                    "title": "Code",
+                },
+                artifact_pb2.ArtifactPayload(
+                    code_source=artifact_pb2.CodeSourceArtifact(
+                        title="Code", code_block="x = 1", code_url="https://explicit"
+                    )
+                ),
+                url_pb2.Url(url="https://explicit"),
+            ),
+            (
+                "managed_xprof_dict",
+                {"managed_xprof": {"display_name": "run-bs8", "run_group": "gemma"}},
+                artifact_pb2.ArtifactPayload(
+                    managed_xprof=artifact_pb2.ManagedXprofArtifact(
+                        display_name="run-bs8", run_group="gemma"
+                    )
+                ),
+                url_pb2.Url(url="/experiments/123", display_name="run-bs8"),
+            ),
+            (
+                "managed_xprof_empty_display_name",
+                {"managed_xprof": {"run_group": "gemma"}},
+                artifact_pb2.ArtifactPayload(
+                    managed_xprof=artifact_pb2.ManagedXprofArtifact(run_group="gemma")
+                ),
+                url_pb2.Url(url="/experiments/123"),
+            ),
+            (
+                "chart_dict",
+                {"chart": {"metric_names": ["train/loss", "eval/loss"]}, "title": "Loss"},
+                artifact_pb2.ArtifactPayload(
+                    chart=artifact_pb2.ChartArtifact(
+                        title="Loss", metric_names=["train/loss", "eval/loss"]
+                    )
+                ),
+                url_pb2.Url(url="/experiments/123"),
+            ),
+        ]
+        for label, call_kwargs, expected_payload, expected_url in cases:
+            with self.subTest(case=label):
+                self._stub_created(
+                    artifact_pb2.Artifact(name="artifacts/42", payload=expected_payload)
+                )
+                art = artifact.create_artifact(self.stub, "experiments/123", **call_kwargs)
+                self.assertEqual(art.id, 42)
+                self.assertEqual(art.type, expected_payload.WhichOneof("type"))
+                expected_req = experiment_state_service_pb2.CreateArtifactRequest(
+                    parent="experiments/123",
+                    artifact=artifact_pb2.Artifact(
+                        url=expected_url,
+                        lifecycle_phase=artifact_pb2.Artifact.LifecyclePhase.INPUT,
+                        payload=expected_payload,
+                    ),
+                )
+                self.stub.create_artifact.assert_called_once_with(expected_req, timeout=None)
+
+    def test_lifecycle_phase_mappings_and_validation(self) -> None:
+        lp = artifact_pb2.Artifact.LifecyclePhase
+        valid_cases: tuple[tuple[Any, int], ...] = (
+            (None, lp.INPUT),
+            ("INPUT", lp.INPUT),
+            ("LIFECYCLE_PHASE_EXECUTION", lp.EXECUTION),
+            ("LIFECYCLE_PHASE_OUTPUT", lp.OUTPUT),
+            ("LIFECYCLE_PHASE_UNSPECIFIED", lp.LIFECYCLE_PHASE_UNSPECIFIED),
+            (2, lp.EXECUTION),
+        )
+        for phase_in, phase_out in valid_cases:
+            with self.subTest(valid_phase=phase_in):
+                self._stub_created(artifact_pb2.Artifact(name="artifacts/1"))
+                artifact.create_artifact(
+                    self.stub, "experiments/123", text="hi", lifecycle_phase=phase_in
+                )
+                expected = experiment_state_service_pb2.CreateArtifactRequest(
+                    parent="experiments/123",
+                    artifact=artifact_pb2.Artifact(
+                        url=url_pb2.Url(url="/experiments/123"),
+                        lifecycle_phase=phase_out,
+                        payload=artifact_pb2.ArtifactPayload(
+                            text=artifact_pb2.TextArtifact(text="hi")
+                        ),
+                    ),
+                )
+                self.stub.create_artifact.assert_called_once_with(expected, timeout=None)
+
+        bad_types: tuple[Any, ...] = (True, False, 1.5, b"INPUT")
+        for bad_phase in bad_types:
+            with self.subTest(bad_type=repr(bad_phase)):
+                self.stub.reset_mock(return_value=True, side_effect=True)
+                with self.assertRaisesRegex(TypeError, "Invalid lifecycle_phase type"):
+                    artifact.create_artifact(
+                        self.stub, "experiments/123", text="hi", lifecycle_phase=bad_phase
+                    )
+                self.stub.create_artifact.assert_not_called()
+
+        bad_vals: tuple[Any, ...] = (
+            "UNKNOWN",
+            "LIFECYCLE_PHASE_UNKNOWN",
+            "INPUT\x00EVIL",
+            "LIFECYCLE_PHASE_LIFECYCLE_PHASE_UNSPECIFIED",
+            999,
+            10**5000,
+        )
+        for bad_phase in bad_vals:
+            with self.subTest(bad_val=str(type(bad_phase).__name__)):
+                self.stub.reset_mock(return_value=True, side_effect=True)
+                with self.assertRaisesRegex(ValueError, r"^Invalid lifecycle_phase\.$"):
+                    artifact.create_artifact(
+                        self.stub, "experiments/123", text="hi", lifecycle_phase=bad_phase
+                    )
+                self.stub.create_artifact.assert_not_called()
+
+    def test_invalid_ui_url_raises_without_echoing_secrets_before_rpc(self) -> None:
+        bad_urls: tuple[tuple[str, str, str], ...] = (
+            ("javascript:alert(1)", "must be an http:// or https:// URL", ""),
+            ("https://:8080", "must be an http:// or https:// URL", ""),
+            (
+                "https://user:secret-tok@xmc.example.com",
+                "credentials, a query, or a fragment",
+                "secret-tok",
+            ),
+            (
+                "https://xmc.example.com?token=secret-tok",
+                "credentials, a query, or a fragment",
+                "secret-tok",
+            ),
+            (
+                "https://xmc.example.com#secret-tok",
+                "credentials, a query, or a fragment",
+                "secret-tok",
+            ),
+            ("https://xmc.example.com?", "credentials, a query, or a fragment", ""),
+            ("https://xmc.example.com#", "credentials, a query, or a fragment", ""),
+            ("https://[secret-host]", "malformed URL or invalid port", "secret-host"),
+            ("https://xmc.example.com:99999", "malformed URL or invalid port", ""),
+            ("https://xmc.example.com:notaport", "malformed URL or invalid port", ""),
+            ("https://xmc.example.com:0", "port must be between 1 and 65535", ""),
+            ("https://xmc.example.com /path", "whitespace or non-printable", ""),
+            ("https://xmc.example.com\r\nX-Injected: 1", "whitespace or non-printable", ""),
+            ("https://xmc.example.com/\x1bevil", "whitespace or non-printable", ""),
+            ("https://xmc.example.com/\udcff", "whitespace or non-printable", ""),
+        )
+        for bad_url, msg, secret in bad_urls:
+            with self.subTest(bad_url=repr(bad_url)):
+                self.stub.reset_mock(return_value=True, side_effect=True)
+                with mock.patch.dict(os.environ, {"XMANAGER_UI_URL": bad_url}, clear=True):
+                    with self.assertRaisesRegex(ValueError, msg) as ctx:
+                        artifact.create_artifact(self.stub, "experiments/123", text="hi")
+                if secret:
+                    self.assertNotIn(secret, str(ctx.exception))
+                self.stub.create_artifact.assert_not_called()
+
+    def test_invalid_payloads_metadata_and_args_raise_before_rpc(self) -> None:
+        value_err_cases: list[tuple[str, dict[str, Any], str]] = [
+            ("empty_text", {"text": ""}, "text is required"),
+            ("empty_url", {"url": ""}, "url is required"),
+            ("empty_code", {"code_source": ""}, "code_block is required"),
+            ("chart_not_dict", {"chart": "not-a-dict"}, "chart payload must be a dictionary"),
+            ("multiple_payloads", {"text": "a", "url": "https://x"}, "Only one artifact payload"),
+            ("missing_payload", {"title": "Only"}, "Could not determine artifact payload type"),
+            ("bad_data_type", {"text": "hi", "data_type": 9999}, r"^Invalid data_type\.$"),
+            ("huge_data_type", {"text": "hi", "data_type": 10**5000}, r"^Invalid data_type\.$"),
+            ("surrogate_text", {"text": "\ud800"}, "text must be valid UTF-8"),
+            ("surrogate_notes", {"text": "hi", "notes": "\ud800"}, "notes must be valid UTF-8"),
+            ("surrogate_tag", {"text": "hi", "tags": ["\ud800"]}, "tags item must be valid UTF-8"),
+            (
+                "surrogate_chart_metric",
+                {"chart": {"metric_names": ["\ud800"]}},
+                "metric_names item must be valid UTF-8",
+            ),
+            (
+                "surrogate_sibling_url",
+                {"code_source": "x = 1", "url": "\ud800"},
+                "url must be valid UTF-8",
+            ),
+        ]
+        for label, call_kwargs, regex in value_err_cases:
+            with self.subTest(value_err=label):
+                self.stub.reset_mock(return_value=True, side_effect=True)
+                with self.assertRaisesRegex(ValueError, regex):
+                    artifact.create_artifact(self.stub, "experiments/123", **call_kwargs)
+                self.stub.create_artifact.assert_not_called()
+
+        type_err_cases: list[tuple[str, dict[str, Any], str]] = [
+            (
+                "unexpected_kwarg",
+                {"text": "hi", "invalid_arg": "v"},
+                "unexpected keyword arguments",
+            ),
+            (
+                "deferred_additional_info",
+                {"text": "hi", "additional_info": {"text": "x"}},
+                "unexpected keyword arguments",
+            ),
+            ("bool_data_type", {"text": "hi", "data_type": True}, "Invalid data_type type"),
+            ("str_data_type", {"text": "hi", "data_type": "TEXT"}, "Invalid data_type type"),
+            ("bytes_text", {"text": b"hi"}, "text must be a str"),
+            ("int_url", {"url": 123}, "url must be a str"),
+            (
+                "bytes_display_name",
+                {"url": "https://x", "display_name": b"X"},
+                "display_name must be a str",
+            ),
+            ("falsy_notes", {"text": "hi", "notes": 0}, "notes must be a str or None"),
+            (
+                "falsy_mime_type",
+                {"text": "hi", "mime_type": False},
+                "mime_type must be a str or None",
+            ),
+            ("int_title", {"text": "hi", "title": 42}, "title must be a str or None"),
+            ("str_tags", {"text": "hi", "tags": "abc"}, "tags must be an iterable of strings"),
+            ("bytes_tags", {"text": "hi", "tags": b"abc"}, "tags must be an iterable of strings"),
+            ("int_tags", {"text": "hi", "tags": 123}, "tags must be an iterable of strings"),
+            ("int_tag_item", {"text": "hi", "tags": [123]}, "tags item must be a str"),
+            (
+                "str_chart_metrics",
+                {"chart": {"metric_names": "train/loss"}},
+                "metric_names must be an iterable of strings",
+            ),
+            (
+                "bytes_sibling_url",
+                {"code_source": "x = 1", "url": b"https://x"},
+                "url must be a str",
+            ),
+        ]
+        for label, call_kwargs, regex in type_err_cases:
+            with self.subTest(type_err=label):
+                self.stub.reset_mock(return_value=True, side_effect=True)
+                with self.assertRaisesRegex(TypeError, regex):
+                    artifact.create_artifact(self.stub, "experiments/123", **call_kwargs)
+                self.stub.create_artifact.assert_not_called()
+
+    def test_invalid_parent_raises_before_rpc(self) -> None:
+        bad_types: tuple[Any, ...] = (None, 123, b"experiments/1")
+        for bad_parent in bad_types:
+            with self.subTest(bad_type=type(bad_parent).__name__):
+                self.stub.reset_mock(return_value=True, side_effect=True)
+                with self.assertRaisesRegex(TypeError, "parent_resource_name must be a str"):
+                    artifact.create_artifact(self.stub, bad_parent, text="hi")
+                self.stub.create_artifact.assert_not_called()
+        for bad_parent in ("", "   ", "experiments/1 2", "experiments/1\x00", "experiments/\ud800"):
+            with self.subTest(bad_val=repr(bad_parent)):
+                self.stub.reset_mock(return_value=True, side_effect=True)
+                with self.assertRaisesRegex(
+                    ValueError,
+                    r"parent_resource_name must be a non-empty printable string without whitespace\.",
+                ):
+                    artifact.create_artifact(self.stub, bad_parent, text="hi")
+                self.stub.create_artifact.assert_not_called()
+
+    def test_forwards_keyword_only_timeout_and_propagates_rpc_error(self) -> None:
+        expected_req = experiment_state_service_pb2.CreateArtifactRequest(
+            parent="experiments/123",
+            artifact=artifact_pb2.Artifact(
+                url=url_pb2.Url(url="/experiments/123"),
+                lifecycle_phase=artifact_pb2.Artifact.LifecyclePhase.INPUT,
+                payload=artifact_pb2.ArtifactPayload(text=artifact_pb2.TextArtifact(text="hi")),
+            ),
+        )
+        for timeout in (7.5, 0.0):
+            with self.subTest(timeout=timeout):
+                self._stub_created(artifact_pb2.Artifact(name="artifacts/7"))
+                art = artifact.create_artifact(
+                    self.stub, "experiments/123", text="hi", timeout=timeout
+                )
+                self.assertEqual(art.id, 7)
+                self.stub.create_artifact.assert_called_once_with(expected_req, timeout=timeout)
+
+        with self.subTest(positional_timeout=True):
+            self.stub.reset_mock(return_value=True, side_effect=True)
+            create_fn: Any = artifact.create_artifact
+            with self.assertRaises(TypeError):
+                create_fn(self.stub, "experiments/123", 7.5, text="hi")
+            self.stub.create_artifact.assert_not_called()
+
+        with self.subTest(rpc_error=True):
+            self.stub.reset_mock(return_value=True, side_effect=True)
+            err = grpc.RpcError()
+            self.stub.create_artifact.side_effect = err
+            with self.assertRaises(grpc.RpcError) as ctx:
+                artifact.create_artifact(self.stub, "experiments/123", text="hi")
+            self.assertIs(ctx.exception, err)
+            self.stub.create_artifact.assert_called_once_with(expected_req, timeout=None)
 
 
 if __name__ == "__main__":
