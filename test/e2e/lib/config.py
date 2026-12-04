@@ -46,14 +46,33 @@ DEFAULT_DEX_URL = os.environ.get("XMC_DEX_URL", "http://localhost:5556")
 DEFAULT_DEX_CLIENT_ID = "xmc-client"
 DEFAULT_DEX_CLIENT_SECRET = "xmc-client-secret"
 
-# In-KinD PostgreSQL defaults matching test/e2e/manifests/postgres.yaml
-POSTGRES_E2E_HOST = "postgres-service.xmc.svc.cluster.local"
-POSTGRES_E2E_PORT = 5432
-POSTGRES_E2E_USER = "xmc"
-POSTGRES_E2E_PASSWORD = "e2e-postgres-password"
-POSTGRES_E2E_ESS_DATABASE = "xmc_ess"
-POSTGRES_E2E_XID_DATABASE = "xmc_xid"
-POSTGRES_E2E_SSL_MODE = "disable"
+
+@dataclasses.dataclass(frozen=True)
+class PostgresE2EConfig:
+    """Connection and provisioning settings for the in-KinD PostgreSQL instance."""
+
+    host: str = "postgres-service.xmc.svc.cluster.local"
+    port: int = 5432
+    user: str = "xmc"
+    password: str = "e2e-postgres-password"
+    ess_database: str = "xmc_ess"
+    xid_database: str = "xmc_xid"
+    ssl_mode: str = "disable"
+
+    @classmethod
+    def from_env(cls) -> PostgresE2EConfig:
+        """Builds PostgreSQL settings from XMC_E2E_POSTGRES_* env vars with defaults."""
+        defaults = cls()
+        raw_port = os.environ.get("XMC_E2E_POSTGRES_PORT")
+        return cls(
+            host=os.environ.get("XMC_E2E_POSTGRES_HOST") or defaults.host,
+            port=int(raw_port) if raw_port else defaults.port,
+            user=os.environ.get("XMC_E2E_POSTGRES_USER") or defaults.user,
+            password=os.environ.get("XMC_E2E_POSTGRES_PASSWORD") or defaults.password,
+            ess_database=os.environ.get("XMC_E2E_POSTGRES_ESS_DATABASE") or defaults.ess_database,
+            xid_database=os.environ.get("XMC_E2E_POSTGRES_XID_DATABASE") or defaults.xid_database,
+            ssl_mode=os.environ.get("XMC_E2E_POSTGRES_SSL_MODE") or defaults.ssl_mode,
+        )
 
 
 class DatabaseBackend(str, enum.Enum):
@@ -130,6 +149,7 @@ class E2EConfig:
     test_script: str | None = None
     tier: E2ETier = E2ETier.UI
     db_backend: DatabaseBackend = DatabaseBackend.SPANNER
+    postgres: PostgresE2EConfig = dataclasses.field(default_factory=PostgresE2EConfig.from_env)
     ess_db: str = ""
     xid_db: str = ""
     temp_dir: str = ""
@@ -143,13 +163,13 @@ class E2EConfig:
         suffix = uuid.uuid4().hex[:6]
         if not self.ess_db:
             self.ess_db = (
-                POSTGRES_E2E_ESS_DATABASE
+                self.postgres.ess_database
                 if self.db_backend == DatabaseBackend.POSTGRES
                 else f"e2e-ess-{ts}-{suffix}"
             )
         if not self.xid_db:
             self.xid_db = (
-                POSTGRES_E2E_XID_DATABASE
+                self.postgres.xid_database
                 if self.db_backend == DatabaseBackend.POSTGRES
                 else f"e2e-xid-{ts}-{suffix}"
             )

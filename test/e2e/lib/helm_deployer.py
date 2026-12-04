@@ -25,11 +25,6 @@ from typing import TextIO
 
 from test.e2e.lib.command import run_cmd
 from test.e2e.lib.config import (
-    POSTGRES_E2E_HOST,
-    POSTGRES_E2E_PASSWORD,
-    POSTGRES_E2E_PORT,
-    POSTGRES_E2E_SSL_MODE,
-    POSTGRES_E2E_USER,
     DatabaseBackend,
     E2EConfig,
 )
@@ -113,18 +108,19 @@ class HelmDeployer:
     def _database_values_block(self) -> str:
         """Returns the Helm values YAML snippet for the configured database backend."""
         if self.cfg.db_backend == DatabaseBackend.POSTGRES:
+            pg = self.cfg.postgres
             return f"""
 database:
   backend: "postgres"
   experimentalPostgres: true
   postgres:
-    host: "{POSTGRES_E2E_HOST}"
-    port: {POSTGRES_E2E_PORT}
-    user: "{POSTGRES_E2E_USER}"
-    password: "{POSTGRES_E2E_PASSWORD}"
+    host: "{pg.host}"
+    port: {pg.port}
+    user: "{pg.user}"
+    password: "{pg.password}"
     essDatabase: "{self.cfg.ess_db}"
     xidDatabase: "{self.cfg.xid_db}"
-    sslMode: "{POSTGRES_E2E_SSL_MODE}"
+    sslMode: "{pg.ssl_mode}"
     runMigrations: true
 
 xidService:

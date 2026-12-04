@@ -20,7 +20,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from test.e2e.lib.config import DatabaseBackend, E2EConfig
+from test.e2e.lib.config import DatabaseBackend, E2EConfig, PostgresE2EConfig
 from test.e2e.lib.helm_deployer import HelmDeployer
 
 
@@ -98,6 +98,15 @@ class TestHelmDeployer(unittest.TestCase):
             workspace_root="/workspace",
             screenshots_dir=self.screenshots_dir,
             db_backend=DatabaseBackend.POSTGRES,
+            postgres=PostgresE2EConfig(
+                host="pg.custom.svc",
+                port=5433,
+                user="custom_user",
+                password="custom_password",
+                ess_database="custom_ess",
+                xid_database="custom_xid",
+                ssl_mode="require",
+            ),
             temp_dir=self.tmp_dir.name,
         )
         pg_deployer = HelmDeployer(pg_cfg)
@@ -108,10 +117,13 @@ class TestHelmDeployer(unittest.TestCase):
 
         self.assertIn('backend: "postgres"', values)
         self.assertIn("experimentalPostgres: true", values)
-        self.assertIn('host: "postgres-service.xmc.svc.cluster.local"', values)
-        self.assertIn('essDatabase: "xmc_ess"', values)
-        self.assertIn('xidDatabase: "xmc_xid"', values)
-        self.assertIn('sslMode: "disable"', values)
+        self.assertIn('host: "pg.custom.svc"', values)
+        self.assertIn("port: 5433", values)
+        self.assertIn('user: "custom_user"', values)
+        self.assertIn('password: "custom_password"', values)
+        self.assertIn('essDatabase: "custom_ess"', values)
+        self.assertIn('xidDatabase: "custom_xid"', values)
+        self.assertIn('sslMode: "require"', values)
         self.assertIn("runMigrations: true", values)
         self.assertNotIn("spannerDatabaseName", values)
 

@@ -19,7 +19,7 @@ metadata:
   namespace: xmc
 data:
   init-dbs.sql: |
-    CREATE DATABASE xmc_xid;
+    CREATE DATABASE "${POSTGRES_XID_DATABASE}";
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -44,11 +44,11 @@ spec:
         imagePullPolicy: IfNotPresent
         env:
         - name: POSTGRES_USER
-          value: "xmc"
+          value: "${POSTGRES_USER}"
         - name: POSTGRES_PASSWORD
-          value: "e2e-postgres-password"
+          value: "${POSTGRES_PASSWORD}"
         - name: POSTGRES_DB
-          value: "xmc_ess"
+          value: "${POSTGRES_ESS_DATABASE}"
         - name: PGDATA
           value: "/var/lib/postgresql/data/pgdata"
         ports:
@@ -56,12 +56,12 @@ spec:
           name: postgres
         readinessProbe:
           exec:
-            command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "xmc", "-d", "xmc_ess"]
+            command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "${POSTGRES_USER}", "-d", "${POSTGRES_ESS_DATABASE}"]
           initialDelaySeconds: 2
           periodSeconds: 2
         livenessProbe:
           exec:
-            command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "xmc", "-d", "xmc_ess"]
+            command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "${POSTGRES_USER}", "-d", "${POSTGRES_ESS_DATABASE}"]
           initialDelaySeconds: 5
           periodSeconds: 5
         volumeMounts:
@@ -85,5 +85,5 @@ spec:
   selector:
     app: postgres
   ports:
-  - port: 5432
+  - port: ${POSTGRES_PORT}
     targetPort: 5432
