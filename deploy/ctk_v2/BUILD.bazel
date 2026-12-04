@@ -26,6 +26,12 @@ filegroup(
 )
 
 filegroup(
+    name = "kueue_values",
+    srcs = ["kueue-values.yaml"],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
     name = "deployment_template",
     srcs = ["xmc-deployment-template.yaml"],
     visibility = ["//visibility:public"],
