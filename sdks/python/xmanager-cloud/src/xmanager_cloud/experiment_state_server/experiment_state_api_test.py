@@ -21,6 +21,7 @@ import unittest
 from typing import Any
 from unittest import mock
 
+import grpc
 from google.longrunning import operations_pb2
 from google.protobuf import empty_pb2
 
@@ -54,11 +55,17 @@ class _FakeGrpcChannel:
         _registered_method: bool = False,
     ) -> Any:
         del _registered_method
-        rpc_name = method.rsplit("/", 1)[-1]
+        service_name, rpc_name = method.rsplit("/", 2)[-2:]
+        service = experiment_state_service_pb2.DESCRIPTOR.services_by_name[
+            service_name.rsplit(".", 1)[-1]
+        ]
+        input_type = service.methods_by_name[rpc_name].input_type.full_name
         handler = mock.MagicMock(name=rpc_name)
         self.handlers[rpc_name] = handler
 
         def _invoke(request: Any) -> Any:
+            if request.DESCRIPTOR.full_name != input_type:
+                raise TypeError(f"{rpc_name}: expected {input_type} request")
             if request_serializer is not None:
                 raw_req = request_serializer(request)
                 if not isinstance(raw_req, bytes):
@@ -156,6 +163,7 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
         api = experiment_state_service_pb2
         cases = [
             ("get_experiment", api.GetExperimentRequest(name="e"), experiment_pb2.Experiment()),
+            ("get_artifact", api.GetArtifactRequest(name="a"), artifact_pb2.Artifact()),
             ("list_experiments", api.ListExperimentsRequest(), api.ListExperimentsResponse()),
             ("search_experiments", api.ListExperimentsRequest(), api.ListExperimentsResponse()),
             ("list_work_units", api.ListWorkUnitsRequest(), api.ListWorkUnitsResponse()),
@@ -184,6 +192,15 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
         ]
         self._assert_delegates(cases)
 
+    def test_wrappers_propagate_rpc_errors_and_reject_wrong_request_types(self) -> None:
+        rpc_error = grpc.RpcError()
+        self._fake_channel.handlers["DeleteArtifact"].side_effect = rpc_error
+        with self.assertRaises(grpc.RpcError) as ctx:
+            self._api.delete_artifact(experiment_state_service_pb2.DeleteArtifactRequest())
+        self.assertIs(ctx.exception, rpc_error)
+        with self.assertRaisesRegex(TypeError, "DeleteArtifactRequest"):
+            self._api.delete_artifact(experiment_state_service_pb2.GetArtifactRequest(name="a"))
+
     def test_wraps_every_experiment_state_service_rpc_except_known_gaps(self) -> None:
         wrapped = {
             _rpc_name(name)
@@ -194,7 +211,6 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
         # them makes adding a wrapper or a new service RPC an explicit change.
         unwrapped = {
             "BatchCreateWorkUnits",
-            "GetArtifact",
             "GetCurrentWorkUnitExecution",
             "GetExperimentStatus",
             "ListWorkUnitExecutions",
