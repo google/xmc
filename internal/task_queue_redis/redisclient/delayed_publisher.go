@@ -72,9 +72,23 @@ if tonumber(cur) < dueMs then
 end
 return 0
 `)
+
+	// cancelDelayedScript atomically removes a pending delayed message's ZSET member, payload key,
+	// and dedup key. Returns 1 if any key or member was removed, else 0.
+	// KEYS: [zsetKey, payloadKey, dedupKey]
+	// ARGV: [dedupMember]
+	cancelDelayedScript = redis.NewScript(`
+local removed = redis.call('ZREM', KEYS[1], ARGV[1])
+local delPayload = redis.call('DEL', KEYS[2])
+local delDedup = redis.call('DEL', KEYS[3])
+if removed > 0 or delPayload > 0 or delDedup > 0 then
+	return 1
+end
+return 0
+`)
 )
 
-// DelayedPublisherClient schedules and postpones delayed messages for a single Redis stream.
+// DelayedPublisherClient schedules, postpones, and cancels delayed messages for a single Redis stream.
 // Requires non-cluster Redis >= 6.2.
 type DelayedPublisherClient struct {
 	baseManager
@@ -97,6 +111,25 @@ func (p *DelayedPublisherClient) AddDelayedMessage(ctx context.Context, data str
 // ZSET member or payload key is missing.
 func (p *DelayedPublisherClient) PostponeDelayedMessage(ctx context.Context, data string, minDelay time.Duration, dedupKey string) (bool, error) {
 	return p.runDelayedScript(ctx, postponeDelayedScript, data, minDelay, dedupKey)
+}
+
+// CancelDelayedMessage atomically removes a pending delayed message's ZSET member, payload key,
+// and dedup key for dedupKey. It returns (true, nil) if any pending state was removed, or
+// (false, nil) if nothing was pending.
+func (p *DelayedPublisherClient) CancelDelayedMessage(ctx context.Context, dedupKey string) (bool, error) {
+	if err := validateDedupKey(dedupKey); err != nil {
+		return false, err
+	}
+	scripter, err := validateDelayedClient(p.Client, p.StreamName)
+	if err != nil {
+		return false, err
+	}
+	keys := []string{delayedZSetKey(p.StreamName), delayedPayloadKey(p.StreamName, dedupKey), delayedDedupKey(p.StreamName, dedupKey)}
+	res, err := cancelDelayedScript.Run(ctx, scripter, keys, dedupKey).Int64()
+	if err != nil {
+		return false, fmt.Errorf("failed to cancel delayed message on stream %s: %w", p.StreamName, err)
+	}
+	return res == 1, nil
 }
 
 func (p *DelayedPublisherClient) runDelayedScript(ctx context.Context, script *redis.Script, data string, delay time.Duration, dedupKey string) (bool, error) {
@@ -137,9 +170,16 @@ func isNilDelayedClient(client Client) bool {
 	return ok && c == nil
 }
 
-func validateDelayedInputs(data string, delay time.Duration, dedupKey string) error {
+func validateDedupKey(dedupKey string) error {
 	if dedupKey == "" {
 		return errors.New("dedupKey must not be empty")
+	}
+	return nil
+}
+
+func validateDelayedInputs(data string, delay time.Duration, dedupKey string) error {
+	if err := validateDedupKey(dedupKey); err != nil {
+		return err
 	}
 	if delay < 0 {
 		return errors.New("delay must not be negative")

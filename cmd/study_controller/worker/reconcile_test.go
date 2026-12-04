@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,7 @@ import (
 	spb "xmanager_cloud/api/protos/experiment"
 	taskpb "xmanager_cloud/api/protos/task_queue"
 	"xmanager_cloud/internal/experiment/experimenttest"
+	"xmanager_cloud/internal/logging"
 	"xmanager_cloud/internal/redislock"
 	"xmanager_cloud/internal/task_queue_redis/redisclient"
 	"xmanager_cloud/pkg/study"
@@ -53,6 +55,10 @@ func (s *recordingScheduler) AddDelayedMessage(ctx context.Context, data string,
 func (s *recordingScheduler) PostponeDelayedMessage(ctx context.Context, data string, minDelay time.Duration, dedupKey string) (bool, error) {
 	s.onAdd()
 	return s.inner.PostponeDelayedMessage(ctx, data, minDelay, dedupKey)
+}
+
+func (s *recordingScheduler) CancelDelayedMessage(ctx context.Context, dedupKey string) (bool, error) {
+	return s.inner.CancelDelayedMessage(ctx, dedupKey)
 }
 
 type fakeExperimentReader struct {
@@ -123,6 +129,7 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 		err               error
 		engineErr         error
 		scheduleErr       error
+		cancelErr         error
 		preScheduled      bool
 		wantSuccess       bool
 		wantRetry         bool
@@ -130,8 +137,10 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 		wantErrIs         []error
 		wantEngineCalls   int
 		wantScheduleCalls int
+		wantCancelCalls   int
 		wantDelay         time.Duration
 		wantLogs          []string
+		wantNoSecret      string
 	}{
 		{
 			name:              "active STUDY schedules then registers in Vizier and ACKs",
@@ -171,14 +180,26 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 			wantDelay:         10 * time.Second,
 		},
 		{
-			name:              "active STUDY invalid config dead-letters without retry",
+			name:              "active STUDY invalid config cancels pending tick and dead-letters once",
 			exp:               activeStudy,
 			engineErr:         fmt.Errorf("%w: bad param", study.ErrInvalidStudyConfig),
 			wantErrIs:         []error{study.ErrInvalidStudyConfig},
 			wantEngineCalls:   1,
-			wantScheduleCalls: 2,
-			wantDelay:         10 * time.Second,
+			wantScheduleCalls: 1,
+			wantCancelCalls:   1,
 			wantLogs:          []string{"Dropping invalid study config tick"},
+		},
+		{
+			name:              "active STUDY invalid config with cancel error returns original error and logs no secret",
+			exp:               activeStudy,
+			engineErr:         fmt.Errorf("%w: SECRET_STUDY_CONFIG", study.ErrInvalidStudyConfig),
+			cancelErr:         errors.New("redis cancel failed"),
+			wantErrIs:         []error{study.ErrInvalidStudyConfig},
+			wantEngineCalls:   1,
+			wantScheduleCalls: 1,
+			wantCancelCalls:   1,
+			wantLogs:          []string{"Failed to cancel pending study reconcile tick", "Dropping invalid study config tick"},
+			wantNoSecret:      "SECRET_STUDY_CONFIG",
 		},
 		{
 			name:        "STANDARD active experiment is skipped and ACKed",
@@ -244,6 +265,7 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 			reader := &fakeExperimentReader{exp: tc.exp, err: tc.err}
 			sched := redisclient.NewFakeClient()
 			sched.AddDelayedMessageError = tc.scheduleErr
+			sched.CancelDelayedMessageError = tc.cancelErr
 			if tc.preScheduled {
 				sched.DelayedMessages["42"] = redisclient.FakeDelayedMessage{Data: `{"experiment":"experiments/42"}`, Delay: 10 * time.Second, DedupKey: "42"}
 			}
@@ -276,7 +298,15 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 			if sched.AddDelayedMessageCalls != tc.wantScheduleCalls {
 				t.Errorf("AddDelayedMessageCalls = %d, want %d", sched.AddDelayedMessageCalls, tc.wantScheduleCalls)
 			}
-			if tc.wantScheduleCalls > 0 && tc.scheduleErr == nil {
+			if sched.CancelDelayedMessageCalls != tc.wantCancelCalls {
+				t.Errorf("CancelDelayedMessageCalls = %d, want %d", sched.CancelDelayedMessageCalls, tc.wantCancelCalls)
+			}
+			if tc.wantCancelCalls > 0 && tc.cancelErr == nil {
+				if _, exists := sched.DelayedMessages["42"]; exists {
+					t.Errorf("DelayedMessages[42] still exists after cancel, want removed")
+				}
+			}
+			if tc.wantScheduleCalls > 0 && tc.scheduleErr == nil && tc.wantCancelCalls == 0 {
 				stored, ok := sched.DelayedMessages["42"]
 				if !ok || stored.DedupKey != "42" || stored.Delay != tc.wantDelay {
 					t.Errorf("DelayedMessages[42] = (%+v, ok=%v), want DedupKey=42 Delay=%v", stored, ok, tc.wantDelay)
@@ -317,6 +347,9 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 				if !strings.Contains(logs.String(), wantLog) {
 					t.Errorf("logs = %q, want %q", logs.String(), wantLog)
 				}
+			}
+			if tc.wantNoSecret != "" && strings.Contains(logs.String(), tc.wantNoSecret) {
+				t.Errorf("logs leaked secret %q: %s", tc.wantNoSecret, logs.String())
 			}
 		})
 	}
@@ -499,7 +532,6 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 	t.Run("re-arm failure after CreateStudy", func(t *testing.T) {
 		rearmErr := errors.New("redis re-arm failed")
 		transientErr := status.Error(codes.Unavailable, "vizier down")
-		invalidErr := fmt.Errorf("%w: bad param", study.ErrInvalidStudyConfig)
 		tests := []struct {
 			name      string
 			createErr error
@@ -508,7 +540,6 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 		}{
 			{name: "CreateStudy succeeds and re-arm fails retries", createErr: nil, wantRetry: true, wantErrIs: []error{rearmErr}},
 			{name: "CreateStudy transient error and re-arm fails joins both", createErr: transientErr, wantRetry: true, wantErrIs: []error{transientErr, rearmErr}},
-			{name: "CreateStudy invalid config and re-arm fails preserves DLQ classification", createErr: invalidErr, wantRetry: false, wantErrIs: []error{study.ErrInvalidStudyConfig, rearmErr}},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
@@ -533,6 +564,35 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+
+	t.Run("cancelled parent ctx on ErrInvalidStudyConfig preserves delayed tick and retries", func(t *testing.T) {
+		parentCtx, cancel := context.WithCancel(context.Background())
+		reader := &fakeExperimentReader{exp: activeStudy}
+		sched := redisclient.NewFakeClient()
+		engine := &fakeStudyEngine{
+			err:      fmt.Errorf("%w: SECRET_PAYLOAD", study.ErrInvalidStudyConfig),
+			onCreate: cancel,
+		}
+		reconcile, err := NewESSReconciler(reader, engine, sched)
+		if err != nil {
+			t.Fatalf("NewESSReconciler() error = %v", err)
+		}
+		h, _ := NewHandler(HandlerParams{Locker: &fakeLocker{lease: &fakeLease{}}, Reconcile: reconcile, Scheduler: sched})
+		var logs bytes.Buffer
+		res := h.HandleTask(logging.WithLogger(parentCtx, slog.New(slog.NewTextHandler(&logs, nil))), "worker-1", `{"experiment":"experiments/42"}`)
+		if !res.ShouldBeRetried || res.WasRunSuccessful || !errors.Is(res.Error, study.ErrInvalidStudyConfig) {
+			t.Fatalf("HandleTask() = %+v, want retry=true with ErrInvalidStudyConfig", res)
+		}
+		if sched.CancelDelayedMessageCalls != 0 {
+			t.Errorf("CancelDelayedMessageCalls = %d, want 0", sched.CancelDelayedMessageCalls)
+		}
+		if stored, ok := sched.DelayedMessages["42"]; !ok || stored.Delay != 10*time.Second {
+			t.Errorf("DelayedMessages[42] = (%+v, ok=%v), want pending 10s tick", stored, ok)
+		}
+		if strings.Contains(logs.String(), "SECRET_PAYLOAD") {
+			t.Errorf("logs leaked secret payload: %s", logs.String())
 		}
 	})
 

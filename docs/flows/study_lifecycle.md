@@ -132,7 +132,7 @@ flowchart TD
     Read -->|"STUDY & ACTIVE"| Sched["AddDelayedMessage(10s, 2s detached ctx)<br/>(first-wins; error -> retry_error)"]
     Sched -->|"Scheduled or already pending"| VizCreate["VizierService.CreateStudy<br/>(owners/xmc, display_name=study-{xid})"]
     VizCreate -->|"OK (created or existing)"| Ok["Log registered study<br/>release lease (2s detached)<br/>schedule 10s (Postpone 75s on release err) -> reconciled + XACK"]
-    VizCreate -->|"ErrInvalidStudyConfig (not cancelled)"| InvStudy["release lease -> schedule 10s (Postpone 75s on release err)<br/>outcome=invalid_study + move to DLQ + XACK (no retry)"]
+    VizCreate -->|"ErrInvalidStudyConfig (not cancelled)"| InvStudy["release lease -> cancel pending tick (2s detached)<br/>(no re-arm) -> outcome=invalid_study + move to DLQ + XACK"]
     VizCreate -->|"Transient gRPC error or SIGTERM"| RetryRun["release lease -> schedule 10s (Postpone 75s on release err)<br/>outcome=retry_error + re-enqueue (up to 5 retries -> DLQ)"]
 ```
 
@@ -166,8 +166,13 @@ flowchart TD
   `experiments/{xid}` resource name; routed straight to `xmc-study-reconcile-dlq-stream` without
   acquiring the lock or retrying.
 - **`invalid_study`**: `StudyConfig` failed forward conversion or Vizier returned
-  `InvalidArgument` (while `ctx` is not cancelled); routed straight to
-  `xmc-study-reconcile-dlq-stream` without retrying or logging user payload contents.
+  `InvalidArgument` (while `ctx` is not cancelled); after releasing the lease, `HandleTask`
+  cancels any pending delayed tick for `{xid}` on a detached `2s` context and skips re-arming so
+  the study is routed straight to `xmc-study-reconcile-dlq-stream` without retrying or logging
+  user payload contents. Residual window: if `CreateStudy` takes longer than `10s` before
+  returning `ErrInvalidStudyConfig`, `DelayedPromoter` may have already promoted the pre-armed
+  tick (`cancelled == false`), causing that promoted tick to run once more after lease release
+  (contended skip or one duplicate DLQ).
 
 ---
 

@@ -52,6 +52,9 @@ func TestDelayedPublisher_ValidationAndClientGuards(t *testing.T) {
 			}
 		})
 	}
+	if _, err := pub.CancelDelayedMessage(ctx, ""); err == nil || !strings.Contains(err.Error(), "dedupKey must not be empty") {
+		t.Fatalf("CancelDelayedMessage(empty) error = %v, want dedupKey must not be empty", err)
+	}
 
 	var typedNil *redis.Client
 	guardTests := []struct {
@@ -73,6 +76,9 @@ func TestDelayedPublisher_ValidationAndClientGuards(t *testing.T) {
 			}
 			if _, err := p.PostponeDelayedMessage(ctx, "d", time.Second, "42"); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("PostponeDelayedMessage() error = %v, want substring %q", err, tc.wantErr)
+			}
+			if _, err := p.CancelDelayedMessage(ctx, "42"); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("CancelDelayedMessage() error = %v, want substring %q", err, tc.wantErr)
 			}
 		})
 		t.Run("promoter/"+tc.name, func(t *testing.T) {
@@ -137,6 +143,24 @@ func TestFakeClient_DelayedScheduling(t *testing.T) {
 	}
 	if _, err := fake.PostponeDelayedMessage(ctx, "d", time.Second, "42"); !errors.Is(err, errInjected) {
 		t.Fatalf("PostponeDelayedMessage() error = %v, want %v", err, errInjected)
+	}
+
+	// CancelDelayedMessage removes pending entry, returns false when missing, and honors ctx/error.
+	if _, err := fake.CancelDelayedMessage(ctx, ""); err == nil {
+		t.Fatal("fake.CancelDelayedMessage(empty) error = nil, want error")
+	}
+	if cancelled, err := fake.CancelDelayedMessage(ctx, "42"); err != nil || !cancelled {
+		t.Fatalf("CancelDelayedMessage(pending) = (%v, %v), want (true, nil)", cancelled, err)
+	}
+	if cancelled, err := fake.CancelDelayedMessage(ctx, "42"); err != nil || cancelled {
+		t.Fatalf("CancelDelayedMessage(missing) = (%v, %v), want (false, nil)", cancelled, err)
+	}
+	if _, err := fake.CancelDelayedMessage(cancelledCtx, "99"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CancelDelayedMessage(cancelled) error = %v, want context.Canceled", err)
+	}
+	fake.CancelDelayedMessageError = errInjected
+	if _, err := fake.CancelDelayedMessage(ctx, "99"); !errors.Is(err, errInjected) {
+		t.Fatalf("CancelDelayedMessage(injected error) error = %v, want %v", err, errInjected)
 	}
 }
 

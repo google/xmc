@@ -372,3 +372,66 @@ func TestRealRedis_PostponeDelayedMessage(t *testing.T) {
 		t.Fatalf("promoteOnce(lost-payload) = (%d, %v), want (1, nil)", promoted, err)
 	}
 }
+
+func TestRealRedis_CancelDelayedMessage(t *testing.T) {
+	client, stream := setupRealRedis(t)
+	ctx := context.Background()
+	pub := NewDelayedPublisherWithClient(client, stream)
+	promoter := NewDelayedPromoter(client, stream, DelayedPromoterConfig{})
+
+	// 1. Cancel pending message -> returns true, removes ZSET/payload/dedup, and re-add succeeds.
+	if ok, err := pub.AddDelayedMessage(ctx, `{"tick":1}`, time.Minute, "42"); err != nil || !ok {
+		t.Fatalf("AddDelayedMessage() = (%v, %v), want (true, nil)", ok, err)
+	}
+	if cancelled, err := pub.CancelDelayedMessage(ctx, "42"); err != nil || !cancelled {
+		t.Fatalf("CancelDelayedMessage(pending) = (%v, %v), want (true, nil)", cancelled, err)
+	}
+	if count, err := client.Exists(ctx, delayedDedupKey(stream, "42"), delayedPayloadKey(stream, "42")).Result(); err != nil || count != 0 {
+		t.Fatalf("Exists(dedup, payload) after cancel = (%d, %v), want (0, nil)", count, err)
+	}
+	if _, err := client.ZScore(ctx, delayedZSetKey(stream), "42").Result(); err != redis.Nil {
+		t.Fatalf("ZScore after cancel = %v, want redis.Nil", err)
+	}
+	if ok, err := pub.AddDelayedMessage(ctx, `{"tick":2}`, time.Minute, "42"); err != nil || !ok {
+		t.Fatalf("AddDelayedMessage(re-add) = (%v, %v), want (true, nil)", ok, err)
+	}
+
+	// 2. Cancel missing dedupKey -> returns false, nil.
+	if cancelled, err := pub.CancelDelayedMessage(ctx, "missing"); err != nil || cancelled {
+		t.Fatalf("CancelDelayedMessage(missing) = (%v, %v), want (false, nil)", cancelled, err)
+	}
+
+	// 3. Cancel after promotion -> returns false, nil.
+	if ok, err := pub.AddDelayedMessage(ctx, `{"tick":3}`, 20*time.Millisecond, "99"); err != nil || !ok {
+		t.Fatalf("AddDelayedMessage(99) = (%v, %v), want (true, nil)", ok, err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if promoted, err := promoter.promoteOnce(ctx); err != nil || promoted != 1 {
+		t.Fatalf("promoteOnce(99) = (%d, %v), want (1, nil)", promoted, err)
+	}
+	if cancelled, err := pub.CancelDelayedMessage(ctx, "99"); err != nil || cancelled {
+		t.Fatalf("CancelDelayedMessage(promoted) = (%v, %v), want (false, nil)", cancelled, err)
+	}
+
+	// 4. Orphaned dedup key (no ZSET member, no payload) is cleaned up -> returns true, nil.
+	if err := client.Set(ctx, delayedDedupKey(stream, "orphan-dedup"), "1", time.Minute).Err(); err != nil {
+		t.Fatalf("Set(orphan-dedup) error = %v", err)
+	}
+	if cancelled, err := pub.CancelDelayedMessage(ctx, "orphan-dedup"); err != nil || !cancelled {
+		t.Fatalf("CancelDelayedMessage(orphan-dedup) = (%v, %v), want (true, nil)", cancelled, err)
+	}
+	if count, err := client.Exists(ctx, delayedDedupKey(stream, "orphan-dedup")).Result(); err != nil || count != 0 {
+		t.Fatalf("Exists(orphan-dedup) after cancel = (%d, %v), want (0, nil)", count, err)
+	}
+
+	// 5. Orphaned payload key (no ZSET member, no dedup) is cleaned up -> returns true, nil.
+	if err := client.Set(ctx, delayedPayloadKey(stream, "orphan-payload"), `{"tick":4}`, time.Minute).Err(); err != nil {
+		t.Fatalf("Set(orphan-payload) error = %v", err)
+	}
+	if cancelled, err := pub.CancelDelayedMessage(ctx, "orphan-payload"); err != nil || !cancelled {
+		t.Fatalf("CancelDelayedMessage(orphan-payload) = (%v, %v), want (true, nil)", cancelled, err)
+	}
+	if count, err := client.Exists(ctx, delayedPayloadKey(stream, "orphan-payload")).Result(); err != nil || count != 0 {
+		t.Fatalf("Exists(orphan-payload) after cancel = (%d, %v), want (0, nil)", count, err)
+	}
+}

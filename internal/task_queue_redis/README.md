@@ -17,7 +17,8 @@ The [`redisclient`](redisclient) package wraps `go-redis/v9` around a single tar
   failures up to `MaxRetries` by re-adding with incremented `failedAttempts`, and routes
   permanently failing or malformed messages to `DLQStreamName`.
 - **Test double ([`fake.go`](redisclient/fake.go))**: `FakeClient` implements `Publisher` and
-  `Consumer` (plus `AddDelayedMessage` and `PostponeDelayedMessage`) for hermetic unit tests.
+  `Consumer` (plus `AddDelayedMessage`, `PostponeDelayedMessage`, and `CancelDelayedMessage`) for
+  hermetic unit tests.
 
 ---
 
@@ -35,6 +36,11 @@ Delayed delivery is built on top of a per-stream Redis Sorted Set (ZSET) and ato
     shrinking TTLs or touching entries already due at or after `now + minDelay`), or heals/inserts
     it if the ZSET member or payload key is missing. Returns `true` if the due time moved or an
     entry was inserted.
+  - `CancelDelayedMessage(ctx, dedupKey) (cancelled bool, err error)`: Atomically removes any
+    pending ZSET member, payload key, and dedup key for `dedupKey` (`ZREM` + `DEL` in one Lua
+    script), releasing the dedup key so future scheduling succeeds. Returns `true` if any pending
+    state was removed, or `false` if nothing was pending (for example, already promoted). Rejects
+    empty `dedupKey`.
 - **`DelayedPromoter` ([`delayed_promoter.go`](redisclient/delayed_promoter.go))**:
   - `Start(ctx)` runs a background polling loop (default `PollInterval` `1s`, default `BatchSize`
     `100`) that moves due entries into the target stream using one atomic Lua script per promotion
@@ -106,3 +112,9 @@ should follow this pattern:
    failed lock release (anything other than `ErrLeaseLost`), postpone the pending tick past lock
    expiry (`>= lease TTL`, e.g., `defaultLeaseTTL + 5s`) with `PostponeDelayedMessage` so a
    shorter pending tick is moved later instead of being dropped by first-wins dedup.
+5. **Cancel on permanent failure**: When a verified live target fails permanently (such as
+   `ErrInvalidStudyConfig` while `ctx.Err() == nil`), call `CancelDelayedMessage` on a detached
+   `2s` context and skip re-arming so the pending pre-armed tick is removed and no new tick is
+   scheduled. Log any cancellation failure without payload or config contents, and still return the
+   original permanent error. If the pre-armed tick was already promoted before failure
+   (`cancelled == false`), that promoted entry will execute once more before stopping.
