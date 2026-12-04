@@ -42,8 +42,8 @@ from xmanager_cloud.experiment_state_server import grpc_auth
 _ClientCallDetails = namedtuple("_ClientCallDetails", ("method", "timeout", "metadata"))
 
 
-def _future_epoch(delta_sec: float = 600.0) -> float:
-    return datetime.datetime.now(datetime.UTC).timestamp() + delta_sec
+def _future_epoch(delta_sec: int = 600) -> int:
+    return int(datetime.datetime.now(datetime.UTC).timestamp()) + delta_sec
 
 
 def _make_jwt(payload: dict[str, object] | str) -> str:
@@ -170,8 +170,9 @@ class EndpointAndSanitizationTest(unittest.TestCase):
         self.assertEqual(resolve("grpc.other.example.com:443", env), "https://other.example.com")
         for target in ("localhost:8080", "dns:///localhost:1", "DNS://8.8.8.8/[::1]:1"):
             self.assertEqual(resolve(target, env), "https://xmc.example.com")
-        for url in ("https://localhost:8443", "https://127.0.0.1:8443", "https://[::1]:8443"):
-            self.assertEqual(resolve(url, env), url)
+        for s, port in (("http", 8080), ("https", 8443)):
+            for host in ("localhost", "127.0.0.1", "[::1]"):
+                self.assertEqual(resolve(f"{s}://{host}:{port}", env), f"{s}://{host}:{port}")
         with self.assertLogs(grpc_auth._LOGGER, level="WARNING"):
             self.assertIsNone(resolve("ess.example.com:443", env))
         self.assertEqual(resolve("dns://8.8.8.8/grpc.dep.x.com", env), "https://dep.x.com")
@@ -223,21 +224,21 @@ class CachedCliTokenTest(unittest.TestCase):
         now, max_sec = fixed_now.timestamp(), login_command._MAX_EXPIRES_IN_SECONDS
         frozen_dt = mock.MagicMock(wraps=datetime, UTC=datetime.UTC)
         frozen_dt.datetime.now.return_value = fixed_now
-        bad = (1e308, 10**400, float("inf"), float("-inf"), float("nan"), True)
-        cases: list[tuple[Any, bool, bool]] = [
-            (now + 30.0, False, True),
-            (now + 30.001, True, False),
-            (now + max_sec, True, False),
-            (now + max_sec + 0.001, False, False),
+        ni = int(now)
+        bad: list[Any] = [now + max_sec + 0.001, ni + max_sec + 1, 1e308, 10**400, True]
+        bad.extend((float("inf"), float("-inf"), float("nan")))
+        cases = (
+            *((v, False, True) for v in (now + 30.0, ni + 30)),
+            *((v, True, False) for v in (now + 30.001, ni + 31, now + max_sec, ni + max_sec)),
             *((v, False, False) for v in bad),
-        ]
+        )
         with (
             mock.patch.object(grpc_auth, "datetime", frozen_dt),
             mock.patch.object(login_command, "datetime", frozen_dt),
         ):
             log = grpc_auth._LOGGER
             for exp, valid, warns in cases:
-                with self.subTest(expires_at=exp):
+                with self.subTest(expires_at=exp, kind=type(exp).__name__):
                     with (self.assertLogs if warns else self.assertNoLogs)(log, "WARNING"):
                         ours = grpc_auth._extract_valid_token(
                             {"access_token": "tok", "expires_at": exp}, "https://xmc.example.com"
@@ -246,7 +247,7 @@ class CachedCliTokenTest(unittest.TestCase):
                     self.assertEqual(login_command._live_expiry(exp) is not None, valid)
 
     def test_ignores_expired_token_and_logs_xmc_login_hint(self) -> None:
-        with _temp_creds_file({"https://xmc.example": ("tok-old", _future_epoch(10.0))}) as p:
+        with _temp_creds_file({"https://xmc.example": ("tok-old", _future_epoch(10))}) as p:
             env = {"XMC_CREDENTIALS_FILE": str(p)}
             with self.assertLogs(grpc_auth._LOGGER, level="WARNING") as logs:
                 self.assertIsNone(grpc_auth.load_cached_cli_token("grpc.xmc.example", env=env))
@@ -520,13 +521,13 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
 
     def test_bounded_timeout_request_caps_google_auth_timeouts(self) -> None:
         url, body, hdrs = "https://oauth2.example/token", b"grant=x", {"x-k": "1"}
-        bad: list[Any] = [120, 10**400, -(10**400), 0, -5, None, True]
+        bad: list[Any] = [120, 10, 10.0, 15.0, 10**400, -(10**400), 0, -5, -0.5, None, True]
         bad.extend((float("nan"), float("inf"), float("-inf")))
 
         def _post(t: Any) -> Any:
             return lambda r: r(url, "POST", body, hdrs, t, allow_redirects=True)
 
-        pairs = ((3, 3.0), *((v, 10.0) for v in bad))
+        pairs = ((3, 3.0), (2.5, 2.5), *((v, 10.0) for v in bad))
         calls: list[tuple[Any, Any, str, Any, Any, float]] = [
             ("omitted", lambda r: r(url), "GET", None, None, 10.0),
             ("kw=2", lambda r: r(url, timeout=2), "GET", None, None, 2.0),
