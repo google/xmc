@@ -45,6 +45,7 @@ go_test(
     tags = ["local"],
     deps = [
         "//internal/logging",
+        "@com_github_google_go_cmp//cmp",
         "@com_github_redis_go_redis_v9//:go-redis",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
         "@com_github_testcontainers_testcontainers_go//wait",
