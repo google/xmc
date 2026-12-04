@@ -1309,9 +1309,10 @@ class CreateArtifactTest(unittest.TestCase):
 
     def test_create_rejects_invalid_legacy_additional_info_before_rpc(self) -> None:
         ai, err = artifact_pb2.Artifact.AdditionalInfo, self._assert_create_error
-        need, both, utf8 = "must contain text or code_block", "Cannot specify both legacy", "UTF-8"
+        need, both = "must contain text or code_block", "Cannot specify both legacy"
+        p, u8, sr = "additional_info.", "must be valid UTF-8", "must be a str"
         val_cases: tuple[tuple[str, dict[str, Any], str], ...] = (
-            ("both_fields", {"additional_info": {"text": "a", "code_block": "b"}}, "both text"),
+            ("both", {"additional_info": {"text": "a", "code_block": "b"}}, "cannot specify both"),
             ("empty_dict", {"additional_info": {"title": "E"}}, need),
             ("empty_proto", {"additional_info": ai(title="E")}, need),
             ("empty_code_proto", {"additional_info": ai(code_block="")}, need),
@@ -1322,14 +1323,10 @@ class CreateArtifactTest(unittest.TestCase):
                 both,
             ),
             ("empty_proto_url", {"additional_info": ai(code_block=""), "url": "https://s"}, both),
-            ("sur_title", {"additional_info": {"title": "\ud800", "text": "x"}}, f"title.*{utf8}"),
-            ("sur_text", {"additional_info": {"text": "\ud800"}}, f"text.*{utf8}"),
-            ("sur_code", {"additional_info": {"code_block": "\ud800"}}, f"code_block.*{utf8}"),
-            (
-                "sur_url",
-                {"additional_info": {"code_block": "x=1"}, "url": "\ud800"},
-                f"url.*{utf8}",
-            ),
+            ("sur_title", {"additional_info": {"title": "\ud800", "text": "x"}}, f"{p}title {u8}"),
+            ("sur_text", {"additional_info": {"text": "\ud800"}}, f"{p}text {u8}"),
+            ("sur_code", {"additional_info": {"code_block": "\ud800"}}, f"{p}code_block {u8}"),
+            ("sur_url", {"additional_info": {"code_block": "x=1"}, "url": "\ud800"}, f"url {u8}"),
         )
         for label, call_kwargs, regex in val_cases:
             with self.subTest(val_err=label):
@@ -1351,11 +1348,12 @@ class CreateArtifactTest(unittest.TestCase):
                     {"additional_info": bad_c},
                 )
         for label, call_kwargs, regex in (
-            ("non_str_key", {"additional_info": {123: "v"}}, "additional_info keys must be str"),
-            ("bad_title", {"additional_info": {"title": 0, "text": "x"}}, "title must be a str"),
-            ("bad_text", {"additional_info": {"text": False}}, "text must be a str"),
-            ("bad_code", {"additional_info": {"code_block": b""}}, "code_block must be a str"),
-            ("none_text", {"additional_info": {"text": None}}, "text must be a str"),
+            ("non_str_key", {"additional_info": {123: "v"}}, f"{p[:-1]} keys must be strings"),
+            ("bad_title", {"additional_info": {"title": 0, "text": "x"}}, f"{p}title {sr}"),
+            ("bad_text", {"additional_info": {"text": False}}, f"{p}text {sr}"),
+            ("truthy_text", {"additional_info": {"text": 123}}, f"{p}text {sr}"),
+            ("bad_code", {"additional_info": {"code_block": b""}}, f"{p}code_block {sr}"),
+            ("none_text", {"additional_info": {"text": None}}, f"{p}text {sr}"),
         ):
             with self.subTest(bad_dict_val=label):
                 err(TypeError, regex, call_kwargs)
