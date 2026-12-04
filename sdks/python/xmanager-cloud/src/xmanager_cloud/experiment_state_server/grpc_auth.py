@@ -148,7 +148,7 @@ def resolve_xmc_origin(endpoint: str, env: Mapping[str, str] | None = None) -> s
     `127.0.0.1`, `::1`, e.g. a port-forward, also behind `dns:///` or
     `dns://<authority>/`) has no deployment of its own and
     resolves to `XMC_API_URL`, `XMANAGER_UI_URL`, or `XMC_DOMAIN` from `env`;
-    an `https://` loopback URL keys its own origin.
+    an `http://` or `https://` loopback URL keys its own origin.
 
     Args:
         endpoint: gRPC endpoint target string.
@@ -238,8 +238,6 @@ def extract_email_from_jwt(token: str) -> str | None:
     try:
         payload = google_jwt.decode(token, verify=False)
     except (ValueError, KeyError, TypeError, RecursionError):
-        return None
-    if not isinstance(payload, dict):
         return None
     for claim in ("email", "preferred_username", "sub"):
         if identity := _clean_identity(payload.get(claim)):
