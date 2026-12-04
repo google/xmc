@@ -255,19 +255,6 @@ class ExperimentStateGRpcApi:
         """
         return self._stub.CreateArtifact(request)
 
-    def get_artifact(
-        self, request: experiment_state_service_pb2.GetArtifactRequest
-    ) -> artifact_pb2.Artifact:
-        """Fetches an artifact by resource name.
-
-        Args:
-            request: GetArtifactRequest protobuf message.
-
-        Returns:
-            Artifact protobuf message.
-        """
-        return self._stub.GetArtifact(request)
-
     def list_artifacts(
         self, request: experiment_state_service_pb2.ListArtifactsRequest
     ) -> experiment_state_service_pb2.ListArtifactsResponse:

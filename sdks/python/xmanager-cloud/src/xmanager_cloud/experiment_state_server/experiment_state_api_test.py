@@ -163,7 +163,6 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
         api = experiment_state_service_pb2
         cases = [
             ("get_experiment", api.GetExperimentRequest(name="e"), experiment_pb2.Experiment()),
-            ("get_artifact", api.GetArtifactRequest(name="a"), artifact_pb2.Artifact()),
             ("list_experiments", api.ListExperimentsRequest(), api.ListExperimentsResponse()),
             ("search_experiments", api.ListExperimentsRequest(), api.ListExperimentsResponse()),
             ("list_work_units", api.ListWorkUnitsRequest(), api.ListWorkUnitsResponse()),
@@ -192,12 +191,16 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
         ]
         self._assert_delegates(cases)
 
-    def test_wrappers_propagate_rpc_errors_and_reject_wrong_request_types(self) -> None:
+    def test_wrappers_propagate_rpc_errors_unchanged(self) -> None:
         rpc_error = grpc.RpcError()
         self._fake_channel.handlers["DeleteArtifact"].side_effect = rpc_error
         with self.assertRaises(grpc.RpcError) as ctx:
             self._api.delete_artifact(experiment_state_service_pb2.DeleteArtifactRequest())
         self.assertIs(ctx.exception, rpc_error)
+
+    def test_fake_channel_pins_each_rpc_request_type(self) -> None:
+        # The wrappers and the generated stub accept any message; this guard
+        # only keeps the delegation tables honest about request types.
         with self.assertRaisesRegex(TypeError, "DeleteArtifactRequest"):
             self._api.delete_artifact(experiment_state_service_pb2.GetArtifactRequest(name="a"))
 
@@ -211,6 +214,7 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
         # them makes adding a wrapper or a new service RPC an explicit change.
         unwrapped = {
             "BatchCreateWorkUnits",
+            "GetArtifact",
             "GetCurrentWorkUnitExecution",
             "GetExperimentStatus",
             "ListWorkUnitExecutions",

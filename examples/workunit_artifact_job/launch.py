@@ -213,7 +213,9 @@ def assert_artifact_parent_and_timestamp(
 def get_artifact(stub: Any, artifact_name: str) -> artifact_pb2.Artifact:
     """Fetches a single artifact by resource name (`artifacts/{aid}`)."""
     request = ess_api_pb2.GetArtifactRequest(name=artifact_name)
-    return stub.get_artifact(request)
+    # ExperimentStateApi in xmanager_cloud wraps create_artifact/list_artifacts
+    # but does not expose a get_artifact() helper, so invoke the gRPC stub directly.
+    return stub._stub.GetArtifact(request)
 
 
 def list_work_unit_artifacts(
