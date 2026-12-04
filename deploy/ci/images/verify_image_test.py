@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -29,8 +30,18 @@ from unittest import mock
 import verify_image
 
 _IMAGES_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _IMAGES_DIR.parents[2]
 _REPO_VERSIONS_PATH = _IMAGES_DIR / "versions.json"
 _REPO_BAKE_PATH = _IMAGES_DIR / "docker-bake.hcl"
+_REPO_TFLINT_PATH = _REPO_ROOT / ".tflint.hcl"
+
+
+def _create_executable(path: Path, mode: int = 0o755) -> Path:
+    """Creates a stub binary file with the given permission mode."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n", encoding="utf-8")
+    path.chmod(mode)
+    return path
 
 
 def _load_manifest() -> dict[str, Any]:
@@ -51,6 +62,20 @@ def _fake_runner_factory(
         ("git", "config", "--system", "--get-all", "safe.directory"): "*",
         ("jq", "--version"): "jq-1.7",
         ("curl", "--version"): "curl 8.5.0",
+        ("go", "version"): f"go version go{tools['go']['version']} linux/amd64",
+        ("ruff", "--version"): f"ruff {tools['ruff']['version']}",
+        ("mypy", "--version"): f"mypy {tools['mypy']['version']}",
+        ("golangci-lint", "--version"): (
+            f"golangci-lint has version {tools['golangci_lint']['version']} "
+            f"built with go{tools['go']['version']}"
+        ),
+        ("actionlint", "-version"): tools["actionlint"]["version"],
+        ("buildifier", "-version"): f"buildifier version: {tools['buildifier']['version']}",
+        ("shellcheck", "--version"): f"version: {tools['shellcheck']['version']}",
+        ("terraform", "version"): f"Terraform v{tools['terraform']['version']}",
+        ("tflint", "--version"): f"TFLint version {tools['tflint']['version']}",
+        ("helm", "version", "--short"): f"v{tools['helm']['version']}+g1234",
+        ("trivy", "--version"): f"Version: {tools['trivy']['version']}",
     }
 
     def _run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -67,9 +92,113 @@ class RunSmokeChecksTest(unittest.TestCase):
 
     def test_base_role_passes(self) -> None:
         failures = verify_image.run_smoke_checks(
-            "base", _load_manifest(), runner=_fake_runner_factory()
+            "base", _load_manifest(), env={}, runner=_fake_runner_factory()
         )
         self.assertEqual(failures, [])
+
+    def test_lint_role_passes_with_preinstalled_plugin_and_default_env(self) -> None:
+        manifest = _load_manifest()
+        plugin_ver = manifest["tools"]["tflint_google_plugin"]["version"]
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            _create_executable(bin_dir / "addlicense")
+            plugin_dir = Path(tmp) / "plugins"
+            _create_executable(
+                plugin_dir
+                / "github.com"
+                / "terraform-linters"
+                / "tflint-ruleset-google"
+                / plugin_ver
+                / "tflint-ruleset-google"
+            )
+            env = {"PATH": str(bin_dir), "TFLINT_PLUGIN_DIR": str(plugin_dir)}
+            failures = verify_image.run_smoke_checks(
+                "lint", manifest, env=env, runner=_fake_runner_factory()
+            )
+            self.assertEqual(failures, [])
+            with mock.patch.dict(os.environ, env, clear=False):
+                default_env_failures = verify_image.run_smoke_checks(
+                    "lint", manifest, runner=_fake_runner_factory()
+                )
+            self.assertEqual(default_env_failures, [])
+
+    def test_lint_role_reports_missing_addlicense_and_invalid_plugin(self) -> None:
+        manifest = _load_manifest()
+        plugin_ver = manifest["tools"]["tflint_google_plugin"]["version"]
+        failures = verify_image.run_smoke_checks(
+            "lint", manifest, env={}, runner=_fake_runner_factory()
+        )
+        self.assertTrue(any("addlicense" in f for f in failures))
+        self.assertTrue(any("TFLINT_PLUGIN_DIR" in f for f in failures))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            _create_executable(bin_dir / "addlicense")
+            plugin_base = (
+                Path(tmp)
+                / "plugins"
+                / "github.com"
+                / "terraform-linters"
+                / "tflint-ruleset-google"
+                / plugin_ver
+            )
+            env = {"PATH": str(bin_dir), "TFLINT_PLUGIN_DIR": str(Path(tmp) / "plugins")}
+            for case, setup in (
+                ("missing_dir", lambda: None),
+                ("empty_dir", lambda: plugin_base.mkdir(parents=True, exist_ok=True)),
+                ("non_executable", lambda: _create_executable(plugin_base / "plugin", mode=0o644)),
+            ):
+                with self.subTest(case=case):
+                    setup()
+                    errs = verify_image.run_smoke_checks(
+                        "lint", manifest, env=env, runner=_fake_runner_factory()
+                    )
+                    self.assertTrue(any("missing executable pre-cached plugin" in f for f in errs))
+
+    def test_lint_role_reports_golangci_lint_go_version_mismatch(self) -> None:
+        manifest = _load_manifest()
+        plugin_ver = manifest["tools"]["tflint_google_plugin"]["version"]
+        gl_ver = manifest["tools"]["golangci_lint"]["version"]
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            _create_executable(bin_dir / "addlicense")
+            plugin_dir = Path(tmp) / "plugins"
+            _create_executable(
+                plugin_dir
+                / "github.com"
+                / "terraform-linters"
+                / "tflint-ruleset-google"
+                / plugin_ver
+                / "tflint-ruleset-google"
+            )
+            bad_runner = _fake_runner_factory(
+                {
+                    ("golangci-lint", "--version"): subprocess.CompletedProcess(
+                        ["golangci-lint", "--version"],
+                        0,
+                        f"golangci-lint has version {gl_ver} built with go1.24.0",
+                        "",
+                    )
+                }
+            )
+            failures = verify_image.run_smoke_checks(
+                "lint",
+                manifest,
+                env={"PATH": str(bin_dir), "TFLINT_PLUGIN_DIR": str(plugin_dir)},
+                runner=bad_runner,
+            )
+            self.assertEqual(len(failures), 1)
+            self.assertIn("golangci-lint", failures[0])
+
+    def test_tflint_google_plugin_version_matches_tflint_hcl(self) -> None:
+        manifest = _load_manifest()
+        tflint_hcl = _REPO_TFLINT_PATH.read_text(encoding="utf-8")
+        match = re.search(
+            r'plugin\s+"google"\s*\{[^}]*version\s*=\s*"([^"]+)"', tflint_hcl, re.DOTALL
+        )
+        self.assertIsNotNone(match, ".tflint.hcl must declare plugin 'google' version")
+        assert match is not None
+        self.assertEqual(manifest["tools"]["tflint_google_plugin"]["version"], match.group(1))
 
     def test_reports_nonzero_exit_and_version_mismatch(self) -> None:
         bad_runner = _fake_runner_factory(
