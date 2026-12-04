@@ -223,6 +223,7 @@ class TestResolveTestScope(unittest.TestCase):
             ),
         )
         targets = discover_bazel_rdeps_targets(["cmd/ui/server.py", "pkg/auth/oauth2/handlers.go"])
+        assert targets is not None
         # The query universe excludes only the npm wrapper, so it can return //cmd/ui py_tests.
         query_expr = mock_run.call_args.args[0][-1]
         self.assertIn("rdeps(//... except set(//cmd/ui:ui_unit_tests), ", query_expr)
@@ -237,7 +238,7 @@ class TestResolveTestScope(unittest.TestCase):
     def test_discover_bazel_rdeps_targets_exception_safety(self, mock_run):
         mock_run.side_effect = Exception("Bazel timeout")
         targets = discover_bazel_rdeps_targets(["pkg/auth/oauth2/handlers.go"])
-        self.assertEqual(targets, [])
+        self.assertIsNone(targets)
 
     @patch("tools.benchmark.resolve_test_scope.subprocess.run")
     def test_discover_bazel_rdeps_targets_nonzero_exit_code(self, mock_run):
@@ -247,7 +248,7 @@ class TestResolveTestScope(unittest.TestCase):
             stderr="ERROR: Failed to run bazel query",
         )
         targets = discover_bazel_rdeps_targets(["pkg/auth/oauth2/handlers.go"])
-        self.assertEqual(targets, [])
+        self.assertIsNone(targets)
 
     @patch("tools.benchmark.resolve_test_scope.subprocess.run")
     def test_resolve_test_scope_rdeps_failure_falls_back_to_all(self, mock_run):
@@ -382,12 +383,13 @@ class TestResolveTestScope(unittest.TestCase):
                 ["internal/storage/spanner/migrations/ess/001_baseline.up.sql"],
                 cwd=base,
             )
+            assert targets is not None
             self.assertIn("//internal/storage/spanner/migrations:migrations_test", targets)
             self.assertIn("//cmd/xid_service/server:server_test", targets)
             # Verify the query argument used the enclosing package
             call_args = mock_run.call_args[0][0]
             query_str = call_args[-1]
-            self.assertIn("//internal/storage/spanner/migrations:all", query_str)
+            self.assertIn("//internal/storage/spanner/migrations:all-targets", query_str)
 
     @patch("tools.benchmark.resolve_test_scope.subprocess.run")
     def test_resolve_test_scope_migration_sql(self, mock_run):
@@ -902,15 +904,15 @@ class TestResolveTestScope(unittest.TestCase):
             )
             self.assertEqual(targets, ["//pkg/auth:auth_test", "//pkg/other:other_test"])
             query_str = mock_run.call_args[0][0][-1]
-            self.assertIn("//pkg/auth:all", query_str)
-            self.assertIn("//pkg/other:all", query_str)
+            self.assertIn("//pkg/auth:all-targets", query_str)
+            self.assertIn("//pkg/other:all-targets", query_str)
 
-            # Unpackaged root non-code file triggers empty rdeps fallback -> backend_mode="all"
+            # Unpackaged root non-code file triggers None rdeps fallback -> backend_mode="all"
             targets_root = discover_bazel_rdeps_targets(
                 ["unknown_root_data.yaml", "pkg/other/foo.go"],
                 cwd=base,
             )
-            self.assertEqual(targets_root, [])
+            self.assertIsNone(targets_root)
 
     @patch.dict(os.environ, {"PATH": os.environ.get("PATH", "")}, clear=True)
     @patch("tools.benchmark.resolve_test_scope.get_git_modified_files")
@@ -1078,7 +1080,7 @@ class TestHelmSuiteScope(unittest.TestCase):
 
 
 class TestRdepsQuery(unittest.TestCase):
-    def _discover(self, files: list[str], **kwargs) -> tuple[list[str], str]:
+    def _discover(self, files: list[str], **kwargs) -> tuple[list[str] | None, str]:
         stderr = io.StringIO()
         with redirect_stderr(stderr):
             targets = discover_bazel_rdeps_targets(files, **kwargs)
@@ -1124,7 +1126,7 @@ class TestRdepsQuery(unittest.TestCase):
             returncode=3, stdout="", stderr="ERROR: no such package '@@rules_go+//go'"
         )
         targets, warnings = self._discover(["pkg/auth/oauth2/handlers.go"])
-        self.assertEqual(targets, [])
+        self.assertIsNone(targets)
         self.assertIn(
             "::warning::Running the full backend suite: bazel query failed with exit code 3\n",
             warnings,
@@ -1135,7 +1137,7 @@ class TestRdepsQuery(unittest.TestCase):
     def test_query_exception_warns(self, mock_run):
         mock_run.side_effect = subprocess.TimeoutExpired("bazel", RDEPS_QUERY_TIMEOUT_SECONDS)
         targets, warnings = self._discover(["pkg/auth/oauth2/handlers.go"])
-        self.assertEqual(targets, [])
+        self.assertIsNone(targets)
         self.assertIn(
             "::warning::Running the full backend suite: bazel query encountered exception: "
             "Command 'bazel' timed out after 600 seconds",
@@ -1148,10 +1150,10 @@ class TestRdepsQuery(unittest.TestCase):
             returncode=0, stdout="//cmd/ui:ui_unit_tests\n", stderr=""
         )
         targets, warnings = self._discover(["pkg/auth/oauth2/handlers.go"])
-        self.assertEqual(targets, [])
+        self.assertIsNone(targets)
         self.assertIn(
             "::warning::Running the full backend suite: bazel query found no tests that depend "
-            "on //pkg/auth/oauth2:all",
+            "on //pkg/auth/oauth2:all-targets",
             warnings,
         )
 
@@ -1163,7 +1165,7 @@ class TestRdepsQuery(unittest.TestCase):
             outside_code, outside_warnings = self._discover(["../outside.go"], cwd=Path(tmpdir))
         ui_only, ui_only_warnings = self._discover(["cmd/ui/src/styles.css"])
         mock_run.assert_not_called()
-        self.assertEqual((unpackaged, outside_code, ui_only), ([], [], []))
+        self.assertEqual((unpackaged, outside_code, ui_only), (None, None, None))
         self.assertIn(
             "::warning::Running the full backend suite: root_data.yaml is not inside a Bazel "
             "package",
@@ -1314,6 +1316,181 @@ class TestCiScope(unittest.TestCase):
             ["pkg/auth/auth.go"], cwd=None, repository_cache="/cache/bazel-repo"
         )
         self.assertEqual(scope["backend_mode"], "rdeps")
+
+
+class TestDeployDataBazelScoping(unittest.TestCase):
+    """Hermetic tests for routing Bazel-packaged deploy/ data files through rdeps."""
+
+    @staticmethod
+    def _create_deploy_tree(root: Path) -> None:
+        (root / "BUILD.bazel").touch()
+        for rel_pkg in (
+            "deploy/ci",
+            "deploy/ci/images",
+            "deploy/bigquery",
+            "deploy/clickhouse",
+            "deploy/addons/metrics",
+            "deploy/profiles",
+            "deploy/profiles/stable-2026a",
+            "deploy/ctk_v2",
+            "pkg/auth/oauth2",
+        ):
+            pkg_dir = root / rel_pkg
+            pkg_dir.mkdir(parents=True, exist_ok=True)
+            (pkg_dir / "BUILD.bazel").touch()
+        for unpackaged_dir in (
+            "deploy/addons/multikueue/manifests",
+            "deploy/local",
+            "deploy/ctk_v2/modules/gke",
+            "deploy/ctk_v2/modules/artifact-registry-iam/tests",
+        ):
+            (root / unpackaged_dir).mkdir(parents=True, exist_ok=True)
+
+    @patch("tools.benchmark.resolve_test_scope.subprocess.run")
+    def test_packaged_deploy_data_files_resolve_bazel_tests(self, mock_run):
+        cases = (
+            (
+                "deploy/ci/images/versions.json",
+                "//deploy/ci/images:all-targets",
+                "//deploy/ci/images:images_test",
+            ),
+            (
+                "deploy/ci/images/docker-bake.hcl",
+                "//deploy/ci/images:all-targets",
+                "//deploy/ci/images:images_test",
+            ),
+            (
+                "deploy/ci/images/Dockerfile.base",
+                "//deploy/ci/images:all-targets",
+                "//deploy/ci/images:images_test",
+            ),
+            (
+                "deploy/bigquery/schema.json",
+                "//deploy/bigquery:all-targets",
+                "//deploy/bigquery:schema_test",
+            ),
+            (
+                "deploy/clickhouse/schema.sql",
+                "//deploy/clickhouse:all-targets",
+                "//deploy/clickhouse:schema_test",
+            ),
+            (
+                "deploy/addons/metrics/manifests/metrics-addons.yaml",
+                "//deploy/addons/metrics:all-targets",
+                "//deploy/clickhouse:schema_test",
+            ),
+            (
+                "deploy/profiles/stable-2026a/values.schema.json",
+                "//deploy/profiles/stable-2026a:all-targets",
+                "//pkg/components/linter:linter_test",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            self._create_deploy_tree(base)
+            for rel_path, expected_pkg_target, expected_test in cases:
+                with self.subTest(path=rel_path):
+                    mock_run.reset_mock()
+                    mock_run.return_value = unittest.mock.Mock(
+                        returncode=0, stdout=f"{expected_test}\n", stderr=""
+                    )
+                    self.assertFalse(is_non_code_file(rel_path, cwd=base))
+                    scope = resolve_test_scope([rel_path], use_rdeps=True, cwd=base)
+                    self.assertTrue(scope["run_backend"])
+                    self.assertFalse(scope["run_ui"])
+                    self.assertEqual(scope["backend_mode"], "rdeps")
+                    self.assertEqual(scope["bazel_targets"], expected_test)
+                    self.assertIn(expected_pkg_target, mock_run.call_args.args[0][-1])
+
+    @patch("tools.benchmark.resolve_test_scope.subprocess.run")
+    def test_negative_deploy_files_do_not_trigger_backend_tests(self, mock_run):
+        negative_paths = (
+            "deploy/ci/images/README.md",
+            "deploy/ctk_v2/modules/gke/main.tf",
+            "deploy/ctk_v2/modules/gke/terraform.tfvars",
+            "deploy/ctk_v2/modules/artifact-registry-iam/tests/main.tftest.hcl",
+            "deploy/addons/multikueue/manifests/multikueue-worker.yaml",
+            "deploy/local/redpanda-standalone.yaml",
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            self._create_deploy_tree(base)
+            for rel_path in negative_paths:
+                with self.subTest(path=rel_path):
+                    self.assertTrue(is_non_code_file(rel_path, cwd=base))
+                    scope = resolve_test_scope([rel_path], use_rdeps=True, cwd=base)
+                    self.assertFalse(scope["run_backend"])
+                    self.assertFalse(scope["run_ui"])
+                    self.assertEqual(scope["backend_mode"], "none")
+                    self.assertEqual(scope["bazel_targets"], "")
+        mock_run.assert_not_called()
+
+    @patch("tools.benchmark.resolve_test_scope.subprocess.run")
+    def test_deploy_data_files_with_zero_rdeps_resolve_to_empty_backend_scope(self, mock_run):
+        mock_run.return_value = unittest.mock.Mock(returncode=0, stdout="", stderr="")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            self._create_deploy_tree(base)
+            for rel_path, expected_helm in (
+                ("deploy/ci/bazel-remote-cache.yaml", False),
+                ("deploy/ctk_v2/xmc-deployment-template.yaml", True),
+            ):
+                with self.subTest(path=rel_path):
+                    stderr = io.StringIO()
+                    with redirect_stderr(stderr):
+                        scope = resolve_test_scope([rel_path], use_rdeps=True, cwd=base)
+                    self.assertEqual(
+                        (
+                            scope["run_backend"],
+                            scope["run_ui"],
+                            scope["backend_mode"],
+                            scope["bazel_targets"],
+                            scope["run_helm"],
+                        ),
+                        (False, False, "none", "", expected_helm),
+                    )
+                    self.assertEqual(stderr.getvalue(), "")
+
+            # Preserves UI suite when paired with a zero-rdeps deploy data file
+            scope_with_ui = resolve_test_scope(
+                ["deploy/ci/bazel-remote-cache.yaml", "cmd/ui/src/app/app.component.ts"],
+                use_rdeps=True,
+                cwd=base,
+            )
+            self.assertEqual(
+                (
+                    scope_with_ui["run_backend"],
+                    scope_with_ui["run_ui"],
+                    scope_with_ui["backend_mode"],
+                    scope_with_ui["bazel_targets"],
+                ),
+                (False, True, "none", ""),
+            )
+
+            # Regular backend code file with 0 rdeps still warns and falls back to all
+            stderr_code = io.StringIO()
+            with redirect_stderr(stderr_code):
+                scope_mixed = resolve_test_scope(
+                    ["deploy/ci/bazel-remote-cache.yaml", "pkg/auth/oauth2/handlers.go"],
+                    use_rdeps=True,
+                    cwd=base,
+                )
+            self.assertEqual(
+                (scope_mixed["run_backend"], scope_mixed["backend_mode"]), (True, "all")
+            )
+            self.assertIn("::warning::Running the full backend suite:", stderr_code.getvalue())
+
+            # Bazel query error on deploy data file still fails open to all
+            mock_run.return_value = unittest.mock.Mock(
+                returncode=1, stdout="", stderr="ERROR: query failed"
+            )
+            stderr_err = io.StringIO()
+            with redirect_stderr(stderr_err):
+                scope_err = resolve_test_scope(
+                    ["deploy/ci/bazel-remote-cache.yaml"], use_rdeps=True, cwd=base
+                )
+            self.assertEqual((scope_err["run_backend"], scope_err["backend_mode"]), (True, "all"))
+            self.assertIn("bazel query failed with exit code 1", stderr_err.getvalue())
 
 
 if __name__ == "__main__":

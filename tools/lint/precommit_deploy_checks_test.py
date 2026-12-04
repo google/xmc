@@ -396,10 +396,69 @@ class DeployChecksTest(unittest.TestCase):
         ):
             self.assertNotRegex(path, kwargs["fix_pattern"])
 
+    def test_should_run_security_fix_mode_matches_deploy_dockerfiles_and_trivyignore(self):
+        for path in (
+            "deploy/ci/images/Dockerfile.base",
+            "deploy/foo/Dockerfile",
+            "deploy/Dockerfile",
+            ".trivyignore",
+            "deploy/ctk_v2/modules/gke/main.tf",
+            "deploy/addons/metrics/manifests/metrics-addons.yaml",
+            "deploy/helm/templates/_helpers.tpl",
+        ):
+            with (
+                self.subTest(positive_path=path),
+                mock.patch.object(gates, "git_staged_paths", return_value=[path]),
+            ):
+                self.assertTrue(deploy_checks._should_run_security("fix", Path("/unused")))
+
+        for path in (
+            "examples/sidecar/Dockerfile",
+            "test/e2e/testdata/vizier/Dockerfile",
+            "deploy/ci/README.md",
+            "deploy/bigquery/schema.json",
+            "deploy/foo/notDockerfile",
+            "deploy/foo/Dockerfile/notes.txt",
+            "sub/.trivyignore",
+        ):
+            with (
+                self.subTest(negative_path=path),
+                mock.patch.object(gates, "git_staged_paths", return_value=[path]),
+            ):
+                self.assertFalse(deploy_checks._should_run_security("fix", Path("/unused")))
+
+    def test_should_run_security_check_mode_scans_deploy_dockerfiles_and_trivyignore(self):
+        for rel_path in (
+            "deploy/ci/images/Dockerfile.base",
+            "deploy/foo/Dockerfile",
+            ".trivyignore",
+        ):
+            with (
+                self.subTest(positive_rel_path=rel_path),
+                tempfile.TemporaryDirectory() as tmp_root,
+            ):
+                root = Path(tmp_root)
+                target = root / rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("", encoding="utf-8")
+                self.assertTrue(deploy_checks._should_run_security("check", root))
+
+        with tempfile.TemporaryDirectory() as tmp_root:
+            root = Path(tmp_root)
+            for rel_path in (
+                "examples/sidecar/Dockerfile",
+                "test/e2e/testdata/vizier/Dockerfile",
+                "deploy/ci/README.md",
+            ):
+                target = root / rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("", encoding="utf-8")
+            self.assertFalse(deploy_checks._should_run_security("check", root))
+
     def test_check_security_pass_fail_and_skip(self):
         ctx_skip = gates.RunContext(mode="check")
         with (
-            mock.patch.object(gates, "should_run_scope", return_value=False),
+            mock.patch.object(deploy_checks, "_should_run_security", return_value=False),
             mock.patch.object(gates, "exec_cmd") as exec_skip,
         ):
             deploy_checks.check_security(ctx_skip)
@@ -407,41 +466,95 @@ class DeployChecksTest(unittest.TestCase):
 
         ctx_missing = gates.RunContext(mode="fix")
         with (
-            mock.patch.object(gates, "should_run_scope", return_value=True),
+            mock.patch.object(deploy_checks, "_should_run_security", return_value=True),
             mock.patch.object(gates, "resolve_local_or_docker", return_value=None),
             mock.patch.object(gates, "exec_cmd") as exec_missing,
         ):
             deploy_checks.check_security(ctx_missing)
         exec_missing.assert_not_called()
 
-        ctx_sec = gates.RunContext(mode="check")
-        with (
-            mock.patch.object(gates, "should_run_scope", return_value=True),
-            mock.patch.object(gates, "resolve_local_or_docker", return_value=(["trivy"], False)),
-            mock.patch.object(
-                gates, "exec_cmd", return_value=subprocess.CompletedProcess([], 0, "", "")
-            ) as ok_exec,
-            mock.patch("sys.stdout", new_callable=io.StringIO),
-        ):
-            deploy_checks.check_security(ctx_sec)
-        self.assertFalse(ctx_sec.failed)
-        self.assertEqual(
-            ok_exec.call_args.args[0],
-            ["trivy", "config", "--skip-check-update", "--severity", "HIGH,CRITICAL", "deploy/"],
-        )
-        self.assertEqual(ok_exec.call_args.kwargs["cwd"], gates.REPO_ROOT)
+        with tempfile.TemporaryDirectory() as tmp_root:
+            root = Path(tmp_root)
+            ctx_no_ignore = gates.RunContext(mode="check")
+            with (
+                mock.patch.object(gates, "REPO_ROOT", root),
+                mock.patch.object(deploy_checks, "_should_run_security", return_value=True),
+                mock.patch.object(
+                    gates, "resolve_local_or_docker", return_value=(["trivy"], False)
+                ),
+                mock.patch.object(
+                    gates, "exec_cmd", return_value=subprocess.CompletedProcess([], 0, "", "")
+                ) as ok_exec,
+                mock.patch("sys.stdout", new_callable=io.StringIO),
+            ):
+                deploy_checks.check_security(ctx_no_ignore)
+            self.assertFalse(ctx_no_ignore.failed)
+            self.assertEqual(
+                ok_exec.call_args.args[0],
+                [
+                    "trivy",
+                    "config",
+                    "--skip-check-update",
+                    "--exit-code",
+                    "1",
+                    "--severity",
+                    "HIGH,CRITICAL",
+                    "deploy/",
+                ],
+            )
+            self.assertEqual(ok_exec.call_args.kwargs["cwd"], root)
 
-        ctx_fail = gates.RunContext(mode="check")
-        with (
-            mock.patch.object(gates, "should_run_scope", return_value=True),
-            mock.patch.object(gates, "resolve_local_or_docker", return_value=(["trivy"], False)),
-            mock.patch.object(
-                gates, "exec_cmd", return_value=subprocess.CompletedProcess([], 1, "", "")
-            ),
-            mock.patch("sys.stdout", new_callable=io.StringIO),
-        ):
-            deploy_checks.check_security(ctx_fail)
-        self.assertTrue(ctx_fail.failed)
+            (root / ".trivyignore").write_text("KSV-0014\n", encoding="utf-8")
+            ctx_with_ignore = gates.RunContext(mode="fix")
+            with (
+                mock.patch.object(gates, "REPO_ROOT", root),
+                mock.patch.object(
+                    gates, "git_staged_paths", return_value=["deploy/ci/images/Dockerfile.base"]
+                ),
+                mock.patch.object(
+                    gates, "resolve_local_or_docker", return_value=(["trivy"], False)
+                ),
+                mock.patch.object(
+                    gates, "exec_cmd", return_value=subprocess.CompletedProcess([], 0, "", "")
+                ) as ignore_exec,
+                mock.patch("sys.stdout", new_callable=io.StringIO),
+            ):
+                deploy_checks.check_security(ctx_with_ignore)
+            self.assertFalse(ctx_with_ignore.failed)
+            self.assertEqual(
+                ignore_exec.call_args.args[0],
+                [
+                    "trivy",
+                    "config",
+                    "--skip-check-update",
+                    "--exit-code",
+                    "1",
+                    "--severity",
+                    "HIGH,CRITICAL",
+                    "--ignorefile",
+                    ".trivyignore",
+                    "deploy/",
+                ],
+            )
+
+            ctx_fail = gates.RunContext(mode="check")
+            with (
+                mock.patch.object(gates, "REPO_ROOT", root),
+                mock.patch.object(
+                    gates, "resolve_local_or_docker", return_value=(["trivy"], False)
+                ),
+                mock.patch.object(
+                    gates, "exec_cmd", return_value=subprocess.CompletedProcess([], 1, "", "")
+                ) as fail_exec,
+                mock.patch("sys.stdout", new_callable=io.StringIO),
+            ):
+                deploy_checks.check_security(ctx_fail)
+            self.assertTrue(ctx_fail.failed)
+            self.assertIn("--exit-code", fail_exec.call_args.args[0])
+            self.assertEqual(
+                fail_exec.call_args.args[0][fail_exec.call_args.args[0].index("--exit-code") + 1],
+                "1",
+            )
 
     def test_check_deploy_runs_all_subgates(self):
         ctx = gates.RunContext(mode="check")
