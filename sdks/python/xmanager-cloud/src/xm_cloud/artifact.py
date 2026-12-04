@@ -58,9 +58,10 @@ class Artifact:
         (`experiments/{xid}/.../artifacts/{aid}`) resource names.
 
         Raises:
-            ValueError: If the artifact name is empty, does not end in an
-                `artifacts/{aid}` collection segment, or has a non-canonical or
-                out-of-range artifact ID.
+            ValueError: If the artifact name is empty, contains whitespace or
+                non-printable characters, does not end in an `artifacts/{aid}`
+                collection segment, or has a non-canonical or out-of-range
+                artifact ID.
         """
         resource_name = self._proto.name
         if not resource_name:
@@ -143,11 +144,11 @@ class Artifact:
 
 
 def _validate_resource_name(value: Any, field_name: str) -> str:
-    """Validates a required non-empty printable resource name string."""
+    """Validates a required non-empty printable resource name string without whitespace."""
     if not isinstance(value, str):
         raise TypeError(f"{field_name} must be a str, got {type(value).__name__}")
     if not value or any(ch.isspace() or not ch.isprintable() for ch in value):
-        raise ValueError(f"{field_name} must be a non-empty printable string.")
+        raise ValueError(f"{field_name} must be a non-empty printable string without whitespace.")
     return value
 
 
@@ -205,9 +206,9 @@ def list_artifacts(
     Raises:
         TypeError: If `parent_resource_name`, `filter_query`, `page_token`, or
             `page_size` has an invalid type.
-        ValueError: If `parent_resource_name` is empty or non-printable, if
-            `filter_query` or `page_token` is not valid UTF-8, or if `page_size`
-            is negative or exceeds the int32 maximum.
+        ValueError: If `parent_resource_name` is empty, contains whitespace, or
+            is non-printable, if `filter_query` or `page_token` is not valid
+            UTF-8, or if `page_size` is negative or exceeds the int32 maximum.
         grpc.RpcError: If the underlying Experiment State Server RPC fails.
     """
     validated_parent = _validate_resource_name(parent_resource_name, "parent_resource_name")
@@ -243,7 +244,8 @@ def delete_artifact(
 
     Raises:
         TypeError: If `artifact_name` is not a `str`.
-        ValueError: If `artifact_name` is empty or non-printable.
+        ValueError: If `artifact_name` is empty, contains whitespace, or is
+            non-printable.
         grpc.RpcError: If the underlying Experiment State Server RPC fails.
     """
     validated_name = _validate_resource_name(artifact_name, "artifact_name")

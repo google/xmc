@@ -409,7 +409,10 @@ class ListArtifactsTest(unittest.TestCase):
         for bad_parent in bad_parent_values:
             with self.subTest(bad_parent=repr(bad_parent)):
                 self.stub.reset_mock(return_value=True, side_effect=True)
-                with self.assertRaisesRegex(ValueError, "parent_resource_name must be a non-empty"):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    r"parent_resource_name must be a non-empty printable string without whitespace\.",
+                ):
                     artifact.list_artifacts(self.stub, bad_parent)
                 self.stub.search_artifacts.assert_not_called()
                 self.stub.list_artifacts.assert_not_called()
@@ -506,7 +509,10 @@ class DeleteArtifactTest(unittest.TestCase):
         ):
             with self.subTest(bad_val=repr(bad_name)):
                 self.stub.reset_mock(return_value=True, side_effect=True)
-                with self.assertRaisesRegex(ValueError, "artifact_name must be a non-empty"):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    r"artifact_name must be a non-empty printable string without whitespace\.",
+                ):
                     artifact.delete_artifact(self.stub, bad_name)
                 self.stub.delete_artifact.assert_not_called()
 
