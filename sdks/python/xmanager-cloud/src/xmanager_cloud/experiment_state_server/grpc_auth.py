@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Authentication, identity resolution, and secure TLS gRPC channel setup for XMC."""
+"""Authentication, identity resolution, and gRPC channel setup for XMC."""
 
 from __future__ import annotations
 
@@ -23,6 +23,10 @@ import logging
 import math
 import os
 import re
+import sys
+import threading
+import time
+import urllib.parse
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -51,6 +55,13 @@ _USERINFO_SCOPES = (
     "https://www.googleapis.com/auth/userinfo.email",
 )
 _USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
+# Google Cloud IAM OIDC tokens live 3600 s; refresh at 3300 s (55 min) to leave
+# a 5-minute buffer for clock skew and in-flight RPCs.
+_TOKEN_TTL_SEC = 3300.0
+_TRUTHY_VALUES = frozenset({"true", "1", "yes"})
+_SERVICE_ACCOUNT_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$")
+_IAM_SCOPES = ("https://www.googleapis.com/auth/cloud-platform",)
+_IAM_ID_TOKEN_URL = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{client_sa}:generateIdToken"
 
 
 def _is_valid_header_value(value: str) -> bool:
@@ -272,22 +283,6 @@ def _email_from_token(token: str | None) -> str | None:
     return None
 
 
-def _email_from_env_or_cli(
-    env: Mapping[str, str],
-    endpoint: str | None = None,
-) -> str | None:
-    """Resolves user email from `XMC_USER_EMAIL` or the bearer token's JWT claims.
-
-    The bearer token is `XMC_AUTH_TOKEN` if set (even if it is not header-safe,
-    in which case it yields no identity), else the cached `xmc login` token for
-    `endpoint`, matching the token `create_grpc_channel` sends.
-    """
-    if env_email := _env_user_email(env):
-        return env_email
-    token = env.get("XMC_AUTH_TOKEN", "").strip() or load_cached_cli_token(endpoint, env)
-    return _email_from_token(token)
-
-
 def _fetch_userinfo_email(creds: Any, request: Any) -> str:
     """Fetches the authenticated user's email from Google's OIDC userinfo API."""
     with auth_requests.AuthorizedSession(creds, auth_request=request) as authed_session:
@@ -356,6 +351,14 @@ def _email_from_id_token(raw_id_token: str, request: Any) -> str | None:
     return claim_email
 
 
+def _default_credentials(scopes: tuple[str, ...], request: _BoundedTimeoutRequest) -> Any:
+    """Returns valid ADC credentials for `scopes`, refreshed through `request`."""
+    creds, _ = google.auth.default(scopes=list(scopes), request=request)
+    if not creds.valid:
+        creds.refresh(request)
+    return creds
+
+
 def _email_from_adc() -> str:
     """Resolves the ADC identity: service account, ID token claim, then userinfo.
 
@@ -365,9 +368,7 @@ def _email_from_adc() -> str:
     try:
         request = _BoundedTimeoutRequest()
         with contextlib.closing(request.session):
-            creds, _ = google.auth.default(scopes=list(_USERINFO_SCOPES), request=request)
-            if not creds.valid:
-                creds.refresh(request)
+            creds = _default_credentials(_USERINFO_SCOPES, request)
             if sa_email := _clean_identity(getattr(creds, "service_account_email", None)):
                 _LOGGER.info("Using service account email.")
                 return sa_email
@@ -377,6 +378,17 @@ def _email_from_adc() -> str:
             return _fetch_userinfo_email(creds, request)
     except Exception as exc:
         raise RuntimeError("Failed to get current user email") from exc
+
+
+def _audit_email(source: Mapping[str, str], token: str | None | Callable[[], str | None]) -> str:
+    """Returns `XMC_USER_EMAIL`, else `token`'s JWT email, else the ADC identity.
+
+    A callable `token` runs only when `XMC_USER_EMAIL` is unset or invalid.
+    """
+    if env_email := _env_user_email(source):
+        return env_email
+    resolved_token = token() if callable(token) else token
+    return _email_from_token(resolved_token) or _email_from_adc()
 
 
 def get_current_user_email(
@@ -402,9 +414,91 @@ def get_current_user_email(
         RuntimeError: If the user email cannot be retrieved.
     """
     source = os.environ if env is None else env
-    if email := _email_from_env_or_cli(source, endpoint=endpoint):
-        return email
-    return _email_from_adc()
+    return _audit_email(
+        source,
+        lambda: source.get("XMC_AUTH_TOKEN", "").strip() or load_cached_cli_token(endpoint, source),
+    )
+
+
+def _validate_service_account_email(client_sa: str) -> str:
+    """Returns stripped `client_sa` if it is safe to interpolate into the IAM URL path."""
+    cleaned = client_sa.strip() if isinstance(client_sa, str) else ""
+    if len(cleaned) > 256 or ".." in cleaned or not _SERVICE_ACCOUNT_RE.fullmatch(cleaned):
+        raise ValueError("Invalid service account email for IAM token impersonation.")
+    return cleaned
+
+
+class IamIdTokenProvider:
+    """Thread-safe provider that fetches and caches Google Cloud IAM OIDC ID tokens.
+
+    Concurrent callers wait on one lock while a token is fetched, so only one
+    fetch runs at a time. Each HTTP call in a fetch has `_HTTP_TIMEOUT_SEC`
+    connect and read timeouts, but the fetch as a whole has no total deadline.
+    """
+
+    def __init__(self, client_sa: str, audience: str) -> None:
+        """Initializes the IAM ID token provider.
+
+        Args:
+            client_sa: Service account email to impersonate via IAM Credentials.
+            audience: Target IAP OAuth client ID audience.
+
+        Raises:
+            ValueError: If `client_sa` is not a valid service account email or
+                `audience` is empty or not header-safe.
+        """
+        self._client_sa = _validate_service_account_email(client_sa)
+        cleaned_audience = _clean_identity(audience)
+        if not cleaned_audience:
+            raise ValueError("Invalid audience for IAM ID token provider.")
+        self._audience = cleaned_audience
+        self._cached_token: str | None = None
+        self._expiry_time = 0.0
+        self._lock = threading.Lock()
+
+    def _fetch_token(self) -> str:
+        """Fetches a fresh OIDC ID token from the IAM Credentials API."""
+        url = _IAM_ID_TOKEN_URL.format(client_sa=urllib.parse.quote(self._client_sa, safe="@"))
+        body = {"audience": self._audience, "includeEmail": True}
+        try:
+            request = _BoundedTimeoutRequest()
+            with contextlib.closing(request.session):
+                creds = _default_credentials(_IAM_SCOPES, request)
+                with auth_requests.AuthorizedSession(creds, auth_request=request) as session:
+                    response = session.post(
+                        url,
+                        json=body,
+                        timeout=_HTTP_TIMEOUT_SEC,
+                        allow_redirects=False,
+                        stream=True,
+                    )
+                    with contextlib.closing(response):
+                        if response.status_code != 200:
+                            raise RuntimeError(
+                                f"IAM generateIdToken failed: HTTP {response.status_code}"
+                            )
+                        token = _read_bounded_json(response).get("token")
+            if not isinstance(token, str) or not _is_valid_token(token.strip()):
+                raise ValueError("IAM generateIdToken returned an invalid or empty token.")
+            return token.strip()
+        except Exception as exc:
+            raise RuntimeError("Failed to get identity token via IAM impersonation") from exc
+
+    def __call__(self) -> str:
+        """Returns a cached ID token, refreshing it after `_TOKEN_TTL_SEC`.
+
+        Returns:
+            OIDC identity token string.
+
+        Raises:
+            RuntimeError: If fetching a fresh token fails.
+        """
+        with self._lock:
+            now = time.monotonic()
+            if self._cached_token is None or now >= self._expiry_time:
+                self._cached_token = self._fetch_token()
+                self._expiry_time = now + _TOKEN_TTL_SEC
+            return self._cached_token
 
 
 # grpcio ships no type stubs in the repository mypy environment.
@@ -464,6 +558,68 @@ class AuditMetadataInterceptor(grpc.UnaryUnaryClientInterceptor):  # type: ignor
         return continuation(client_call_details._replace(metadata=metadata), request)
 
 
+class BearerAuthInterceptor(grpc.UnaryUnaryClientInterceptor):  # type: ignore[misc]
+    """gRPC client interceptor adding bearer-token and audit metadata (plaintext channels)."""
+
+    def __init__(self, token: str | Callable[[], str], user_email: str = "") -> None:
+        """Initializes the interceptor with a token or token provider.
+
+        Args:
+            token: Static bearer token (empty sends none) or zero-argument provider.
+            user_email: Optional audit email to attach as `x-goog-user-email`.
+
+        Raises:
+            TypeError: If `token` is neither a string nor a callable.
+            ValueError: If a static `token` or `user_email` is not header-safe.
+        """
+        cleaned_email = user_email.strip()
+        if cleaned_email and not _clean_identity(cleaned_email):
+            raise ValueError("user_email contains invalid header characters or is too long.")
+        if isinstance(token, str):
+            cleaned_token = token.strip()
+            if cleaned_token and not _is_valid_token(cleaned_token):
+                raise ValueError("Bearer token contains invalid header characters.")
+            self._token_provider: Callable[[], str] = lambda: cleaned_token
+        elif callable(token):
+            self._token_provider = token
+        else:
+            raise TypeError("Bearer token must be a string or a callable.")
+        self._user_email = cleaned_email
+
+    def intercept_unary_unary(
+        self,
+        continuation: Callable[[Any, Any], Any],
+        client_call_details: Any,
+        request: Any,
+    ) -> Any:
+        """Appends authorization and audit metadata and invokes `continuation`.
+
+        Args:
+            continuation: Next interceptor or RPC invoker.
+            client_call_details: Outgoing call details.
+            request: Outgoing protobuf request.
+
+        Returns:
+            The response future or value returned by `continuation`.
+
+        Raises:
+            ValueError: If the token provider returns a non-string or unsafe token.
+            Exception: Whatever a callable token provider raises (for example,
+                `IamIdTokenProvider`'s `RuntimeError`) propagates unchanged.
+        """
+        metadata = list(client_call_details.metadata or [])
+        raw_token = self._token_provider()
+        if not isinstance(raw_token, str):
+            raise ValueError("Bearer token provider returned a non-string value.")
+        if cleaned_token := raw_token.strip():
+            if not _is_valid_token(cleaned_token):
+                raise ValueError("Bearer token contains invalid header characters.")
+            metadata.append(("authorization", f"Bearer {cleaned_token}"))
+        if self._user_email:
+            metadata.append(("x-goog-user-email", self._user_email))
+        return continuation(client_call_details._replace(metadata=metadata), request)
+
+
 def _build_secure_channel(
     endpoint: str,
     token_provider: Callable[[], str],
@@ -492,56 +648,215 @@ def _connect_channel(channel: grpc.Channel) -> grpc.Channel:
     return channel
 
 
-def _resolve_channel_identity(endpoint: str, source: Mapping[str, str]) -> tuple[str, str]:
-    """Resolves bearer token (explicit or cached CLI) and audit email.
+def _build_insecure_channel(endpoint: str, token: str, user_email: str) -> grpc.Channel:
+    """Builds a plaintext gRPC channel with a `BearerAuthInterceptor`."""
+    interceptor = BearerAuthInterceptor(token=token, user_email=user_email)
+    channel = grpc.insecure_channel(endpoint)
+    try:
+        return grpc.intercept_channel(channel, interceptor)
+    except BaseException:
+        channel.close()
+        raise
 
-    The email comes from `XMC_USER_EMAIL`, then the bearer token's JWT claims,
-    then ADC (`_email_from_adc`), so the credentials file is read at most once.
+
+def _explicit_token(source: Mapping[str, str]) -> str:
+    """Returns the stripped `XMC_AUTH_TOKEN`, or "" if unset.
+
+    Raises:
+        ValueError: If `XMC_AUTH_TOKEN` is not header-safe.
     """
-    explicit_token = source.get("XMC_AUTH_TOKEN", "").strip()
-    if explicit_token and not _is_valid_token(explicit_token):
+    token = source.get("XMC_AUTH_TOKEN", "").strip()
+    if token and not _is_valid_token(token):
         raise ValueError("XMC_AUTH_TOKEN contains invalid header characters.")
-    auth_token = explicit_token or load_cached_cli_token(endpoint, source)
-    if not auth_token:
+    return token
+
+
+def _resolve_channel_identity(endpoint: str, source: Mapping[str, str]) -> tuple[str | None, str]:
+    """Resolves the bearer token (explicit or cached CLI, else None) and audit email.
+
+    The email comes from `_audit_email`, so the credentials file is read at most once.
+    """
+    auth_token = _explicit_token(source) or load_cached_cli_token(endpoint, source)
+    return auth_token, _audit_email(source, auth_token)
+
+
+def _stdin_is_tty() -> bool:
+    """Returns whether stdin is an open TTY."""
+    try:
+        return bool(sys.stdin) and bool(sys.stdin.isatty())
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _prompt_required_value(
+    env: Mapping[str, str], var_name: str, warning_msg: str, *, interactive: bool
+) -> str:
+    """Returns `var_name` from `env`, or prompts for it when `interactive` and on a TTY."""
+    if value := env.get(var_name, "").strip():
+        return value
+    _LOGGER.warning("%s", warning_msg)
+    if not (interactive and _stdin_is_tty()):
         raise RuntimeError(
-            "No authentication token available; set XMC_AUTH_TOKEN or run `xmc login`."
+            f"{var_name} is required and cannot be prompted for here. "
+            f"Set the {var_name} environment variable."
         )
-    if resolved_email := _env_user_email(source) or _email_from_token(auth_token):
-        return auth_token, resolved_email
-    return auth_token, _email_from_adc()
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                stream.flush()
+    try:
+        entered = input(f"Enter {var_name}: ").strip()
+    except (EOFError, OSError, ValueError, AttributeError, RuntimeError) as exc:
+        raise RuntimeError(
+            f"{var_name} is required; set the {var_name} environment variable."
+        ) from exc
+    if not entered:
+        raise RuntimeError(f"{var_name} cannot be empty.")
+    return entered
+
+
+def _resolve_token_provider(
+    auth_token: str | None, env: Mapping[str, str], *, interactive: bool
+) -> Callable[[], str]:
+    """Returns a provider for `auth_token`, else IAP impersonation via `IamIdTokenProvider`."""
+    if auth_token:
+        return lambda: auth_token
+    iap_client_id = _prompt_required_value(
+        env,
+        "IAP_CLIENT_ID",
+        "IAP_CLIENT_ID not set. It should be the OAuth client ID used by IAP for your backend.",
+        interactive=interactive,
+    )
+    client_sa = _prompt_required_value(
+        env,
+        "XMC_CLIENT_SA",
+        "XMC_CLIENT_SA not set. It should be the email of the service account to impersonate "
+        "(e.g., xmc-client-username@my-project-id.iam.gserviceaccount.com).",
+        interactive=interactive,
+    )
+    return IamIdTokenProvider(client_sa=client_sa, audience=iap_client_id)
+
+
+def _insecure_audit_email(source: Mapping[str, str], token: str) -> str:
+    """Returns `_audit_email` for an insecure channel, or "" if none resolves."""
+    try:
+        return _audit_email(source, token)
+    except RuntimeError as exc:
+        _LOGGER.warning(
+            "No audit email for the insecure channel (%s); sending none.", type(exc).__name__
+        )
+        return ""
+
+
+def _connect_insecure_channel(
+    endpoint_url: str,
+    target: str,
+    source: Mapping[str, str],
+    tls_identity: tuple[str, str] | None = None,
+) -> grpc.Channel:
+    """Connects a plaintext channel to `target` for the `http://` URL `endpoint_url`.
+
+    Sends `XMC_AUTH_TOKEN`, else only a cached `xmc login` token stored under a
+    loopback `endpoint_url`'s own `http://` origin (`xm_cloud.cli.credentials`
+    keys no other `http://` origin), so an `https://` deployment's token never
+    crosses into plaintext. IAP impersonation tokens are never sent. The audit
+    email from `tls_identity` (TLS bearer token, email) is reused only when the
+    plaintext token is that same token; otherwise it is resolved again.
+    """
+    if any(char in target for char in "@?#"):
+        raise ValueError("Plaintext gRPC targets cannot have userinfo, a query, or a fragment.")
+    token = _explicit_token(source)
+    if not token and cli_credentials.is_loopback_origin(endpoint_url):
+        token = load_cached_cli_token(endpoint_url, source) or ""
+    if tls_identity is not None and tls_identity[0] == token:
+        user_email = tls_identity[1]
+    else:
+        user_email = _insecure_audit_email(source, token)
+    return _connect_channel(_build_insecure_channel(target, token, user_email))
+
+
+def _insecure_fallback_enabled(source: Mapping[str, str]) -> bool:
+    """Returns whether `XMANAGER_INSECURE_GRPC` or `XMC_INSECURE_GRPC` is truthy."""
+    return any(
+        source.get(name, "").strip().lower() in _TRUTHY_VALUES
+        for name in ("XMANAGER_INSECURE_GRPC", "XMC_INSECURE_GRPC")
+    )
+
+
+def _fall_back_to_insecure(
+    target: str,
+    source: Mapping[str, str],
+    exc: Exception,
+    tls_identity: tuple[str, str] | None,
+) -> grpc.Channel:
+    """Logs why the TLS setup failed and connects a plaintext channel instead.
+
+    `tls_identity` is the TLS attempt's (bearer token, email), or None if
+    identity resolution failed; see `_connect_insecure_channel`.
+    """
+    _LOGGER.warning(
+        "Secure gRPC setup for %s failed (%s); falling back to an insecure channel "
+        "because XMANAGER_INSECURE_GRPC or XMC_INSECURE_GRPC is set.",
+        _sanitize_target_for_log(target),
+        type(exc.__cause__ or exc).__name__,
+    )
+    return _connect_insecure_channel(f"http://{target}", target, source, tls_identity)
 
 
 def create_grpc_channel(
     endpoint: str,
     env: Mapping[str, str] | None = None,
 ) -> grpc.Channel:
-    """Creates and verifies a ready TLS gRPC channel to the Experiment State Server.
+    """Creates and verifies a ready gRPC channel to the Experiment State Server.
+
+    An `http://` endpoint connects in plaintext. Otherwise the channel uses TLS
+    and, when `XMANAGER_INSECURE_GRPC` or `XMC_INSECURE_GRPC` is truthy and the
+    endpoint has no explicit `https://` scheme, falls back to plaintext if
+    identity resolution or the TLS connection fails (with the fallback enabled,
+    missing IAP settings are never prompted for).
 
     Args:
-        endpoint: Target endpoint (optionally prefixed with `https://`).
+        endpoint: Target endpoint (optionally prefixed with `http://` or `https://`).
         env: Optional environment mapping (defaults to `os.environ`).
 
     Returns:
         A ready, intercepted `grpc.Channel`.
 
     Raises:
-        RuntimeError: If no authentication token or user email can be resolved,
-            or the secure TLS connection fails to become ready.
-        ValueError: If `endpoint` is empty, uses an unsupported `http://`
-            scheme, contains invalid target characters, or `XMC_AUTH_TOKEN`
-            contains invalid header characters.
+        RuntimeError: If the secure channel fails without the insecure fallback,
+            or the TLS audit email or, without a bearer token, `IAP_CLIENT_ID`
+            and `XMC_CLIENT_SA` cannot be resolved.
+        ValueError: If `endpoint` is empty or contains invalid target characters,
+            a plaintext target has userinfo, a query, or a fragment, or
+            `XMC_AUTH_TOKEN`, `IAP_CLIENT_ID`, or `XMC_CLIENT_SA` is invalid.
+        grpc.FutureTimeoutError: If a plaintext channel is not ready in time.
     """
     source = os.environ if env is None else env
     use_http, target = _parse_grpc_endpoint(endpoint)
     if not target:
         raise ValueError("gRPC endpoint target cannot be empty.")
-    if use_http:
-        raise ValueError("Insecure http:// gRPC endpoints are not supported yet.")
     if not _is_valid_token(target):
         raise ValueError("gRPC endpoint target contains invalid characters.")
-    auth_token, user_email = _resolve_channel_identity(endpoint, source)
+    if use_http:
+        return _connect_insecure_channel(f"http://{target}", target, source)
+    # An explicit `https://` scheme asks for TLS, so it never downgrades.
+    explicit_tls = endpoint.strip().lower().startswith("https://")
+    fallback = _insecure_fallback_enabled(source) and not explicit_tls
+    tls_identity: tuple[str, str] | None = None
     try:
-        return _connect_channel(_build_secure_channel(target, lambda: auth_token, user_email))
+        auth_token, resolved_email = _resolve_channel_identity(endpoint, source)
+        tls_identity = (auth_token or "", resolved_email)
+        token_provider = _resolve_token_provider(auth_token, source, interactive=not fallback)
+    except RuntimeError as exc:
+        if not fallback:
+            raise
+        return _fall_back_to_insecure(target, source, exc, tls_identity)
+    try:
+        return _connect_channel(_build_secure_channel(target, token_provider, resolved_email))
     except Exception as exc:
-        safe_target = _sanitize_target_for_log(target)
-        raise RuntimeError(f"Failed to establish secure gRPC connection to {safe_target}") from exc
+        if not fallback:
+            safe_target = _sanitize_target_for_log(target)
+            raise RuntimeError(
+                f"Failed to establish secure gRPC connection to {safe_target}"
+            ) from exc
+        return _fall_back_to_insecure(target, source, exc, tls_identity)

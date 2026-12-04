@@ -192,6 +192,8 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
         self.assertIs(
             experiment_state_api.AuditMetadataInterceptor, grpc_auth.AuditMetadataInterceptor
         )
+        self.assertIs(experiment_state_api.BearerAuthInterceptor, grpc_auth.BearerAuthInterceptor)
+        self.assertIs(experiment_state_api.IamIdTokenProvider, grpc_auth.IamIdTokenProvider)
 
 
 class CreateStubTest(unittest.TestCase):
