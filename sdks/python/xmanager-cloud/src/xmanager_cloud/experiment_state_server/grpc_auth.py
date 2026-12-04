@@ -41,9 +41,8 @@ _MAX_HTTP_RESPONSE_BYTES = 64 * 1024
 # `xmc login --status` reports as live is the token this client sends.
 _CLI_TOKEN_EXPIRY_SKEW_SEC = 30.0
 _CLI_TOKEN_MAX_LIFETIME_SEC = 365 * 24 * 60 * 60
-# Upper bounds on an identity (`x-goog-user-email`) and a bearer token sent as metadata.
+# Upper bound on an identity sent as `x-goog-user-email` metadata.
 _MAX_IDENTITY_LEN = 1024
-_MAX_TOKEN_LEN = 16 * 1024
 _DEPLOYMENT_ENV_VARS = ("XMANAGER_ENDPOINT", "XMC_API_URL", "XMANAGER_UI_URL", "XMC_DOMAIN")
 _URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*$")
 _USERINFO_SCOPES = (
@@ -59,8 +58,8 @@ def _is_valid_header_value(value: str) -> bool:
 
 
 def _is_valid_token(value: str) -> bool:
-    """Returns True if `value` is a printable ASCII token of 1 to `_MAX_TOKEN_LEN` chars."""
-    return 0 < len(value) <= _MAX_TOKEN_LEN and all(33 <= ord(ch) < 127 for ch in value)
+    """Returns True if `value` is a non-empty printable ASCII token without whitespace."""
+    return bool(value) and value.isascii() and all(33 <= ord(ch) < 127 for ch in value)
 
 
 def _clean_identity(value: Any) -> str | None:

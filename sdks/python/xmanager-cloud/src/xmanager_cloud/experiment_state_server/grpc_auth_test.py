@@ -922,7 +922,7 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
                 grpc_auth.create_grpc_channel("grpc.example.com:443", env=env)
 
     def test_rejects_invalid_xmc_auth_token(self) -> None:
-        for bad_token in ("tok\r\ninjected", "tok bad", "tok\x00bad", "tok-\u03c0", "t" * 16385):
+        for bad_token in ("tok\r\ninjected", "tok bad", "tok\x00bad", "tok-\u03c0"):
             with self.subTest(bad_token=bad_token):
                 with self.assertRaisesRegex(ValueError, "invalid header characters"):
                     grpc_auth.create_grpc_channel(
