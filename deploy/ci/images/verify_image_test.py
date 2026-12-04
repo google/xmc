@@ -73,9 +73,19 @@ def _fake_runner_factory(
         ("buildifier", "-version"): f"buildifier version: {tools['buildifier']['version']}",
         ("shellcheck", "--version"): f"version: {tools['shellcheck']['version']}",
         ("terraform", "version"): f"Terraform v{tools['terraform']['version']}",
+        ("/opt/xmc-tools/bin/terraform", "version"): f"Terraform v{tools['terraform']['version']}",
         ("tflint", "--version"): f"TFLint version {tools['tflint']['version']}",
         ("helm", "version", "--short"): f"v{tools['helm']['version']}+g1234",
+        ("/opt/xmc-tools/bin/helm", "version", "--short"): f"v{tools['helm']['version']}+g1234",
         ("trivy", "--version"): f"Version: {tools['trivy']['version']}",
+        ("gcloud", "version"): f"Google Cloud SDK {tools['google_cloud_cli']['version']}",
+        ("gke-gcloud-auth-plugin", "--version"): "Kubernetes v1.32.0",
+        ("docker", "--version"): f"Docker version {tools['docker_cli']['version']}",
+        ("/opt/xmc-tools/bin/gcluster", "--version"): f"gcluster {tools['hpc_toolkit']['version']}",
+        ("/opt/xmc-tools/bin/kubectl", "version", "--client"): (
+            f"Client Version: v{tools['kubectl']['version']}"
+        ),
+        ("/opt/xmc-tools/bin/kind", "--version"): f"kind v{tools['kind']['version']} go1.26",
     }
 
     def _run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -189,6 +199,35 @@ class RunSmokeChecksTest(unittest.TestCase):
             )
             self.assertEqual(len(failures), 1)
             self.assertIn("golangci-lint", failures[0])
+
+    def test_cloud_role_validates_tools_and_bazelisk(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tools_dir = Path(tmp)
+            bazelisk = _create_executable(tools_dir / "bazelisk")
+            (tools_dir / "bazel").symlink_to(bazelisk)
+            cloud_failures = verify_image.run_smoke_checks(
+                "cloud",
+                _load_manifest(),
+                env={},
+                runner=_fake_runner_factory(),
+                cloud_tools_dir=tools_dir,
+            )
+        self.assertEqual(cloud_failures, [])
+
+    def test_cloud_extras_reports_missing_nonexec_and_broken_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tools_dir = Path(tmp)
+            missing = verify_image._check_cloud_extras(tools_dir)
+            self.assertEqual(len(missing), 2)
+            self.assertTrue(any("bazelisk: missing executable" in f for f in missing))
+            self.assertTrue(any("bazel: missing executable/symlink" in f for f in missing))
+
+            _create_executable(tools_dir / "bazelisk", mode=0o644)
+            (tools_dir / "bazel").symlink_to(tools_dir / "nonexistent")
+            broken = verify_image._check_cloud_extras(tools_dir)
+            self.assertEqual(len(broken), 2)
+            self.assertTrue(any("bazelisk: missing executable" in f for f in broken))
+            self.assertTrue(any("bazel: broken symlink ->" in f for f in broken))
 
     def test_tflint_google_plugin_version_matches_tflint_hcl(self) -> None:
         manifest = _load_manifest()

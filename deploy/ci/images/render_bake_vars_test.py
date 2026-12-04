@@ -78,6 +78,17 @@ class BuildBakeVariablesTest(unittest.TestCase):
                 "HELM_SHA256": {"default": tools["helm"]["sha256"]},
                 "TRIVY_VERSION": {"default": tools["trivy"]["version"]},
                 "TRIVY_SHA256": {"default": tools["trivy"]["sha256"]},
+                "GOOGLE_CLOUD_CLI_VERSION": {"default": tools["google_cloud_cli"]["version"]},
+                "KUBECTL_VERSION": {"default": tools["kubectl"]["version"]},
+                "KUBECTL_SHA256": {"default": tools["kubectl"]["sha256"]},
+                "KIND_VERSION": {"default": tools["kind"]["version"]},
+                "KIND_SHA256": {"default": tools["kind"]["sha256"]},
+                "BAZELISK_VERSION": {"default": tools["bazelisk"]["version"]},
+                "BAZELISK_SHA256": {"default": tools["bazelisk"]["sha256"]},
+                "DOCKER_CLI_VERSION": {"default": tools["docker_cli"]["version"]},
+                "DOCKER_CLI_SHA256": {"default": tools["docker_cli"]["sha256"]},
+                "HPC_TOOLKIT_VERSION": {"default": tools["hpc_toolkit"]["version"]},
+                "HPC_TOOLKIT_COMMIT": {"default": tools["hpc_toolkit"]["commit"]},
             },
         )
 
