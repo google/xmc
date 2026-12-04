@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -23,6 +24,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -86,19 +88,112 @@ def _fake_runner_factory(
             f"Client Version: v{tools['kubectl']['version']}"
         ),
         ("/opt/xmc-tools/bin/kind", "--version"): f"kind v{tools['kind']['version']} go1.26",
+        ("gcc", "--version"): "gcc (Ubuntu 13.3.0) 13.3.0",
+        ("openssl", "version"): "OpenSSL 3.0.13",
+        ("patch", "--version"): "GNU patch 2.7.6",
     }
 
     def _run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         key = tuple(argv)
         if overrides and key in overrides:
             return overrides[key]
+        if "--dump-dom" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, "<html><head></head><body></body></html>", ""
+            )
         return subprocess.CompletedProcess(argv, 0, defaults.get(key, ""), "")
 
     return _run
 
 
+class _FakePlaywrightModule:
+    """Minimal sync_playwright double for testing headless probe logic."""
+
+    def __init__(self, heading: str = "smoke-ok", fail_on_set_content: bool = False) -> None:
+        self._heading = heading
+        self._fail_on_set_content = fail_on_set_content
+        self.browser_closed = False
+
+    def sync_playwright(self) -> Any:
+        heading = self._heading
+        fail_on_set_content = self._fail_on_set_content
+        outer = self
+
+        class _Page:
+            def set_content(self, _html: str) -> None:
+                if fail_on_set_content:
+                    raise RuntimeError("page render crashed")
+
+            def locator(self, _selector: str) -> Any:
+                class _Locator:
+                    def text_content(self) -> str:
+                        return heading
+
+                return _Locator()
+
+        class _Browser:
+            def __enter__(self) -> _Browser:
+                return self
+
+            def __exit__(self, *_exc: object) -> None:
+                outer.browser_closed = True
+
+            def new_page(self) -> _Page:
+                return _Page()
+
+        class _Chromium:
+            def launch(self, headless: bool = True) -> _Browser:
+                assert headless is True
+                return _Browser()
+
+        class _Ctx:
+            chromium = _Chromium()
+
+            def __enter__(self) -> _Ctx:
+                return self
+
+            def __exit__(self, *_exc: object) -> None:
+                return None
+
+        return _Ctx()
+
+
+@contextlib.contextmanager
+def _playwright_runtime_fixture(
+    *,
+    browsers_dir_exists: bool = True,
+    chrome_mode: int = 0o755,
+    fake_pw: _FakePlaywrightModule | None = None,
+    pw_version: str | None = None,
+) -> Iterator[tuple[dict[str, str], Path, mock.MagicMock]]:
+    """Provides a hermetic temp CHROME_BIN, /ms-playwright dir check, and importlib mocks."""
+    manifest = _load_manifest()
+    expected_pw_ver = pw_version or manifest["tools"]["playwright_python"]["version"]
+    pw_mod = fake_pw or _FakePlaywrightModule()
+    orig_is_dir = Path.is_dir
+
+    def _is_dir(path_obj: Path) -> bool:
+        if str(path_obj) == "/ms-playwright":
+            return browsers_dir_exists
+        return orig_is_dir(path_obj)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        chrome = _create_executable(Path(tmp) / "chromium", mode=chrome_mode)
+        env = {
+            "PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright",
+            "XMC_USE_PREBAKED_ENV": "true",
+            "CHROME_BIN": str(chrome),
+        }
+        with (
+            mock.patch.object(Path, "is_dir", _is_dir),
+            mock.patch("importlib.metadata.version", return_value=expected_pw_ver),
+            mock.patch("importlib.import_module", return_value=pw_mod) as mock_import,
+        ):
+            yield env, chrome, mock_import
+
+
 class RunSmokeChecksTest(unittest.TestCase):
-    """Tests smoke check logic for base role and failure modes."""
+    """Tests smoke check logic across all five image roles and failure modes."""
 
     def test_base_role_passes(self) -> None:
         failures = verify_image.run_smoke_checks(
@@ -200,6 +295,103 @@ class RunSmokeChecksTest(unittest.TestCase):
             self.assertEqual(len(failures), 1)
             self.assertIn("golangci-lint", failures[0])
 
+    def test_playwright_role_passes_when_runtime_ready(self) -> None:
+        with _playwright_runtime_fixture() as (env, _chrome, mock_import):
+            failures = verify_image.run_smoke_checks(
+                "playwright", _load_manifest(), env=env, runner=_fake_runner_factory()
+            )
+            mock_import.assert_has_calls(
+                [mock.call("absl"), mock.call("requests"), mock.call("playwright.sync_api")]
+            )
+        self.assertEqual(failures, [])
+
+    def test_playwright_role_reports_bad_heading_and_missing_env(self) -> None:
+        manifest = _load_manifest()
+        pw_ver = manifest["tools"]["playwright_python"]["version"]
+        fake_pw = _FakePlaywrightModule(heading="wrong")
+        with (
+            mock.patch("importlib.metadata.version", return_value=pw_ver),
+            mock.patch("importlib.import_module", return_value=fake_pw),
+        ):
+            failures = verify_image.run_smoke_checks(
+                "playwright", manifest, env={}, runner=_fake_runner_factory()
+            )
+        self.assertTrue(any("PLAYWRIGHT_BROWSERS_PATH" in f for f in failures))
+        self.assertTrue(any("XMC_USE_PREBAKED_ENV" in f for f in failures))
+        self.assertTrue(any("CHROME_BIN" in f for f in failures))
+        self.assertTrue(any("unexpected heading" in f for f in failures))
+
+    def test_playwright_role_reports_karma_crash_nonexec_chrome_and_missing_browsers_dir(
+        self,
+    ) -> None:
+        manifest = _load_manifest()
+        with _playwright_runtime_fixture() as (env, chrome, _mock_import):
+            karma_argv = (
+                str(chrome),
+                "--headless",
+                "--no-sandbox",
+                "--disable-gpu",
+                "--disable-dev-shm-usage",
+                "--dump-dom",
+                "about:blank",
+            )
+            bad_runner = _fake_runner_factory(
+                {karma_argv: subprocess.CompletedProcess(list(karma_argv), 1, "", "crash")}
+            )
+            karma_errs = verify_image.run_smoke_checks(
+                "playwright", manifest, env=env, runner=bad_runner
+            )
+            self.assertEqual(len(karma_errs), 1)
+            self.assertIn("karma-chromium: exited 1", karma_errs[0])
+
+        with _playwright_runtime_fixture(chrome_mode=0o644) as (env, _chrome, _mock_import):
+            nonexec_errs = verify_image.run_smoke_checks(
+                "playwright", manifest, env=env, runner=_fake_runner_factory()
+            )
+            self.assertTrue(any("CHROME_BIN" in f for f in nonexec_errs))
+
+        with _playwright_runtime_fixture(browsers_dir_exists=False) as (env, _chrome, _mock_import):
+            missing_dir_errs = verify_image.run_smoke_checks(
+                "playwright", manifest, env=env, runner=_fake_runner_factory()
+            )
+            self.assertTrue(any("PLAYWRIGHT_BROWSERS_PATH" in f for f in missing_dir_errs))
+
+    def test_playwright_probe_handles_version_mismatch_and_import_errors(self) -> None:
+        with mock.patch("importlib.metadata.version", return_value="1.50.0"):
+            ver_err = verify_image._probe_playwright_python("1.61.0")
+        self.assertIsNotNone(ver_err)
+        assert ver_err is not None
+        self.assertIn("expected version '1.61.0', got '1.50.0'", ver_err)
+
+        for failing_mod in ("absl", "requests", "playwright.sync_api"):
+            with self.subTest(module=failing_mod):
+
+                def _import_side_effect(name: str, target: str = failing_mod) -> Any:
+                    if name == target:
+                        raise ImportError(f"missing {target}")
+                    return _FakePlaywrightModule()
+
+                with (
+                    mock.patch("importlib.metadata.version", return_value="1.61.0"),
+                    mock.patch("importlib.import_module", side_effect=_import_side_effect),
+                ):
+                    err = verify_image._probe_playwright_python("1.61.0")
+                self.assertIsNotNone(err)
+                assert err is not None
+                self.assertIn(f"missing {failing_mod}", err)
+
+    def test_playwright_probe_closes_browser_on_page_error(self) -> None:
+        fake_pw = _FakePlaywrightModule(fail_on_set_content=True)
+        with (
+            mock.patch("importlib.metadata.version", return_value="1.61.0"),
+            mock.patch("importlib.import_module", return_value=fake_pw),
+        ):
+            err = verify_image._probe_playwright_python("1.61.0")
+        self.assertTrue(fake_pw.browser_closed)
+        self.assertIsNotNone(err)
+        assert err is not None
+        self.assertIn("page render crashed", err)
+
     def test_cloud_role_validates_tools_and_bazelisk(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tools_dir = Path(tmp)
@@ -213,6 +405,30 @@ class RunSmokeChecksTest(unittest.TestCase):
                 cloud_tools_dir=tools_dir,
             )
         self.assertEqual(cloud_failures, [])
+
+    def test_e2e_role_validates_tools_runtime_and_native_toolchain_failures(self) -> None:
+        manifest = _load_manifest()
+        with tempfile.TemporaryDirectory() as tmp, _playwright_runtime_fixture() as (env, _, _):
+            tools_dir = Path(tmp)
+            bazelisk = _create_executable(tools_dir / "bazelisk")
+            (tools_dir / "bazel").symlink_to(bazelisk)
+            ok = verify_image.run_smoke_checks(
+                "e2e", manifest, env=env, runner=_fake_runner_factory(), cloud_tools_dir=tools_dir
+            )
+            self.assertEqual(ok, [])
+
+            bad_runner = _fake_runner_factory(
+                {
+                    ("gcc", "--version"): subprocess.CompletedProcess(["gcc"], 1, "", "no gcc"),
+                    ("openssl", "version"): subprocess.CompletedProcess(["openssl"], 1, "", "no"),
+                    ("patch", "--version"): subprocess.CompletedProcess(["patch"], 1, "", "no"),
+                }
+            )
+            errs = verify_image.run_smoke_checks(
+                "e2e", manifest, env=env, runner=bad_runner, cloud_tools_dir=tools_dir
+            )
+            for tool in ("gcc", "openssl", "patch"):
+                self.assertTrue(any(tool in f for f in errs), f"missing {tool} failure in {errs}")
 
     def test_cloud_extras_reports_missing_nonexec_and_broken_symlink(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -246,7 +462,9 @@ class RunSmokeChecksTest(unittest.TestCase):
                 ("node", "--version"): subprocess.CompletedProcess(["node"], 0, "v18.0.0", ""),
             }
         )
-        failures = verify_image.run_smoke_checks("base", _load_manifest(), runner=bad_runner)
+        failures = verify_image.run_smoke_checks(
+            "base", _load_manifest(), env={}, runner=bad_runner
+        )
         self.assertTrue(any("exited 1" in f for f in failures))
         self.assertTrue(any("expected 'v22." in f for f in failures))
 
@@ -331,7 +549,7 @@ class RunSmokeChecksTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_image.run_smoke_checks("invalid", _load_manifest())
         with self.assertRaises(ValueError):
-            verify_image._tool_version({}, "python")
+            verify_image._tool_version({}, "go")
         with self.assertRaises(ValueError):
             verify_image._tool_version({"tools": {}}, "python")
         with self.assertRaises(ValueError):
@@ -364,12 +582,12 @@ class VerifyImageCliTest(unittest.TestCase):
     def test_cli_returns_one_on_failures(self) -> None:
         err = io.StringIO()
         with (
-            mock.patch.object(verify_image, "run_smoke_checks", return_value=["node: bad version"]),
+            mock.patch.object(verify_image, "run_smoke_checks", return_value=["go: bad version"]),
             mock.patch("sys.stderr", err),
         ):
-            rc = verify_image.main(["--role", "base", "--versions", str(_REPO_VERSIONS_PATH)])
+            rc = verify_image.main(["--role", "lint", "--versions", str(_REPO_VERSIONS_PATH)])
         self.assertEqual(rc, 1)
-        self.assertIn("FAIL: node: bad version", err.getvalue())
+        self.assertIn("FAIL: go: bad version", err.getvalue())
 
     def test_cli_returns_one_on_non_object_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
