@@ -22,6 +22,7 @@ from typing import Any
 from unittest import mock
 
 from google.longrunning import operations_pb2
+from google.protobuf import empty_pb2
 
 from xmanager_cloud.experiment_state_server import experiment_state_api, grpc_auth
 from xmanager_cloud.experiment_state_server.proto import (
@@ -138,6 +139,63 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
                 actual = getattr(self._api, method_name)(request)
                 self.assertIs(actual, expected_response)
                 handler.assert_called_once_with(request)
+
+    def test_delegates_remaining_experiment_state_rpcs_with_real_protos(self) -> None:
+        api = experiment_state_service_pb2
+        cases = [
+            ("get_experiment", api.GetExperimentRequest(name="e"), experiment_pb2.Experiment()),
+            ("list_experiments", api.ListExperimentsRequest(), api.ListExperimentsResponse()),
+            ("search_experiments", api.ListExperimentsRequest(), api.ListExperimentsResponse()),
+            ("list_work_units", api.ListWorkUnitsRequest(), api.ListWorkUnitsResponse()),
+            ("search_work_units", api.ListWorkUnitsRequest(), api.ListWorkUnitsResponse()),
+            ("update_experiment", api.UpdateExperimentRequest(), experiment_pb2.Experiment()),
+            ("update_work_unit", api.UpdateWorkUnitRequest(), work_unit_pb2.WorkUnit()),
+            ("search_artifacts", api.ListArtifactsRequest(), api.ListArtifactsResponse()),
+            ("delete_artifact", api.DeleteArtifactRequest(), empty_pb2.Empty()),
+            ("update_artifact", api.UpdateArtifactRequest(), artifact_pb2.Artifact()),
+            (
+                "list_status_messages",
+                api.ListStatusMessagesRequest(),
+                api.ListStatusMessagesResponse(),
+            ),
+            (
+                "search_status_messages",
+                api.ListStatusMessagesRequest(),
+                api.ListStatusMessagesResponse(),
+            ),
+            (
+                "batch_restart_work_units",
+                api.BatchRestartWorkUnitsRequest(),
+                operations_pb2.Operation(),
+            ),
+            ("batch_stop_work_units", api.BatchStopWorkUnitsRequest(), operations_pb2.Operation()),
+        ]
+        for method_name, request, expected_response in cases:
+            with self.subTest(method=method_name):
+                rpc_name = "".join(part.title() for part in method_name.split("_"))
+                handler = self._fake_channel.handlers[rpc_name]
+                handler.return_value = expected_response
+                self.assertIs(getattr(self._api, method_name)(request), expected_response)
+                handler.assert_called_once_with(request)
+
+    def test_wraps_every_experiment_state_service_rpc_except_known_gaps(self) -> None:
+        wrapped = {
+            "".join(part.title() for part in name.split("_"))
+            for name in vars(experiment_state_api.ExperimentStateGRpcApi)
+            if not name.startswith("_") and name not in ("close", "closed")
+        }
+        # PR #1831 does not wrap these RPCs; see the PR body's Assumptions.
+        unwrapped = {
+            "BatchCreateWorkUnits",
+            "GetArtifact",
+            "GetCurrentWorkUnitExecution",
+            "GetExperimentStatus",
+            "ListWorkUnitExecutions",
+            "RestartWorkUnit",
+            "StopWorkUnit",
+        }
+        self.assertEqual(wrapped | unwrapped, set(self._fake_channel.handlers))
+        self.assertFalse(wrapped & unwrapped)
 
     def test_close_closes_underlying_channel(self) -> None:
         self.assertFalse(self._api.closed)
