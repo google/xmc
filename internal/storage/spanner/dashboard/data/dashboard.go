@@ -51,6 +51,11 @@ func buildDashboardChartMutations(dashID string, dashboard *dpb.Dashboard) ([]*s
 }
 
 // DashboardProtoToInsertMutations creates Spanner mutations to insert a Dashboard and its child DashboardCharts.
+//
+// The Dashboards row uses a strict Insert, so applying the mutations for an existing dashboard ID
+// fails with codes.AlreadyExists and, because all mutations commit together, writes no
+// DashboardCharts rows. Child DashboardCharts reuse buildDashboardChartMutations, which
+// DashboardProtoToUpdateMutations also shares after deleting existing DashboardCharts rows.
 func DashboardProtoToInsertMutations(dashboard *dpb.Dashboard) ([]*spanner.Mutation, error) {
 	if dashboard == nil {
 		return nil, fmt.Errorf("dashboard proto must not be nil: %w", grpcerr.ErrInvalidArgument)
@@ -69,7 +74,7 @@ func DashboardProtoToInsertMutations(dashboard *dpb.Dashboard) ([]*spanner.Mutat
 		}
 	}
 
-	m := spanner.InsertOrUpdate(dashboardschema.DashboardsTableName, []string{
+	m := spanner.Insert(dashboardschema.DashboardsTableName, []string{
 		"DashboardId", "Title", "Description", "Owner", "ChartLayout", "CreatedAt", "UpdatedAt",
 	}, []interface{}{
 		dashID, dashboard.Title, dashboard.Description, dashboard.Owner, layoutBytes, spanner.CommitTimestamp, spanner.CommitTimestamp,

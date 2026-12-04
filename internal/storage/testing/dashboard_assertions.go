@@ -81,3 +81,77 @@ func duplicateChart(base *dpb.Chart, chartID string, xid, wid int64) *dpb.Chart 
 		}
 	})
 }
+
+// AssertDuplicateDashboardRejected creates base, then attempts two duplicate CreateDashboard calls
+// reusing base's dashboard ID:
+//   - a different owner with different title, description, chart IDs, layout, and an inline chart,
+//     verifying the inline chart is rolled back (GetChart -> grpcerr.ErrNotFound); and
+//   - the same owner with modified metadata.
+//
+// It fails t unless both duplicates return grpcerr.ErrAlreadyExists with codes.AlreadyExists and
+// the stored dashboard (Owner, Title, Description, ChartIds, ChartLayout) is left unchanged.
+func AssertDuplicateDashboardRejected(ctx context.Context, t *testing.T, store storage.DashboardStore, base *dpb.Dashboard, inlineChart *dpb.Chart) {
+	t.Helper()
+	dashID, err := validator.ValidateDashboardName(base.GetName())
+	if err != nil {
+		t.Fatalf("ValidateDashboardName(%q) failed: %v", base.GetName(), err)
+	}
+	_, _, inlineChartID, err := validator.ValidateChartName(inlineChart.GetName())
+	if err != nil {
+		t.Fatalf("ValidateChartName(%q) failed: %v", inlineChart.GetName(), err)
+	}
+	if err := store.CreateDashboard(ctx, base, nil); err != nil {
+		t.Fatalf("CreateDashboard(original) failed: %v", err)
+	}
+	want, err := store.GetDashboard(ctx, dashID)
+	if err != nil {
+		t.Fatalf("GetDashboard(original) failed: %v", err)
+	}
+
+	otherOwner := "attacker@example.com"
+	if base.GetOwner() == otherOwner {
+		otherOwner = "other@example.com"
+	}
+	crossOwnerDup := prototest.Modify(base, func(d *dpb.Dashboard) {
+		d.Owner = otherOwner
+		d.Title = "Takeover Title"
+		d.Description = "Overwritten Description"
+		d.ChartIds = []string{inlineChartID}
+		d.ChartLayout = &dpb.LayoutSpec{
+			Type:    dpb.LayoutSpec_GRID,
+			Columns: 4,
+			Positions: []*dpb.GridPosition{
+				{ItemId: inlineChartID, X: 0, Y: 0, Width: 2, Height: 2},
+			},
+		}
+	})
+	if err := store.CreateDashboard(ctx, crossOwnerDup, []*dpb.Chart{inlineChart}); !errors.Is(err, grpcerr.ErrAlreadyExists) || status.Code(err) != codes.AlreadyExists {
+		t.Fatalf("CreateDashboard(cross-owner duplicate) error = %v (code %v), want %v", err, status.Code(err), grpcerr.ErrAlreadyExists)
+	}
+	if _, err := store.GetChart(ctx, inlineChartID); !errors.Is(err, grpcerr.ErrNotFound) {
+		t.Errorf("GetChart(%q) after rejected duplicate CreateDashboard error = %v, want %v", inlineChartID, err, grpcerr.ErrNotFound)
+	}
+	assertDashboardUnchanged(ctx, t, store, dashID, want, "cross-owner duplicate")
+
+	sameOwnerDup := prototest.Modify(base, func(d *dpb.Dashboard) {
+		d.Title = "Same-Owner Retry Title"
+		d.Description = "Retry Description"
+		d.ChartIds = nil
+		d.ChartLayout = &dpb.LayoutSpec{Type: dpb.LayoutSpec_GRID, Columns: 3}
+	})
+	if err := store.CreateDashboard(ctx, sameOwnerDup, nil); !errors.Is(err, grpcerr.ErrAlreadyExists) || status.Code(err) != codes.AlreadyExists {
+		t.Fatalf("CreateDashboard(same-owner duplicate) error = %v (code %v), want %v", err, status.Code(err), grpcerr.ErrAlreadyExists)
+	}
+	assertDashboardUnchanged(ctx, t, store, dashID, want, "same-owner duplicate")
+}
+
+func assertDashboardUnchanged(ctx context.Context, t *testing.T, store storage.DashboardStore, dashID string, want *dpb.Dashboard, label string) {
+	t.Helper()
+	got, err := store.GetDashboard(ctx, dashID)
+	if err != nil {
+		t.Fatalf("GetDashboard(after %s) failed: %v", label, err)
+	}
+	if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
+		t.Errorf("dashboard changed after rejected %s CreateDashboard (-want +got):\n%s", label, diff)
+	}
+}

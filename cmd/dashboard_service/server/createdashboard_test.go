@@ -395,7 +395,7 @@ func TestCreateDashboard(t *testing.T) {
 
 	t.Run("repo inline chart AlreadyExists error returns sanitized AlreadyExists", func(t *testing.T) {
 		repoErrs := []error{
-			status.Error(codes.AlreadyExists, "inline chart already exists"),
+			status.Error(codes.AlreadyExists, "SQLSTATE 23505: duplicate key value"),
 			fmt.Errorf("inline chart of duplicate-id: %w", grpcerr.ErrAlreadyExists),
 		}
 		for _, repoErr := range repoErrs {
@@ -419,10 +419,64 @@ func TestCreateDashboard(t *testing.T) {
 			if status.Code(err) != codes.AlreadyExists {
 				t.Errorf("CreateDashboard() with repo error %v: code = %v, want AlreadyExists", repoErr, status.Code(err))
 			}
-			const wantMsg = `an inline chart of dashboard "duplicate-id" already exists`
+			const wantMsg = `dashboard "dashboards/duplicate-id" or one of its inline charts already exists`
 			if gotMsg := status.Convert(err).Message(); gotMsg != wantMsg {
 				t.Errorf("CreateDashboard() with repo error %v: message = %q, want %q", repoErr, gotMsg, wantMsg)
 			}
+		}
+	})
+
+	t.Run("duplicate dashboard_id returns sanitized AlreadyExists for same and different owners", func(t *testing.T) {
+		stored := map[string]*dpb.Dashboard{}
+		repo := &mockRepository{
+			createDashboardFn: func(ctx context.Context, dashboard *dpb.Dashboard, charts []*dpb.Chart) error {
+				if _, exists := stored[dashboard.GetName()]; exists {
+					return fmt.Errorf("SQLSTATE 23505: duplicate key value violates unique constraint %q: %w", dashboard.GetName(), grpcerr.ErrAlreadyExists)
+				}
+				stored[dashboard.GetName()] = proto.Clone(dashboard).(*dpb.Dashboard)
+				return nil
+			},
+		}
+
+		currentUser := "owner@example.com"
+		authMock := &mockAuthorizer{
+			authenticateFn: func(ctx context.Context) (string, string, error) {
+				return currentUser, "user-id", nil
+			},
+		}
+		s := NewServer(&Config{}, repo, authMock, &mockXidClient{}, nil)
+
+		if _, err := s.CreateDashboard(ctx, &dpb.CreateDashboardRequest{
+			DashboardId: "shared-dash",
+			Dashboard:   &dpb.Dashboard{Title: "Original Title"},
+		}); err != nil {
+			t.Fatalf("initial CreateDashboard failed: %v", err)
+		}
+
+		for _, tc := range []struct {
+			name   string
+			caller string
+		}{
+			{name: "cross-owner takeover attempt", caller: "attacker@example.com"},
+			{name: "same-owner retry", caller: "owner@example.com"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				currentUser = tc.caller
+				_, err := s.CreateDashboard(ctx, &dpb.CreateDashboardRequest{
+					DashboardId: "shared-dash",
+					Dashboard:   &dpb.Dashboard{Title: "Overwrite Title"},
+				})
+				if status.Code(err) != codes.AlreadyExists {
+					t.Fatalf("CreateDashboard() code = %v, want %v", status.Code(err), codes.AlreadyExists)
+				}
+				const wantMsg = `dashboard "dashboards/shared-dash" already exists`
+				if gotMsg := status.Convert(err).Message(); gotMsg != wantMsg {
+					t.Errorf("CreateDashboard() message = %q, want %q", gotMsg, wantMsg)
+				}
+			})
+		}
+		if got := stored["dashboards/shared-dash"]; got.GetOwner() != "owner@example.com" || got.GetTitle() != "Original Title" {
+			t.Errorf("stored dashboard modified: owner=%q title=%q", got.GetOwner(), got.GetTitle())
 		}
 	})
 }

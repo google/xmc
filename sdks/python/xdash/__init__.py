@@ -27,6 +27,7 @@ from xdash.builders import (
     scatter_plot,
     summary_kpi_plot,
     validate_chart_id,
+    validate_dashboard_id,
 )
 from xdash.client import (
     DashboardClient,
@@ -52,6 +53,7 @@ __all__ = [
     "bar_plot",
     "chart_id_from_name",
     "validate_chart_id",
+    "validate_dashboard_id",
     "DashboardClient",
     "XDashError",
     "XDashConnectionError",

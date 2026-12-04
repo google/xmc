@@ -30,8 +30,44 @@ import (
 // duplicate ID like the real backends do.
 type strictChartStore struct {
 	*storage.MockStorage
-	charts  map[string]*dpb.Chart
-	creates []string
+	charts           map[string]*dpb.Chart
+	dashboards       map[string]*dpb.Dashboard
+	creates          []string
+	dashboardCreates []string
+}
+
+func (s *strictChartStore) CreateDashboard(_ context.Context, dashboard *dpb.Dashboard, charts []*dpb.Chart) error {
+	s.dashboardCreates = append(s.dashboardCreates, dashboard.GetName())
+	dashID, err := validator.ValidateDashboardName(dashboard.GetName())
+	if err != nil {
+		return grpcerr.ErrInvalidArgument
+	}
+	if _, ok := s.dashboards[dashID]; ok {
+		return fmt.Errorf("dashboard %q: %w", dashID, grpcerr.ErrAlreadyExists)
+	}
+	for _, chart := range charts {
+		_, _, chartID, err := validator.ValidateChartName(chart.GetName())
+		if err != nil {
+			return grpcerr.ErrInvalidArgument
+		}
+		if _, ok := s.charts[chartID]; ok {
+			return fmt.Errorf("chart %q: %w", chartID, grpcerr.ErrAlreadyExists)
+		}
+	}
+	for _, chart := range charts {
+		_, _, chartID, _ := validator.ValidateChartName(chart.GetName())
+		s.charts[chartID] = proto.Clone(chart).(*dpb.Chart)
+	}
+	s.dashboards[dashID] = proto.Clone(dashboard).(*dpb.Dashboard)
+	return nil
+}
+
+func (s *strictChartStore) GetDashboard(_ context.Context, id string) (*dpb.Dashboard, error) {
+	d, ok := s.dashboards[id]
+	if !ok {
+		return nil, grpcerr.ErrNotFound
+	}
+	return proto.Clone(d).(*dpb.Dashboard), nil
 }
 
 func (s *strictChartStore) CreateChart(_ context.Context, chart *dpb.Chart) error {
@@ -75,11 +111,33 @@ func TestAssertDuplicateChartRejected(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := &strictChartStore{MockStorage: &storage.MockStorage{}, charts: map[string]*dpb.Chart{}}
+			store := &strictChartStore{MockStorage: &storage.MockStorage{}, charts: map[string]*dpb.Chart{}, dashboards: map[string]*dpb.Dashboard{}}
 			AssertDuplicateChartRejected(t.Context(), t, store, tt.base, tt.xid, tt.wid)
 			if len(store.creates) != 2 || store.creates[1] != tt.wantDup {
 				t.Errorf("CreateChart names = %q, want [%q %q]", store.creates, tt.base.GetName(), tt.wantDup)
 			}
 		})
+	}
+}
+
+func TestAssertDuplicateDashboardRejected(t *testing.T) {
+	store := &strictChartStore{MockStorage: &storage.MockStorage{}, charts: map[string]*dpb.Chart{}, dashboards: map[string]*dpb.Dashboard{}}
+	base := &dpb.Dashboard{
+		Name:        "dashboards/dup-dash",
+		Title:       "Original Dashboard",
+		Description: "Original Description",
+		Owner:       "owner@example.com",
+		ChartLayout: &dpb.LayoutSpec{Type: dpb.LayoutSpec_GRID, Columns: 2},
+	}
+	inline := &dpb.Chart{
+		Name:  validator.ConstructWorkUnitChartName(100, 1, "inline-1"),
+		Title: "Inline Chart",
+		Xid:   100,
+		Wid:   1,
+		Plots: []*dpb.PlotSpec{{PlotId: "loss", Title: "Loss", Type: dpb.PlotType_SCATTER}},
+	}
+	AssertDuplicateDashboardRejected(t.Context(), t, store, base, inline)
+	if len(store.dashboardCreates) != 3 {
+		t.Errorf("CreateDashboard calls = %d, want 3 (original + cross-owner + same-owner)", len(store.dashboardCreates))
 	}
 }

@@ -41,8 +41,11 @@ source .venv/bin/activate
 python3 create_dashboard.py
 ```
 
+By default, `create_dashboard.py` lets the server assign a fresh UUID for the dashboard (and for each chart) so repeated local runs never collide, then prints the created `dashboards/<dashboard_id>` resource name and UI link.
+
 ### Customizing the Endpoint or Dashboard ID
-You can customize the target Dashboard Service endpoint, dashboard ID, or title:
+
+You can customize the target Dashboard Service endpoint, dashboard ID, or title (`CreateDashboard` is strict insert-only, so a custom `--dashboard-id` that already exists fails with `ALREADY_EXISTS`):
 
 ```bash
 python3 create_dashboard.py \

@@ -28,7 +28,9 @@ import (
 )
 
 // CreateDashboard writes a new dashboard, the charts created with it and their child
-// dashboard-chart relationships to Spanner in a single commit.
+// dashboard-chart relationships to Spanner in a single commit. It never overwrites an existing
+// dashboard or chart: a duplicate dashboard or inline chart ID returns grpcerr.ErrAlreadyExists
+// and writes nothing.
 func (r *Repository) CreateDashboard(ctx context.Context, dashboard *dpb.Dashboard, charts []*dpb.Chart) error {
 	logging.Info(ctx, "Create dashboard in storage", "name", dashboard.GetName(), "charts", len(charts))
 
@@ -40,8 +42,7 @@ func (r *Repository) CreateDashboard(ctx context.Context, dashboard *dpb.Dashboa
 
 	_, err = r.client.Apply(ctx, mutations)
 	if status.Code(err) == codes.AlreadyExists {
-		// Dashboards rows are upserted, so only an inline chart ID collision can return AlreadyExists.
-		return fmt.Errorf("inline chart of dashboard %q already exists: %w: %w", dashboard.GetName(), grpcerr.ErrAlreadyExists, err)
+		return fmt.Errorf("dashboard %q or one of its inline charts already exists: %w: %w", dashboard.GetName(), grpcerr.ErrAlreadyExists, err)
 	}
 	if err != nil {
 		logging.Error(ctx, "Failed to apply create dashboard mutations", "error", err)

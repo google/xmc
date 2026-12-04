@@ -39,7 +39,9 @@ with DashboardClient(endpoint="localhost:8080") as client:
     for dashboard in client.list_dashboards():
         print(f"{dashboard.name}: {dashboard.title}")
 
-    dashboard = client.get_dashboard("dashboards/vcc_comparison")
+    # Dashboard IDs are server-assigned by default; take one from list_dashboards() or
+    # from the name create_dashboard() returns.
+    dashboard = client.get_dashboard("dashboards/<dashboard_id>")
     # Chart IDs are server-assigned: take one from dashboard.chart_ids or from the name
     # create_chart() returns. GetChart accepts the root form charts/{chart_id}.
     chart = client.get_chart(f"charts/{dashboard.chart_ids[0]}")
@@ -105,12 +107,11 @@ with DashboardClient() as client:
     created_charts = client.create_charts([chart])
 
     # Phase 2: create the dashboard, referencing the IDs the server assigned.
-    builder = DashboardBuilder(name="dashboards/exp_1001_dashboard").set_title(
-        "Experiment 1001 Dashboard"
-    )
+    builder = DashboardBuilder().set_title("Experiment 1001 Dashboard")
     for created_chart in created_charts:
         builder.add_chart_id(chart_id_from_name(created_chart.name))
 
+    # The server assigns a UUID by default; pass dashboard_id=... to choose one explicitly.
     created = client.create_dashboard(builder.build())
 ```
 
@@ -119,10 +120,14 @@ or an **Experiment** parent (`experiments/{xid}`, for experiment-level charts). 
 the work-unit batch convenience wrapper: it derives `experiments/{xid}/workUnits/{wid}` from each
 chart's positive `xid` and `wid`, so `for_experiment()` must have been called on every chart it is given.
 
-The server assigns every chart its ID. `create_chart` never derives one from the chart's `name`;
-send your own only by passing `chart_id=` explicitly. `CreateChart` never overwrites an existing
-chart, so an ID that is already taken fails with `ALREADY_EXISTS` (raised as `XDashRPCError`).
-Always reference a chart through the name of the chart returned by `create_chart`/`create_charts`.
+The server assigns every chart and dashboard its ID by default:
+- `create_chart` never derives an ID from `chart.name`; pass `chart_id=` explicitly to choose one.
+  `CreateChart` never overwrites an existing chart (`ALREADY_EXISTS` -> `XDashRPCError`).
+  Always reference a chart through the name returned by `create_chart`/`create_charts`.
+- `create_dashboard` never derives an ID from `dashboard.name` (since `DashboardBuilder.build()`
+  always populates `name` from a title slug when omitted); pass `dashboard_id=` explicitly to
+  choose one. `CreateDashboard` never overwrites an existing dashboard (`ALREADY_EXISTS` ->
+  `XDashRPCError`).
 
 ### Referencing Charts from a Dashboard
 
@@ -162,16 +167,17 @@ from xdash import (
 with DashboardClient(endpoint="localhost:8080") as client:
     created_charts = client.create_charts(create_vcc_comparison_charts())
     dashboard = create_vcc_comparison_dashboard(
-        dashboard_id="my_vcc_comparison",
         title="VCC Baseline vs Tuned Runs",
         chart_ids=[chart_id_from_name(c.name) for c in created_charts],
     )
+    # Pass dashboard_id="my_vcc_comparison" to create_dashboard() to choose a custom ID.
     created_dashboard = client.create_dashboard(dashboard)
     print(f"Created: {created_dashboard.name}")
 ```
 
 `create_vcc_comparison_dashboard()` requires `chart_ids`: pass the IDs the server assigned to the
-charts returned by `create_charts()`.
+charts returned by `create_charts()`. Its `dashboard_id` parameter defaults to `None` so
+`create_dashboard()` lets the server assign a fresh UUID on every run.
 
 A runnable end-to-end version of this, including a virtualenv installer, lives in
 [`examples/xdash_dashboard/`](../../../examples/xdash_dashboard/).
@@ -181,8 +187,9 @@ A runnable end-to-end version of this, including a virtualenv installer, lives i
 You can run `xdash` directly via Bazel:
 
 ```bash
-# Create the standard VCC comparison dashboard preset
-bazel run //sdks/python/xdash:xdash_bin -- create-preset --dashboard-id vcc_comparison
+# Create the standard VCC comparison dashboard preset (server-assigned ID by default;
+# pass --dashboard-id <id> to choose a custom ID)
+bazel run //sdks/python/xdash:xdash_bin -- create-preset
 
 # Create a dashboard with standard comparison charts for specific experiment IDs
 bazel run //sdks/python/xdash:xdash_bin -- create-dashboard \
@@ -200,8 +207,8 @@ bazel run //sdks/python/xdash:xdash_bin -- create-chart \
 # List every dashboard known to the service
 bazel run //sdks/python/xdash:xdash_bin -- list
 
-# Retrieve an existing dashboard
-bazel run //sdks/python/xdash:xdash_bin -- get dashboards/vcc_comparison
+# Retrieve an existing dashboard (take <dashboard_id> from `list` or create-preset/create-dashboard)
+bazel run //sdks/python/xdash:xdash_bin -- get dashboards/<dashboard_id>
 
 # Chart IDs are server-assigned: take <chart_id> from the "Chart IDs" line of
 # `get dashboards/...` or from the name create-chart prints.
@@ -221,7 +228,7 @@ Or as a Python module, once the generated protos are on `PYTHONPATH` (see
 
 ```bash
 python3 -m xdash list
-python3 -m xdash get dashboards/vcc_comparison
+python3 -m xdash get dashboards/<dashboard_id>
 python3 -m xdash --endpoint cloud.xmanager.googleapis.com:443 list
 python3 -m xdash --insecure --endpoint dev-box.corp:8080 list
 ```
