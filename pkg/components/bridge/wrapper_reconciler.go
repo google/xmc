@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	componentspb "xmanager_cloud/api/protos/components/v1alpha1"
@@ -147,21 +148,49 @@ func (r *Reconciler) reconcileOperatorlessWrapper(ctx context.Context, in Reconc
 // A zero timeout defers to the prober's configured default. On success the message is the probe's own
 // (possibly empty) message; on failure it is the unready reason's message.
 func (r *Reconciler) verifyEndpointHealth(ctx context.Context, endpoint string) (bool, string, string) {
+	safeEndpoint := sanitizeEndpointForMessage(endpoint)
 	probeRes, err := healthprobe.ProbeEndpointHealth(ctx, r.prober, endpoint, 0)
 	if errors.Is(err, healthprobe.ErrNilProbeResult) {
-		return false, "ProbeFailed", fmt.Sprintf("Health probe returned nil result for %s", endpoint)
+		return false, "ProbeFailed", fmt.Sprintf("Health probe returned nil result for %s", safeEndpoint)
 	}
 	if err != nil {
-		return false, "ProbeFailed", fmt.Sprintf("Health probe failed for %s: %v", endpoint, err)
+		return false, "ProbeFailed", fmt.Sprintf("Health probe failed for %s: %v", safeEndpoint, err)
 	}
 	if !probeRes.Healthy {
 		msg := probeRes.Message
 		if msg == "" {
-			msg = fmt.Sprintf("Health probe unhealthy for %s", endpoint)
+			msg = fmt.Sprintf("Health probe unhealthy for %s", safeEndpoint)
+		} else if safeEndpoint != "" && !strings.Contains(msg, safeEndpoint) {
+			msg = fmt.Sprintf("Health probe unhealthy for %s: %s", safeEndpoint, msg)
 		}
 		return false, "ProbeUnhealthy", msg
 	}
 	return true, "", probeRes.Message
+}
+
+// sanitizeEndpointForMessage strips userinfo, query parameters, and fragments from endpoint URLs
+// before surfacing them in Kubernetes Condition messages.
+func sanitizeEndpointForMessage(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if strings.Contains(raw, "://") {
+		if u, err := url.Parse(raw); err == nil {
+			u.User = nil
+			u.RawQuery = ""
+			u.Fragment = ""
+			u.RawFragment = ""
+			return u.String()
+		}
+		if strings.ContainsAny(raw, "@?") {
+			return "<redacted>"
+		}
+		return raw
+	}
+	if strings.ContainsAny(raw, "@?") {
+		return "<redacted>"
+	}
+	return raw
 }
 
 // handle3PUnreadyStatus sets Ready=False and Reconciling/Stalled status conditions when 3P health or readiness fails.

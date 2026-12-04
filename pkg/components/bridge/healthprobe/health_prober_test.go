@@ -273,3 +273,41 @@ func TestFakeHealthProber(t *testing.T) {
 		t.Error("expected injected probe error")
 	}
 }
+
+func TestProbeHTTP_RejectsRedirectsAndUserinfo(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	prober := healthprobe.NewNetworkHealthProber()
+
+	t.Run("rejects 302 Found without following redirect", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/health" {
+				http.Redirect(w, r, "/login", http.StatusFound)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		res, err := prober.ProbeHTTP(ctx, srv.URL+"/health", time.Second)
+		if err != nil {
+			t.Fatalf("ProbeHTTP() error = %v", err)
+		}
+		if res.Healthy || res.StatusCode != http.StatusFound {
+			t.Errorf("ProbeHTTP() = %+v, want Healthy=false and StatusCode=302", res)
+		}
+	})
+
+	t.Run("rejects URL with userinfo without echoing raw URL", func(t *testing.T) {
+		t.Parallel()
+		const secretToken = "super-secret-token"
+		_, err := prober.ProbeHTTP(ctx, "https://user:"+secretToken+"@mlflow.example.com/health", time.Second)
+		if err == nil {
+			t.Fatal("expected error for URL containing userinfo")
+		}
+		if strings.Contains(err.Error(), secretToken) {
+			t.Errorf("error leaked userinfo: %v", err)
+		}
+	})
+}
