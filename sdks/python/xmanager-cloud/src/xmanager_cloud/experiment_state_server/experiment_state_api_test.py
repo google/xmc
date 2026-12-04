@@ -34,6 +34,11 @@ from xmanager_cloud.experiment_state_server.proto import (
 )
 
 
+def _rpc_name(method_name: str) -> str:
+    """Returns the service RPC name for a snake_case wrapper method name."""
+    return "".join(part.title() for part in method_name.split("_"))
+
+
 class _FakeGrpcChannel:
     """Minimal gRPC channel fake that binds a real ExperimentStateServiceStub."""
 
@@ -75,7 +80,7 @@ class _FakeGrpcChannel:
 
 
 class ExperimentStateGRpcApiTest(unittest.TestCase):
-    """Tests that ExperimentStateGRpcApi delegates core RPCs against the real stub."""
+    """Tests that ExperimentStateGRpcApi delegates its RPCs against the real stub."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -132,13 +137,20 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
                 experiment_state_service_pb2.ListArtifactsResponse(),
             ),
         ]
-        for method_name, rpc_name, request, expected_response in cases:
+        for method_name, rpc_name, _, _ in cases:
             with self.subTest(method=method_name):
-                handler = self._fake_channel.handlers[rpc_name]
+                self.assertEqual(_rpc_name(method_name), rpc_name)
+        self._assert_delegates([(method, req, resp) for method, _, req, resp in cases])
+
+    def _assert_delegates(self, cases: list[tuple[str, Any, Any]]) -> None:
+        """Asserts each wrapper forwards the caller's request object and returns the response."""
+        for method_name, request, expected_response in cases:
+            with self.subTest(method=method_name):
+                handler = self._fake_channel.handlers[_rpc_name(method_name)]
                 handler.return_value = expected_response
-                actual = getattr(self._api, method_name)(request)
-                self.assertIs(actual, expected_response)
-                handler.assert_called_once_with(request)
+                self.assertIs(getattr(self._api, method_name)(request), expected_response)
+                handler.assert_called_once()
+                self.assertIs(handler.call_args.args[0], request)
 
     def test_delegates_remaining_experiment_state_rpcs_with_real_protos(self) -> None:
         api = experiment_state_service_pb2
@@ -170,21 +182,16 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
             ),
             ("batch_stop_work_units", api.BatchStopWorkUnitsRequest(), operations_pb2.Operation()),
         ]
-        for method_name, request, expected_response in cases:
-            with self.subTest(method=method_name):
-                rpc_name = "".join(part.title() for part in method_name.split("_"))
-                handler = self._fake_channel.handlers[rpc_name]
-                handler.return_value = expected_response
-                self.assertIs(getattr(self._api, method_name)(request), expected_response)
-                handler.assert_called_once_with(request)
+        self._assert_delegates(cases)
 
     def test_wraps_every_experiment_state_service_rpc_except_known_gaps(self) -> None:
         wrapped = {
-            "".join(part.title() for part in name.split("_"))
+            _rpc_name(name)
             for name in vars(experiment_state_api.ExperimentStateGRpcApi)
             if not name.startswith("_") and name not in ("close", "closed")
         }
-        # PR #1831 does not wrap these RPCs; see the PR body's Assumptions.
+        # The client deliberately leaves these RPCs unwrapped for now; pinning
+        # them makes adding a wrapper or a new service RPC an explicit change.
         unwrapped = {
             "BatchCreateWorkUnits",
             "GetArtifact",
