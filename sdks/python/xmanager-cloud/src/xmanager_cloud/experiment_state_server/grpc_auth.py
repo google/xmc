@@ -51,6 +51,7 @@ _USERINFO_SCOPES = (
     "https://www.googleapis.com/auth/userinfo.email",
 )
 _USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
+_JWT_ERRORS = (ValueError, KeyError, TypeError, RecursionError)
 
 
 def _is_valid_header_value(value: str) -> bool:
@@ -237,7 +238,7 @@ def extract_email_from_jwt(token: str) -> str | None:
     """
     try:
         payload = google_jwt.decode(token, verify=False)
-    except (ValueError, KeyError, TypeError, RecursionError):
+    except _JWT_ERRORS:
         return None
     if not isinstance(payload, dict):
         return None
@@ -347,7 +348,7 @@ def _email_from_id_token(raw_id_token: str, request: Any) -> str | None:
     """Returns the `email` claim of a verified ADC ID token, or None."""
     try:
         claims = id_token.verify_oauth2_token(raw_id_token, request)
-    except (ValueError, google_auth_exceptions.GoogleAuthError) as exc:
+    except (*_JWT_ERRORS, google_auth_exceptions.GoogleAuthError) as exc:
         _LOGGER.debug(
             "ADC id_token verification failed (%s); falling back to userinfo.",
             type(exc).__name__,

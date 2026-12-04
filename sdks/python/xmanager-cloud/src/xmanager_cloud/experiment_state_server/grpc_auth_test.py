@@ -90,12 +90,11 @@ def _make_http_response(
 ) -> mock.MagicMock:
     """Creates a streaming-compatible mock HTTP response."""
     response = mock.MagicMock(status_code=status_code, text=text)
-    if raw_chunks is not None:
-        chunks = raw_chunks
-    elif payload is not None:
-        chunks = [json.dumps(payload).encode("utf-8")]
-    else:
-        chunks = [text.encode("utf-8")]
+    chunks: Iterable[bytes] = (
+        raw_chunks
+        if raw_chunks is not None
+        else [json.dumps(payload).encode("utf-8") if payload is not None else text.encode("utf-8")]
+    )
     response.iter_content.return_value = iter(chunks)
     return response
 
@@ -183,9 +182,9 @@ class EndpointAndSanitizationTest(unittest.TestCase):
         self.assertIsNone(resolve("", {"XMC_API_URL": "https://a.example"}))
         self.assertIsNone(resolve("   ", {"XMC_API_URL": "https://a.example"}))
         with self.assertLogs(grpc_auth._LOGGER, level="WARNING") as logs:
-            self.assertIsNone(resolve("not-a-valid-host/with/path", {}))
+            self.assertIsNone(resolve("http://secret-host.example", {}))
         self.assertIn("AuthError", "\n".join(logs.output))
-        self.assertNotIn("not-a-valid-host", "\n".join(logs.output))
+        self.assertNotIn("secret-host", "\n".join(logs.output))
 
     def test_resolve_xmc_origin_overrides_ambient_xmanager_endpoint(self) -> None:
         env = {"XMANAGER_ENDPOINT": "grpc.other.example.com:443"}
@@ -405,10 +404,9 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
         response.close.assert_called_once()
 
     def test_get_current_user_email_ignores_invalid_adc_service_account_email(self) -> None:
+        bad_sa = "bad\r\nsa@proj.iam.gserviceaccount.com"
         creds = mock.MagicMock(
-            valid=True,
-            spec=["valid", "service_account_email"],
-            service_account_email="bad\r\nsa@proj.iam.gserviceaccount.com",
+            valid=True, spec=["valid", "service_account_email"], service_account_email=bad_sa
         )
         session = _make_session(_make_http_response(200, {"email": "fallback@example.com"}))
         with self._patch_adc(creds, session=session):
@@ -474,21 +472,22 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
         response.close.assert_called_once()
 
     def test_get_current_user_email_falls_back_to_userinfo_on_unusable_id_token(self) -> None:
-        cases = [
+        cases: tuple[tuple[str, Any, Any], ...] = (
             ("missing_email", {"sub": "u1"}, None),
             ("crlf_email", {"email": "bad\r\nemail"}, None),
+            ("missing_iss", None, KeyError("iss")),
+            ("bad_certs", None, TypeError("bad certs")),
+            ("deep_json", None, RecursionError("deep")),
             ("cert_fetch_error", None, google_auth_exceptions.TransportError("certs down")),
-        ]
+        )
         for label, claims, error in cases:
             with self.subTest(case=label):
                 creds = mock.MagicMock(valid=True, spec=["valid", "id_token"], id_token="raw-id")
                 session = _make_session(_make_http_response(200, {"email": "ui@example.com"}))
-                with (
-                    self._patch_adc(creds, session=session),
-                    mock.patch.object(
-                        id_token, "verify_oauth2_token", return_value=claims, side_effect=error
-                    ),
-                ):
+                patch_verify = mock.patch.object(
+                    id_token, "verify_oauth2_token", return_value=claims, side_effect=error
+                )
+                with self._patch_adc(creds, session=session), patch_verify:
                     self.assertEqual(grpc_auth.get_current_user_email({}), "ui@example.com")
                 session.get.assert_called_once()
 
