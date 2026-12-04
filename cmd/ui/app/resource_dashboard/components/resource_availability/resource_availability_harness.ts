@@ -14,6 +14,8 @@
 
 import { ComponentHarness, TestElement } from '@angular/cdk/testing';
 
+import { ErrorBannerHarness } from 'app/common/components/error_banner/error_banner_harness';
+
 import { AvailabilitySortColumn } from './resource_availability';
 
 /** Test harness for a single per-accelerator KPI summary card. */
@@ -88,12 +90,11 @@ export class ResourceAvailabilityHarness extends ComponentHarness {
   private readonly emptyEl = this.locatorForOptional('[data-testid="availability-empty"]');
   private readonly contentEl = this.locatorForOptional('[data-testid="availability-content"]');
   private readonly noMatchesEl = this.locatorForOptional('[data-testid="availability-no-matches"]');
-  private readonly errorEl = this.locatorForOptional('[data-testid="availability-error"]');
+  private readonly errorBanner = this.locatorForOptional(ErrorBannerHarness);
   private readonly lastUpdatedEl = this.locatorForOptional(
     '[data-testid="availability-last-updated"]',
   );
   private readonly refreshBtn = this.locatorFor('[data-testid="availability-refresh-btn"]');
-  private readonly retryBtn = this.locatorFor('[data-testid="availability-retry-btn"]');
   private readonly filterInput = this.locatorFor('[data-testid="availability-filter-input"]');
   private readonly resetFiltersBtn = this.locatorFor(
     '[data-testid="availability-reset-filters-btn"]',
@@ -121,7 +122,8 @@ export class ResourceAvailabilityHarness extends ComponentHarness {
   }
 
   async getErrorText(): Promise<string | null> {
-    return this.getOptionalText(this.errorEl);
+    const banner = await this.errorBanner();
+    return banner ? banner.getMessage() : null;
   }
 
   async getLastUpdatedText(): Promise<string | null> {
@@ -148,7 +150,11 @@ export class ResourceAvailabilityHarness extends ComponentHarness {
   }
 
   async clickRetry(): Promise<void> {
-    await (await this.retryBtn()).click();
+    const banner = await this.errorBanner();
+    if (!banner) {
+      throw new Error('Error banner not found on ResourceAvailabilityComponent');
+    }
+    await banner.clickRetry();
   }
 
   async isRefreshDisabled(): Promise<boolean> {

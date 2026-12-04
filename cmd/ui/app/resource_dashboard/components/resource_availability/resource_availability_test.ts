@@ -454,11 +454,76 @@ describe('ResourceAvailabilityComponent', () => {
     expect((await harness.getTableRows()).length).toBe(0);
     expect((await harness.getAcceleratorCards()).length).toBe(2);
 
-    // Reset filters restores all rows.
+    // Combined KPI card + text query intersection and full reset via Reset filters.
+    await harness.setFilterQuery('');
+    await flush();
+    const cards = await harness.getAcceleratorCards();
+    await cards[0].click();
+    await flush();
+    expect(await cards[0].isSelected()).toBeTrue();
+    expect(await harness.hasClearFilterButton()).toBeTrue();
+    expect((await harness.getTableRows()).length).toBe(2);
+
+    await harness.setFilterQuery('borrowable');
+    await flush();
+    expect(await getRowMatrix(harness)).toEqual([
+      ['nvidia-h100', 'borrowable-h100-queue', '16', '0', '16', '4'],
+    ]);
+
+    // Non-matching query while KPI card is selected shows no-matches; Reset filters clears both.
+    await harness.setFilterQuery('tpu');
+    await flush();
+    expect(await harness.hasNoMatches()).toBeTrue();
+    expect((await harness.getTableRows()).length).toBe(0);
+
     await harness.clickResetFilters();
     await flush();
     expect(await harness.hasNoMatches()).toBeFalse();
+    expect(await harness.hasClearFilterButton()).toBeFalse();
+    expect(await cards[0].isSelected()).toBeFalse();
     expect((await harness.getTableRows()).length).toBe(3);
+  });
+
+  it('should keep reload stream alive after error and cancel prior in-flight request via switchMap', async () => {
+    const first$ = new Subject<ListClusterQueuesResponse>();
+    const second$ = new Subject<ListClusterQueuesResponse>();
+    const third$ = new Subject<ListClusterQueuesResponse>();
+    state.resourceService.getClusterQueues.and.returnValues(
+      first$.asObservable(),
+      second$.asObservable(),
+      third$.asObservable(),
+    );
+
+    bootstrap(TestHostComponent);
+    await flush();
+    expect(first$.observed).toBeTrue();
+
+    // Error on first request must not terminate the outer reload stream.
+    first$.error(new Error('first failed'));
+    await flush();
+    const harness = await getHarness(ResourceAvailabilityHarness);
+    expect(await harness.getErrorText()).toContain('Failed to load resource availability.');
+
+    // Clicking Retry subscribes to second$; emitting an error then retrying again subscribes to third$.
+    await harness.clickRetry();
+    await flush();
+    expect(second$.observed).toBeTrue();
+
+    // Emit on second$ without completing (simulating an open/streaming observable), then click Refresh.
+    second$.next({ queues: [createQueue('stale-queue')] });
+    await flush();
+    expect(second$.observed).toBeTrue();
+
+    await harness.clickRefresh();
+    await flush();
+    // switchMap must unsubscribe second$ when third$ starts.
+    expect(second$.observed).toBeFalse();
+    expect(third$.observed).toBeTrue();
+
+    third$.next({ queues: [createQueue('fresh-queue')] });
+    third$.complete();
+    await flush();
+    expect((await getRowMatrix(harness))[0][1]).toBe('fresh-queue');
   });
 
   it('should display last-updated timestamp after load and inline error banner with retry on failure', async () => {

@@ -32,21 +32,7 @@
   </div>
 
   @if (errorMessage(); as error) {
-    <div class="error-banner" role="alert" data-testid="availability-error">
-      <div class="error-banner-text">
-        <mat-icon aria-hidden="true">error_outline</mat-icon>
-        <span>{{ error }}</span>
-      </div>
-      <button
-        mat-stroked-button
-        type="button"
-        data-testid="availability-retry-btn"
-        [disabled]="loading()"
-        (click)="loadAvailability()"
-      >
-        Retry
-      </button>
-    </div>
+    <xmc-error-banner [message]="error" (retry)="loadAvailability()" />
   }
 
   @if (loading() && rows().length === 0) {
@@ -76,7 +62,7 @@
                 data-testid="kpi-free"
                 [class.kpi-free-badge-empty]="card.freeCapacity === 0"
                 [title]="card.freeCapacity + ' Free Nominal'"
-                >{{ formatCompact(card.freeCapacity) }} Free</span
+                >{{ card.freeCapacity | compactNumber }} Free</span
               >
             </span>
             <span class="kpi-hero">
@@ -84,13 +70,13 @@
                 class="kpi-hero-primary"
                 data-testid="kpi-allocated"
                 [title]="card.allocated + ' Allocated'"
-                >{{ formatCompact(card.allocated) }} Allocated</span
+                >{{ card.allocated | compactNumber }} Allocated</span
               >
               <span
                 class="kpi-hero-secondary"
                 data-testid="kpi-total"
                 [title]="card.totalCapacity + ' Total Nominal'"
-                >/ {{ formatCompact(card.totalCapacity) }} Nominal</span
+                >/ {{ card.totalCapacity | compactNumber }} Nominal</span
               >
             </span>
             <span class="kpi-subtitle" data-testid="kpi-subtitle">
@@ -139,8 +125,8 @@
         <table class="availability-table" data-testid="availability-table">
           <thead>
             <tr>
-              @for (col of tableColumns; track col.key) {
-                <th [class.num-col]="col.numeric" [attr.aria-sort]="getAriaSort(col.key)">
+              @for (col of columnHeaders(); track col.key) {
+                <th [class.num-col]="col.numeric" [attr.aria-sort]="col.ariaSort">
                   <button
                     class="sort-header-btn"
                     type="button"
@@ -151,8 +137,8 @@
                     <mat-icon
                       class="sort-icon"
                       aria-hidden="true"
-                      [class.sort-icon-active]="sortColumn() === col.key"
-                      >{{ getSortIcon(col.key) }}</mat-icon
+                      [class.sort-icon-active]="col.isActive"
+                      >{{ col.sortIcon }}</mat-icon
                     >
                   </button>
                 </th>
@@ -169,22 +155,22 @@
                 <td>
                   <span class="pill pill-queue">{{ row.queueName }}</span>
                 </td>
-                <td class="num-col" [title]="formatExact(row.allocated)">
-                  {{ formatCompact(row.allocated) }}
+                <td class="num-col" [attr.title]="row.allocated | number">
+                  {{ row.allocated | compactNumber }}
                 </td>
-                <td class="num-col free-cell" [title]="formatExact(row.freeCapacity)">
-                  {{ formatCompact(row.freeCapacity) }}
+                <td class="num-col free-cell" [attr.title]="row.freeCapacity | number">
+                  {{ row.freeCapacity | compactNumber }}
                 </td>
-                <td class="num-col" [title]="formatExact(row.totalCapacity)">
-                  {{ formatCompact(row.totalCapacity) }}
+                <td class="num-col" [attr.title]="row.totalCapacity | number">
+                  {{ row.totalCapacity | compactNumber }}
                 </td>
-                <td class="num-col" [title]="formatExact(row.freeCapacityWithBorrowing)">
-                  {{ formatCompact(row.freeCapacityWithBorrowing) }}
+                <td class="num-col" [attr.title]="row.freeCapacityWithBorrowing | number">
+                  {{ row.freeCapacityWithBorrowing | compactNumber }}
                 </td>
               </tr>
             } @empty {
               <tr>
-                <td [attr.colspan]="tableColumns.length">
+                <td [attr.colspan]="columnHeaders().length">
                   <div class="state-message filtered-empty" data-testid="availability-no-matches">
                     <span>No queues match the current filters.</span>
                     <button
