@@ -29,7 +29,9 @@ def _slugify(text: str) -> str:
 
 def _validate_resource_id(value: str, field_name: str, slash_hint: str) -> str:
     """Validates a raw resource ID (non-blank, no slashes) and strips surrounding whitespace."""
-    if not value or not value.strip():
+    if not isinstance(value, str):
+        raise TypeError(f"{field_name} must be a string, got {type(value).__name__}")
+    if not value.strip():
         raise ValueError(f"{field_name} is required and cannot be blank")
     if "/" in value:
         raise ValueError(f"{field_name} {value!r} cannot contain slashes. {slash_hint}")
@@ -50,6 +52,7 @@ def validate_chart_id(chart_id: str) -> str:
         The validated chart ID.
 
     Raises:
+        TypeError: If chart_id is not a string.
         ValueError: If chart_id is blank or contains a slash.
     """
     return _validate_resource_id(
@@ -71,6 +74,7 @@ def validate_dashboard_id(dashboard_id: str) -> str:
         The validated dashboard ID.
 
     Raises:
+        TypeError: If dashboard_id is not a string.
         ValueError: If dashboard_id is blank or contains a slash.
     """
     return _validate_resource_id(
