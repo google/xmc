@@ -47,7 +47,7 @@ class ParseSemverTest(unittest.TestCase):
         ]
         for raw, expected in cases:
             with self.subTest(raw=raw):
-                self.assertEqual(parse_semver(raw), expected)  # type: ignore[arg-type]
+                self.assertEqual(parse_semver(raw), expected)
 
     def test_partial_semver_zero_pads_and_strips_suffixes(self) -> None:
         cases: list[tuple[str, tuple[int, int, int]]] = [
@@ -85,7 +85,7 @@ class ParseSemverTest(unittest.TestCase):
             with self.subTest(raw=raw, allow_partial=allow_partial):
                 with self.assertRaises(ValueError):
                     parse_semver(
-                        raw,  # type: ignore[arg-type]
+                        raw,
                         allow_partial=allow_partial,
                         default=None,
                     )

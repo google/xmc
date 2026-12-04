@@ -28,7 +28,7 @@ def _invalid_semver(raw: object, default: tuple[int, int, int] | None) -> tuple[
 
 
 def parse_semver(
-    raw: str,
+    raw: object,
     *,
     allow_partial: bool = False,
     default: tuple[int, int, int] | None = (0, 0, 0),
