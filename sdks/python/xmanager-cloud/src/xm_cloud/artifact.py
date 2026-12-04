@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Artifact create/read/delete helpers and protobuf wrapper for XManager on Cloud."""
+"""Artifact CRUD helpers and protobuf wrapper for XManager on Cloud."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from typing import Any
 from urllib import parse as urllib_parse
 
 from google.api import field_behavior_pb2
-from google.protobuf import message
+from google.protobuf import field_mask_pb2, message
 from xmanager_cloud.experiment_state_server import experiment_state_api
 from xmanager_cloud.experiment_state_server.proto import (
     api_pb2 as experiment_state_service_pb2,
@@ -44,6 +44,7 @@ _REQUIRED_PAYLOAD_FIELDS: MappingProxyType[str, tuple[str, str]] = MappingProxyT
 )
 _LIFECYCLE_PHASE_PREFIX = "LIFECYCLE_PHASE_"
 _ARTIFACT_SUFFIX = "_artifact"
+_LEGACY_ADDITIONAL_INFO_KEYS: frozenset[str] = frozenset({"title", "text", "code_block"})
 _MAX_INT32 = (1 << 31) - 1
 _MAX_INT64 = (1 << 63) - 1
 _MAX_INT64_DIGITS = len(str(_MAX_INT64))
@@ -215,6 +216,13 @@ class Artifact:
             return getattr(self._proto.payload, active_type)
         return None
 
+    @property
+    def additional_info(self) -> artifact_pb2.Artifact.AdditionalInfo | None:
+        """Returns the deprecated `additional_info` field if present."""
+        if self._proto.HasField("additional_info"):
+            return self._proto.additional_info
+        return None
+
     def __getattr__(self, name: str) -> Any:
         """Provides dynamic attribute access to active and inactive payload fields.
 
@@ -319,18 +327,82 @@ def _validate_payload_dict_args(
     return validated
 
 
+def _extract_url_str(value: Any, field_name: str = "url") -> str:
+    """Extracts a validated UTF-8 URL string from a `url_pb2.Url` proto or `str`."""
+    if isinstance(value, url_pb2.Url):
+        return value.url
+    if not isinstance(value, str):
+        raise TypeError(f"{field_name} must be a str or Url proto, got {type(value).__name__}")
+    return _validate_utf8_str(value, field_name)
+
+
+def _parse_legacy_additional_info(additional_info_input: Any) -> tuple[str, str, str]:
+    """Validates and unpacks legacy `additional_info` into `(title, text, code_block)`."""
+    if isinstance(additional_info_input, artifact_pb2.Artifact.AdditionalInfo):
+        content_type = additional_info_input.WhichOneof("content")
+        return (
+            additional_info_input.title,
+            additional_info_input.text if content_type == "text" else "",
+            additional_info_input.code_block if content_type == "code_block" else "",
+        )
+    if not isinstance(additional_info_input, dict):
+        raise TypeError(
+            "additional_info must be a dict or Artifact.AdditionalInfo, "
+            f"got {type(additional_info_input).__name__}"
+        )
+    validated: dict[str, str] = {}
+    for key, value in additional_info_input.items():
+        if not isinstance(key, str):
+            raise TypeError(f"additional_info keys must be strings, got {type(key).__name__}")
+        if key not in _LEGACY_ADDITIONAL_INFO_KEYS:
+            raise ValueError("Unsupported field for legacy additional_info.")
+        validated[key] = _validate_utf8_str(value, f"additional_info.{key}")
+    return (validated.get("title", ""), validated.get("text", ""), validated.get("code_block", ""))
+
+
+def _convert_legacy_additional_info(
+    title: str,
+    parsed_ai: tuple[str, str, str],
+    kwargs: dict[str, Any],
+    legacy_url: str | None,
+) -> str:
+    """Converts parsed legacy `additional_info` into strongly-typed payload kwargs in place."""
+    ai_title, ai_text, ai_code_block = parsed_ai
+    resolved_title = title or ai_title
+    if ai_text and ai_code_block:
+        raise ValueError("legacy additional_info cannot specify both text and code_block")
+    if ai_text:
+        kwargs["text"] = ai_text
+        return resolved_title
+    if ai_code_block:
+        kwargs["code_source"] = ai_code_block
+        if legacy_url is not None:
+            kwargs["url"] = legacy_url
+        return resolved_title
+    raise ValueError("legacy additional_info must contain text or code_block")
+
+
 def _extract_initial_payload_args(
     payload_key: str,
     proto_class: type[message.Message],
     value: Any,
     writable_fields: Mapping[str, bool],
 ) -> dict[str, Any]:
-    """Validates and converts a payload argument (dict or string value) into proto args."""
+    """Validates and converts a payload argument (dict, `Url`, or string) into proto args."""
     if isinstance(value, dict):
         return _validate_payload_dict_args(payload_key, value, writable_fields)
     field_name = _PRIMITIVE_PAYLOAD_FIELDS.get(proto_class.__name__)
     if field_name is None:
         raise ValueError(f"{payload_key} payload must be a dictionary, got {type(value).__name__}")
+    if field_name == "url":
+        if isinstance(value, url_pb2.Url):
+            args: dict[str, Any] = {"url": value.url}
+            if value.display_name:
+                args["display_name"] = value.display_name
+            if value.icon:
+                args["icon"] = value.icon
+            return args
+        return {field_name: _extract_url_str(value, payload_key)}
     return {field_name: _validate_utf8_str(value, payload_key)}
 
 
@@ -344,7 +416,7 @@ def _build_payload_proto(
         payload_key, proto_class, kwargs.pop(payload_key), writable_fields
     )
     if payload_key == "code_source" and "url" in kwargs:
-        passed_url = _validate_utf8_str(kwargs.pop("url"), "url")
+        passed_url = _extract_url_str(kwargs.pop("url"), "url")
         if not args.get("code_url"):
             args["code_url"] = passed_url
     for field_name, is_repeated in writable_fields.items():
@@ -358,6 +430,20 @@ def _build_payload_proto(
     if required is not None and not args.get(required[0]):
         raise ValueError(required[1])
     return proto_class(**args)
+
+
+def _extract_legacy_additional_info(
+    payload_proto: message.Message,
+) -> artifact_pb2.Artifact.AdditionalInfo | None:
+    """Extracts deprecated `AdditionalInfo` from `payload_proto` for backward compatibility."""
+    resolved_title = getattr(payload_proto, "title", "")
+    text_val = getattr(payload_proto, "text", "")
+    if text_val:
+        return artifact_pb2.Artifact.AdditionalInfo(text=text_val, title=resolved_title)
+    code_block_val = getattr(payload_proto, "code_block", "")
+    if code_block_val:
+        return artifact_pb2.Artifact.AdditionalInfo(code_block=code_block_val, title=resolved_title)
+    return None
 
 
 def _extract_metadata(
@@ -387,24 +473,48 @@ def _count_present_payload_keys(payload_keys: frozenset[str], kwargs: dict[str, 
 
 
 def _process_artifact_payload(
-    title: str, kwargs: dict[str, Any], default_url: str
-) -> tuple[artifact_pb2.ArtifactPayload, dict[str, str]]:
-    """Validates and builds the strongly-typed artifact payload and URL metadata."""
+    title: str,
+    kwargs: dict[str, Any],
+    default_url: str,
+    parsed_additional_info: tuple[str, str, str] | None = None,
+) -> tuple[
+    artifact_pb2.ArtifactPayload,
+    artifact_pb2.Artifact.AdditionalInfo | None,
+    dict[str, str],
+]:
+    """Validates and builds the artifact payload, legacy `AdditionalInfo`, and URL metadata."""
+    legacy_url: str | None = None
+    if parsed_additional_info is not None and parsed_additional_info[2] and "url" in kwargs:
+        legacy_url = _extract_url_str(kwargs.pop("url"), "url")
+
     present_keys = _count_present_payload_keys(_PAYLOAD_KEYS, kwargs)
     if len(present_keys) > 1:
         raise ValueError(
             f"Only one artifact payload type can be specified. Found: {sorted(present_keys)}"
         )
+    if parsed_additional_info is not None and present_keys:
+        raise ValueError(
+            "Cannot specify both legacy 'additional_info' and new payload "
+            f"arguments ({sorted(present_keys)})."
+        )
+    if parsed_additional_info is not None:
+        title = _convert_legacy_additional_info(title, parsed_additional_info, kwargs, legacy_url)
+        present_keys = _count_present_payload_keys(_PAYLOAD_KEYS, kwargs)
     if not present_keys:
         raise ValueError(
-            f"Could not determine artifact payload type. Must provide one of: {sorted(_PAYLOAD_KEYS)}."
+            "Could not determine artifact payload type. "
+            f"Must provide one of: {sorted(_PAYLOAD_KEYS)} "
+            "or a legacy 'additional_info' containing text/code_block."
         )
+
     payload_key = next(iter(present_keys))
     field_desc = _PAYLOAD_ONEOF_FIELDS[payload_key]
     payload_proto = _build_payload_proto(payload_key, field_desc, title, kwargs)
     payload_kwargs: dict[str, Any] = {payload_key: payload_proto}
     payload = artifact_pb2.ArtifactPayload(**payload_kwargs)
-    return payload, _extract_metadata(payload_key, payload_proto, field_desc, default_url)
+    additional_info = _extract_legacy_additional_info(payload_proto)
+    metadata = _extract_metadata(payload_key, payload_proto, field_desc, default_url)
+    return payload, additional_info, metadata
 
 
 def _map_lifecycle_phase(
@@ -476,26 +586,28 @@ def create_artifact(
             `tags`; `notes`; `data_type`), optional `title` (applied only to
             payload types that define a `title` field: `text`, `code_source`,
             and `chart`; ignored for `url` and `managed_xprof`), and exactly
-            one typed payload argument (`text`, `url`, `code_source`,
-            `managed_xprof`, or `chart`) plus optional writable sub-fields of
-            that payload (such as `display_name`, `icon`, `description`,
-            `code_url`, or sibling `url` for `code_source`). `OUTPUT_ONLY`
-            payload fields are rejected.
+            one typed payload argument (`text`, `url` as `str`, `dict`, or
+            `url_pb2.Url`, `code_source`, `managed_xprof`, `chart`, or legacy
+            `additional_info` as `dict` or `Artifact.AdditionalInfo`) plus
+            optional writable sub-fields of that payload (such as
+            `display_name`, `icon`, `description`, `code_url`, or sibling `url`
+            for `code_source`). `OUTPUT_ONLY` payload fields are rejected.
 
     Returns:
         An `Artifact` wrapper around the created protobuf message.
 
     Raises:
         TypeError: If `parent_resource_name`, `mime_type`, `acls`, `notes`,
-            `title`, `tags`, `lifecycle_phase`, `data_type`, a payload dict
-            key, or a payload field has an invalid type, or if unexpected
-            keyword arguments are provided.
+            `title`, `tags`, `lifecycle_phase`, `data_type`, `additional_info`,
+            a payload dict key, or a payload field has an invalid type, or if
+            unexpected keyword arguments are provided.
         ValueError: If `parent_resource_name` is empty, contains whitespace,
             non-printable characters, URL delimiters (`\\`, `@`, `?`, `#`), or
             invalid path segments, if string arguments are not valid UTF-8, if
-            payload arguments are missing, ambiguous, unsupported/`OUTPUT_ONLY`,
-            or invalid, if `lifecycle_phase` or `data_type` is an unrecognized
-            enum value, or if `XMANAGER_UI_URL` is malformed.
+            payload or legacy `additional_info` arguments are missing,
+            ambiguous, unsupported/`OUTPUT_ONLY`, or invalid, if
+            `lifecycle_phase` or `data_type` is an unrecognized enum value, or
+            if `XMANAGER_UI_URL` is malformed.
         grpc.RpcError: If the underlying Experiment State Server RPC fails.
     """
     validated_parent = _validate_resource_name(parent_resource_name, "parent_resource_name")
@@ -506,9 +618,17 @@ def create_artifact(
     notes = _validate_optional_str(kwargs.pop("notes", None), "notes")
     data_type = kwargs.pop("data_type", None)
     title = _validate_optional_str(kwargs.pop("title", None), "title")
+    additional_info_input = kwargs.pop("additional_info", None)
+    parsed_ai = (
+        _parse_legacy_additional_info(additional_info_input)
+        if additional_info_input is not None
+        else None
+    )
 
     default_url = _default_artifact_url(validated_parent)
-    payload, metadata = _process_artifact_payload(title, kwargs, default_url)
+    payload, additional_info, metadata = _process_artifact_payload(
+        title, kwargs, default_url, parsed_ai
+    )
 
     if kwargs:
         raise TypeError(
@@ -526,6 +646,8 @@ def create_artifact(
     )
     if data_type is not None:
         artifact_proto.data_type = _validate_data_type(data_type)
+    if additional_info is not None:
+        artifact_proto.additional_info.CopyFrom(additional_info)
 
     request = experiment_state_service_pb2.CreateArtifactRequest(
         parent=validated_parent,
@@ -616,3 +738,126 @@ def delete_artifact(
         experiment_state_service_pb2.DeleteArtifactRequest(name=validated_name),
         timeout=timeout,
     )
+
+
+def _collect_common_update_fields(kwargs: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Extracts and validates mutable common artifact fields into update args and mask paths."""
+    update_kwargs: dict[str, Any] = {}
+    paths: list[str] = []
+    validators: tuple[tuple[str, Any], ...] = (
+        ("lifecycle_phase", _map_lifecycle_phase),
+        ("data_type", _validate_data_type),
+        ("mime_type", lambda v: _validate_utf8_str(v, "mime_type")),
+        ("acls", _validate_optional_acls),
+        ("tags", lambda v: _validate_str_sequence(v, "tags")),
+        ("notes", lambda v: _validate_utf8_str(v, "notes")),
+    )
+    for field_name, validate in validators:
+        value = kwargs.pop(field_name, None)
+        if value is not None:
+            update_kwargs[field_name] = validate(value)
+            paths.append(field_name)
+    return update_kwargs, paths
+
+
+def _extract_legacy_url_for_update(
+    kwargs: dict[str, Any], has_legacy_code_block: bool
+) -> url_pb2.Url | None:
+    """Extracts a standalone legacy `url_pb2.Url` when it is not a `code_source` sibling."""
+    url_val = kwargs.get("url")
+    if not isinstance(url_val, url_pb2.Url):
+        return None
+    if "code_source" in kwargs or has_legacy_code_block:
+        return None
+    return kwargs.pop("url")
+
+
+def _default_update_url(artifact_resource_name: str) -> str:
+    """Computes the fallback UI URL for an update when a parent prefix is present."""
+    if "/artifacts/" not in artifact_resource_name:
+        return ""
+    parent_resource_name = artifact_resource_name.split("/artifacts/", maxsplit=1)[0]
+    return _default_artifact_url(parent_resource_name)
+
+
+def update_artifact(
+    stub: experiment_state_api.ExperimentStateGRpcApi,
+    artifact_resource_name: str,
+    *,
+    timeout: float | None = None,
+    **kwargs: Any,
+) -> Artifact:
+    """Updates an artifact in the Experiment State Service database.
+
+    Args:
+        stub: The Experiment State Server gRPC API client.
+        artifact_resource_name: Resource name of the artifact to update
+            (`artifacts/{aid}`, or legacy `experiments/{xid}/artifacts/{aid}`).
+        timeout: Optional gRPC deadline in seconds forwarded to the stub.
+        **kwargs: Mutable fields to update (`lifecycle_phase`, `mime_type`,
+            `acls` as `XidAcls | None`, `tags`, `notes`, `data_type`, `url` as
+            `str`/`dict`/`url_pb2.Url`, `title` when paired with a payload or
+            `additional_info`, legacy `additional_info`, or a typed payload key
+            and its writable sub-fields). `None` values for common fields are
+            omitted from the update mask; `OUTPUT_ONLY` payload fields are
+            rejected.
+
+    Returns:
+        An `Artifact` wrapper around the updated protobuf message.
+
+    Raises:
+        TypeError: If `artifact_resource_name`, any mutable field, payload
+            argument, or `additional_info` has an invalid type, or if
+            unexpected keyword arguments (including `title` without a payload
+            or `additional_info`) are provided.
+        ValueError: If `artifact_resource_name` is empty or not a valid
+            relative resource name, if no updatable fields are specified, if
+            string arguments are not valid UTF-8, if payload,
+            `additional_info`, `lifecycle_phase`, or `data_type` values are
+            invalid, or if `XMANAGER_UI_URL` is malformed when resolving a
+            legacy parent-qualified artifact's default URL.
+        grpc.RpcError: If the underlying Experiment State Server RPC fails.
+    """
+    validated_name = _validate_resource_name(artifact_resource_name, "artifact_resource_name")
+    update_kwargs, paths = _collect_common_update_fields(kwargs)
+    additional_info_input = kwargs.pop("additional_info", None)
+    parsed_ai = (
+        _parse_legacy_additional_info(additional_info_input)
+        if additional_info_input is not None
+        else None
+    )
+    url_legacy = _extract_legacy_url_for_update(kwargs, bool(parsed_ai and parsed_ai[2]))
+
+    if _PAYLOAD_KEYS.intersection(kwargs.keys()) or parsed_ai is not None:
+        title = _validate_optional_str(kwargs.pop("title", None), "title")
+        default_url = _default_update_url(validated_name)
+        payload, additional_info, metadata = _process_artifact_payload(
+            title, kwargs, default_url, parsed_ai
+        )
+        update_kwargs["payload"] = payload
+        paths.append("payload")
+        if metadata["url"]:
+            update_kwargs["url"] = _build_legacy_url_proto(metadata)
+            paths.append("url")
+        if additional_info is not None:
+            update_kwargs["additional_info"] = additional_info
+            paths.append("additional_info")
+
+    if kwargs:
+        raise TypeError(
+            f"update_artifact() got unexpected keyword arguments: {sorted(kwargs.keys())}"
+        )
+
+    if url_legacy is not None:
+        update_kwargs["url"] = url_legacy
+        if "url" not in paths:
+            paths.append("url")
+
+    if not paths:
+        raise ValueError("At least one field must be specified for update.")
+
+    request = experiment_state_service_pb2.UpdateArtifactRequest(
+        artifact=artifact_pb2.Artifact(name=validated_name, **update_kwargs),
+        update_mask=field_mask_pb2.FieldMask(paths=paths),
+    )
+    return Artifact(stub.update_artifact(request, timeout=timeout))
