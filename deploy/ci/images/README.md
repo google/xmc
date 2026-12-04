@@ -14,19 +14,21 @@ This directory defines the layered `linux/amd64` Docker images published to GitH
 
 All base image digests, pinned CI/SDK tool versions, and SHA-256 checksums live in [`versions.json`](versions.json). [`render_bake_vars.py`](render_bake_vars.py) feeds those values into [`docker-bake.hcl`](docker-bake.hcl) with no duplicated version pins, except the fallback `ARG BASE_IMAGE` default in [`Dockerfile.base`](Dockerfile.base) (retained for standalone `docker build` and static `trivy config` scanning, and parity-checked by `render_bake_vars_test.py`). Supporting OS `apt` packages and helper Python runtime libraries (`requests`, `absl-py`) resolve from Ubuntu/PyPI.
 
+Once images are published, `versions.json["images"]` records pinned image references using the schema `{"ci-base": {"digest": "sha256:..."}, ...}` (read by [`prune_ghcr_digests.py`](prune_ghcr_digests.py) to protect pinned digests and their OCI child/attestation manifests from retention pruning).
+
 ## Local Build & Verification
 
 Build and smoke-test any target locally (`--shm-size=2g` is required for headless Chromium in `ci-playwright` and `ci-e2e`):
 
 ```bash
 python3 deploy/ci/images/render_bake_vars.py --output /tmp/bake-vars.json
-docker buildx bake -f deploy/ci/images/docker-bake.hcl -f /tmp/bake-vars.json --load ci-base
+docker buildx bake -f deploy/ci/images/docker-bake.hcl -f /tmp/bake-vars.json --load ci-lint
 docker run --rm --shm-size=2g \
   -v "${PWD}/deploy/ci/images:/smoke:ro" \
-  ghcr.io/google/xmc/ci-base:local \
-  python3 /smoke/verify_image.py --role base --versions /smoke/versions.json
+  ghcr.io/google/xmc/ci-lint:local \
+  python3 /smoke/verify_image.py --role lint --versions /smoke/versions.json
 ```
 
-## CI Verification
+## Publishing Pipeline
 
-[`.github/workflows/ci-images.yml`](../../../.github/workflows/ci-images.yml) builds and smoke-tests images on PRs (`push: false`).
+[`.github/workflows/ci-images.yml`](../../../.github/workflows/ci-images.yml) builds, smoke-tests, and Trivy-scans images on PRs (`push: false`). On `main` pushes, weekly Sunday 03:00 UTC uncached security rebuilds, and `workflow_dispatch` on `main`, it publishes digest-pinned, provenance/SBOM-attested images to `ghcr.io/google/xmc/ci-*`, attests OCI provenance via `actions/attest-build-provenance`, and runs [`prune_ghcr_digests.py`](prune_ghcr_digests.py) to delete stale (>30d) unreferenced untagged versions.

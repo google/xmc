@@ -12,9 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Builds and smoke-tests CI runner images locally (push: false).
-# GHCR publishing, Trivy scanning, attestation, and pruning land in Layer 6.
-name: 'Build & Smoke-Test CI Runner Images'
+name: 'Build & Publish CI Runner Images'
 
 on:
   pull_request:
@@ -29,6 +27,9 @@ on:
       - 'deploy/ci/images/**'
       - '.tflint.hcl'
       - '.github/workflows/ci-images.yml'
+  schedule:
+    # Weekly Sunday 03:00 UTC uncached rebuild for Ubuntu OS and base security patches.
+    - cron: '0 3 * * 0'
   workflow_dispatch:
     inputs:
       images:
@@ -45,12 +46,16 @@ permissions:
   contents: read
 
 jobs:
-  build-and-verify:
-    name: 'Build & Smoke-Test CI Runner Images'
+  build-and-publish:
+    name: 'Build, Smoke-Test & Publish GHCR Runner Images'
     runs-on: 'ubuntu-latest'
     timeout-minutes: 60
     permissions:
       contents: read
+      packages: write
+    outputs:
+      pushed_images: ${{ steps.collect-digests.outputs.pushed_images }}
+      target_list: ${{ steps.plan.outputs.target_list }}
 
     steps:
       - name: 'Checkout Repository'
@@ -76,16 +81,23 @@ jobs:
         id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GIT_REF: ${{ github.ref }}
           INPUT_IMAGES: ${{ inputs.images || 'default' }}
           PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+          RUN_NUMBER: ${{ github.run_number }}
           GIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           short_sha="${GIT_SHA:0:12}"
-          if [ "${EVENT_NAME}" = "pull_request" ]; then
-            local_tag="pr-${PR_NUMBER:-local}"
-          else
+          date_tag="$(date -u +%Y%m%d)-${RUN_NUMBER}"
+          if [ "${EVENT_NAME}" != "pull_request" ] && [ "${GIT_REF}" = "refs/heads/main" ]; then
+            should_push="true"
             local_tag="sha-${short_sha}"
+            publish_tags="sha-${short_sha},${date_tag},main"
+          else
+            should_push="false"
+            local_tag="pr-${PR_NUMBER:-${short_sha}}"
+            publish_tags="${local_tag}"
           fi
           allowed_targets="$(docker buildx bake -f deploy/ci/images/docker-bake.hcl \
             -f "${RUNNER_TEMP}/bake-vars.json" --print default | jq -r '.target | keys | join(" ")')"
@@ -112,7 +124,9 @@ jobs:
             target_list="${validated[*]}"
           fi
           {
+            echo "should_push=${should_push}"
             echo "local_tag=${local_tag}"
+            echo "publish_tags=${publish_tags}"
             echo "bake_targets=${bake_targets}"
             echo "target_list=${target_list}"
           } >> "${GITHUB_OUTPUT}"
@@ -122,13 +136,14 @@ jobs:
         env:
           TAGS: ${{ steps.plan.outputs.local_tag }}
           GIT_SHA: ${{ github.sha }}
-          CACHE_MODE: gha
+          CACHE_MODE: ${{ github.event_name == 'schedule' && '' || 'gha' }}
         with:
           source: '.'
           files: |
             deploy/ci/images/docker-bake.hcl
             ${{ runner.temp }}/bake-vars.json
           targets: ${{ steps.plan.outputs.bake_targets }}
+          no-cache: ${{ github.event_name == 'schedule' }}
           load: true
           push: false
 
@@ -155,3 +170,132 @@ jobs:
             echo "::endgroup::"
           done
           exit "${rc}"
+
+      - name: 'Cache Trivy Binary & Vulnerability DB'
+        uses: 'actions/cache@d4323d4df104b026a6aa633fdb11d772146be0bf' # v4.2.2
+        with:
+          path: ~/.cache/trivy
+          key: trivy-${{ hashFiles('deploy/ci/images/versions.json') }}-${{ github.run_id }}
+          restore-keys: |
+            trivy-${{ hashFiles('deploy/ci/images/versions.json') }}-
+
+      - name: 'Scan Built Images with Trivy (HIGH, CRITICAL)'
+        env:
+          LOCAL_TAG: ${{ steps.plan.outputs.local_tag }}
+          TARGET_LIST: ${{ steps.plan.outputs.target_list }}
+        run: |
+          set -euo pipefail
+          trivy_ver="$(jq -r '.tools.trivy.version' deploy/ci/images/versions.json)"
+          trivy_sha="$(jq -r '.tools.trivy.sha256' deploy/ci/images/versions.json)"
+          trivy_bin="${HOME}/.cache/trivy/bin/trivy-${trivy_ver}"
+          if [ ! -x "${trivy_bin}" ]; then
+            mkdir -p "${HOME}/.cache/trivy/bin" "${RUNNER_TEMP}/trivy"
+            curl -fsSL --retry 3 --retry-delay 2 "https://github.com/aquasecurity/trivy/releases/download/v${trivy_ver}/trivy_${trivy_ver}_Linux-64bit.tar.gz" -o "${RUNNER_TEMP}/trivy.tar.gz"
+            echo "${trivy_sha}  ${RUNNER_TEMP}/trivy.tar.gz" | sha256sum -c -
+            tar --no-same-owner -xzf "${RUNNER_TEMP}/trivy.tar.gz" -C "${RUNNER_TEMP}/trivy" trivy
+            install -m 0755 "${RUNNER_TEMP}/trivy/trivy" "${trivy_bin}"
+          fi
+          read -ra targets <<< "${TARGET_LIST}"
+          trivy_args=(image --scanners vuln --severity "HIGH,CRITICAL" --ignore-unfixed --no-progress --cache-dir "${HOME}/.cache/trivy")
+          rc=0
+          for target in "${targets[@]}"; do
+            image="ghcr.io/google/xmc/${target}:${LOCAL_TAG}"
+            echo "::group::Trivy OS gate + library audit: ${image}"
+            if ! "${trivy_bin}" "${trivy_args[@]}" --pkg-types os --exit-code 1 "${image}"; then
+              echo "::error title=Trivy OS gate failed::${image}"
+              rc=1
+            fi
+            "${trivy_bin}" "${trivy_args[@]}" --pkg-types library --exit-code 0 "${image}"
+            echo "::endgroup::"
+          done
+          exit "${rc}"
+
+      - name: 'Log in to GitHub Container Registry'
+        if: steps.plan.outputs.should_push == 'true'
+        uses: 'docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550' # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 'Push Verified Images to GHCR with Provenance & SBOM'
+        id: push
+        if: steps.plan.outputs.should_push == 'true'
+        uses: 'docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e' # v7.5.0
+        env:
+          # Omit CACHE_MODE/no-cache to reuse verified local layers without double GHA export.
+          TAGS: ${{ steps.plan.outputs.publish_tags }}
+          GIT_SHA: ${{ github.sha }}
+        with:
+          source: '.'
+          files: |
+            deploy/ci/images/docker-bake.hcl
+            ${{ runner.temp }}/bake-vars.json
+          targets: ${{ steps.plan.outputs.bake_targets }}
+          push: true
+          provenance: mode=max
+          sbom: true
+
+      - name: 'Collect Published Image Digests'
+        id: collect-digests
+        if: steps.plan.outputs.should_push == 'true'
+        env:
+          BAKE_METADATA: ${{ steps.push.outputs.metadata }}
+          PRIMARY_TAG: ${{ steps.plan.outputs.local_tag }}
+          TARGET_LIST: ${{ steps.plan.outputs.target_list }}
+        run: |
+          set -euo pipefail
+          read -ra targets <<< "${TARGET_LIST}"
+          pushed_json="$(echo "${BAKE_METADATA}" | jq -ce --arg tag "${PRIMARY_TAG}" --argjson count "${#targets[@]}" \
+            '[to_entries[] | {name: .key, image: ("ghcr.io/google/xmc/" + .key), tag: $tag, digest: .value["containerimage.digest"]}] | select(length == $count and length > 0) | select(all(.[]; (.digest | type == "string") and (.digest | test("^sha256:[0-9a-f]{64}$"))))')"
+          echo "pushed_images=${pushed_json}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "## Published GHCR CI Runner Images"
+            echo "| Image | Immutable Reference |"
+            echo "| :--- | :--- |"
+            echo "${pushed_json}" | jq -r '.[] | "| `\(.name)` | `\(.image):\(.tag)@\(.digest)` |"'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  attest-provenance:
+    name: 'Attest Build Provenance (${{ matrix.item.name }})'
+    needs: [build-and-publish]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build-and-publish.outputs.pushed_images != '' && needs.build-and-publish.outputs.pushed_images != '[]'
+    runs-on: 'ubuntu-latest'
+    permissions:
+      id-token: write
+      attestations: write
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        item: ${{ fromJSON(needs.build-and-publish.outputs.pushed_images) }}
+    steps:
+      - name: 'Attest OCI Image Provenance'
+        uses: 'actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8' # v4.2.2
+        with:
+          subject-name: ${{ matrix.item.image }}
+          subject-digest: ${{ matrix.item.digest }}
+          push-to-registry: true
+
+  prune-old-digests:
+    name: 'Prune Untagged GHCR Digests (>30d)'
+    needs: [build-and-publish, attest-provenance]
+    if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: 'ubuntu-latest'
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: 'Checkout Repository'
+        uses: 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683' # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: 'Delete Stale Untagged Package Versions'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_LIST: ${{ needs.build-and-publish.outputs.target_list }}
+        run: |
+          set -euo pipefail
+          read -ra targets <<< "${TARGET_LIST}"
+          python3 deploy/ci/images/prune_ghcr_digests.py --versions deploy/ci/images/versions.json --retention-days 30 --keep-newest 5 "${targets[@]}"
