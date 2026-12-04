@@ -22,6 +22,15 @@
   width: 100%;
   min-width: 0;
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+
+  // A multi-metric SUMMARY_BOX plot shows a box per metric: side by side when they fit, one
+  // per row in a narrow grid cell rather than truncating every value.
+  xmc-summary-box {
+    flex: 1 1 180px;
+    min-width: 0;
+  }
 }
 
 .plot-card {
