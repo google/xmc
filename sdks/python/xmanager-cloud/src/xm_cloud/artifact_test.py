@@ -1357,7 +1357,7 @@ class CreateArtifactTest(unittest.TestCase):
         ):
             with self.subTest(bad_dict_val=label):
                 err(TypeError, regex, call_kwargs)
-        for bad_url in (0, False, b"", types.SimpleNamespace(url="https://spoof.co")):
+        for bad_url in (0, False, None, b"", types.SimpleNamespace(url="https://x")):
             with self.subTest(bad_sibling_url=type(bad_url).__name__):
                 err(
                     TypeError,
@@ -1724,11 +1724,8 @@ class UpdateArtifactTest(unittest.TestCase):
             ("legacy_url_title", {"url": u(url="https://x"), "title": "T"}, rf"{unexp}.*title"),
             ("spoof_url", {"url": spoof_url}, u_err),
             ("spoof_code_url", {"code_source": "x=1", "url": spoof_url}, u_err),
-            (
-                "spoof_ai_code_url",
-                {"additional_info": {"code_block": "x"}, "url": spoof_url},
-                u_err,
-            ),
+            ("spoof_ai_url", {"additional_info": {"code_block": "x"}, "url": spoof_url}, u_err),
+            ("none_ai_url", {"additional_info": {"code_block": "x"}, "url": None}, u_err),
             ("int_url", {"url": 123}, u_err),
             ("none_url", {"url": None}, u_err),
             ("spoof_ai", {"additional_info": spoof_ai}, ai_err),
