@@ -28,7 +28,7 @@ from typing import Any
 
 import google.auth
 import grpc
-from google.auth import exceptions as google_auth_exceptions, jwt as google_jwt
+from google.auth import jwt as google_jwt
 from google.auth.transport import requests as auth_requests
 from google.oauth2 import id_token
 from xm_cloud.cli import credentials as cli_credentials
@@ -51,7 +51,6 @@ _USERINFO_SCOPES = (
     "https://www.googleapis.com/auth/userinfo.email",
 )
 _USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
-_JWT_ERRORS = (ValueError, KeyError, TypeError, RecursionError)
 
 
 def _is_valid_header_value(value: str) -> bool:
@@ -238,7 +237,7 @@ def extract_email_from_jwt(token: str) -> str | None:
     """
     try:
         payload = google_jwt.decode(token, verify=False)
-    except _JWT_ERRORS:
+    except (ValueError, KeyError, TypeError, RecursionError):
         return None
     if not isinstance(payload, dict):
         return None
@@ -348,7 +347,7 @@ def _email_from_id_token(raw_id_token: str, request: Any) -> str | None:
     """Returns the `email` claim of a verified ADC ID token, or None."""
     try:
         claims = id_token.verify_oauth2_token(raw_id_token, request)
-    except (*_JWT_ERRORS, google_auth_exceptions.GoogleAuthError) as exc:
+    except Exception as exc:
         _LOGGER.debug(
             "ADC id_token verification failed (%s); falling back to userinfo.",
             type(exc).__name__,
