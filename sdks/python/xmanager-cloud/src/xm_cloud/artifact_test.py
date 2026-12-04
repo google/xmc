@@ -66,6 +66,8 @@ class ArtifactWrapperTest(unittest.TestCase):
             "artifacts/+42",
             "artifacts/4_5_6",
             "artifacts/ 456\r\n",
+            "experiments/1 2/artifacts/456",
+            "experiments/123 /artifacts/456",
             "experiments/1\x00/artifacts/456",
             "artifacts/\u0661\u0662\u0663",
             "artifacts/\uff11\uff12\uff13",
@@ -298,6 +300,7 @@ class ListArtifactsTest(unittest.TestCase):
                 artifacts, next_token = artifact.list_artifacts(
                     self.stub, "experiments/123", page_size=page_size
                 )
+                self.assertIsInstance(artifacts, list)
                 self.assertEqual(artifacts, [])
                 self.assertEqual(next_token, "")
                 self.stub.list_artifacts.assert_not_called()
@@ -312,6 +315,7 @@ class ListArtifactsTest(unittest.TestCase):
                 )
 
     def test_forwards_explicit_and_zero_timeout_and_enforces_keyword_only_args(self) -> None:
+        returned = artifact_pb2.Artifact(name="artifacts/9")
         for strongly_consistent, rpc_name, other_name in (
             (False, "search_artifacts", "list_artifacts"),
             (True, "list_artifacts", "search_artifacts"),
@@ -322,7 +326,7 @@ class ListArtifactsTest(unittest.TestCase):
                     getattr(
                         self.stub, rpc_name
                     ).return_value = experiment_state_service_pb2.ListArtifactsResponse(
-                        artifacts=[], next_page_token=""
+                        artifacts=[returned], next_page_token="tok-next"
                     )
                     artifacts, next_token = artifact.list_artifacts(
                         self.stub,
@@ -330,8 +334,9 @@ class ListArtifactsTest(unittest.TestCase):
                         strongly_consistent=strongly_consistent,
                         timeout=timeout,
                     )
-                    self.assertEqual(artifacts, [])
-                    self.assertEqual(next_token, "")
+                    self.assertIsInstance(artifacts, list)
+                    self.assertEqual(artifacts, [returned])
+                    self.assertEqual(next_token, "tok-next")
                     getattr(self.stub, other_name).assert_not_called()
                     getattr(self.stub, rpc_name).assert_called_once_with(
                         experiment_state_service_pb2.ListArtifactsRequest(
@@ -395,6 +400,8 @@ class ListArtifactsTest(unittest.TestCase):
         bad_parent_values = (
             "",
             "   ",
+            "experiments/1 2",
+            "experiments/123 ",
             "experiments/1\x00",
             "experiments/1\r\n",
             "experiments/\ud800",
@@ -488,7 +495,15 @@ class DeleteArtifactTest(unittest.TestCase):
                 with self.assertRaisesRegex(TypeError, "artifact_name must be a str"):
                     artifact.delete_artifact(self.stub, bad_name)
                 self.stub.delete_artifact.assert_not_called()
-        for bad_name in ("", "   ", "artifacts/1\x00", "artifacts/1\r\n", "artifacts/\ud800"):
+        for bad_name in (
+            "",
+            "   ",
+            "artifacts/1 2",
+            "artifacts/456 ",
+            "artifacts/1\x00",
+            "artifacts/1\r\n",
+            "artifacts/\ud800",
+        ):
             with self.subTest(bad_val=repr(bad_name)):
                 self.stub.reset_mock(return_value=True, side_effect=True)
                 with self.assertRaisesRegex(ValueError, "artifact_name must be a non-empty"):
