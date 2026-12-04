@@ -105,71 +105,45 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
         self._api = experiment_state_api.ExperimentStateGRpcApi(endpoint="grpc.example.com:443")
         self._fake_channel = self._channels[-1]
 
-    def test_delegates_core_experiment_state_rpcs_with_real_protos(self) -> None:
-        cases = [
+    def _core_rpc_cases(self) -> list[tuple[str, str, Any, Any]]:
+        api = experiment_state_service_pb2
+        return [
             (
                 "create_experiment",
                 "CreateExperiment",
-                experiment_state_service_pb2.CreateExperimentRequest(),
+                api.CreateExperimentRequest(),
                 experiment_pb2.Experiment(),
             ),
             (
                 "create_work_unit",
                 "CreateWorkUnit",
-                experiment_state_service_pb2.CreateWorkUnitRequest(),
+                api.CreateWorkUnitRequest(),
                 operations_pb2.Operation(),
             ),
-            (
-                "get_work_unit",
-                "GetWorkUnit",
-                experiment_state_service_pb2.GetWorkUnitRequest(),
-                work_unit_pb2.WorkUnit(),
-            ),
+            ("get_work_unit", "GetWorkUnit", api.GetWorkUnitRequest(), work_unit_pb2.WorkUnit()),
             (
                 "update_experiment_launch_state",
                 "UpdateExperimentLaunchState",
-                experiment_state_service_pb2.UpdateExperimentLaunchStateRequest(),
+                api.UpdateExperimentLaunchStateRequest(),
                 experiment_pb2.Experiment(),
             ),
             (
                 "create_artifact",
                 "CreateArtifact",
-                experiment_state_service_pb2.CreateArtifactRequest(),
+                api.CreateArtifactRequest(),
                 artifact_pb2.Artifact(),
             ),
             (
                 "list_artifacts",
                 "ListArtifacts",
-                experiment_state_service_pb2.ListArtifactsRequest(),
-                experiment_state_service_pb2.ListArtifactsResponse(),
+                api.ListArtifactsRequest(),
+                api.ListArtifactsResponse(),
             ),
         ]
-        for method_name, rpc_name, _, _ in cases:
-            with self.subTest(method=method_name):
-                self.assertEqual(_rpc_name(method_name), rpc_name)
-        self._assert_delegates([(method, req, resp) for method, _, req, resp in cases])
 
-    def _assert_delegates(self, cases: list[tuple[str, Any, Any]]) -> None:
-        """Asserts each wrapper forwards its request and timeout, returns the response,
-        and propagates the RPC's `grpc.RpcError` unchanged."""
-        for method_name, request, expected_response in cases:
-            with self.subTest(method=method_name):
-                handler = self._fake_channel.handlers[_rpc_name(method_name)]
-                handler.return_value = expected_response
-                self.assertIs(getattr(self._api, method_name)(request), expected_response)
-                handler.assert_called_once()
-                self.assertIs(handler.call_args.args[0], request)
-                self.assertEqual(handler.call_args.kwargs, {"timeout": None})
-                getattr(self._api, method_name)(request, timeout=7.5)
-                self.assertEqual(handler.call_args.kwargs, {"timeout": 7.5})
-                handler.side_effect = rpc_error = grpc.RpcError()
-                with self.assertRaises(grpc.RpcError) as ctx:
-                    getattr(self._api, method_name)(request)
-                self.assertIs(ctx.exception, rpc_error)
-
-    def test_delegates_remaining_experiment_state_rpcs_with_real_protos(self) -> None:
+    def _remaining_rpc_cases(self) -> list[tuple[str, Any, Any]]:
         api = experiment_state_service_pb2
-        cases = [
+        return [
             ("get_experiment", api.GetExperimentRequest(name="e"), experiment_pb2.Experiment()),
             ("list_experiments", api.ListExperimentsRequest(), api.ListExperimentsResponse()),
             ("search_experiments", api.ListExperimentsRequest(), api.ListExperimentsResponse()),
@@ -197,7 +171,63 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
             ),
             ("batch_stop_work_units", api.BatchStopWorkUnitsRequest(), operations_pb2.Operation()),
         ]
-        self._assert_delegates(cases)
+
+    def _all_rpc_cases(self) -> list[tuple[str, Any, Any]]:
+        core = [(method, req, resp) for method, _, req, resp in self._core_rpc_cases()]
+        return core + self._remaining_rpc_cases()
+
+    def _assert_delegates(self, cases: list[tuple[str, Any, Any]]) -> None:
+        """Asserts each wrapper forwards its request with default `timeout=None` and returns the response."""
+        for method_name, request, expected_response in cases:
+            with self.subTest(method=method_name):
+                handler = self._fake_channel.handlers[_rpc_name(method_name)]
+                handler.return_value = expected_response
+                self.assertIs(getattr(self._api, method_name)(request), expected_response)
+                handler.assert_called_once()
+                self.assertIs(handler.call_args.args[0], request)
+                self.assertEqual(handler.call_args.kwargs, {"timeout": None})
+
+    def test_delegates_core_experiment_state_rpcs_with_real_protos(self) -> None:
+        cases = self._core_rpc_cases()
+        for method_name, rpc_name, _, _ in cases:
+            with self.subTest(method=method_name):
+                self.assertEqual(_rpc_name(method_name), rpc_name)
+        self._assert_delegates([(method, req, resp) for method, _, req, resp in cases])
+
+    def test_delegates_remaining_experiment_state_rpcs_with_real_protos(self) -> None:
+        self._assert_delegates(self._remaining_rpc_cases())
+
+    def test_wrappers_forward_keyword_only_timeout_and_reject_positional_timeout(self) -> None:
+        for method_name, request, expected_response in self._all_rpc_cases():
+            handler = self._fake_channel.handlers[_rpc_name(method_name)]
+            wrapper = getattr(self._api, method_name)
+            for timeout in (7.5, 0.0):
+                with self.subTest(method=method_name, timeout=timeout):
+                    handler.reset_mock(return_value=True, side_effect=True)
+                    handler.return_value = expected_response
+                    self.assertIs(wrapper(request, timeout=timeout), expected_response)
+                    handler.assert_called_once()
+                    self.assertIs(handler.call_args.args[0], request)
+                    self.assertEqual(handler.call_args.kwargs, {"timeout": timeout})
+            with self.subTest(method=method_name, positional_timeout=True):
+                handler.reset_mock(return_value=True, side_effect=True)
+                with self.assertRaises(TypeError):
+                    wrapper(request, 7.5)
+                handler.assert_not_called()
+
+    def test_wrappers_propagate_rpc_errors_unchanged(self) -> None:
+        for method_name, request, _ in self._all_rpc_cases():
+            with self.subTest(method=method_name):
+                handler = self._fake_channel.handlers[_rpc_name(method_name)]
+                handler.reset_mock(return_value=True, side_effect=True)
+                rpc_error = grpc.RpcError()
+                handler.side_effect = rpc_error
+                with self.assertRaises(grpc.RpcError) as ctx:
+                    getattr(self._api, method_name)(request)
+                self.assertIs(ctx.exception, rpc_error)
+                handler.assert_called_once()
+                self.assertIs(handler.call_args.args[0], request)
+                self.assertEqual(handler.call_args.kwargs, {"timeout": None})
 
     def test_fake_channel_pins_each_rpc_request_type(self) -> None:
         # The wrappers and the generated stub accept any message; this guard
