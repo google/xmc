@@ -19,13 +19,16 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/redis/go-redis/v9"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -433,5 +436,423 @@ func TestRealRedis_CancelDelayedMessage(t *testing.T) {
 	}
 	if count, err := client.Exists(ctx, delayedPayloadKey(stream, "orphan-payload")).Result(); err != nil || count != 0 {
 		t.Fatalf("Exists(orphan-payload) after cancel = (%d, %v), want (0, nil)", count, err)
+	}
+}
+
+func pollUntil(ctx context.Context, interval time.Duration, fn func() (bool, error)) error {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		done, err := fn()
+		if err != nil {
+			return err
+		}
+		if done {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func waitForStreamDrain(ctx context.Context, t *testing.T, client *redis.Client, stream string, wantLen int64) {
+	t.Helper()
+	err := pollUntil(ctx, 20*time.Millisecond, func() (bool, error) {
+		xlen, err := client.XLen(ctx, stream).Result()
+		if err != nil {
+			return false, err
+		}
+		zcard, err := client.ZCard(ctx, delayedZSetKey(stream)).Result()
+		if err != nil {
+			return false, err
+		}
+		return xlen >= wantLen && zcard == 0, nil
+	})
+	if err != nil {
+		t.Fatalf("timed out waiting for stream %s to drain %d entries: %v", stream, wantLen, err)
+	}
+}
+
+func assertExactStreamPayloads(ctx context.Context, t *testing.T, client *redis.Client, stream string, wantCounts map[string]int) {
+	t.Helper()
+	msgs, err := client.XRange(ctx, stream, "-", "+").Result()
+	if err != nil {
+		t.Fatalf("XRange(%s) error = %v", stream, err)
+	}
+	gotCounts := make(map[string]int, len(msgs))
+	for _, msg := range msgs {
+		data, _ := msg.Values["data"].(string)
+		gotCounts[data]++
+	}
+	if diff := cmp.Diff(wantCounts, gotCounts); diff != "" {
+		t.Fatalf("stream payload counts mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func scheduleIndexedMessages(ctx context.Context, t *testing.T, pub *DelayedPublisherClient, prefix string, count int, delayFn func(int) time.Duration) map[string]int {
+	t.Helper()
+	wantCounts := make(map[string]int, count)
+	for i := 0; i < count; i++ {
+		payload := fmt.Sprintf(`{"prefix":%q,"id":%d}`, prefix, i)
+		dedupKey := fmt.Sprintf("%s-%04d", prefix, i)
+		ok, err := pub.AddDelayedMessage(ctx, payload, delayFn(i), dedupKey)
+		if err != nil || !ok {
+			t.Fatalf("AddDelayedMessage(%s) = (%v, %v), want (true, nil)", dedupKey, ok, err)
+		}
+		wantCounts[payload] = 1
+	}
+	return wantCounts
+}
+
+func TestRealRedis_ConcurrentReplicaPromoters(t *testing.T) {
+	client, stream := setupRealRedis(t)
+	addr, _ := sharedRedisAddr()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	const (
+		numPromoters = 4
+		totalEntries = 250
+	)
+
+	pub := NewDelayedPublisherWithClient(client, stream)
+	wantCounts := scheduleIndexedMessages(ctx, t, pub, "replica", totalEntries, func(int) time.Duration {
+		return 20 * time.Millisecond
+	})
+
+	promoters := make([]*DelayedPromoter, 0, numPromoters)
+	for i := 0; i < numPromoters; i++ {
+		replicaClient := redis.NewClient(&redis.Options{Addr: addr})
+		t.Cleanup(func() { _ = replicaClient.Close() })
+		p := NewDelayedPromoter(replicaClient, stream, DelayedPromoterConfig{
+			PollInterval: 15 * time.Millisecond,
+			BatchSize:    25,
+		})
+		p.Start(ctx)
+		promoters = append(promoters, p)
+	}
+	t.Cleanup(func() {
+		for _, p := range promoters {
+			p.Stop()
+		}
+		for _, p := range promoters {
+			p.Wait()
+		}
+	})
+
+	waitForStreamDrain(ctx, t, client, stream, totalEntries)
+	for _, p := range promoters {
+		p.Stop()
+	}
+	for _, p := range promoters {
+		p.Wait()
+	}
+	assertExactStreamPayloads(ctx, t, client, stream, wantCounts)
+}
+
+func TestRealRedis_StoppedPromotersDrainWithoutLossOrDupes(t *testing.T) {
+	client, stream := setupRealRedis(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	const (
+		totalEntries = 120
+		churnRounds  = 6
+	)
+
+	pub := NewDelayedPublisherWithClient(client, stream)
+	wantCounts := scheduleIndexedMessages(ctx, t, pub, "churn", totalEntries, func(i int) time.Duration {
+		return time.Duration(i%5) * 15 * time.Millisecond
+	})
+
+	for round := 0; round < churnRounds; round++ {
+		roundCtx, cancelRound := context.WithCancel(ctx)
+		p := NewDelayedPromoter(client, stream, DelayedPromoterConfig{
+			PollInterval: 10 * time.Millisecond,
+			BatchSize:    10,
+		})
+		p.Start(roundCtx)
+		// Cancel mid-loop after a short window so promotions overlap with cancellation.
+		select {
+		case <-time.After(15 * time.Millisecond):
+		case <-ctx.Done():
+			cancelRound()
+			t.Fatalf("test context expired during churn round %d: %v", round, ctx.Err())
+		}
+		cancelRound()
+		p.Stop()
+		p.Wait()
+	}
+
+	survivor := NewDelayedPromoter(client, stream, DelayedPromoterConfig{
+		PollInterval: 15 * time.Millisecond,
+		BatchSize:    25,
+	})
+	survivor.Start(ctx)
+	defer func() {
+		survivor.Stop()
+		survivor.Wait()
+	}()
+
+	waitForStreamDrain(ctx, t, client, stream, totalEntries)
+	survivor.Stop()
+	survivor.Wait()
+	assertExactStreamPayloads(ctx, t, client, stream, wantCounts)
+}
+
+func TestRealRedis_ScriptCacheFlushFallback(t *testing.T) {
+	client, stream := setupRealRedis(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	pub := NewDelayedPublisherWithClient(client, stream)
+	promoter := NewDelayedPromoter(client, stream, DelayedPromoterConfig{})
+
+	// Warm addDelayedScript, then flush script cache.
+	if ok, err := pub.AddDelayedMessage(ctx, `{"k":"a"}`, time.Minute, "k-a"); err != nil || !ok {
+		t.Fatalf("AddDelayedMessage(k-a) = (%v, %v), want (true, nil)", ok, err)
+	}
+	if err := client.ScriptFlush(ctx).Err(); err != nil {
+		t.Fatalf("ScriptFlush() after add k-a error = %v", err)
+	}
+
+	// Add after SCRIPT FLUSH must fall back from EVALSHA to EVAL.
+	if ok, err := pub.AddDelayedMessage(ctx, `{"k":"b"}`, 0, "k-b"); err != nil || !ok {
+		t.Fatalf("AddDelayedMessage(k-b) after ScriptFlush = (%v, %v), want (true, nil)", ok, err)
+	}
+	if err := client.ScriptFlush(ctx).Err(); err != nil {
+		t.Fatalf("ScriptFlush() after add k-b error = %v", err)
+	}
+
+	// Cancel after SCRIPT FLUSH must fall back from EVALSHA to EVAL.
+	if cancelled, err := pub.CancelDelayedMessage(ctx, "k-a"); err != nil || !cancelled {
+		t.Fatalf("CancelDelayedMessage(k-a) after ScriptFlush = (%v, %v), want (true, nil)", cancelled, err)
+	}
+	if err := client.ScriptFlush(ctx).Err(); err != nil {
+		t.Fatalf("ScriptFlush() after cancel error = %v", err)
+	}
+
+	// Promote after SCRIPT FLUSH must fall back from EVALSHA to EVAL.
+	promoted, err := promoter.promoteOnce(ctx)
+	if err != nil || promoted != 1 {
+		t.Fatalf("promoteOnce() after ScriptFlush = (%d, %v), want (1, nil)", promoted, err)
+	}
+	assertExactStreamPayloads(ctx, t, client, stream, map[string]int{`{"k":"b"}`: 1})
+}
+
+// dropEvalReplyConn forwards Redis writes (including EVAL/EVALSHA) to the real server,
+// drains the server's reply so execution is guaranteed complete, and then returns a
+// timeout error to the caller to simulate a lost reply after script execution.
+type dropEvalReplyConn struct {
+	net.Conn
+	dropNext *atomic.Bool
+	armed    bool
+}
+
+func (c *dropEvalReplyConn) Write(b []byte) (int, error) {
+	if c.dropNext.Load() && bytes.Contains(bytes.ToLower(b), []byte("eval")) {
+		c.armed = true
+	}
+	return c.Conn.Write(b)
+}
+
+func (c *dropEvalReplyConn) Read(b []byte) (int, error) {
+	if c.armed {
+		c.armed = false
+		c.dropNext.Store(false)
+		// Read and discard the real server reply so Redis finishes the script before the client sees timeout.
+		_, _ = c.Conn.Read(make([]byte, 4096))
+		_ = c.Conn.Close()
+		return 0, os.ErrDeadlineExceeded
+	}
+	return c.Conn.Read(b)
+}
+
+func TestRealRedis_LostReplyRetryConsistency(t *testing.T) {
+	client, stream := setupRealRedis(t)
+	addr, _ := sharedRedisAddr()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var dropNextEval atomic.Bool
+	faultClient := redis.NewClient(&redis.Options{
+		Addr:       addr,
+		MaxRetries: -1,
+		Dialer: func(dialCtx context.Context, network, dialAddr string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(dialCtx, network, dialAddr)
+			if err != nil {
+				return nil, err
+			}
+			return &dropEvalReplyConn{Conn: conn, dropNext: &dropNextEval}, nil
+		},
+	})
+	defer func() { _ = faultClient.Close() }()
+	if err := faultClient.Ping(ctx).Err(); err != nil {
+		t.Fatalf("faultClient.Ping() error = %v", err)
+	}
+
+	pub := NewDelayedPublisherWithClient(client, stream)
+	faultPub := NewDelayedPublisherWithClient(faultClient, stream)
+	promoter := NewDelayedPromoter(client, stream, DelayedPromoterConfig{})
+	faultPromoter := NewDelayedPromoter(faultClient, stream, DelayedPromoterConfig{})
+
+	// Warm Lua scripts in Redis so EVALSHA executes directly instead of returning NOSCRIPT.
+	if ok, err := pub.AddDelayedMessage(ctx, `{"msg":"warmup"}`, time.Minute, "warmup"); err != nil || !ok {
+		t.Fatalf("warmup AddDelayedMessage() = (%v, %v), want (true, nil)", ok, err)
+	}
+	if _, err := pub.CancelDelayedMessage(ctx, "warmup"); err != nil {
+		t.Fatalf("warmup CancelDelayedMessage() error = %v", err)
+	}
+	if _, err := promoter.promoteOnce(ctx); err != nil {
+		t.Fatalf("warmup promoteOnce() error = %v", err)
+	}
+
+	// 1. Lost reply on AddDelayedMessage: server applied it, so retry honors first-wins.
+	dropNextEval.Store(true)
+	ok, err := faultPub.AddDelayedMessage(ctx, `{"msg":"lost-add"}`, time.Minute, "lost-add")
+	if err == nil || ok {
+		t.Fatalf("faulty AddDelayedMessage() = (%v, %v), want (false, non-nil error)", ok, err)
+	}
+	ok, err = pub.AddDelayedMessage(ctx, `{"msg":"lost-add-retry"}`, time.Minute, "lost-add")
+	if err != nil || ok {
+		t.Fatalf("retry AddDelayedMessage() = (%v, %v), want (false, nil) for first-wins", ok, err)
+	}
+	stored, err := client.Get(ctx, delayedPayloadKey(stream, "lost-add")).Result()
+	if err != nil || stored != `{"msg":"lost-add"}` {
+		t.Fatalf("stored payload = (%q, %v), want (%q, nil)", stored, err, `{"msg":"lost-add"}`)
+	}
+	if _, err := pub.CancelDelayedMessage(ctx, "lost-add"); err != nil {
+		t.Fatalf("CancelDelayedMessage(lost-add) error = %v", err)
+	}
+
+	// 2. Lost reply on promoteOnce: server promoted it, so retry promotes 0 and stream has 1 copy.
+	if ok, err := pub.AddDelayedMessage(ctx, `{"msg":"lost-promote"}`, 0, "lost-promote"); err != nil || !ok {
+		t.Fatalf("AddDelayedMessage(lost-promote) = (%v, %v), want (true, nil)", ok, err)
+	}
+	dropNextEval.Store(true)
+	promoted, err := faultPromoter.promoteOnce(ctx)
+	if err == nil || promoted != 0 {
+		t.Fatalf("faulty promoteOnce() = (%d, %v), want (0, non-nil error)", promoted, err)
+	}
+	promoted, err = promoter.promoteOnce(ctx)
+	if err != nil || promoted != 0 {
+		t.Fatalf("retry promoteOnce() = (%d, %v), want (0, nil)", promoted, err)
+	}
+	assertExactStreamPayloads(ctx, t, client, stream, map[string]int{`{"msg":"lost-promote"}`: 1})
+}
+
+func TestRealRedis_FailoverRecovery(t *testing.T) {
+	adminClient, stream := setupRealRedis(t)
+	addr, _ := sharedRedisAddr()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	promoterClient := redis.NewClient(&redis.Options{Addr: addr})
+	defer func() { _ = promoterClient.Close() }()
+
+	// Pin the promoter client connection ID so CLIENT KILL targets only this client.
+	connID, err := promoterClient.ClientID(ctx).Result()
+	if err != nil {
+		t.Fatalf("ClientID() error = %v", err)
+	}
+
+	pub := NewDelayedPublisherWithClient(adminClient, stream)
+	wantCounts := scheduleIndexedMessages(ctx, t, pub, "failover", 20, func(i int) time.Duration {
+		if i < 10 {
+			return 0
+		}
+		return 120 * time.Millisecond
+	})
+
+	promoter := NewDelayedPromoter(promoterClient, stream, DelayedPromoterConfig{
+		PollInterval: 20 * time.Millisecond,
+		BatchSize:    5,
+	})
+	promoter.Start(ctx)
+	defer func() {
+		promoter.Stop()
+		promoter.Wait()
+	}()
+
+	// Wait until the promoter has promoted at least one entry, then kill its connection.
+	if err := pollUntil(ctx, 10*time.Millisecond, func() (bool, error) {
+		n, err := adminClient.XLen(ctx, stream).Result()
+		return n > 0, err
+	}); err != nil {
+		t.Fatalf("timed out waiting for initial promotion before CLIENT KILL: %v", err)
+	}
+	if err := adminClient.Do(ctx, "CLIENT", "KILL", "ID", strconv.FormatInt(connID, 10)).Err(); err != nil {
+		t.Fatalf("CLIENT KILL ID %d error = %v", connID, err)
+	}
+
+	waitForStreamDrain(ctx, t, adminClient, stream, 20)
+	promoter.Stop()
+	promoter.Wait()
+	assertExactStreamPayloads(ctx, t, adminClient, stream, wantCounts)
+}
+
+func TestRealRedis_DeadlineBoundary(t *testing.T) {
+	client, stream := setupRealRedis(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	pub := NewDelayedPublisherWithClient(client, stream)
+	promoter := NewDelayedPromoter(client, stream, DelayedPromoterConfig{})
+
+	// 1. Entry due at server TIME (delay = 0) is promoted immediately.
+	if ok, err := pub.AddDelayedMessage(ctx, `{"boundary":"due-now"}`, 0, "due-now"); err != nil || !ok {
+		t.Fatalf("AddDelayedMessage(due-now) = (%v, %v), want (true, nil)", ok, err)
+	}
+	if promoted, err := promoter.promoteOnce(ctx); err != nil || promoted != 1 {
+		t.Fatalf("promoteOnce(due-now) = (%d, %v), want (1, nil)", promoted, err)
+	}
+
+	// 2. Entry 1ms in the future is NOT promoted while server TIME stays in the same millisecond,
+	//    and IS promoted once server TIME advances past the deadline.
+	var futureKey string
+	confirmedNotDue := false
+	for attempt := 0; attempt < 25; attempt++ {
+		key := fmt.Sprintf("future-1ms-%d", attempt)
+		t0, err := client.Time(ctx).Result()
+		if err != nil {
+			t.Fatalf("Time(t0) error = %v", err)
+		}
+		if ok, err := pub.AddDelayedMessage(ctx, `{"boundary":"future-1ms"}`, time.Millisecond, key); err != nil || !ok {
+			t.Fatalf("AddDelayedMessage(%s) = (%v, %v), want (true, nil)", key, ok, err)
+		}
+		promoted, err := promoter.promoteOnce(ctx)
+		if err != nil {
+			t.Fatalf("promoteOnce(%s) error = %v", key, err)
+		}
+		t1, err := client.Time(ctx).Result()
+		if err != nil {
+			t.Fatalf("Time(t1) error = %v", err)
+		}
+		if t1.UnixMilli() == t0.UnixMilli() {
+			if promoted != 0 {
+				t.Fatalf("promoteOnce(%s) promoted %d entries at t0=t1=%d, want 0", key, promoted, t0.UnixMilli())
+			}
+			futureKey = key
+			confirmedNotDue = true
+			break
+		}
+		// Millisecond boundary crossed during RTT; clean up this attempt and retry.
+		_, _ = pub.CancelDelayedMessage(ctx, key)
+	}
+	if !confirmedNotDue {
+		t.Fatalf("could not observe same-millisecond window across 25 attempts")
+	}
+
+	if err := pollUntil(ctx, 2*time.Millisecond, func() (bool, error) {
+		promoted, err := promoter.promoteOnce(ctx)
+		if err != nil {
+			return false, err
+		}
+		return promoted == 1, nil
+	}); err != nil {
+		t.Fatalf("timed out waiting for %s to become due and promote: %v", futureKey, err)
 	}
 }
