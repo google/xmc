@@ -205,6 +205,11 @@ Type `a` and press Enter to approve the rollout of each group when prompted by t
 > - `image_registry` is required and must be an Artifact Registry `<LOCATION>-docker.pkg.dev/<PROJECT_ID>/<REPO>` URI; `gcr.io` registries are rejected by both `tools/dev_env` config validation and Terraform plan validation.
 > - `tools/dev_env/dev_env.py gke-upgrade` (`tools/dev_env/upgrade_dev_env.py`) runs `--only xmc_app`, so upgraded environments retain existing IAM grants and the old `system` pool service account until a full `gcluster deploy` runs.
 
+> [!NOTE]
+> **Host Cluster Kueue Framework Integrations (`kueue-values.yaml`)**:
+> - `install_kueue` passes [`kueue-values.yaml`](kueue-values.yaml) to the upstream Kueue `0.18.2` Helm chart so `integrations.frameworks` is restricted to `["batch/job", "jobset.x-k8s.io/jobset"]`. This prevents `MultiKueueCluster` `ClientConnectionFailed` errors when worker clusters do not install optional ML CRDs (such as Kubeflow or Ray).
+> - Existing deployments upgraded only via `gke-upgrade` (`--only xmc_app`) keep their prior `kueue-manager-config` ConfigMap until `kubernetes_prereqs` is re-applied via `gcluster deploy` (or `helm upgrade kueue oci://registry.k8s.io/kueue/charts/kueue --version 0.18.2 -n kueue-system -f deploy/ctk_v2/kueue-values.yaml`).
+
 ---
 
 ## 🧹 Phase 3: How to Destroy
