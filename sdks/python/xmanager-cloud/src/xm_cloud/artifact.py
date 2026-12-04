@@ -17,11 +17,12 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from types import MappingProxyType
 from typing import Any
 from urllib import parse as urllib_parse
 
+from google.api import field_behavior_pb2
 from google.protobuf import message
 from xmanager_cloud.experiment_state_server import experiment_state_api
 from xmanager_cloud.experiment_state_server.proto import (
@@ -29,15 +30,11 @@ from xmanager_cloud.experiment_state_server.proto import (
     artifact_pb2,
     url_pb2,
 )
+from xmanager_cloud.xid_service.proto import messages_pb2 as xid_messages_pb2
 
 _PRIMITIVE_PAYLOAD_FIELDS: MappingProxyType[str, str] = MappingProxyType(
-    {
-        "TextArtifact": "text",
-        "UrlArtifact": "url",
-        "CodeSourceArtifact": "code_block",
-    }
+    {"TextArtifact": "text", "UrlArtifact": "url", "CodeSourceArtifact": "code_block"}
 )
-
 _REQUIRED_PAYLOAD_FIELDS: MappingProxyType[str, tuple[str, str]] = MappingProxyType(
     {
         "text": ("text", "text is required for text artifact"),
@@ -45,7 +42,6 @@ _REQUIRED_PAYLOAD_FIELDS: MappingProxyType[str, tuple[str, str]] = MappingProxyT
         "url": ("url", "url is required for url artifact"),
     }
 )
-
 _LIFECYCLE_PHASE_PREFIX = "LIFECYCLE_PHASE_"
 _ARTIFACT_SUFFIX = "_artifact"
 _MAX_INT32 = (1 << 31) - 1
@@ -66,16 +62,33 @@ _LIFECYCLE_PHASE_VALUES: frozenset[int] = frozenset(artifact_pb2.Artifact.Lifecy
 _DATA_TYPE_VALUES: frozenset[int] = frozenset(artifact_pb2.Artifact.DataType.values())
 
 
-def _get_xmanager_ui_url() -> str:
-    """Returns the validated XManager UI base URL, or an empty string if unset.
+def _build_payload_writable_fields() -> MappingProxyType[str, MappingProxyType[str, bool]]:
+    """Maps each payload key to `{writable_field_name: is_repeated}` (excluding `OUTPUT_ONLY`)."""
+    result: dict[str, MappingProxyType[str, bool]] = {}
+    for payload_key, field_desc in _PAYLOAD_ONEOF_FIELDS.items():
+        empty_msg = getattr(artifact_pb2, field_desc.message_type.name)()
+        result[payload_key] = MappingProxyType(
+            {
+                field.name: not isinstance(getattr(empty_msg, field.name), str)
+                for field in field_desc.message_type.fields
+                if field_behavior_pb2.OUTPUT_ONLY
+                not in field.GetOptions().Extensions[field_behavior_pb2.field_behavior]
+            }
+        )
+    return MappingProxyType(result)
 
-    Returns:
-        Normalized base URL without a trailing slash, or `""` when
-        `XMANAGER_UI_URL` is unset or empty.
+
+_PAYLOAD_WRITABLE_FIELDS = _build_payload_writable_fields()
+
+
+def _get_xmanager_ui_url() -> str:
+    """Returns the validated `XMANAGER_UI_URL` without trailing slashes, or `""` if unset.
 
     Raises:
-        ValueError: If `XMANAGER_UI_URL` contains unsafe characters, a
-            disallowed scheme, credentials, a query string, or a fragment.
+        ValueError: If `XMANAGER_UI_URL` has whitespace, non-printable chars,
+            credentials, query, fragment, disallowed scheme, missing host,
+            malformed URL (backslash, extra `://`, empty port), or port outside
+            `1..65535`.
     """
     raw = os.environ.get("XMANAGER_UI_URL", "").strip()
     if not raw:
@@ -95,6 +108,8 @@ def _get_xmanager_ui_url() -> str:
         raise ValueError("Invalid XMANAGER_UI_URL: malformed URL or invalid port.") from None
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("Invalid XMANAGER_UI_URL: must be an http:// or https:// URL.")
+    if "\\" in raw or raw.count("://") != 1 or parsed.netloc.endswith(":"):
+        raise ValueError("Invalid XMANAGER_UI_URL: malformed URL or invalid port.")
     if port is not None and port < 1:
         raise ValueError("Invalid XMANAGER_UI_URL: port must be between 1 and 65535.")
     return raw.rstrip("/")
@@ -216,11 +231,18 @@ class Artifact:
 
 
 def _validate_resource_name(value: Any, field_name: str) -> str:
-    """Validates a required non-empty printable resource name string without whitespace."""
+    """Validates a required relative AIP resource name without unsafe characters."""
     if not isinstance(value, str):
         raise TypeError(f"{field_name} must be a str, got {type(value).__name__}")
     if not value or any(ch.isspace() or not ch.isprintable() for ch in value):
         raise ValueError(f"{field_name} must be a non-empty printable string without whitespace.")
+    parts = value.split("/")
+    if (
+        any(ch in value for ch in "\\@?#")
+        or not all(parts)
+        or any(part in (".", "..") for part in parts)
+    ):
+        raise ValueError(f"{field_name} must be a valid relative resource name.")
     return value
 
 
@@ -245,98 +267,107 @@ def _validate_optional_str(value: Any, field_name: str) -> str:
 
 
 def _validate_str_sequence(value: Any, field_name: str) -> list[str]:
-    """Validates an iterable of UTF-8 strings (rejecting bare `str` or `bytes`)."""
-    if isinstance(value, (str, bytes)) or not isinstance(value, Iterable):
+    """Validates an iterable of UTF-8 strings (rejecting bare strings, buffers, and mappings)."""
+    if isinstance(value, (str, bytes, bytearray, memoryview, Mapping)) or not isinstance(
+        value, Iterable
+    ):
         raise TypeError(f"{field_name} must be an iterable of strings, got {type(value).__name__}")
     return [_validate_utf8_str(item, f"{field_name} item") for item in value]
 
 
 def _validate_optional_str_sequence(value: Any, field_name: str) -> list[str] | None:
     """Validates an optional iterable of UTF-8 strings."""
+    return None if value is None else _validate_str_sequence(value, field_name)
+
+
+def _validate_optional_acls(value: Any) -> xid_messages_pb2.XidAcls | None:
+    """Validates an optional `XidAcls` protobuf message."""
     if value is None:
         return None
-    return _validate_str_sequence(value, field_name)
+    if not isinstance(value, xid_messages_pb2.XidAcls):
+        raise TypeError(f"acls must be an XidAcls proto or None, got {type(value).__name__}")
+    return value
+
+
+def _validate_payload_string_field(field_name: str, is_repeated: bool, value: Any) -> Any:
+    """Validates a scalar or repeated writable payload string field value."""
+    return (
+        _validate_str_sequence(value, field_name)
+        if is_repeated
+        else _validate_utf8_str(value, field_name)
+    )
+
+
+def _validate_payload_dict_args(
+    payload_key: str, raw_args: dict[Any, Any], writable_fields: Mapping[str, bool]
+) -> dict[str, Any]:
+    """Validates payload dict keys and values against writable schema fields."""
+    validated: dict[str, Any] = {}
+    for key, value in raw_args.items():
+        if not isinstance(key, str):
+            raise TypeError(f"{payload_key} payload keys must be strings, got {type(key).__name__}")
+        if key not in writable_fields:
+            raise ValueError(f"Unsupported field for {payload_key} payload.")
+        validated[key] = _validate_payload_string_field(key, writable_fields[key], value)
+    return validated
 
 
 def _extract_initial_payload_args(
-    payload_key: str, proto_class: type[message.Message], value: Any
+    payload_key: str,
+    proto_class: type[message.Message],
+    value: Any,
+    writable_fields: Mapping[str, bool],
 ) -> dict[str, Any]:
-    """Converts a payload argument (dict or string value) into proto constructor args."""
+    """Validates and converts a payload argument (dict or string value) into proto args."""
     if isinstance(value, dict):
-        return dict(value)
+        return _validate_payload_dict_args(payload_key, value, writable_fields)
     field_name = _PRIMITIVE_PAYLOAD_FIELDS.get(proto_class.__name__)
     if field_name is None:
         raise ValueError(f"{payload_key} payload must be a dictionary, got {type(value).__name__}")
     return {field_name: _validate_utf8_str(value, payload_key)}
 
 
-def _validate_payload_string_field(field: Any, value: Any) -> Any:
-    """Validates a scalar or repeated protobuf string field value."""
-    if field.label == field.LABEL_REPEATED:
-        return _validate_str_sequence(value, field.name)
-    return _validate_utf8_str(value, field.name)
-
-
 def _build_payload_proto(
-    payload_key: str,
-    field_desc: Any,
-    title: str,
-    kwargs: dict[str, Any],
+    payload_key: str, field_desc: Any, title: str, kwargs: dict[str, Any]
 ) -> message.Message:
     """Builds the strongly-typed payload protobuf message for `payload_key`."""
     proto_class = getattr(artifact_pb2, field_desc.message_type.name)
-    args = _extract_initial_payload_args(payload_key, proto_class, kwargs.pop(payload_key))
-
+    writable_fields = _PAYLOAD_WRITABLE_FIELDS[payload_key]
+    args = _extract_initial_payload_args(
+        payload_key, proto_class, kwargs.pop(payload_key), writable_fields
+    )
     if payload_key == "code_source" and "url" in kwargs:
         passed_url = _validate_utf8_str(kwargs.pop("url"), "url")
         if not args.get("code_url"):
             args["code_url"] = passed_url
-
-    for field in field_desc.message_type.fields:
-        if field.name in kwargs:
-            args[field.name] = kwargs.pop(field.name)
-        if field.name == "title" and "title" not in args and title:
+    for field_name, is_repeated in writable_fields.items():
+        if field_name in kwargs:
+            args[field_name] = _validate_payload_string_field(
+                field_name, is_repeated, kwargs.pop(field_name)
+            )
+        if field_name == "title" and "title" not in args and title:
             args["title"] = title
-        if field.name in args and field.type == field.TYPE_STRING:
-            args[field.name] = _validate_payload_string_field(field, args[field.name])
-
     required = _REQUIRED_PAYLOAD_FIELDS.get(payload_key)
-    if required is not None:
-        required_field, error_message = required
-        if not args.get(required_field):
-            raise ValueError(error_message)
-
+    if required is not None and not args.get(required[0]):
+        raise ValueError(required[1])
     return proto_class(**args)
 
 
 def _extract_metadata(
-    payload_key: str,
-    payload_proto: message.Message,
-    field_desc: Any,
-    default_url: str,
+    payload_key: str, payload_proto: message.Message, field_desc: Any, default_url: str
 ) -> dict[str, str]:
     """Extracts top-level URL metadata (`url`, `display_name`, `icon`) from `payload_proto`."""
-    metadata: dict[str, str] = {
-        "url": default_url,
-        "display_name": "",
-        "icon": "",
-    }
+    metadata = {"url": default_url, "display_name": "", "icon": ""}
     for field in field_desc.message_type.fields:
         if field.name == "url" or field.name.endswith("_url"):
             url_val = getattr(payload_proto, field.name, "")
             if url_val:
                 metadata["url"] = url_val
                 break
-
     if payload_key in ("url", "managed_xprof"):
-        display_name = getattr(payload_proto, "display_name", "")
-        if display_name:
-            metadata["display_name"] = display_name
+        metadata["display_name"] = getattr(payload_proto, "display_name", "")
     if payload_key == "url":
-        icon = getattr(payload_proto, "icon", "")
-        if icon:
-            metadata["icon"] = icon
-
+        metadata["icon"] = getattr(payload_proto, "icon", "")
     return metadata
 
 
@@ -349,9 +380,7 @@ def _count_present_payload_keys(payload_keys: frozenset[str], kwargs: dict[str, 
 
 
 def _process_artifact_payload(
-    title: str,
-    kwargs: dict[str, Any],
-    default_url: str,
+    title: str, kwargs: dict[str, Any], default_url: str
 ) -> tuple[artifact_pb2.ArtifactPayload, dict[str, str]]:
     """Validates and builds the strongly-typed artifact payload and URL metadata."""
     present_keys = _count_present_payload_keys(_PAYLOAD_KEYS, kwargs)
@@ -363,14 +392,12 @@ def _process_artifact_payload(
         raise ValueError(
             f"Could not determine artifact payload type. Must provide one of: {sorted(_PAYLOAD_KEYS)}."
         )
-
     payload_key = next(iter(present_keys))
     field_desc = _PAYLOAD_ONEOF_FIELDS[payload_key]
     payload_proto = _build_payload_proto(payload_key, field_desc, title, kwargs)
     payload_kwargs: dict[str, Any] = {payload_key: payload_proto}
     payload = artifact_pb2.ArtifactPayload(**payload_kwargs)
-    metadata = _extract_metadata(payload_key, payload_proto, field_desc, default_url)
-    return payload, metadata
+    return payload, _extract_metadata(payload_key, payload_proto, field_desc, default_url)
 
 
 def _map_lifecycle_phase(
@@ -379,7 +406,7 @@ def _map_lifecycle_phase(
     """Maps a lifecycle phase string, integer, or `None` to the proto enum value."""
     if lifecycle_phase is None:
         return artifact_pb2.Artifact.LifecyclePhase.INPUT
-    if isinstance(lifecycle_phase, bool):
+    if isinstance(lifecycle_phase, bool) or not isinstance(lifecycle_phase, (str, int)):
         raise TypeError(f"Invalid lifecycle_phase type: {type(lifecycle_phase).__name__}")
     if isinstance(lifecycle_phase, str):
         # Exact Python dict lookup avoids upb C-string NUL truncation in Enum.Value().
@@ -393,11 +420,9 @@ def _map_lifecycle_phase(
             ):
                 return _LIFECYCLE_PHASE_BY_NAME[short_name]
         raise ValueError("Invalid lifecycle_phase.")
-    if isinstance(lifecycle_phase, int):
-        if lifecycle_phase not in _LIFECYCLE_PHASE_VALUES:
-            raise ValueError("Invalid lifecycle_phase.")
-        return lifecycle_phase
-    raise TypeError(f"Invalid lifecycle_phase type: {type(lifecycle_phase).__name__}")
+    if lifecycle_phase not in _LIFECYCLE_PHASE_VALUES:
+        raise ValueError("Invalid lifecycle_phase.")
+    return lifecycle_phase
 
 
 def _validate_data_type(data_type: Any) -> int:
@@ -420,12 +445,9 @@ def _validate_page_size(page_size: Any) -> int:
 
 def _build_legacy_url_proto(metadata: dict[str, str]) -> url_pb2.Url:
     """Constructs the top-level `url_pb2.Url` proto from metadata."""
-    url_proto = url_pb2.Url(url=metadata["url"])
-    if metadata["display_name"]:
-        url_proto.display_name = metadata["display_name"]
-    if metadata["icon"]:
-        url_proto.icon = metadata["icon"]
-    return url_proto
+    return url_pb2.Url(
+        url=metadata["url"], display_name=metadata["display_name"], icon=metadata["icon"]
+    )
 
 
 def create_artifact(
@@ -442,29 +464,37 @@ def create_artifact(
         parent_resource_name: Parent resource name (`experiments/{xid}` or
             `experiments/{xid}/workUnits/{wid}`).
         timeout: Optional gRPC deadline in seconds forwarded to the stub.
-        **kwargs: Artifact metadata (`lifecycle_phase`, `mime_type`, `acls`,
-            `tags`, `notes`, `data_type`, `title`) and exactly one typed payload
-            argument (such as `text`, `url`, `code_source`, `managed_xprof`, or
-            `chart`).
+        **kwargs: Artifact metadata (`lifecycle_phase`, defaulting to `"INPUT"`
+            when omitted or `None`; `mime_type`; `acls` as `XidAcls | None`;
+            `tags`; `notes`; `data_type`), optional `title` (applied only to
+            payload types that define a `title` field: `text`, `code_source`,
+            and `chart`; ignored for `url` and `managed_xprof`), and exactly
+            one typed payload argument (`text`, `url`, `code_source`,
+            `managed_xprof`, or `chart`) plus optional writable sub-fields of
+            that payload (such as `display_name`, `icon`, `description`,
+            `code_url`, or sibling `url` for `code_source`). `OUTPUT_ONLY`
+            payload fields are rejected.
 
     Returns:
         An `Artifact` wrapper around the created protobuf message.
 
     Raises:
-        TypeError: If `parent_resource_name`, `mime_type`, `notes`, `title`,
-            `tags`, `lifecycle_phase`, `data_type`, or a payload field has an
-            invalid type, or if unexpected keyword arguments are provided.
-        ValueError: If `parent_resource_name` is empty, contains whitespace, or
-            is non-printable, if string arguments are not valid UTF-8, if payload
-            arguments are missing, ambiguous, or invalid, if `lifecycle_phase`
-            or `data_type` is an unrecognized enum value, or if
-            `XMANAGER_UI_URL` is malformed.
+        TypeError: If `parent_resource_name`, `mime_type`, `acls`, `notes`,
+            `title`, `tags`, `lifecycle_phase`, `data_type`, a payload dict
+            key, or a payload field has an invalid type, or if unexpected
+            keyword arguments are provided.
+        ValueError: If `parent_resource_name` is empty, contains whitespace,
+            non-printable characters, URL delimiters (`\\`, `@`, `?`, `#`), or
+            invalid path segments, if string arguments are not valid UTF-8, if
+            payload arguments are missing, ambiguous, unsupported/`OUTPUT_ONLY`,
+            or invalid, if `lifecycle_phase` or `data_type` is an unrecognized
+            enum value, or if `XMANAGER_UI_URL` is malformed.
         grpc.RpcError: If the underlying Experiment State Server RPC fails.
     """
     validated_parent = _validate_resource_name(parent_resource_name, "parent_resource_name")
     lifecycle_phase = kwargs.pop("lifecycle_phase", "INPUT")
     mime_type = _validate_optional_str(kwargs.pop("mime_type", None), "mime_type")
-    acls = kwargs.pop("acls", None)
+    acls = _validate_optional_acls(kwargs.pop("acls", None))
     tags = _validate_optional_str_sequence(kwargs.pop("tags", None), "tags")
     notes = _validate_optional_str(kwargs.pop("notes", None), "notes")
     data_type = kwargs.pop("data_type", None)
@@ -529,9 +559,11 @@ def list_artifacts(
     Raises:
         TypeError: If `parent_resource_name`, `filter_query`, `page_token`, or
             `page_size` has an invalid type.
-        ValueError: If `parent_resource_name` is empty, contains whitespace, or
-            is non-printable, if `filter_query` or `page_token` is not valid
-            UTF-8, or if `page_size` is negative or exceeds the int32 maximum.
+        ValueError: If `parent_resource_name` is empty, contains whitespace,
+            non-printable characters, URL delimiters (`\\`, `@`, `?`, `#`), or
+            invalid path segments, if `filter_query` or `page_token` is not
+            valid UTF-8, or if `page_size` is negative or exceeds the int32
+            maximum.
         grpc.RpcError: If the underlying Experiment State Server RPC fails.
     """
     validated_parent = _validate_resource_name(parent_resource_name, "parent_resource_name")
@@ -567,8 +599,9 @@ def delete_artifact(
 
     Raises:
         TypeError: If `artifact_name` is not a `str`.
-        ValueError: If `artifact_name` is empty, contains whitespace, or is
-            non-printable.
+        ValueError: If `artifact_name` is empty, contains whitespace,
+            non-printable characters, URL delimiters (`\\`, `@`, `?`, `#`), or
+            invalid path segments.
         grpc.RpcError: If the underlying Experiment State Server RPC fails.
     """
     validated_name = _validate_resource_name(artifact_name, "artifact_name")
