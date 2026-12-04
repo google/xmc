@@ -20,6 +20,7 @@ import contextlib
 import datetime
 import json
 import logging
+import math
 import os
 import re
 from collections.abc import Callable, Mapping
@@ -179,10 +180,12 @@ def _extract_valid_token(entry: Mapping[str, Any], origin: str) -> str | None:
     if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
         return None
     now_epoch = datetime.datetime.now(datetime.UTC).timestamp()
-    # NaN, infinity, and oversized values such as `1e308` or `10**400` are corrupt.
-    if not expires_at <= now_epoch + _CLI_TOKEN_MAX_LIFETIME_SEC:
+    # NaN, +/-inf, and oversized values such as `1e308` or `10**400` are corrupt.
+    if (
+        isinstance(expires_at, float) and not math.isfinite(expires_at)
+    ) or expires_at > now_epoch + _CLI_TOKEN_MAX_LIFETIME_SEC:
         return None
-    if not expires_at > now_epoch + _CLI_TOKEN_EXPIRY_SKEW_SEC:
+    if expires_at <= now_epoch + _CLI_TOKEN_EXPIRY_SKEW_SEC:
         _LOGGER.warning("Ignoring expired XMC CLI token for %s. Run `xmc login`.", origin)
         return None
     return token.strip()
