@@ -280,20 +280,10 @@ class CachedCliTokenTest(unittest.TestCase):
 
     def test_ignores_non_finite_overflow_boolean_and_invalid_token_entries(self) -> None:
         future, load = _future_epoch(), grpc_auth.load_cached_cli_token
-        corrupt = {
-            "bool": ("tok", True),
-            "str": ("tok", "bad"),
-            "nan": ("tok", float("nan")),
-            "inf": ("tok", float("inf")),
-            "neginf": ("tok", float("-inf")),
-            "big": ("tok", 1e308),
-            "huge": ("tok", 10**400),
-            "empty": ("   ", future),
-            "int": (123, future),
-            "null": (None, future),
-            "crlf": ("a\r\nb", future),
-            "nonascii": ("tok-\u03c0", future),
-        }
+        bad_exp = (True, "bad", float("nan"), float("inf"), float("-inf"), 1e308, 10**400)
+        bad_tok = ("   ", 123, None, "a\r\nb", "tok-\u03c0")
+        corrupt: dict[str, Any] = {f"exp{i}": ("tok", e) for i, e in enumerate(bad_exp)}
+        corrupt.update({f"tok{i}": (t, future) for i, t in enumerate(bad_tok)})
         entries: dict[str, Any] = {f"https://{h}.example.com": v for h, v in corrupt.items()}
         entries["https://ok.example.com"] = ("tok-ok", future)
         with _temp_creds_file(entries) as cred_path:
@@ -371,14 +361,18 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
         self.assertEqual(email, "sa@proj.iam.gserviceaccount.com")
         self.assertIn("XMC_AUTH_TOKEN", "\n".join(logs.output))
 
+    def _assert_adc_request(self, default: mock.MagicMock) -> grpc_auth._BoundedTimeoutRequest:
+        req = default.call_args.kwargs["request"]
+        self.assertIsInstance(req, grpc_auth._BoundedTimeoutRequest)
+        default.assert_called_once_with(scopes=list(grpc_auth._USERINFO_SCOPES), request=req)
+        return req
+
     def test_get_current_user_email_uses_adc_service_account_email(self) -> None:
         creds = mock.MagicMock(valid=False, service_account_email="sa@proj.iam.gserviceaccount.com")
         with self._patch_adc(creds) as (default, req_session, _):
             email = grpc_auth.get_current_user_email({})
         self.assertEqual(email, "sa@proj.iam.gserviceaccount.com")
-        req = default.call_args.kwargs["request"]
-        self.assertIsInstance(req, grpc_auth._BoundedTimeoutRequest)
-        creds.refresh.assert_called_once_with(req)
+        creds.refresh.assert_called_once_with(self._assert_adc_request(default))
         req_session.close.assert_called_once()
 
     def test_get_current_user_email_falls_back_to_userinfo_with_hardened_http(self) -> None:
@@ -395,10 +389,8 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
             self.assertLogs(grpc_auth._LOGGER, level="DEBUG") as logs,
         ):
             self.assertEqual(grpc_auth.get_current_user_email({}), "userinfo@example.com")
-        req = default.call_args.kwargs["request"]
-        self.assertIsInstance(req, grpc_auth._BoundedTimeoutRequest)
         assert authed is not None
-        authed.assert_called_once_with(creds, auth_request=req)
+        authed.assert_called_once_with(creds, auth_request=self._assert_adc_request(default))
         req_session.close.assert_called_once()
         combined_logs = "\n".join(logs.output)
         self.assertIn("ValueError", combined_logs)
@@ -430,7 +422,8 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
 
         def _oversized_chunks() -> Iterator[bytes]:
             nonlocal read_past_limit
-            yield b"x" * (grpc_auth._MAX_HTTP_RESPONSE_BYTES + 1)
+            yield from (b"x" * 8192 for _ in range(grpc_auth._MAX_HTTP_RESPONSE_BYTES // 8192))
+            yield b"y"
             read_past_limit = True
             yield b"should-not-be-read"
 
@@ -453,7 +446,9 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
                 session.__exit__.assert_called_once()
                 req_session.close.assert_called_once()
                 resp.close.assert_called_once()
-        self.assertFalse(read_past_limit)
+                if label == "oversized":
+                    self.assertFalse(read_past_limit)
+                    resp.iter_content.assert_called_once_with(chunk_size=8192)
 
     def test_get_current_user_email_closes_request_session_on_adc_refresh_failure(self) -> None:
         creds = mock.MagicMock(valid=False, spec=["valid", "refresh"])
@@ -474,6 +469,7 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
         session = _make_session(response)
         with self._patch_adc(creds, session=session):
             self.assertEqual(grpc_auth.get_current_user_email({}), "edge@example.com")
+        response.iter_content.assert_called_once_with(chunk_size=8192)
         session.__exit__.assert_called_once()
         response.close.assert_called_once()
 
@@ -497,12 +493,22 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
                 session.get.assert_called_once()
 
     def test_bounded_timeout_request_caps_google_auth_timeouts(self) -> None:
-        session = mock.MagicMock()
-        request = grpc_auth._BoundedTimeoutRequest(session=session)
-        self.assertIsInstance(request, auth_requests.Request)
-        for given, sent in ((120, 10.0), (3, 3.0), (None, 10.0), (True, 10.0)):
-            with self.subTest(given=given):
-                request("https://oauth2.example/token", "POST", None, None, given)
+        url = "https://oauth2.example/token"
+        capped: list[Any] = [120, 10**400, -(10**400), 0, -5, None, True]
+        capped.extend((float("nan"), float("inf"), float("-inf")))
+        calls: list[tuple[Any, Any, float]] = [
+            (g, lambda r, t=g: r(url, "POST", None, None, t, allow_redirects=True), s)
+            for g, s in ((3, 3.0), *((v, 10.0) for v in capped))
+        ]
+        calls.append(("omitted", lambda r: r(url), 10.0))
+        calls.append(("kw=2", lambda r: r(url, timeout=2), 2.0))
+        for label, invoke, sent in calls:
+            with self.subTest(case=label):
+                session = mock.MagicMock()
+                request = grpc_auth._BoundedTimeoutRequest(session=session)
+                self.assertIsInstance(request, auth_requests.Request)
+                invoke(request)
+                session.request.assert_called_once()
                 self.assertEqual(session.request.call_args.kwargs["timeout"], sent)
                 self.assertIs(session.request.call_args.kwargs["allow_redirects"], False)
 
@@ -517,8 +523,7 @@ class ExtractEmailAndUserEmailTest(unittest.TestCase):
             ) as verify,
         ):
             self.assertEqual(grpc_auth.get_current_user_email({}), "id@example.com")
-        req = default.call_args.kwargs["request"]
-        self.assertIsInstance(req, grpc_auth._BoundedTimeoutRequest)
+        req = self._assert_adc_request(default)
         creds.refresh.assert_called_once_with(req)
         verify.assert_called_once_with("raw-id-token", req)
         req_session.close.assert_called_once()
@@ -767,7 +772,8 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
         m["intercept"].call_args.args[1].intercept_unary_unary(
             continuation, _ClientCallDetails("/svc/M", None, None), "req"
         )
-        self.assertEqual(cb.call_args.args[0], [("authorization", f"Bearer {token}")])
+        cb.assert_called_once_with([("authorization", f"Bearer {token}")], None)
+        continuation.assert_called_once()
         self.assertEqual(continuation.call_args.args[0].metadata, [("x-goog-user-email", email)])
 
     def test_create_grpc_channel_reads_os_environ_when_env_is_none(self) -> None:
@@ -823,9 +829,10 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
         with _temp_creds_file({"https://api.example.com": api_tok}) as cred_path:
             env = {"XMC_CREDENTIALS_FILE": str(cred_path), "XMC_API_URL": "https://api.example.com"}
             for loopback in ("localhost:50051", "127.0.0.1:1", "[::1]:1"):
-                with self.subTest(loopback=loopback), self._patch_grpc_stack() as m:
-                    grpc_auth.create_grpc_channel(loopback, env=env)
-                self._assert_channel_auth(m, api_tok, "api@example.com")
+                with self.subTest(loopback=loopback):
+                    with self._patch_grpc_stack() as m:
+                        grpc_auth.create_grpc_channel(loopback, env=env)
+                    self._assert_channel_auth(m, api_tok, "api@example.com")
 
     def test_https_loopback_keys_own_origin_not_api_url_deployment(self) -> None:
         local_tok = _email_jwt("local@example.com")
@@ -858,21 +865,21 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
         with _temp_creds_file(entries) as cred_path:
             base = {"XMC_CREDENTIALS_FILE": str(cred_path), "XMC_USER_EMAIL": "bad\r\nemail"}
             for endpoint, extra, load_count, tok in cases:
-                with (
-                    self.subTest(endpoint=endpoint),
-                    mock.patch.object(google.auth, "default", return_value=(creds, "proj")),
-                    mock.patch.object(
-                        grpc_auth.cli_credentials,
-                        "load_credentials",
-                        wraps=grpc_auth.cli_credentials.load_credentials,
-                    ) as load_creds,
-                    self._patch_grpc_stack() as m,
-                    self.assertLogs(grpc_auth._LOGGER, "WARNING") as logs,
-                ):
-                    grpc_auth.create_grpc_channel(endpoint, env={**base, **extra})
-                self._assert_channel_auth(m, tok, "adc@proj.iam.gserviceaccount.com")
-                self.assertEqual(load_creds.call_count, load_count)
-                self.assertEqual(sum("XMC_USER_EMAIL" in line for line in logs.output), 1)
+                with self.subTest(endpoint=endpoint):
+                    with (
+                        mock.patch.object(google.auth, "default", return_value=(creds, "proj")),
+                        mock.patch.object(
+                            grpc_auth.cli_credentials,
+                            "load_credentials",
+                            wraps=grpc_auth.cli_credentials.load_credentials,
+                        ) as load_creds,
+                        self._patch_grpc_stack() as m,
+                        self.assertLogs(grpc_auth._LOGGER, "WARNING") as logs,
+                    ):
+                        grpc_auth.create_grpc_channel(endpoint, env={**base, **extra})
+                    self._assert_channel_auth(m, tok, "adc@proj.iam.gserviceaccount.com")
+                    self.assertEqual(load_creds.call_count, load_count)
+                    self.assertEqual(sum("XMC_USER_EMAIL" in line for line in logs.output), 1)
 
     def test_secure_channel_propagates_identity_resolution_failure(self) -> None:
         req_session = mock.MagicMock()

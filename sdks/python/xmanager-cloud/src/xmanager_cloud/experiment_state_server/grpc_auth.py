@@ -310,10 +310,14 @@ def _fetch_userinfo_email(creds: Any, request: Any) -> str:
 
 
 def _bounded_timeout(timeout: Any) -> float:
-    """Returns `timeout` capped at `_HTTP_TIMEOUT_SEC` (the cap if not a number)."""
+    """Returns positive `timeout` capped at `_HTTP_TIMEOUT_SEC`, else `_HTTP_TIMEOUT_SEC`."""
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
         return _HTTP_TIMEOUT_SEC
-    return min(float(timeout), _HTTP_TIMEOUT_SEC)
+    if (isinstance(timeout, float) and not math.isfinite(timeout)) or timeout <= 0:
+        return _HTTP_TIMEOUT_SEC
+    if timeout >= _HTTP_TIMEOUT_SEC:
+        return _HTTP_TIMEOUT_SEC
+    return float(timeout)
 
 
 # google-auth may be absent from the mypy environment (making the base `Any`).
@@ -335,7 +339,7 @@ class _BoundedTimeoutRequest(auth_requests.Request):  # type: ignore[misc, unuse
         **kwargs: Any,
     ) -> Any:
         """Sends the request via `Request.__call__` with a bounded timeout and no redirects."""
-        kwargs.setdefault("allow_redirects", False)
+        kwargs["allow_redirects"] = False
         return super().__call__(url, method, body, headers, _bounded_timeout(timeout), **kwargs)
 
 
