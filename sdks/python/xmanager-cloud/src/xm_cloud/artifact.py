@@ -71,7 +71,8 @@ def _build_payload_writable_fields() -> MappingProxyType[str, MappingProxyType[s
             {
                 field.name: not isinstance(getattr(empty_msg, field.name), str)
                 for field in field_desc.message_type.fields
-                if field_behavior_pb2.OUTPUT_ONLY
+                if field.type == field.TYPE_STRING
+                and field_behavior_pb2.OUTPUT_ONLY
                 not in field.GetOptions().Extensions[field_behavior_pb2.field_behavior]
             }
         )
@@ -145,18 +146,24 @@ class Artifact:
         (`experiments/{xid}/.../artifacts/{aid}`) resource names.
 
         Raises:
-            ValueError: If the artifact name is empty, contains whitespace or
-                non-printable characters, does not end in an `artifacts/{aid}`
-                collection segment, or has a non-canonical or out-of-range
-                artifact ID.
+            ValueError: If the artifact name is empty, is not a valid relative
+                resource name ending in an `artifacts/{aid}` collection segment,
+                or has a non-canonical or out-of-range artifact ID.
         """
         resource_name = self._proto.name
         if not resource_name:
             raise ValueError("Artifact name is empty.")
-        if any(ch.isspace() or not ch.isprintable() for ch in resource_name):
+        if any(ch.isspace() or not ch.isprintable() for ch in resource_name) or any(
+            ch in resource_name for ch in "\\@?#"
+        ):
             raise ValueError("Invalid artifact resource name.")
         parts = resource_name.split("/")
-        if len(parts) < 2 or parts[-2] != "artifacts" or not all(parts):
+        if (
+            len(parts) < 2
+            or parts[-2] != "artifacts"
+            or not all(parts)
+            or any(part in (".", "..") for part in parts)
+        ):
             raise ValueError("Invalid artifact resource name.")
         raw_id = parts[-1]
         if (

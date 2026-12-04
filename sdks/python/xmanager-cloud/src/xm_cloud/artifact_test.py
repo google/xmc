@@ -17,6 +17,7 @@
 import copy
 import os
 import pickle
+import traceback
 import unittest
 import warnings
 from typing import Any
@@ -40,6 +41,8 @@ _INVALID_RELATIVE_RESOURCE_NAMES: tuple[str, ...] = (
     "experiments//123",
     "../admin",
     "./experiments/123",
+    "experiments/../admin",
+    "experiments/123/.",
     "\\evil.com",
     "experiments/123?tok=SECRET",
     "experiments/123#SECRET",
@@ -90,6 +93,13 @@ class ArtifactWrapperTest(unittest.TestCase):
             f"artifacts/{1 << 63}",
             "artifacts/" + "9" * 5000,
             "artifacts/1?token=SUPERSECRET\x1b[31m",
+            "../artifacts/456",
+            "./artifacts/456",
+            "experiments/../artifacts/456",
+            "user@host/artifacts/456",
+            "a\\b/artifacts/456",
+            "a?tok=SUPERSECRET/artifacts/456",
+            "a#frag/artifacts/456",
         )
         for bad_name in bad_names:
             with self.subTest(name=bad_name[:40]):
@@ -589,7 +599,10 @@ class CreateArtifactTest(unittest.TestCase):
         with self.assertRaisesRegex(exc_type, regex) as ctx:
             artifact.create_artifact(self.stub, parent, **call_kwargs)
         if forbidden_secret:
-            self.assertNotIn(forbidden_secret, str(ctx.exception))
+            formatted = "".join(
+                traceback.format_exception(type(ctx.exception), ctx.exception, None)
+            )
+            self.assertNotIn(forbidden_secret, formatted)
         self.stub.create_artifact.assert_not_called()
 
     def _expected_text_request(
@@ -680,6 +693,7 @@ class CreateArtifactTest(unittest.TestCase):
     def test_create_text_dict_preserves_dict_title_without_mutating_caller_dict(self) -> None:
         cases = (
             ({"text": "body", "title": "Dict Title"}, "Outer Title", "Dict Title"),
+            ({"text": "body", "title": ""}, "Outer Title", ""),
             ({"text": "body"}, "Outer Title", "Outer Title"),
         )
         for payload_dict, outer_title, expected_title in cases:
@@ -696,128 +710,105 @@ class CreateArtifactTest(unittest.TestCase):
                 )
 
     def test_create_typed_payload_variants(self) -> None:
+        pb = artifact_pb2
+        ap, ua, cs = pb.ArtifactPayload, pb.UrlArtifact, pb.CodeSourceArtifact
+        mx, ch, url = pb.ManagedXprofArtifact, pb.ChartArtifact, url_pb2.Url
+        default_url = url(url="/experiments/123")
         cases: list[tuple[str, dict[str, Any], artifact_pb2.ArtifactPayload, url_pb2.Url]] = [
             (
                 "url_with_metadata_and_ignored_title",
                 {
-                    "url": "https://dash.example.com",
-                    "display_name": "Dash",
-                    "icon": "link",
-                    "title": "Ignored",
+                    "url": "https://d.co",
+                    "display_name": "D",
+                    "icon": "i",
+                    "title": "X",
                     "tags": [],
                     "data_type": 0,
                 },
-                artifact_pb2.ArtifactPayload(
-                    url=artifact_pb2.UrlArtifact(
-                        url="https://dash.example.com", display_name="Dash", icon="link"
-                    )
-                ),
-                url_pb2.Url(url="https://dash.example.com", display_name="Dash", icon="link"),
+                ap(url=ua(url="https://d.co", display_name="D", icon="i")),
+                url(url="https://d.co", display_name="D", icon="i"),
             ),
             (
                 "url_dict_minimal",
-                {"url": {"url": "https://minimal.example.com"}},
-                artifact_pb2.ArtifactPayload(
-                    url=artifact_pb2.UrlArtifact(url="https://minimal.example.com")
-                ),
-                url_pb2.Url(url="https://minimal.example.com"),
+                {"url": {"url": "https://m.co"}},
+                ap(url=ua(url="https://m.co")),
+                url(url="https://m.co"),
+            ),
+            (
+                "url_dict_kwarg_override",
+                {"url": {"url": "https://x.co", "icon": "old"}, "icon": "new"},
+                ap(url=ua(url="https://x.co", icon="new")),
+                url(url="https://x.co", icon="new"),
             ),
             (
                 "code_source_with_sibling_url",
-                {"code_source": "print(1)", "url": "https://code.example.com", "title": "Code"},
-                artifact_pb2.ArtifactPayload(
-                    code_source=artifact_pb2.CodeSourceArtifact(
-                        title="Code", code_block="print(1)", code_url="https://code.example.com"
-                    )
-                ),
-                url_pb2.Url(url="https://code.example.com"),
+                {"code_source": "print(1)", "url": "https://c.co", "title": "Code"},
+                ap(code_source=cs(title="Code", code_block="print(1)", code_url="https://c.co")),
+                url(url="https://c.co"),
             ),
             (
                 "code_source_empty_code_url_falls_back_to_sibling_url",
-                {
-                    "code_source": {"code_block": "x = 1", "code_url": ""},
-                    "url": "https://sibling.example.com",
-                },
-                artifact_pb2.ArtifactPayload(
-                    code_source=artifact_pb2.CodeSourceArtifact(
-                        code_block="x = 1", code_url="https://sibling.example.com"
-                    )
-                ),
-                url_pb2.Url(url="https://sibling.example.com"),
+                {"code_source": {"code_block": "x=1", "code_url": ""}, "url": "https://s.co"},
+                ap(code_source=cs(code_block="x=1", code_url="https://s.co")),
+                url(url="https://s.co"),
             ),
             (
                 "code_source_without_url_uses_default",
-                {"code_source": "x = 1", "title": "Code"},
-                artifact_pb2.ArtifactPayload(
-                    code_source=artifact_pb2.CodeSourceArtifact(title="Code", code_block="x = 1")
-                ),
-                url_pb2.Url(url="/experiments/123"),
+                {"code_source": "x=1", "title": "Code"},
+                ap(code_source=cs(title="Code", code_block="x=1")),
+                default_url,
             ),
             (
                 "code_source_dict_preserves_explicit_code_url",
                 {
-                    "code_source": {"code_block": "x = 1", "code_url": "https://explicit"},
-                    "url": "https://sibling",
+                    "code_source": {"code_block": "x=1", "code_url": "https://e.co"},
+                    "url": "https://s.co",
                     "title": "Code",
                 },
-                artifact_pb2.ArtifactPayload(
-                    code_source=artifact_pb2.CodeSourceArtifact(
-                        title="Code", code_block="x = 1", code_url="https://explicit"
-                    )
-                ),
-                url_pb2.Url(url="https://explicit"),
+                ap(code_source=cs(title="Code", code_block="x=1", code_url="https://e.co")),
+                url(url="https://e.co"),
             ),
             (
                 "managed_xprof_dict_and_ignored_title",
-                {
-                    "managed_xprof": {"display_name": "run-bs8", "run_group": "gemma"},
-                    "title": "Ignored",
-                },
-                artifact_pb2.ArtifactPayload(
-                    managed_xprof=artifact_pb2.ManagedXprofArtifact(
-                        display_name="run-bs8", run_group="gemma"
-                    )
-                ),
-                url_pb2.Url(url="/experiments/123", display_name="run-bs8"),
+                {"managed_xprof": {"display_name": "run-bs8", "run_group": "gemma"}, "title": "X"},
+                ap(managed_xprof=mx(display_name="run-bs8", run_group="gemma")),
+                url(url="/experiments/123", display_name="run-bs8"),
             ),
             (
                 "managed_xprof_empty_display_name",
                 {"managed_xprof": {"run_group": "gemma"}},
-                artifact_pb2.ArtifactPayload(
-                    managed_xprof=artifact_pb2.ManagedXprofArtifact(run_group="gemma")
-                ),
-                url_pb2.Url(url="/experiments/123"),
+                ap(managed_xprof=mx(run_group="gemma")),
+                default_url,
             ),
             (
                 "chart_dict_with_tuple_metrics",
                 {"chart": {"metric_names": ("train/loss", "eval/loss")}, "title": "Loss"},
-                artifact_pb2.ArtifactPayload(
-                    chart=artifact_pb2.ChartArtifact(
-                        title="Loss", metric_names=["train/loss", "eval/loss"]
-                    )
-                ),
-                url_pb2.Url(url="/experiments/123"),
+                ap(chart=ch(title="Loss", metric_names=["train/loss", "eval/loss"])),
+                default_url,
+            ),
+            (
+                "chart_top_level_metric_names",
+                {"chart": {}, "metric_names": ("train/loss",), "title": "Top"},
+                ap(chart=ch(title="Top", metric_names=["train/loss"])),
+                default_url,
             ),
             (
                 "chart_dict_with_empty_metrics",
                 {"chart": {"metric_names": []}},
-                artifact_pb2.ArtifactPayload(chart=artifact_pb2.ChartArtifact()),
-                url_pb2.Url(url="/experiments/123"),
+                ap(chart=ch()),
+                default_url,
             ),
         ]
         for label, call_kwargs, expected_payload, expected_url in cases:
             with self.subTest(case=label):
-                self._stub_created(
-                    artifact_pb2.Artifact(name="artifacts/42", payload=expected_payload)
-                )
+                self._stub_created(pb.Artifact(name="artifacts/42", payload=expected_payload))
                 art = artifact.create_artifact(self.stub, "experiments/123", **call_kwargs)
-                self.assertEqual(art.id, 42)
-                self.assertEqual(art.type, expected_payload.WhichOneof("type"))
+                self.assertEqual((art.id, art.type), (42, expected_payload.WhichOneof("type")))
                 expected_req = experiment_state_service_pb2.CreateArtifactRequest(
                     parent="experiments/123",
-                    artifact=artifact_pb2.Artifact(
+                    artifact=pb.Artifact(
                         url=expected_url,
-                        lifecycle_phase=artifact_pb2.Artifact.LifecyclePhase.INPUT,
+                        lifecycle_phase=pb.Artifact.LifecyclePhase.INPUT,
                         payload=expected_payload,
                     ),
                 )
@@ -892,12 +883,12 @@ class CreateArtifactTest(unittest.TestCase):
             ("https://xmc.example.com?", delim_msg, ""),
             ("https://xmc.example.com#", delim_msg, ""),
             ("https://evil.com\\good.com", malformed_msg, "evil.com"),
-            ("https://a://b", malformed_msg, ""),
+            ("https://xmc.example.com/a://b", malformed_msg, ""),
             ("https://xmc.example.com:", malformed_msg, ""),
             ("https://[::1]:", malformed_msg, ""),
             ("https://[secret-host]", malformed_msg, "secret-host"),
             ("https://xmc.example.com:65536", malformed_msg, ""),
-            ("https://xmc.example.com:notaport", malformed_msg, ""),
+            ("https://xmc.example.com:secret-port", malformed_msg, "secret-port"),
             ("https://xmc.example.com:0", "port must be between 1 and 65535", ""),
             ("https://xmc.example.com /path", ws_msg, ""),
             ("https://xmc.example.com\r\nX-Injected: 1", ws_msg, ""),
@@ -919,49 +910,43 @@ class CreateArtifactTest(unittest.TestCase):
                 )
 
     def test_create_rejects_invalid_payloads_and_output_only_fields_before_rpc(self) -> None:
-        val_cases: tuple[tuple[str, dict[str, Any], str, str], ...] = (
-            ("empty_text", {"text": ""}, "text is required", ""),
-            ("empty_url", {"url": ""}, "url is required", ""),
-            ("empty_code", {"code_source": ""}, "code_block is required", ""),
-            ("chart_not_dict", {"chart": "bad"}, "chart payload must be a dictionary", ""),
-            ("multi_payload", {"text": "a", "url": "https://x"}, "Only one artifact payload", ""),
-            ("missing", {"title": "Only"}, "Could not determine artifact payload type", ""),
-            ("standalone_ai", {"additional_info": {"text": "x"}}, "Could not determine", ""),
+        utf8 = "must be valid UTF-8"
+        val_cases: tuple[tuple[str, dict[str, Any], str], ...] = (
+            ("empty_text", {"text": ""}, "text is required"),
+            ("empty_url", {"url": ""}, "url is required"),
+            ("empty_code", {"code_source": ""}, "code_block is required"),
+            ("chart_not_dict", {"chart": "bad"}, "chart payload must be a dictionary"),
+            ("multi_payload", {"text": "a", "url": "https://x"}, "Only one artifact payload"),
+            ("missing", {"title": "Only"}, "Could not determine artifact payload type"),
+            ("standalone_ai", {"additional_info": {"text": "x"}}, "Could not determine"),
             (
                 "output_xprof",
                 {"managed_xprof": {"run_group": "g", "xprof": {"xprof_url": "\ud800"}}},
                 "Unsupported field for managed_xprof",
-                "",
             ),
-            (
-                "unknown_key",
-                {"text": {"text": "hi", "SECRET_KEY": "v"}},
-                "Unsupported field for text",
-                "SECRET_KEY",
-            ),
-            ("surrogate_text", {"text": "\ud800"}, "text must be valid UTF-8", ""),
+            ("surrogate_text", {"text": "\ud800"}, f"text {utf8}"),
             (
                 "surrogate_metric",
                 {"chart": {"metric_names": ["\ud800"]}},
-                "metric_names item must be valid UTF-8",
-                "",
+                f"metric_names item {utf8}",
             ),
-            (
-                "surrogate_url",
-                {"code_source": "x=1", "url": "\ud800"},
-                "url must be valid UTF-8",
-                "",
-            ),
+            ("surrogate_url", {"code_source": "x=1", "url": "\ud800"}, f"url {utf8}"),
             (
                 "surrogate_unused_url",
                 {"code_source": {"code_block": "x=1", "code_url": "https://ok"}, "url": "\ud800"},
-                "url must be valid UTF-8",
-                "",
+                f"url {utf8}",
             ),
         )
-        for label, call_kwargs, regex, secret in val_cases:
+        for label, call_kwargs, regex in val_cases:
             with self.subTest(val_err=label):
-                self._assert_create_error(ValueError, regex, call_kwargs, forbidden_secret=secret)
+                self._assert_create_error(ValueError, regex, call_kwargs)
+        with self.subTest(unknown_key=True):
+            self._assert_create_error(
+                ValueError,
+                "Unsupported field for text",
+                {"text": {"text": "hi", "SECRET_KEY": "v"}},
+                forbidden_secret="SECRET_KEY",
+            )
         for bad_field, bad_val in (
             ("status", 10**5000),
             ("status", True),
@@ -975,39 +960,25 @@ class CreateArtifactTest(unittest.TestCase):
                     {"chart": {"metric_names": ["loss"], bad_field: bad_val}},
                 )
 
+        unexp_cases: tuple[dict[str, Any], ...] = (
+            {"text": "hi", "invalid_arg": "v"},
+            {"text": "hi", "additional_info": {"text": "x"}},
+            {"chart": {"metric_names": ["loss"]}, "status": 1},
+            {"managed_xprof": {"run_group": "g"}, "xprof": {}},
+        )
+        for call_kwargs in unexp_cases:
+            with self.subTest(unexpected=sorted(call_kwargs)):
+                self._assert_create_error(TypeError, "unexpected keyword arguments", call_kwargs)
+
         type_cases: tuple[tuple[str, dict[str, Any], str], ...] = (
-            (
-                "unexpected_kwarg",
-                {"text": "hi", "invalid_arg": "v"},
-                "unexpected keyword arguments",
-            ),
-            (
-                "ai_with_payload",
-                {"text": "hi", "additional_info": {"text": "x"}},
-                "unexpected keyword arguments",
-            ),
-            (
-                "kwarg_status",
-                {"chart": {"metric_names": ["loss"]}, "status": 1},
-                "unexpected keyword arguments",
-            ),
-            (
-                "kwarg_xprof",
-                {"managed_xprof": {"run_group": "g"}, "xprof": {}},
-                "unexpected keyword arguments",
-            ),
             ("non_str_key", {"text": {123: "v"}}, "text payload keys must be strings"),
             ("url_proto", {"url": url_pb2.Url(url="https://x")}, "url must be a str"),
             ("bytes_text", {"text": b"hi"}, "text must be a str"),
             ("int_url", {"url": 123}, "url must be a str"),
+            ("bytes_dn", {"url": "https://x", "display_name": b"X"}, "display_name must be a str"),
             (
-                "bytes_display_name",
-                {"url": "https://x", "display_name": b"X"},
-                "display_name must be a str",
-            ),
-            (
-                "bad_dict_override",
-                {"url": {"url": "https://x", "icon": 123}, "icon": "link"},
+                "bad_override",
+                {"url": {"url": "https://x", "icon": 123}, "icon": "i"},
                 "icon must be a str",
             ),
             (
@@ -1016,6 +987,11 @@ class CreateArtifactTest(unittest.TestCase):
                 "url must be a str",
             ),
             ("bytes_sibling_url", {"code_source": "x=1", "url": b"https://x"}, "url must be a str"),
+            (
+                "top_str_metrics",
+                {"chart": {}, "metric_names": "loss"},
+                "metric_names must be an iterable",
+            ),
         )
         for label, call_kwargs, regex in type_cases:
             with self.subTest(type_err=label):
@@ -1039,31 +1015,30 @@ class CreateArtifactTest(unittest.TestCase):
                 )
 
     def test_create_rejects_invalid_metadata_types_and_utf8_before_rpc(self) -> None:
+        meta_err = self._assert_create_error
         for bad_dt in (-1, 9999, 10**5000):
             with self.subTest(bad_data_type_bits=bad_dt.bit_length()):
-                self._assert_create_error(
-                    ValueError, r"^Invalid data_type\.$", {"text": "hi", "data_type": bad_dt}
-                )
+                meta_err(ValueError, r"^Invalid data_type\.$", {"text": "hi", "data_type": bad_dt})
         for bad_dt_type in (True, False, "", "TEXT"):
             with self.subTest(bad_data_type_type=repr(bad_dt_type)):
-                self._assert_create_error(
+                meta_err(
                     TypeError, "Invalid data_type type", {"text": "hi", "data_type": bad_dt_type}
                 )
         for bad_acls in (False, 123, {"readers": [{"user": b"u@example.com"}]}):
             with self.subTest(bad_acls=type(bad_acls).__name__):
-                self._assert_create_error(
+                meta_err(
                     TypeError,
                     "acls must be an XidAcls proto or None",
                     {"text": "hi", "acls": bad_acls},
                 )
         for field in ("notes", "mime_type", "title"):
             with self.subTest(surrogate_field=field):
-                self._assert_create_error(
+                meta_err(
                     ValueError, f"{field} must be valid UTF-8", {"text": "hi", field: "\ud800"}
                 )
             for bad_val in (0, False, b""):
                 with self.subTest(field=field, bad_val=repr(bad_val)):
-                    self._assert_create_error(
+                    meta_err(
                         TypeError, f"{field} must be a str or None", {"text": "hi", field: bad_val}
                     )
         bad_tags_vals: tuple[Any, ...] = (
@@ -1079,43 +1054,36 @@ class CreateArtifactTest(unittest.TestCase):
         )
         for bad_tags in bad_tags_vals:
             with self.subTest(bad_tags=repr(bad_tags)):
-                self._assert_create_error(
+                meta_err(
                     TypeError,
                     "tags must be an iterable of strings",
                     {"text": "hi", "tags": bad_tags},
                 )
-        with self.subTest(int_tag_item=True):
-            self._assert_create_error(
-                TypeError, "tags item must be a str", {"text": "hi", "tags": [123]}
-            )
-        with self.subTest(surrogate_tag=True):
-            self._assert_create_error(
-                ValueError, "tags item must be valid UTF-8", {"text": "hi", "tags": ["\ud800"]}
-            )
+        for exc_type, regex, bad_tags in (
+            (TypeError, "tags item must be a str", [123]),
+            (ValueError, "tags item must be valid UTF-8", ["\ud800"]),
+        ):
+            with self.subTest(bad_tag_item=repr(bad_tags)):
+                meta_err(exc_type, regex, {"text": "hi", "tags": bad_tags})
 
     def test_create_rejects_invalid_parent_before_rpc(self) -> None:
+        err = self._assert_create_error
         bad_types: tuple[Any, ...] = (None, 123, b"experiments/1")
         for bad_type in bad_types:
             with self.subTest(bad_type=type(bad_type).__name__):
-                self._assert_create_error(
-                    TypeError,
-                    "parent_resource_name must be a str",
-                    {"text": "hi"},
-                    parent=bad_type,
+                err(
+                    TypeError, "parent_resource_name must be a str", {"text": "hi"}, parent=bad_type
                 )
+        ws_msg = r"parent_resource_name must be a non-empty printable string without whitespace\."
         for bad_parent in ("", "   ", "experiments/1 2", "experiments/1\x00", "experiments/\ud800"):
             with self.subTest(bad_val=repr(bad_parent)):
-                self._assert_create_error(
-                    ValueError,
-                    r"parent_resource_name must be a non-empty printable string without whitespace\.",
-                    {"text": "hi"},
-                    parent=bad_parent,
-                )
+                err(ValueError, ws_msg, {"text": "hi"}, parent=bad_parent)
+        rel_msg = r"parent_resource_name must be a valid relative resource name\."
         for bad_parent in _INVALID_RELATIVE_RESOURCE_NAMES:
             with self.subTest(bad_relative_parent=bad_parent):
-                self._assert_create_error(
+                err(
                     ValueError,
-                    r"parent_resource_name must be a valid relative resource name\.",
+                    rel_msg,
                     {"text": "hi"},
                     parent=bad_parent,
                     forbidden_secret="SECRET",
@@ -1152,9 +1120,11 @@ class CreateArtifactTest(unittest.TestCase):
         self._stub_created(artifact_pb2.Artifact(name="artifacts/9"))
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always", DeprecationWarning)
+            writable = artifact._build_payload_writable_fields()
             art = artifact.create_artifact(
                 self.stub, "experiments/123", chart={"metric_names": ["loss"]}, title="Loss"
             )
+        self.assertEqual(writable, artifact._PAYLOAD_WRITABLE_FIELDS)
         self.assertEqual(art.id, 9)
         self.assertEqual([w for w in caught if issubclass(w.category, DeprecationWarning)], [])
 
