@@ -653,8 +653,11 @@ type dropEvalReplyConn struct {
 }
 
 func (c *dropEvalReplyConn) Write(b []byte) (int, error) {
-	if c.dropNext.Load() && bytes.Contains(bytes.ToLower(b), []byte("eval")) {
-		c.armed = true
+	if c.dropNext.Load() {
+		lower := bytes.ToLower(b)
+		if bytes.Contains(lower, []byte("\r\n$4\r\neval\r\n")) || bytes.Contains(lower, []byte("\r\n$7\r\nevalsha\r\n")) {
+			c.armed = true
+		}
 	}
 	return c.Conn.Write(b)
 }
@@ -750,7 +753,10 @@ func TestRealRedis_FailoverRecovery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	promoterClient := redis.NewClient(&redis.Options{Addr: addr})
+	promoterClient := redis.NewClient(&redis.Options{
+		Addr:     addr,
+		PoolSize: 1,
+	})
 	defer func() { _ = promoterClient.Close() }()
 
 	// Pin the promoter client connection ID so CLIENT KILL targets only this client.
