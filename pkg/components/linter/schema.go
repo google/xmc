@@ -122,7 +122,7 @@ func (l *Linter) validate3PWrapper(c *ComponentManifest, line int, res *Validati
 	validateWrapperStatusPath(c.FilePath, line, "readyConditionPath", w.ReadyConditionPath, res)
 }
 
-var operatorlessEndpointParameterKeys = []string{
+var operatorlessEndpointParameterKeys = [...]string{
 	"healthCheckEndpoint",
 	"endpoint",
 	"clusterEndpoints",

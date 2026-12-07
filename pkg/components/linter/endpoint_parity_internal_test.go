@@ -46,7 +46,10 @@ func TestOperatorlessEndpointKeysMatchBridgeProber(t *testing.T) {
 	}
 
 	for _, profile := range []string{"stable-2026a", "stable-2026b"} {
-		assertProfile3PEndpointParity(t, profile)
+		t.Run(profile, func(t *testing.T) {
+			t.Parallel()
+			assertProfile3PEndpointParity(t, profile)
+		})
 	}
 }
 
