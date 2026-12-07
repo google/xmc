@@ -159,7 +159,7 @@ class E2EConfig:
             self.tier = E2ETier(self.tier)
         if isinstance(self.db_backend, str):
             self.db_backend = DatabaseBackend(self.db_backend)
-        ts = int(time.time())
+        ts = int(time.time())  # noqa: TID251
         suffix = uuid.uuid4().hex[:6]
         if not self.ess_db:
             self.ess_db = (

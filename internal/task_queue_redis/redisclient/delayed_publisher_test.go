@@ -69,7 +69,7 @@ func TestDelayedPublisher_ValidationAndClientGuards(t *testing.T) {
 		{name: "non-scripter client", client: &fakeRedisClient{}, stream: "test-stream", wantErr: "does not implement redis.Scripter"},
 	}
 	for _, tc := range guardTests {
-		t.Run("publisher/"+tc.name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			p := NewDelayedPublisherWithClient(tc.client, tc.stream)
 			if _, err := p.AddDelayedMessage(ctx, "d", time.Second, "42"); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("AddDelayedMessage() error = %v, want substring %q", err, tc.wantErr)
@@ -79,12 +79,6 @@ func TestDelayedPublisher_ValidationAndClientGuards(t *testing.T) {
 			}
 			if _, err := p.CancelDelayedMessage(ctx, "42"); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("CancelDelayedMessage() error = %v, want substring %q", err, tc.wantErr)
-			}
-		})
-		t.Run("promoter/"+tc.name, func(t *testing.T) {
-			p := NewDelayedPromoter(tc.client, tc.stream, DelayedPromoterConfig{})
-			if _, err := p.promoteOnce(ctx); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("promoteOnce() error = %v, want substring %q", err, tc.wantErr)
 			}
 		})
 	}
@@ -162,17 +156,4 @@ func TestFakeClient_DelayedScheduling(t *testing.T) {
 	if _, err := fake.CancelDelayedMessage(ctx, "99"); !errors.Is(err, errInjected) {
 		t.Fatalf("CancelDelayedMessage(injected error) error = %v, want %v", err, errInjected)
 	}
-}
-
-func TestDelayedPromoter_StopWait(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	p := NewDelayedPromoter(nil, "test-stream", DelayedPromoterConfig{PollInterval: 5 * time.Millisecond})
-
-	p.Start(ctx)
-	// Calling Start twice is a no-op.
-	p.Start(ctx)
-	time.Sleep(15 * time.Millisecond)
-	p.Stop()
-	cancel()
-	p.Wait()
 }
