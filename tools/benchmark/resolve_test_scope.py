@@ -26,6 +26,7 @@ the way a pull request is scoped.
 import argparse
 import json
 import os
+import posixpath
 import subprocess
 import sys
 from collections import Counter
@@ -55,8 +56,9 @@ CORE_INFRA_FILES: set[str] = {
     "tools/benchmark/resolve_test_scope.py",
     "tools/common/changed_files.py",
     "tools/common/tool_utils.py",
-    # Generates and runs the dev_binary_guard_test for every container image. The runner is
-    # exported via exports_files, which `//tools/lint:all` rdeps discovery does not match.
+    # Generates and runs the dev_binary_guard_test for every container image. Even though
+    # `:all-targets` rdeps discovery now matches the exported runner, keep both files in
+    # CORE_INFRA_FILES so edits to the release-safety image guard always run the full suite.
     "oci.bzl",
     "tools/lint/dev_binary_guard.py",
 }
@@ -106,6 +108,7 @@ NON_CODE_FILES: set[str] = {
     "OWNERS",
     "CODEOWNERS",
     ".gitignore",
+    ".trivyignore",
     ".tflint.hcl",
     ".golangci.yml",
     "pyproject.toml",
@@ -195,34 +198,50 @@ def _is_non_code_deploy_file(path_str: str, cwd: Path | None) -> bool:
     return _find_deploy_bazel_package(path_str, cwd=cwd) is None
 
 
+def _normalize_repo_path(path_str: str) -> str:
+    """Normalizes a repo-relative POSIX path, collapsing `.` and `..` segments."""
+    cleaned = path_str.strip()
+    return posixpath.normpath(cleaned) if cleaned else ""
+
+
 def is_non_code_file(path_str: str, cwd: Path | None = None) -> bool:
     """Returns True if no Bazel test can depend on the file.
 
     That covers pure documentation, legal, Terraform, and unpackaged deployment artifacts,
     plus code under NON_BAZEL_CODE_PREFIXES that only its own CI workflow runs.
     """
-    p = Path(path_str)
+    normalized = _normalize_repo_path(path_str)
+    if not normalized:
+        return False
+    p = Path(normalized)
     if p.name in NON_CODE_FILES or p.suffix == ".md":
         return True
-    if path_str.startswith("deploy/"):
-        return _is_non_code_deploy_file(path_str, cwd)
-    if path_str.startswith(NON_BAZEL_CODE_PREFIXES):
+    if normalized.startswith("deploy/"):
+        return _is_non_code_deploy_file(normalized, cwd)
+    if normalized.startswith(NON_BAZEL_CODE_PREFIXES):
         return True
-    if _is_code_or_build_file(path_str):
+    if _is_code_or_build_file(normalized):
         return False
-    return path_str.startswith(NON_CODE_PREFIXES)
+    return normalized.startswith(NON_CODE_PREFIXES)
 
 
 def _is_backend_file(path_str: str, cwd: Path | None = None) -> bool:
     """Returns True if path_str participates in backend Bazel test resolution."""
-    if not path_str or is_non_code_file(path_str, cwd=cwd):
+    normalized = _normalize_repo_path(path_str)
+    if (
+        not normalized
+        or normalized.startswith(".github/actions/run-ui-tests/")
+        or is_non_code_file(normalized, cwd=cwd)
+    ):
         return False
-    return not (path_str.startswith("cmd/ui/") and not _is_code_or_build_file(path_str))
+    return not (normalized.startswith("cmd/ui/") and not _is_code_or_build_file(normalized))
 
 
 def _are_only_deploy_data_files(files: list[str], cwd: Path | None = None) -> bool:
     """Returns True if every backend-relevant modified file is a non-code deploy/ data file."""
-    backend_files = [clean_f for f in files if _is_backend_file(clean_f := f.strip(), cwd=cwd)]
+    backend_files = [
+        norm_f for f in files if _is_backend_file(norm_f := _normalize_repo_path(f), cwd=cwd)
+    ]
     return bool(backend_files) and all(
         f.startswith("deploy/") and not _is_code_or_build_file(f) for f in backend_files
     )
@@ -241,7 +260,7 @@ def classify_modified_files(files: list[str], cwd: Path | None = None) -> dict[s
     has_backend = False
 
     for f in files:
-        clean_f = f.strip()
+        clean_f = _normalize_repo_path(f)
         if not clean_f:
             continue
 
@@ -279,7 +298,9 @@ def classify_modified_files(files: list[str], cwd: Path | None = None) -> dict[s
 def touches_helm_suite(files: list[str]) -> bool:
     """Returns True if any modified file can affect the Helm chart configuration suite."""
     return any(
-        f.strip() in HELM_SUITE_FILES or f.strip().startswith(HELM_SUITE_PREFIXES) for f in files
+        (norm_f := _normalize_repo_path(f)) in HELM_SUITE_FILES
+        or norm_f.startswith(HELM_SUITE_PREFIXES)
+        for f in files
     )
 
 
@@ -638,7 +659,7 @@ def _changed_bazel_packages(files: list[str], cwd: Path | None) -> set[str] | No
     """Maps modified files to `<package>:all-targets` patterns, or None if one has no package."""
     changed_pkgs: set[str] = set()
     for f in files:
-        clean_f = f.strip()
+        clean_f = _normalize_repo_path(f)
         if not _is_backend_file(clean_f, cwd=cwd):
             continue
         is_code_or_build = _is_code_or_build_file(clean_f)
@@ -1025,7 +1046,7 @@ def main() -> None:
                 repository_cache=args.repository_cache,
             )
             if args.local
-            else resolve_ci_scope(args, os.environ)
+            else resolve_ci_scope(args, os.environ, cwd=_REPO_ROOT)
         )
     except ChangedFilesError as e:
         sys.exit(f"Error: {e.message}\n{e.instruction}")

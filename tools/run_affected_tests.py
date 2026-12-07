@@ -108,7 +108,7 @@ def resolve_scope(args: argparse.Namespace, env: Mapping[str, str]) -> dict[str,
     if args.repository_cache:
         resolver_argv += ["--repository-cache", args.repository_cache]
     resolver_args = resolve_test_scope.build_parser().parse_args(resolver_argv)
-    return resolve_test_scope.resolve_ci_scope(resolver_args, env)
+    return resolve_test_scope.resolve_ci_scope(resolver_args, env, cwd=_REPO_ROOT)
 
 
 def describe_scope(args: argparse.Namespace, scope: Mapping[str, Any]) -> dict[str, Any]:

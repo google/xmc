@@ -62,24 +62,36 @@ HERMETIC_GIT_ENV: dict[str, str] = {
 
 class TestResolveTestScope(unittest.TestCase):
     def test_is_non_code_file(self):
-        self.assertTrue(is_non_code_file("README.md"))
-        self.assertTrue(is_non_code_file("docs/architecture.md"))
-        self.assertTrue(is_non_code_file("OWNERS"))
-        self.assertTrue(is_non_code_file("CODEOWNERS"))
-        self.assertTrue(is_non_code_file("deploy/helm/templates/ui.yaml"))
-        self.assertTrue(is_non_code_file("deploy/profiles/README.md"))
-        self.assertTrue(is_non_code_file(".githooks/pre-commit"))
-        self.assertFalse(is_non_code_file("pkg/auth/oauth2/handlers.go"))
-        self.assertFalse(is_non_code_file("cmd/ui/src/app/app.component.ts"))
-        self.assertFalse(is_non_code_file("services/billing/v1/billing.go"))
-        self.assertFalse(is_non_code_file("deploy/ctk_v2/verify_xmc.py"))
-        self.assertFalse(is_non_code_file("deploy/ctk_v2/BUILD.bazel"))
-        self.assertFalse(is_non_code_file("deploy/profiles/locked_profiles.yaml"))
-        self.assertFalse(is_non_code_file("deploy/profiles/stable-2026a/Chart.yaml"))
-        self.assertFalse(is_non_code_file("deploy/clickhouse/schema.sql"))
-        self.assertFalse(is_non_code_file("deploy/deploy_dev_env.sh"))
-        self.assertTrue(is_non_code_file("test/packaging/xmc_metrics_install_test.py"))
-        self.assertFalse(is_non_code_file("test/e2e/lib/config.py"))
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            (base / "deploy" / "helm").mkdir(parents=True)
+            (base / "deploy" / "helm" / "BUILD.bazel").touch()
+            self.assertTrue(is_non_code_file("README.md", cwd=base))
+            self.assertTrue(is_non_code_file("docs/architecture.md", cwd=base))
+            self.assertTrue(is_non_code_file("OWNERS", cwd=base))
+            self.assertTrue(is_non_code_file("CODEOWNERS", cwd=base))
+            self.assertTrue(is_non_code_file(".trivyignore", cwd=base))
+            self.assertTrue(is_non_code_file("deploy/local/redpanda-standalone.yaml", cwd=base))
+            self.assertFalse(is_non_code_file("deploy/helm/templates/ui.yaml", cwd=base))
+            self.assertTrue(is_non_code_file("deploy/profiles/README.md", cwd=base))
+            self.assertTrue(is_non_code_file(".githooks/pre-commit", cwd=base))
+            self.assertFalse(is_non_code_file("pkg/auth/oauth2/handlers.go", cwd=base))
+            self.assertFalse(is_non_code_file("cmd/ui/src/app/app.component.ts", cwd=base))
+            self.assertFalse(is_non_code_file("services/billing/v1/billing.go", cwd=base))
+            self.assertFalse(is_non_code_file("deploy/ctk_v2/verify_xmc.py", cwd=base))
+            self.assertFalse(is_non_code_file("deploy/ctk_v2/BUILD.bazel", cwd=base))
+            self.assertFalse(is_non_code_file("deploy/profiles/locked_profiles.yaml", cwd=base))
+            self.assertFalse(is_non_code_file("deploy/profiles/stable-2026a/Chart.yaml", cwd=base))
+            self.assertFalse(is_non_code_file("deploy/clickhouse/schema.sql", cwd=base))
+            self.assertFalse(is_non_code_file("deploy/deploy_dev_env.sh", cwd=base))
+            self.assertTrue(
+                is_non_code_file("test/packaging/xmc_metrics_install_test.py", cwd=base)
+            )
+            self.assertFalse(is_non_code_file("test/e2e/lib/config.py", cwd=base))
+            self.assertFalse(is_non_code_file("deploy/../pkg/auth/testdata/expected.txt", cwd=base))
+            self.assertFalse(is_non_code_file("./deploy/helm/values.yaml", cwd=base))
+            self.assertTrue(is_non_code_file("./docs/architecture.md", cwd=base))
+            self.assertFalse(is_non_code_file("deploy/..", cwd=base))
 
     def test_classify_modified_files_inverted_default_safety(self):
         # Brand new unknown backend folder MUST trigger backend code flag!
@@ -223,7 +235,8 @@ class TestResolveTestScope(unittest.TestCase):
             ),
         )
         targets = discover_bazel_rdeps_targets(["cmd/ui/server.py", "pkg/auth/oauth2/handlers.go"])
-        assert targets is not None
+        if targets is None:
+            self.fail("discover_bazel_rdeps_targets unexpectedly returned None")
         # The query universe excludes only the npm wrapper, so it can return //cmd/ui py_tests.
         query_expr = mock_run.call_args.args[0][-1]
         self.assertIn("rdeps(//... except set(//cmd/ui:ui_unit_tests), ", query_expr)
@@ -383,7 +396,8 @@ class TestResolveTestScope(unittest.TestCase):
                 ["internal/storage/spanner/migrations/ess/001_baseline.up.sql"],
                 cwd=base,
             )
-            assert targets is not None
+            if targets is None:
+                self.fail("discover_bazel_rdeps_targets unexpectedly returned None")
             self.assertIn("//internal/storage/spanner/migrations:migrations_test", targets)
             self.assertIn("//cmd/xid_service/server:server_test", targets)
             # Verify the query argument used the enclosing package
@@ -877,7 +891,7 @@ class TestResolveTestScope(unittest.TestCase):
         self.assertTrue(classify_modified_files(["oci.bzl"])["has_core_infra"])
 
     def test_classify_dev_binary_guard_runner_as_core_infra(self):
-        """Verifies the exported guard runner script, invisible to `:all` rdeps, runs the full suite."""
+        """Verifies the exported guard runner script stays in CORE_INFRA_FILES and runs all tests."""
         self.assertTrue(
             classify_modified_files(["tools/lint/dev_binary_guard.py"])["has_core_infra"]
         )
@@ -1053,10 +1067,34 @@ class TestHelmSuiteScope(unittest.TestCase):
         ):
             self.assertFalse(touches_helm_suite([path]), path)
 
-    def test_chart_only_change_selects_only_the_helm_suite(self):
-        scope = resolve_test_scope(["deploy/helm/values.yaml"], use_rdeps=False)
+    @patch("tools.benchmark.resolve_test_scope.discover_bazel_rdeps_targets")
+    def test_chart_only_change_selects_helm_and_packaged_chart_rdeps(self, mock_rdeps):
+        mock_rdeps.return_value = ["//pkg/components/linter:linter_test"]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            (base / "deploy" / "helm").mkdir(parents=True)
+            (base / "deploy" / "helm" / "BUILD.bazel").touch()
+            packaged = resolve_test_scope(["deploy/helm/values.yaml"], use_rdeps=True, cwd=base)
         self.assertEqual(
-            (scope["run_backend"], scope["run_ui"], scope["backend_mode"], scope["run_helm"]),
+            (
+                packaged["run_backend"],
+                packaged["run_ui"],
+                packaged["backend_mode"],
+                packaged["run_helm"],
+            ),
+            (True, False, "rdeps", True),
+        )
+        with tempfile.TemporaryDirectory() as empty_tmpdir:
+            unpackaged = resolve_test_scope(
+                ["deploy/helm/values.yaml"], use_rdeps=False, cwd=Path(empty_tmpdir)
+            )
+        self.assertEqual(
+            (
+                unpackaged["run_backend"],
+                unpackaged["run_ui"],
+                unpackaged["backend_mode"],
+                unpackaged["run_helm"],
+            ),
             (False, False, "none", True),
         )
 
@@ -1268,13 +1306,24 @@ class TestLocalScope(unittest.TestCase):
             ("none", "only non-code or documentation files modified", ["README.md"]),
         )
 
-    def test_main_local_defaults_base_and_honors_github_output_flag(self, mock_list):
+    @patch("tools.benchmark.resolve_test_scope.discover_bazel_rdeps_targets")
+    def test_main_local_defaults_base_and_honors_github_output_flag(self, mock_rdeps, mock_list):
         mock_list.return_value = ["deploy/helm/values.yaml"]
+        mock_rdeps.return_value = ["//pkg/components/linter:linter_test"]
         with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "repo"
+            (base / "deploy" / "helm").mkdir(parents=True)
+            (base / "deploy" / "helm" / "BUILD.bazel").touch()
             output = Path(tmp) / "github_output"
-            self._run_main(["--local", "--github-output", str(output)])
-            self.assertIn("run_helm=true\n", output.read_text(encoding="utf-8"))
-        mock_list.assert_called_once_with("origin/main", _REPO_ROOT)
+            with patch("tools.benchmark.resolve_test_scope._REPO_ROOT", base):
+                self._run_main(["--local", "--github-output", str(output)])
+            content = output.read_text(encoding="utf-8")
+            self.assertIn("run_helm=true\n", content)
+            self.assertIn("backend_mode=rdeps\n", content)
+        mock_list.assert_called_once_with("origin/main", base)
+        mock_rdeps.assert_called_once_with(
+            ["deploy/helm/values.yaml"], cwd=base, repository_cache=None
+        )
 
     def test_main_local_git_failure_exits_with_instruction(self, mock_list):
         mock_list.side_effect = ChangedFilesError("`git merge-base origin/main HEAD` failed: bad")
@@ -1298,10 +1347,46 @@ class TestCiScope(unittest.TestCase):
     @patch("tools.benchmark.resolve_test_scope.get_git_modified_files")
     def test_explicit_files_skip_git_and_report_helm(self, mock_get_files):
         args = build_parser().parse_args(["--files", "deploy/helm/values.yaml", "--no-rdeps"])
-        with redirect_stderr(io.StringIO()):
-            scope = resolve_ci_scope(args, {"GITHUB_EVENT_NAME": "pull_request"})
+        with tempfile.TemporaryDirectory() as tmpdir, redirect_stderr(io.StringIO()):
+            scope = resolve_ci_scope(args, {"GITHUB_EVENT_NAME": "pull_request"}, cwd=Path(tmpdir))
         mock_get_files.assert_not_called()
         self.assertEqual((scope["backend_mode"], scope["run_helm"]), ("none", True))
+
+    @patch("tools.benchmark.resolve_test_scope.subprocess.run")
+    def test_cwd_propagates_to_deploy_package_lookup_and_rdeps(self, mock_run):
+        mock_run.return_value = unittest.mock.Mock(
+            returncode=0, stdout="//deploy/bigquery:schema_test\n", stderr=""
+        )
+        args = build_parser().parse_args(["--files", "deploy/bigquery/schema.json"])
+        with tempfile.TemporaryDirectory() as tmpdir, redirect_stderr(io.StringIO()):
+            base = Path(tmpdir)
+            (base / "deploy" / "bigquery").mkdir(parents=True)
+            (base / "deploy" / "bigquery" / "BUILD.bazel").touch()
+            scope = resolve_ci_scope(args, {"GITHUB_EVENT_NAME": "pull_request"}, cwd=base)
+        self.assertEqual(
+            (scope["run_backend"], scope["backend_mode"], scope["bazel_targets"]),
+            (True, "rdeps", "//deploy/bigquery:schema_test"),
+        )
+        self.assertEqual(mock_run.call_args.kwargs["cwd"], base)
+
+    @patch("tools.benchmark.resolve_test_scope.resolve_ci_scope")
+    def test_main_passes_repo_root_cwd_to_resolve_ci_scope(self, mock_ci):
+        mock_ci.return_value = {
+            "run_backend": False,
+            "run_ui": False,
+            "backend_mode": "none",
+            "bazel_targets": "",
+            "reason": "only non-code or documentation files modified",
+            "run_helm": False,
+        }
+        with (
+            patch("sys.argv", ["resolve_test_scope.py", "--files", "README.md"]),
+            patch.dict(os.environ, {}, clear=True),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            main()
+        self.assertEqual(mock_ci.call_args.kwargs, {"cwd": _REPO_ROOT})
 
     @patch("tools.benchmark.resolve_test_scope.discover_bazel_rdeps_targets")
     @patch("tools.benchmark.resolve_test_scope.get_git_modified_files")
@@ -1326,10 +1411,10 @@ class TestDeployDataBazelScoping(unittest.TestCase):
         (root / "BUILD.bazel").touch()
         for rel_pkg in (
             "deploy/ci",
-            "deploy/ci/images",
             "deploy/bigquery",
             "deploy/clickhouse",
             "deploy/addons/metrics",
+            "deploy/helm",
             "deploy/profiles",
             "deploy/profiles/stable-2026a",
             "deploy/ctk_v2",
@@ -1339,10 +1424,11 @@ class TestDeployDataBazelScoping(unittest.TestCase):
             pkg_dir.mkdir(parents=True, exist_ok=True)
             (pkg_dir / "BUILD.bazel").touch()
         for unpackaged_dir in (
+            "deploy/ci/nested",
             "deploy/addons/multikueue/manifests",
             "deploy/local",
-            "deploy/ctk_v2/modules/gke",
             "deploy/ctk_v2/modules/artifact-registry-iam/tests",
+            "deploy/ctk_v2/modules/spanner-schema-applier",
         ):
             (root / unpackaged_dir).mkdir(parents=True, exist_ok=True)
 
@@ -1350,19 +1436,14 @@ class TestDeployDataBazelScoping(unittest.TestCase):
     def test_packaged_deploy_data_files_resolve_bazel_tests(self, mock_run):
         cases = (
             (
-                "deploy/ci/images/versions.json",
-                "//deploy/ci/images:all-targets",
-                "//deploy/ci/images:images_test",
+                "deploy/ci/nested/config.json",
+                "//deploy/ci:all-targets",
+                "//deploy/ci:config_test",
             ),
             (
-                "deploy/ci/images/docker-bake.hcl",
-                "//deploy/ci/images:all-targets",
-                "//deploy/ci/images:images_test",
-            ),
-            (
-                "deploy/ci/images/Dockerfile.base",
-                "//deploy/ci/images:all-targets",
-                "//deploy/ci/images:images_test",
+                "deploy/helm/values.yaml",
+                "//deploy/helm:all-targets",
+                "//pkg/components/linter:linter_test",
             ),
             (
                 "deploy/bigquery/schema.json",
@@ -1405,12 +1486,13 @@ class TestDeployDataBazelScoping(unittest.TestCase):
     @patch("tools.benchmark.resolve_test_scope.subprocess.run")
     def test_negative_deploy_files_do_not_trigger_backend_tests(self, mock_run):
         negative_paths = (
-            "deploy/ci/images/README.md",
-            "deploy/ctk_v2/modules/gke/main.tf",
-            "deploy/ctk_v2/modules/gke/terraform.tfvars",
+            "deploy/ci/README.md",
+            "deploy/ctk_v2/modules/artifact-registry-iam/main.tf",
+            "deploy/ctk_v2/modules/spanner-schema-applier/terraform.tfvars",
             "deploy/ctk_v2/modules/artifact-registry-iam/tests/main.tftest.hcl",
             "deploy/addons/multikueue/manifests/multikueue-worker.yaml",
             "deploy/local/redpanda-standalone.yaml",
+            ".trivyignore",
         )
         with tempfile.TemporaryDirectory() as tmpdir:
             base = Path(tmpdir)
@@ -1424,6 +1506,81 @@ class TestDeployDataBazelScoping(unittest.TestCase):
                     self.assertEqual(scope["backend_mode"], "none")
                     self.assertEqual(scope["bazel_targets"], "")
         mock_run.assert_not_called()
+
+    @patch("tools.benchmark.resolve_test_scope.subprocess.run")
+    def test_deploy_data_paired_with_ui_action_or_trivyignore_stays_scoped(self, mock_run):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            self._create_deploy_tree(base)
+            mock_run.return_value = unittest.mock.Mock(
+                returncode=0, stdout="//deploy/bigquery:schema_test\n", stderr=""
+            )
+            with_ui_action = resolve_test_scope(
+                ["deploy/bigquery/schema.json", ".github/actions/run-ui-tests/action.yml"],
+                use_rdeps=True,
+                cwd=base,
+            )
+            self.assertEqual(
+                (
+                    with_ui_action["run_backend"],
+                    with_ui_action["run_ui"],
+                    with_ui_action["backend_mode"],
+                    with_ui_action["bazel_targets"],
+                ),
+                (True, True, "rdeps", "//deploy/bigquery:schema_test"),
+            )
+
+            with_trivyignore = resolve_test_scope(
+                ["deploy/bigquery/schema.json", ".trivyignore"],
+                use_rdeps=True,
+                cwd=base,
+            )
+            self.assertEqual(
+                (
+                    with_trivyignore["run_backend"],
+                    with_trivyignore["run_ui"],
+                    with_trivyignore["backend_mode"],
+                    with_trivyignore["bazel_targets"],
+                ),
+                (True, False, "rdeps", "//deploy/bigquery:schema_test"),
+            )
+
+            mock_run.return_value = unittest.mock.Mock(returncode=0, stdout="", stderr="")
+            zero_rdeps_with_ui_action = resolve_test_scope(
+                ["deploy/ci/bazel-remote-cache.yaml", ".github/actions/run-ui-tests/action.yml"],
+                use_rdeps=True,
+                cwd=base,
+            )
+            self.assertEqual(
+                (
+                    zero_rdeps_with_ui_action["run_backend"],
+                    zero_rdeps_with_ui_action["run_ui"],
+                    zero_rdeps_with_ui_action["backend_mode"],
+                ),
+                (False, True, "none"),
+            )
+
+    @patch("tools.benchmark.resolve_test_scope.subprocess.run")
+    def test_unnormalized_deploy_parent_traversal_not_misclassified(self, mock_run):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            self._create_deploy_tree(base)
+            mock_run.return_value = unittest.mock.Mock(
+                returncode=0, stdout="//pkg/auth/oauth2:oauth2_test\n", stderr=""
+            )
+            path = "deploy/../pkg/auth/oauth2/testdata/expected.txt"
+            scope = resolve_test_scope([path], use_rdeps=True, cwd=base)
+            self.assertEqual(
+                (scope["run_backend"], scope["backend_mode"], scope["bazel_targets"]),
+                (True, "rdeps", "//pkg/auth/oauth2:oauth2_test"),
+            )
+            self.assertIn("//pkg/auth/oauth2:all-targets", mock_run.call_args.args[0][-1])
+
+            # Zero rdeps on a non-deploy file reached via deploy/.. must still fail safe to all.
+            mock_run.return_value = unittest.mock.Mock(returncode=0, stdout="", stderr="")
+            with redirect_stderr(io.StringIO()):
+                fallback = resolve_test_scope([path], use_rdeps=True, cwd=base)
+            self.assertEqual((fallback["run_backend"], fallback["backend_mode"]), (True, "all"))
 
     @patch("tools.benchmark.resolve_test_scope.subprocess.run")
     def test_deploy_data_files_with_zero_rdeps_resolve_to_empty_backend_scope(self, mock_run):
