@@ -32,7 +32,7 @@ def _read_repo_file(rel_path: str) -> str:
 def _extract_frameworks(kueue_values: str) -> list[str]:
     """Extracts the list items under integrations.frameworks from kueue-values.yaml."""
     match = re.search(
-        r"^    integrations:\n      frameworks:\n((?:      - [^\n]+\n)+)",
+        r"^    integrations:[ \t]*\n      frameworks:[ \t]*\n((?:      - [^\n]+\n)+)",
         kueue_values,
         re.MULTILINE,
     )
