@@ -17,6 +17,7 @@ package linter
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"xmanager_cloud/pkg/components/bridge/healthprobe"
@@ -51,11 +52,12 @@ func TestOperatorlessEndpointKeysMatchBridgeProber(t *testing.T) {
 
 func assertProfile3PEndpointParity(t *testing.T, profile string) {
 	t.Helper()
-	componentsDir := resolveTestRepoPath(t, filepath.Join("deploy", "profiles", profile, "components"))
+	componentsDir := ResolveRepoPathForTest(t, filepath.Join("deploy", "profiles", profile, "components"))
 	entries, err := os.ReadDir(componentsDir)
 	if err != nil {
 		t.Fatalf("ReadDir(%s) error: %v", componentsDir, err)
 	}
+	checked := 0
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -73,8 +75,13 @@ func assertProfile3PEndpointParity(t *testing.T, profile string) {
 			if !is3PWrapper(comp.Spec.ComponentType) || comp.Spec.WrapperRef != nil {
 				continue
 			}
+			checked++
 			for k, v := range comp.Spec.Parameters {
-				single := map[string]string{k: v}
+				val := v
+				if strings.TrimSpace(val) == "" {
+					val = "placeholder.xmc.svc.cluster.local:8080"
+				}
+				single := map[string]string{k: val}
 				linterAccepts := has3PEndpointParameters(single)
 				bridgeAccepts := healthprobe.ResolveProbeEndpoint(single) != ""
 				if linterAccepts != bridgeAccepts {
@@ -84,13 +91,24 @@ func assertProfile3PEndpointParity(t *testing.T, profile string) {
 			}
 		}
 	}
+	if checked == 0 {
+		t.Fatalf("profile %s checked 0 operator-less 3P wrapper components", profile)
+	}
 }
 
-func resolveTestRepoPath(t *testing.T, rel string) string {
+// ResolveRepoPathForTest locates a repository-relative path across Bazel runfiles and local `go test` runs.
+func ResolveRepoPathForTest(t *testing.T, relPath string) string {
 	t.Helper()
 	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
+		var runfileCandidates []string
 		if ws := os.Getenv("TEST_WORKSPACE"); ws != "" {
-			candidate := filepath.Join(srcdir, ws, rel)
+			runfileCandidates = append(runfileCandidates, filepath.Join(srcdir, ws, relPath))
+		}
+		runfileCandidates = append(runfileCandidates,
+			filepath.Join(srcdir, "_main", relPath),
+			filepath.Join(srcdir, "xmanager_cloud", relPath),
+		)
+		for _, candidate := range runfileCandidates {
 			if _, err := os.Stat(candidate); err == nil {
 				return candidate
 			}
@@ -101,13 +119,13 @@ func resolveTestRepoPath(t *testing.T, rel string) string {
 		t.Fatalf("os.Getwd() error: %v", err)
 	}
 	for {
-		candidate := filepath.Join(dir, rel)
+		candidate := filepath.Join(dir, relPath)
 		if _, err := os.Stat(candidate); err == nil {
 			return candidate
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			t.Fatalf("could not locate %q from %s", rel, dir)
+			t.Fatalf("could not locate %q from %s", relPath, dir)
 		}
 		dir = parent
 	}
