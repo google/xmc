@@ -16,12 +16,21 @@ package redisclient
 import (
 	"context"
 	"sync"
+	"time"
 )
+
+// FakeDelayedMessage records a delayed message stored in FakeClient.
+type FakeDelayedMessage struct {
+	Data     string
+	Delay    time.Duration
+	DedupKey string
+}
 
 // FakeClient is a fake implementation of Redis client for testing. It fits both Publisher and Consumer interfaces.
 type FakeClient struct {
 	mu              sync.Mutex
 	Messages        []string
+	DelayedMessages map[string]FakeDelayedMessage
 	taskHandler     func(context.Context, string, string) TaskResult
 	PingError       error
 	AddMessageError error
@@ -29,6 +38,14 @@ type FakeClient struct {
 	// its invocations.
 	AddMessagesErrors []error
 	AddMessagesCalls  int
+	// AddDelayedMessageError injects errors for AddDelayedMessage and PostponeDelayedMessage calls;
+	// AddDelayedMessageCalls counts their invocations.
+	AddDelayedMessageError error
+	AddDelayedMessageCalls int
+	// CancelDelayedMessageError injects errors for CancelDelayedMessage calls;
+	// CancelDelayedMessageCalls counts its invocations.
+	CancelDelayedMessageError error
+	CancelDelayedMessageCalls int
 	// Backlog and BacklogError are returned by BacklogLength.
 	Backlog      int64
 	BacklogError error
@@ -43,7 +60,8 @@ type FakeClient struct {
 // NewFakeClient creates a new FakeClient.
 func NewFakeClient() *FakeClient {
 	return &FakeClient{
-		Messages: []string{},
+		Messages:        []string{},
+		DelayedMessages: map[string]FakeDelayedMessage{},
 	}
 }
 
@@ -131,6 +149,83 @@ func (c *FakeClient) ExtendClaim(ctx context.Context) error {
 	defer c.mu.Unlock()
 	c.ExtendClaimCalls++
 	return c.ExtendClaimError
+}
+
+// AddDelayedMessage validates inputs, applies first-wins dedup, and stores the delayed message.
+func (c *FakeClient) AddDelayedMessage(ctx context.Context, data string, delay time.Duration, dedupKey string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := validateDelayedInputs(data, delay, dedupKey); err != nil {
+		return false, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.AddDelayedMessageCalls++
+	msg := FakeDelayedMessage{Data: data, Delay: delay, DedupKey: dedupKey}
+	if c.AddDelayedMessageError != nil {
+		return false, c.AddDelayedMessageError
+	}
+	if c.DelayedMessages == nil {
+		c.DelayedMessages = map[string]FakeDelayedMessage{}
+	}
+	if _, exists := c.DelayedMessages[dedupKey]; exists {
+		return false, nil
+	}
+	c.DelayedMessages[dedupKey] = msg
+	return true, nil
+}
+
+// PostponeDelayedMessage moves an existing pending message later if minDelay exceeds its current
+// delay, or schedules it if absent.
+func (c *FakeClient) PostponeDelayedMessage(ctx context.Context, data string, minDelay time.Duration, dedupKey string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := validateDelayedInputs(data, minDelay, dedupKey); err != nil {
+		return false, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.AddDelayedMessageCalls++
+	msg := FakeDelayedMessage{Data: data, Delay: minDelay, DedupKey: dedupKey}
+	if c.AddDelayedMessageError != nil {
+		return false, c.AddDelayedMessageError
+	}
+	if c.DelayedMessages == nil {
+		c.DelayedMessages = map[string]FakeDelayedMessage{}
+	}
+	if existing, exists := c.DelayedMessages[dedupKey]; exists {
+		if minDelay <= existing.Delay {
+			return false, nil
+		}
+		existing.Delay = minDelay
+		c.DelayedMessages[dedupKey] = existing
+		return true, nil
+	}
+	c.DelayedMessages[dedupKey] = msg
+	return true, nil
+}
+
+// CancelDelayedMessage validates dedupKey and removes any pending delayed message for dedupKey.
+func (c *FakeClient) CancelDelayedMessage(ctx context.Context, dedupKey string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := validateDedupKey(dedupKey); err != nil {
+		return false, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.CancelDelayedMessageCalls++
+	if c.CancelDelayedMessageError != nil {
+		return false, c.CancelDelayedMessageError
+	}
+	if _, exists := c.DelayedMessages[dedupKey]; !exists {
+		return false, nil
+	}
+	delete(c.DelayedMessages, dedupKey)
+	return true, nil
 }
 
 // Close is a fake implementation of RedisClient.Close.

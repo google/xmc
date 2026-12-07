@@ -64,15 +64,22 @@ class TestResolveTestScope(unittest.TestCase):
     def test_is_non_code_file(self):
         self.assertTrue(is_non_code_file("README.md"))
         self.assertTrue(is_non_code_file("docs/architecture.md"))
+        self.assertTrue(is_non_code_file("OWNERS"))
+        self.assertTrue(is_non_code_file("CODEOWNERS"))
         self.assertTrue(is_non_code_file("deploy/helm/templates/ui.yaml"))
+        self.assertTrue(is_non_code_file("deploy/profiles/README.md"))
         self.assertTrue(is_non_code_file(".githooks/pre-commit"))
         self.assertFalse(is_non_code_file("pkg/auth/oauth2/handlers.go"))
         self.assertFalse(is_non_code_file("cmd/ui/src/app/app.component.ts"))
         self.assertFalse(is_non_code_file("services/billing/v1/billing.go"))
         self.assertFalse(is_non_code_file("deploy/ctk_v2/verify_xmc.py"))
         self.assertFalse(is_non_code_file("deploy/ctk_v2/BUILD.bazel"))
+        self.assertFalse(is_non_code_file("deploy/profiles/locked_profiles.yaml"))
+        self.assertFalse(is_non_code_file("deploy/profiles/stable-2026a/Chart.yaml"))
         self.assertFalse(is_non_code_file("deploy/clickhouse/schema.sql"))
         self.assertFalse(is_non_code_file("deploy/deploy_dev_env.sh"))
+        self.assertTrue(is_non_code_file("test/packaging/xmc_metrics_install_test.py"))
+        self.assertFalse(is_non_code_file("test/e2e/lib/config.py"))
 
     def test_classify_modified_files_inverted_default_safety(self):
         # Brand new unknown backend folder MUST trigger backend code flag!
@@ -1024,7 +1031,10 @@ class TestHelmSuiteScope(unittest.TestCase):
         for path in (
             "deploy/helm/values.yaml",
             "deploy/helm/templates/reconciler/deployment.yaml",
+            "deploy/profiles/stable-2026b/components/hpo/templates/serviceaccount.yaml",
+            "deploy/profiles/stable-2026b/components/hpo/values.yaml",
             "deploy/ctk_v2/xmanager-cloud.yaml",
+            "deploy/ctk_v2/xmc-deployment-template.yaml",
             "test/helm/session_ttl_test.py",
             ".github/workflows/unit-tests.yml",
             ".github/actions/run-chart-tests/action.yml",
@@ -1033,6 +1043,7 @@ class TestHelmSuiteScope(unittest.TestCase):
             self.assertTrue(touches_helm_suite(["README.md", path]), path)
         for path in (
             "deploy/helmfile.yaml",
+            "deploy/profiles/stable-2026b/components/ess/values.yaml",
             "deploy/ctk_v2/verify_xmc.py",
             ".github/actions/run-ui-tests/action.yml",
             "cmd/ui/src/app/app.component.ts",

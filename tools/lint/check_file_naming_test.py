@@ -371,6 +371,17 @@ class CheckFileNamingEndToEndTest(unittest.TestCase):
             assert paired_ctx.exception.details is not None
             self.assertEqual(paired_ctx.exception.details["stale_allowlist"], [legacy_go])
 
+    def test_exempts_setup_py_and_non_bazel_packaging_tests(self) -> None:
+        self._write_and_stage("BUILD.bazel", "")
+        self._write_and_stage("sdks/python/xmanager-cloud/setup.py", "def build(): pass\n")
+        self._write_and_stage(
+            "sdks/python/xmanager-cloud/src/xmanager_cloud/_version_guard_test.py",
+            "import unittest\n",
+        )
+        self._write_and_stage("test/packaging/xmc_metrics_install_test.py", "import unittest\n")
+        result = cli.check_file_naming(argparse.Namespace(repo_root=str(self.root)))
+        self.assertEqual(result["violations"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

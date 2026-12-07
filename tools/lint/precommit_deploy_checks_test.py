@@ -20,6 +20,7 @@ import io
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -70,6 +71,174 @@ class DeployChecksTest(unittest.TestCase):
         )
         self.assertEqual(run_mode.call_args.kwargs["fix_args"], ["fmt", "deploy/main.tf"])
         self.assertEqual(run_mode.call_args.kwargs["cwd"], gates.REPO_ROOT)
+
+    def test_discover_and_check_terraform_test(self):
+        with tempfile.TemporaryDirectory() as tmp_root:
+            root = Path(tmp_root)
+            self.assertEqual(deploy_checks._discover_terraform_test_modules(root), [])
+            tftest_dir = root / "deploy" / "ctk_v2" / "modules" / "foo" / "tests"
+            tftest_dir.mkdir(parents=True)
+            (tftest_dir / "main.tftest.hcl").write_text("", encoding="utf-8")
+            self.assertEqual(
+                deploy_checks._discover_terraform_test_modules(root),
+                ["deploy/ctk_v2/modules/foo"],
+            )
+
+        ctx_skip = gates.RunContext(mode="check")
+        with (
+            mock.patch.object(gates, "should_run_scope", return_value=False),
+            mock.patch.object(deploy_checks, "_discover_terraform_test_modules") as disc_mock,
+        ):
+            deploy_checks.check_terraform_test(ctx_skip)
+        disc_mock.assert_not_called()
+
+        ctx_no_modules = gates.RunContext(mode="check")
+        with (
+            mock.patch.object(gates, "should_run_scope", return_value=True),
+            mock.patch.object(deploy_checks, "_discover_terraform_test_modules", return_value=[]),
+            mock.patch.object(gates, "resolve_local_or_docker") as resolve_no_mod,
+        ):
+            deploy_checks.check_terraform_test(ctx_no_modules)
+        resolve_no_mod.assert_not_called()
+
+        module_rel = "deploy/ctk_v2/modules/artifact-registry-iam"
+        ctx_missing_fix = gates.RunContext(mode="fix")
+        with (
+            mock.patch.object(gates, "should_run_scope", return_value=True),
+            mock.patch.object(
+                deploy_checks, "_discover_terraform_test_modules", return_value=[module_rel]
+            ),
+            mock.patch.object(gates, "resolve_binary", return_value=None),
+            mock.patch.object(gates.shutil, "which", return_value=None),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            deploy_checks.check_terraform_test(ctx_missing_fix)
+        self.assertFalse(ctx_missing_fix.failed)
+
+        ctx_missing_check = gates.RunContext(mode="check")
+        with (
+            mock.patch.object(gates, "should_run_scope", return_value=True),
+            mock.patch.object(
+                deploy_checks, "_discover_terraform_test_modules", return_value=[module_rel]
+            ),
+            mock.patch.object(gates, "resolve_binary", return_value=None),
+            mock.patch.object(gates.shutil, "which", return_value=None),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            deploy_checks.check_terraform_test(ctx_missing_check)
+        self.assertTrue(ctx_missing_check.failed)
+
+        ctx_pass = gates.RunContext(mode="check")
+        with (
+            mock.patch.object(gates, "should_run_scope", return_value=True),
+            mock.patch.object(
+                deploy_checks, "_discover_terraform_test_modules", return_value=[module_rel]
+            ),
+            mock.patch.object(
+                gates, "resolve_local_or_docker", return_value=(["/usr/bin/terraform"], False)
+            ) as resolve_pass,
+            mock.patch.object(deploy_checks.shutil, "copytree") as copy_pass,
+            mock.patch.object(
+                gates,
+                "exec_cmd",
+                side_effect=[
+                    subprocess.CompletedProcess([], 0, "", ""),
+                    subprocess.CompletedProcess([], 0, "", ""),
+                ],
+            ) as exec_pass,
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            deploy_checks.check_terraform_test(ctx_pass)
+        self.assertFalse(ctx_pass.failed)
+        self.assertEqual(
+            resolve_pass.call_args.kwargs["docker_image"], "hashicorp/terraform:1.12.2"
+        )
+        copy_pass.assert_called_once()
+        src_arg, dst_arg = copy_pass.call_args.args
+        self.assertEqual(src_arg, gates.REPO_ROOT / module_rel)
+        self.assertFalse(Path(dst_arg).is_relative_to(gates.REPO_ROOT))
+        self.assertEqual(exec_pass.call_count, 2)
+        for call in exec_pass.call_args_list:
+            chdir_args = [a for a in call.args[0] if a.startswith("-chdir=")]
+            self.assertEqual(chdir_args, [f"-chdir={dst_arg}"])
+
+        ctx_init_fail = gates.RunContext(mode="check")
+        with (
+            mock.patch.object(gates, "should_run_scope", return_value=True),
+            mock.patch.object(
+                deploy_checks, "_discover_terraform_test_modules", return_value=[module_rel]
+            ),
+            mock.patch.object(
+                gates, "resolve_local_or_docker", return_value=(["/usr/bin/terraform"], False)
+            ),
+            mock.patch.object(deploy_checks.shutil, "copytree"),
+            mock.patch.object(
+                gates,
+                "exec_cmd",
+                return_value=subprocess.CompletedProcess([], 1, "", ""),
+            ) as exec_init_fail,
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            deploy_checks.check_terraform_test(ctx_init_fail)
+        self.assertTrue(ctx_init_fail.failed)
+        exec_init_fail.assert_called_once()
+
+    def test_check_terraform_test_docker_fallback(self):
+        module_rel = "deploy/ctk_v2/modules/artifact-registry-iam"
+        ctx_docker_fail = gates.RunContext(mode="check")
+        docker_base = gates.docker_prefix("hashicorp/terraform:1.12.2", "/workspace")
+        with (
+            mock.patch.object(gates, "should_run_scope", return_value=True),
+            mock.patch.object(
+                deploy_checks, "_discover_terraform_test_modules", return_value=[module_rel]
+            ),
+            mock.patch.object(gates, "resolve_local_or_docker", return_value=(docker_base, True)),
+            mock.patch.object(deploy_checks.shutil, "copytree") as copy_docker,
+            mock.patch.object(
+                gates,
+                "exec_cmd",
+                side_effect=[
+                    subprocess.CompletedProcess([], 0, "", ""),
+                    subprocess.CompletedProcess([], 1, "", ""),
+                ],
+            ) as exec_docker,
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            deploy_checks.check_terraform_test(ctx_docker_fail)
+        self.assertTrue(ctx_docker_fail.failed)
+        docker_dst = copy_docker.call_args.args[1]
+        self.assertEqual(exec_docker.call_count, 2)
+        for call in exec_docker.call_args_list:
+            self.assertIn(f"{docker_dst}:{docker_dst}", call.args[0])
+            self.assertIn(f"-chdir={docker_dst}", call.args[0])
+            self.assertNotIn(f"{gates.REPO_ROOT}:/workspace", call.args[0])
+
+        ctx_docker_custom = gates.RunContext(mode="check")
+        with (
+            mock.patch.object(gates, "should_run_scope", return_value=True),
+            mock.patch.object(
+                deploy_checks, "_discover_terraform_test_modules", return_value=[module_rel]
+            ),
+            mock.patch.object(
+                gates,
+                "resolve_local_or_docker",
+                return_value=(["docker", "run", "hashicorp/terraform:1.12.2"], True),
+            ),
+            mock.patch.object(deploy_checks.shutil, "copytree") as copy_custom,
+            mock.patch.object(
+                gates,
+                "exec_cmd",
+                side_effect=[
+                    subprocess.CompletedProcess([], 0, "", ""),
+                    subprocess.CompletedProcess([], 0, "", ""),
+                ],
+            ) as exec_custom,
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            deploy_checks.check_terraform_test(ctx_docker_custom)
+        self.assertFalse(ctx_docker_custom.failed)
+        custom_dst = copy_custom.call_args.args[1]
+        self.assertIn(f"{custom_dst}:{custom_dst}", exec_custom.call_args_list[0].args[0])
 
     def test_check_tflint_local_docker_and_skip_paths(self):
         ctx_skip = gates.RunContext(mode="check")
@@ -131,11 +300,14 @@ class DeployChecksTest(unittest.TestCase):
     def test_check_helm_lint_pythonpath_and_failures(self):
         ctx_skip = gates.RunContext(mode="fix")
         with (
-            mock.patch.object(gates, "should_run_scope", return_value=False),
+            mock.patch.object(gates, "should_run_scope", return_value=False) as scope_mock,
             mock.patch.object(gates, "exec_cmd") as skip_exec,
         ):
             deploy_checks.check_helm(ctx_skip)
         skip_exec.assert_not_called()
+        fix_pattern = scope_mock.call_args.kwargs["fix_pattern"]
+        self.assertRegex("deploy/ctk_v2/xmc-deployment-template.yaml", fix_pattern)
+        self.assertNotRegex("deploy/ctk_v2/modules/artifact-registry-iam/main.tf", fix_pattern)
 
         test_helm_dir = str(gates.REPO_ROOT / "test" / "helm")
         ctx_helm = gates.RunContext(mode="fix")
@@ -206,6 +378,24 @@ class DeployChecksTest(unittest.TestCase):
             deploy_checks.check_helm(ctx_no_helm)
         self.assertTrue(ctx_no_helm.failed)
 
+    def test_check_helm_scope_includes_hpo_chart(self):
+        with mock.patch.object(gates, "should_run_scope", return_value=False) as scope_mock:
+            deploy_checks.check_helm(gates.RunContext(mode="fix"))
+        kwargs = scope_mock.call_args.kwargs
+        self.assertIn("deploy/profiles/stable-2026b/components/hpo", kwargs["roots"])
+        for path in (
+            "deploy/helm/values.yaml",
+            "deploy/profiles/stable-2026b/components/hpo/templates/serviceaccount.yaml",
+            "deploy/ctk_v2/xmanager-cloud.yaml",
+            "test/helm/workload_identity_binding_test.py",
+        ):
+            self.assertRegex(path, kwargs["fix_pattern"])
+        for path in (
+            "deploy/profiles/stable-2026b/components/ess/values.yaml",
+            "deploy/ctk_v2/verify_xmc.py",
+        ):
+            self.assertNotRegex(path, kwargs["fix_pattern"])
+
     def test_check_security_pass_fail_and_skip(self):
         ctx_skip = gates.RunContext(mode="check")
         with (
@@ -257,12 +447,14 @@ class DeployChecksTest(unittest.TestCase):
         ctx = gates.RunContext(mode="check")
         with (
             mock.patch.object(deploy_checks, "check_terraform") as tf_mock,
+            mock.patch.object(deploy_checks, "check_terraform_test") as tftest_mock,
             mock.patch.object(deploy_checks, "check_tflint") as tfl_mock,
             mock.patch.object(deploy_checks, "check_helm") as helm_mock,
             mock.patch.object(deploy_checks, "check_security") as sec_mock,
         ):
             deploy_checks.check_deploy(ctx)
         tf_mock.assert_called_once_with(ctx)
+        tftest_mock.assert_called_once_with(ctx)
         tfl_mock.assert_called_once_with(ctx)
         helm_mock.assert_called_once_with(ctx)
         sec_mock.assert_called_once_with(ctx)

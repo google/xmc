@@ -16,9 +16,12 @@ package helm
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
+	"sort"
 	"strings"
 
 	"helm.sh/helm/v3/pkg/chart"
@@ -88,9 +91,57 @@ func (charts ProfileCharts) componentChart(profile, componentName, chartVersion 
 	return ch, nil
 }
 
+// componentChartDigest returns a deterministic SHA-256 digest of the embedded chart files that componentChart would
+// load for (profile, componentName), or "" when neither profile nor DefaultProfile embeds a chart for componentName.
+func (charts ProfileCharts) componentChartDigest(profile, componentName string) (string, error) {
+	if !isSafeComponentSegment(componentName) {
+		return "", nil
+	}
+	root := "components/" + componentName
+	files, err := readEmbeddedChartFiles(charts[profile], root)
+	if err != nil {
+		return "", err
+	}
+	if len(files) == 0 && profile != DefaultProfile {
+		files, err = readEmbeddedChartFiles(charts[DefaultProfile], root)
+		if err != nil {
+			return "", err
+		}
+	}
+	if len(files) == 0 {
+		return "", nil
+	}
+	return digestChartFiles(files), nil
+}
+
+// digestChartFiles computes a SHA-256 digest over a deterministically sorted list of chart files.
+func digestChartFiles(files []*loader.BufferedFile) string {
+	sorted := append([]*loader.BufferedFile(nil), files...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
+	h := sha256.New()
+	for _, f := range sorted {
+		fmt.Fprintf(h, "%s\x00%d\x00", f.Name, len(f.Data))
+		h.Write(f.Data)
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
+}
+
 // loadEmbeddedChart loads the chart rooted at root in fsys, or returns a nil chart when fsys is nil or root does not
 // exist.
 func loadEmbeddedChart(fsys fs.FS, root string) (*chart.Chart, error) {
+	files, err := readEmbeddedChartFiles(fsys, root)
+	if err != nil || len(files) == 0 {
+		return nil, err
+	}
+	ch, err := loader.LoadFiles(files)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load embedded chart %q: %w", root, err)
+	}
+	return ch, nil
+}
+
+// readEmbeddedChartFiles walks root in fsys and returns all embedded chart files sorted by relative path.
+func readEmbeddedChartFiles(fsys fs.FS, root string) ([]*loader.BufferedFile, error) {
 	if fsys == nil {
 		return nil, nil
 	}
@@ -112,9 +163,6 @@ func loadEmbeddedChart(fsys fs.FS, root string) (*chart.Chart, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to read embedded chart %q: %w", root, err)
 	}
-	ch, err := loader.LoadFiles(files)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load embedded chart %q: %w", root, err)
-	}
-	return ch, nil
+	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
+	return files, nil
 }

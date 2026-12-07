@@ -27,7 +27,7 @@ from collections.abc import Callable, Generator, Sequence
 from typing import Any
 
 from test.e2e.lib import cancellation
-from test.e2e.lib.config import E2EConfig
+from test.e2e.lib.config import DatabaseBackend, E2EConfig
 from test.e2e.lib.helm_deployer import HelmDeployer
 from test.e2e.lib.image_builder import ImageBuilder
 from test.e2e.lib.kind import KindClusterManager
@@ -81,17 +81,18 @@ class E2EOrchestrator:
                     logger.info("Preserving KinD cluster %s for debugging.", self.cfg.cluster_name)
             except Exception as e:
                 logger.warning("Kind teardown failed: %s", e)
-            try:
-                if not self.cfg.keep_cluster:
-                    self.spanner.teardown()
-                else:
-                    logger.info(
-                        "[Spanner] Preserving ephemeral databases %s and %s for debugging.",
-                        self.cfg.ess_db,
-                        self.cfg.xid_db,
-                    )
-            except Exception as e:
-                logger.warning("Spanner teardown failed: %s", e)
+            if self.cfg.db_backend == DatabaseBackend.SPANNER:
+                try:
+                    if not self.cfg.keep_cluster:
+                        self.spanner.teardown()
+                    else:
+                        logger.info(
+                            "[Spanner] Preserving ephemeral databases %s and %s for debugging.",
+                            self.cfg.ess_db,
+                            self.cfg.xid_db,
+                        )
+                except Exception as e:
+                    logger.warning("Spanner teardown failed: %s", e)
             if not self.cfg.keep_cluster and os.path.exists(self.cfg.temp_dir):
                 logger.info("Cleaning up temporary directory %s...", self.cfg.temp_dir)
                 shutil.rmtree(self.cfg.temp_dir, ignore_errors=True)
@@ -108,8 +109,10 @@ class E2EOrchestrator:
         logger.info("================================================================")
         logger.info(" Starting XMC Headless E2E Test Suite")
         logger.info(" Cluster:       %s", self.cfg.cluster_name)
-        logger.info(" Project:       %s", self.cfg.project_id)
-        logger.info(" Instance:      %s", self.cfg.spanner_instance)
+        logger.info(" DB Backend:    %s", self.cfg.db_backend.value)
+        if self.cfg.db_backend == DatabaseBackend.SPANNER:
+            logger.info(" Project:       %s", self.cfg.project_id)
+            logger.info(" Instance:      %s", self.cfg.spanner_instance)
         logger.info(" ESS Database:  %s", self.cfg.ess_db)
         logger.info(" XID Database:  %s", self.cfg.xid_db)
         logger.info(" Screenshots:   %s", self.cfg.screenshots_dir)
@@ -130,11 +133,19 @@ class E2EOrchestrator:
             [(Phase.IMAGE_BUILD, self._build_images), (Phase.KIND_CREATE, self.kind.setup)]
         )
 
-        logger.info("=== Phase 2: Loading Container Images & Provisioning Spanner Databases ===")
+        db_setup_task: tuple[Phase, Callable[[], Any]] = (
+            (Phase.POSTGRES_SETUP, self.kind.wait_for_postgres)
+            if self.cfg.db_backend == DatabaseBackend.POSTGRES
+            else (Phase.SPANNER_SETUP, self.spanner.setup)
+        )
+        logger.info(
+            "=== Phase 2: Loading Container Images & Preparing %s Databases ===",
+            self.cfg.db_backend.value,
+        )
         self._run_concurrently(
             [
                 (Phase.IMAGE_LOAD, functools.partial(self.kind.load_images, images)),
-                (Phase.SPANNER_SETUP, self.spanner.setup),
+                db_setup_task,
             ]
         )
 

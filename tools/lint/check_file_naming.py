@@ -132,7 +132,13 @@ _UI_TS_EXEMPT_SUFFIXES = (
     ".d.ts",
     "_harness.ts",
 )
-_NON_BAZEL_PY_TEST_DIRS = ("test/e2e/", "test/regression/")
+_NON_BAZEL_PY_TEST_DIRS = (
+    "test/e2e/",
+    "test/regression/",
+    # Packaging install-smoke tests run against built wheels/sdists outside Bazel.
+    "test/packaging/",
+    "sdks/python/xmanager-cloud/src/xmanager_cloud/",
+)
 _NIGHTLY_EXAMPLES_BUILD = "tools/nightly_tests/examples_verification/BUILD.bazel"
 
 
@@ -237,7 +243,7 @@ def _expected_py_test(path: str) -> tuple[str, str] | None:
     if not path.endswith(".py") or path.endswith("_test.py"):
         return None
     p = Path(path)
-    if p.name in {"__init__.py", "conftest.py"} or p.name.startswith("test_"):
+    if p.name in {"__init__.py", "conftest.py", "setup.py"} or p.name.startswith("test_"):
         return None
     if path.startswith(("examples/", "test/")) or "/examples/" in path or "/testdata/" in path:
         return None

@@ -16,11 +16,14 @@ package bridge
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
 
 	"github.com/google/go-cmp/cmp"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes/fake"
 
@@ -178,5 +181,109 @@ func TestReconcile_PassesProfileLabelToHelm(t *testing.T) {
 				t.Errorf("HelmComponentOptions.Profile = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestReconcile_EmbeddedChartDigestChangeReinstallsOnce verifies that changing embedded chart content at the same
+// CR generation triggers exactly one Helm upgrade, while a missing stored digest records the current digest without
+// triggering an upgrade unless the profile also drifted.
+func TestReconcile_EmbeddedChartDigestChangeReinstallsOnce(t *testing.T) {
+	ctx := context.Background()
+	chartsWithTemplate := func(name, templateBody string) helm.ProfileCharts {
+		return helm.ProfileCharts{
+			"stable-2026a": fstest.MapFS{
+				"components/ingestion-gateway/Chart.yaml":            {Data: []byte("apiVersion: v2\nname: " + name + "\nversion: 0.1.0\n")},
+				"components/ingestion-gateway/templates/deploy.yaml": {Data: []byte(templateBody)},
+			},
+			"stable-2026b": fstest.MapFS{
+				"components/ingestion-gateway/Chart.yaml":            {Data: []byte("apiVersion: v2\nname: ig-b\nversion: 0.1.0\n")},
+				"components/ingestion-gateway/templates/deploy.yaml": {Data: []byte("args: [--b]\n")},
+			},
+		}
+	}
+	newReconciler := func(client *fake.Clientset, runner *chartRecordingRunner, charts helm.ProfileCharts) *Reconciler {
+		mgr := helm.NewK8sHelmManager(client, "xmc", "xmanager-cloud", helm.WithActionRunner(runner), helm.WithSyncExecution(true), helm.WithProfileCharts(charts))
+		t.Cleanup(func() { mgr.Close() })
+		r, err := NewReconciler(&mockCMS{}, nil, mgr)
+		if err != nil {
+			t.Fatalf("NewReconciler failed: %v", err)
+		}
+		return r
+	}
+
+	// 1. First actuation + steady-state same digest -> 1 upgrade, then 0.
+	client := fake.NewClientset()
+	runner1 := &chartRecordingRunner{}
+	r1 := newReconciler(client, runner1, chartsWithTemplate("ig-v1", "args: [--old]\n"))
+	if _, err := r1.Reconcile(ctx, profiledComponent("stable-2026a", false)); err != nil {
+		t.Fatalf("initial Reconcile failed: %v", err)
+	}
+	if diff := cmp.Diff([]string{"ig-v1"}, runner1.upgradedCharts()); diff != "" {
+		t.Errorf("initial upgraded charts mismatch (-want +got):\n%s", diff)
+	}
+	if _, err := r1.Reconcile(ctx, profiledComponent("stable-2026a", true)); err != nil {
+		t.Fatalf("steady-state Reconcile failed: %v", err)
+	}
+	if got := runner1.upgradedCharts(); len(got) != 0 {
+		t.Errorf("steady-state upgraded charts = %v, want none", got)
+	}
+
+	// 2. Restart with same embedded chart -> 0 upgrades; restart with changed template byte -> 1 upgrade, then 0.
+	runnerSame := &chartRecordingRunner{}
+	rSame := newReconciler(client, runnerSame, chartsWithTemplate("ig-v1", "args: [--old]\n"))
+	if _, err := rSame.Reconcile(ctx, profiledComponent("stable-2026a", true)); err != nil {
+		t.Fatalf("restart same-chart Reconcile failed: %v", err)
+	}
+	if got := runnerSame.upgradedCharts(); len(got) != 0 {
+		t.Errorf("restart same-chart upgrades = %v, want none", got)
+	}
+
+	runnerV2 := &chartRecordingRunner{}
+	rV2 := newReconciler(client, runnerV2, chartsWithTemplate("ig-v2", "args: [--new]\n"))
+	if _, err := rV2.Reconcile(ctx, profiledComponent("stable-2026a", true)); err != nil {
+		t.Fatalf("new-digest Reconcile failed: %v", err)
+	}
+	if diff := cmp.Diff([]string{"ig-v2"}, runnerV2.upgradedCharts()); diff != "" {
+		t.Errorf("new-digest upgraded charts mismatch (-want +got):\n%s", diff)
+	}
+	if _, err := rV2.Reconcile(ctx, profiledComponent("stable-2026a", true)); err != nil {
+		t.Fatalf("post-upgrade Reconcile failed: %v", err)
+	}
+	if got := runnerV2.upgradedCharts(); len(got) != 0 {
+		t.Errorf("post-upgrade Reconcile = %v, want none", got)
+	}
+
+	// 3. Missing stored digest (pre-feature ConfigMap) -> no upgrade, current digest recorded; if profile also drifted -> upgrades once.
+	legacyClient := fake.NewClientset(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: helm.ComponentValuesConfigMapName, Namespace: "xmc"},
+		Data:       map[string]string{"ingestion-gateway.json": `{"ingestionGatewayDeployment":{"enabled":true},"xmc.dev/profile":"stable-2026a"}`},
+	})
+	runnerLegacy := &chartRecordingRunner{}
+	rLegacy := newReconciler(legacyClient, runnerLegacy, chartsWithTemplate("ig-v1", "args: [--old]\n"))
+	if _, err := rLegacy.Reconcile(ctx, profiledComponent("stable-2026a", true)); err != nil {
+		t.Fatalf("legacy Reconcile failed: %v", err)
+	}
+	if got := runnerLegacy.upgradedCharts(); len(got) != 0 {
+		t.Errorf("legacy missing-digest upgrades = %v, want none", got)
+	}
+	cm, err := legacyClient.CoreV1().ConfigMaps("xmc").Get(ctx, helm.ComponentValuesConfigMapName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Get ConfigMap failed: %v", err)
+	}
+	if !strings.Contains(cm.Data["ingestion-gateway.json"], "xmc.dev/chart-digest") {
+		t.Errorf("legacy ConfigMap entry missing backfilled xmc.dev/chart-digest: %s", cm.Data["ingestion-gateway.json"])
+	}
+
+	legacyDriftClient := fake.NewClientset(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: helm.ComponentValuesConfigMapName, Namespace: "xmc"},
+		Data:       map[string]string{"ingestion-gateway.json": `{"ingestionGatewayDeployment":{"enabled":true},"xmc.dev/profile":"stable-2026a"}`},
+	})
+	runnerLegacyDrift := &chartRecordingRunner{}
+	rLegacyDrift := newReconciler(legacyDriftClient, runnerLegacyDrift, chartsWithTemplate("ig-v1", "args: [--old]\n"))
+	if _, err := rLegacyDrift.Reconcile(ctx, profiledComponent("stable-2026b", true)); err != nil {
+		t.Fatalf("legacy profile-drift Reconcile failed: %v", err)
+	}
+	if diff := cmp.Diff([]string{"ig-b"}, runnerLegacyDrift.upgradedCharts()); diff != "" {
+		t.Errorf("legacy profile-drift upgraded charts mismatch (-want +got):\n%s", diff)
 	}
 }

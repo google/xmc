@@ -212,4 +212,4 @@ Delegate the end-to-end release documentation, interactive user review, and publ
    ```bash
    PYTHONPATH=. python3 ./tools/release/publish_release.py --tag <version> --notes-file <path_to_markdown_file> --target-commit "${TARGET_SHA}" --draft
    ```
-   *(Note: Never pass `--force`. If the tag already exists, abort and consult the user).*
+   *(Note: Never pass `--force`. If the tag already exists, abort and consult the user. Also note that unless `--skip-push` is passed, pushing a bare canonical SemVer tag triggers `.github/workflows/release-pypi.yml` immediately—even when creating a `--draft` GitHub release—and published PyPI versions are immutable.)*

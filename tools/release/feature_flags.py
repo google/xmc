@@ -32,8 +32,7 @@ _HELM_CONFIG_FILE = "deploy/helm/values.yaml"
 def normalize_flag_name(flag: str) -> str:
     """Strips common prefix/suffix boilerplate to extract the core subsystem identifier."""
     clean = flag
-    if clean.startswith("vars."):
-        clean = clean[5:]
+    clean = clean.removeprefix("vars.")
     if clean.startswith("enable_"):
         clean = clean[7:]
     elif clean.startswith("use_"):

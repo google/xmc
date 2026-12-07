@@ -818,18 +818,6 @@ def _wait_for_cert_active(project_id: str, cert_name: str) -> None:
     log_success("Managed Certificate is ACTIVE.")
 
 
-def _build_verify_env(config: DeploymentConfig) -> dict[str, str]:
-    """Constructs environment variables for verify_xmc.py execution."""
-    return {
-        "ENVIRONMENT": config.environment,
-        "REGION": config.region,
-        "PROJECT_ID": config.project_id,
-        "LOG_MONITOR_DEPLOYMENT_ENABLED": (
-            "true" if config.log_monitor_deployment_enabled else "false"
-        ),
-    }
-
-
 def step_verify(config: DeploymentConfig, _dns_project: str, _dns_zone: str) -> None:
     """Verifies the deployed XMC environment.
 
@@ -845,7 +833,6 @@ def step_verify(config: DeploymentConfig, _dns_project: str, _dns_zone: str) -> 
     log_info("Running verification script...")
     run_command(
         [sys.executable, "./deploy/ctk_v2/verify_xmc.py"],
-        env=_build_verify_env(config),
         log_on_error=False,
     )
 

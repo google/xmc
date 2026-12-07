@@ -15,8 +15,6 @@
 """Unit tests for deploy/ctk_v2/verify_xmc.py."""
 
 import io
-import os
-import pathlib
 import sys
 import unittest
 from unittest import mock
@@ -25,109 +23,6 @@ from deploy.ctk_v2 import verify_xmc
 
 
 class VerifyXmcTest(unittest.TestCase):
-    def test_parse_bool(self):
-        self.assertTrue(verify_xmc._parse_bool("true"))
-        self.assertTrue(verify_xmc._parse_bool("True"))
-        self.assertTrue(verify_xmc._parse_bool("1"))
-        self.assertTrue(verify_xmc._parse_bool("yes"))
-        self.assertTrue(verify_xmc._parse_bool(True))
-        self.assertFalse(verify_xmc._parse_bool("false"))
-        self.assertFalse(verify_xmc._parse_bool("0"))
-        self.assertFalse(verify_xmc._parse_bool("no"))
-        self.assertFalse(verify_xmc._parse_bool(False))
-        self.assertFalse(verify_xmc._parse_bool(None))
-        self.assertFalse(verify_xmc._parse_bool(""))
-
-    def test_resolve_config_from_env(self):
-        env_dict = {
-            "ENVIRONMENT": "dev",
-            "REGION": "us-central1",
-            "PROJECT_ID": "my-project",
-        }
-        with mock.patch.dict(os.environ, env_dict, clear=True):
-            env, region, proj = verify_xmc._resolve_config()
-            self.assertEqual(env, "dev")
-            self.assertEqual(region, "us-central1")
-            self.assertEqual(proj, "my-project")
-
-    def test_resolve_config_from_yaml(self):
-        yaml_content = """
-vars:
-  environment: staging
-  region: us-east1
-  project_id: yaml-proj-123
-"""
-        mock_path = mock.MagicMock(spec=pathlib.Path)
-        mock_path.is_file.return_value = True
-        mock_path.read_text.return_value = yaml_content
-
-        with mock.patch.dict(os.environ, {}, clear=True):
-            env, region, proj = verify_xmc._resolve_config(config_path=mock_path)
-            self.assertEqual(env, "staging")
-            self.assertEqual(region, "us-east1")
-            self.assertEqual(proj, "yaml-proj-123")
-
-    def test_resolve_config_env_overrides_yaml(self):
-        yaml_content = """
-vars:
-  environment: staging
-  region: us-east1
-  project_id: yaml-proj-123
-"""
-        mock_path = mock.MagicMock(spec=pathlib.Path)
-        mock_path.is_file.return_value = True
-        mock_path.read_text.return_value = yaml_content
-
-        with mock.patch.dict(os.environ, {"ENVIRONMENT": "prod"}, clear=True):
-            env, region, proj = verify_xmc._resolve_config(config_path=mock_path)
-            self.assertEqual(env, "prod")
-            self.assertEqual(region, "us-east1")
-            self.assertEqual(proj, "yaml-proj-123")
-
-    def test_resolve_config_missing(self):
-        mock_path = mock.MagicMock(spec=pathlib.Path)
-        mock_path.is_file.return_value = False
-
-        with mock.patch.dict(os.environ, {}, clear=True):
-            env, region, proj = verify_xmc._resolve_config(config_path=mock_path)
-            self.assertIsNone(env)
-            self.assertIsNone(region)
-            self.assertIsNone(proj)
-
-    def test_resolve_log_monitor_deployment_enabled_from_env(self):
-        with mock.patch.dict(os.environ, {"LOG_MONITOR_DEPLOYMENT_ENABLED": "true"}, clear=True):
-            self.assertTrue(verify_xmc._resolve_log_monitor_deployment_enabled())
-
-        with mock.patch.dict(os.environ, {"LOG_MONITOR_DEPLOYMENT_ENABLED": "false"}, clear=True):
-            self.assertFalse(verify_xmc._resolve_log_monitor_deployment_enabled())
-
-    def test_resolve_log_monitor_deployment_enabled_from_yaml(self):
-        mock_path = mock.MagicMock(spec=pathlib.Path)
-        mock_path.is_file.return_value = True
-
-        with mock.patch.dict(os.environ, {}, clear=True):
-            mock_path.read_text.return_value = "vars:\n  log_monitor_deployment_enabled: true\n"
-            self.assertTrue(
-                verify_xmc._resolve_log_monitor_deployment_enabled(config_path=mock_path)
-            )
-            mock_path.read_text.return_value = "vars:\n  log_monitor_deployment_enabled: false\n"
-            self.assertFalse(
-                verify_xmc._resolve_log_monitor_deployment_enabled(config_path=mock_path)
-            )
-            mock_path.read_text.return_value = "vars:\n  environment: dev\n"
-            self.assertTrue(
-                verify_xmc._resolve_log_monitor_deployment_enabled(config_path=mock_path)
-            )
-
-    def test_resolve_log_monitor_deployment_enabled_default_true(self):
-        mock_path = mock.MagicMock(spec=pathlib.Path)
-        mock_path.is_file.return_value = False
-
-        with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertTrue(
-                verify_xmc._resolve_log_monitor_deployment_enabled(config_path=mock_path)
-            )
-
     @mock.patch.object(verify_xmc, "_run_command")
     def test_check_k8s_resources(self, mock_run):
         mock_run.return_value = (
@@ -222,65 +117,6 @@ vars:
         with mock.patch.object(sys, "stdout", captured):
             self.assertFalse(verify_xmc._check_connectivity())
 
-    def test_check_log_monitor_missing_env(self):
-        captured = io.StringIO()
-        with mock.patch.object(sys, "stdout", captured):
-            res = verify_xmc._check_log_monitor(None, "us-central1", "proj")
-
-        self.assertFalse(res)
-        output = captured.getvalue()
-        self.assertIn("Skipping Log Monitor check", output)
-
-    @mock.patch.object(verify_xmc, "_run_command")
-    def test_check_log_monitor_deployment_enabled_skips_cloud_run(self, mock_run):
-        captured = io.StringIO()
-        with mock.patch.object(sys, "stdout", captured):
-            res = verify_xmc._check_log_monitor(
-                "dev", "us-central1", "proj", log_monitor_deployment_enabled=True
-            )
-
-        self.assertTrue(res)
-        mock_run.assert_not_called()
-        output = captured.getvalue()
-        self.assertIn(
-            "Skipping Cloud Run Log Monitor check: log_monitor_deployment_enabled is true",
-            output,
-        )
-
-    @mock.patch.object(verify_xmc, "_run_command")
-    def test_check_log_monitor_ready(self, mock_run):
-        mock_run.return_value = "True\n"
-        captured = io.StringIO()
-        with mock.patch.object(sys, "stdout", captured):
-            res = verify_xmc._check_log_monitor("dev", "us-central1", "proj")
-
-        self.assertTrue(res)
-        output = captured.getvalue()
-        self.assertIn("Service Status (Ready): True", output)
-        self.assertIn("Log Monitor Cloud Run service is running and Ready.", output)
-
-    @mock.patch.object(verify_xmc, "_run_command")
-    def test_check_log_monitor_not_ready(self, mock_run):
-        mock_run.return_value = "False\n"
-        captured = io.StringIO()
-        with mock.patch.object(sys, "stdout", captured):
-            res = verify_xmc._check_log_monitor("dev", "us-central1", "proj")
-
-        self.assertFalse(res)
-        output = captured.getvalue()
-        self.assertIn("Log Monitor Cloud Run service is NOT Ready.", output)
-
-    @mock.patch.object(verify_xmc, "_run_command")
-    def test_check_log_monitor_not_found(self, mock_run):
-        mock_run.return_value = ""
-        captured = io.StringIO()
-        with mock.patch.object(sys, "stdout", captured):
-            res = verify_xmc._check_log_monitor("dev", "us-central1", "proj")
-
-        self.assertFalse(res)
-        output = captured.getvalue()
-        self.assertIn("not found or status is unavailable", output)
-
     @mock.patch.object(verify_xmc.time, "sleep")
     @mock.patch.object(verify_xmc, "_run_command")
     def test_check_components_zero_crs_healthy(self, mock_run, mock_sleep):
@@ -297,7 +133,7 @@ vars:
         self.assertEqual(mock_run.call_count, 3)
         mock_sleep.assert_not_called()
         output = captured.getvalue()
-        self.assertIn("--- 8. Component Controllers Status ---", output)
+        self.assertIn("--- 7. Component Controllers Status ---", output)
         self.assertIn(
             "No Component CRs installed yet (xmc-profile optional); xmc-bridge and CRD are healthy.",
             output,
@@ -435,20 +271,14 @@ vars:
 
     @mock.patch.object(verify_xmc, "_wait_for_xmc_deployments")
     @mock.patch.object(verify_xmc, "_check_components", return_value=True)
-    @mock.patch.object(verify_xmc, "_check_log_monitor", return_value=True)
     @mock.patch.object(verify_xmc, "_check_connectivity", return_value=True)
     @mock.patch.object(verify_xmc, "_check_k8s_resources", return_value=True)
-    @mock.patch.object(verify_xmc, "_resolve_log_monitor_deployment_enabled")
-    @mock.patch.object(verify_xmc, "_resolve_config")
     @mock.patch.object(verify_xmc, "ensure_venv")
     def test_main(
         self,
         mock_ensure_venv,
-        mock_resolve_config,
-        mock_resolve_lm_enabled,
         mock_k8s,
         mock_connectivity,
-        mock_log_monitor,
         mock_components,
         mock_wait_deployments,
     ):
@@ -461,8 +291,6 @@ vars:
         mock_components.side_effect = lambda: record_true("components")
         mock_wait_deployments.side_effect = lambda: record_true("wait_deployments")
         mock_k8s.side_effect = lambda: record_true("k8s")
-        mock_resolve_config.return_value = ("dev", "us-central1", "test-proj")
-        mock_resolve_lm_enabled.return_value = False
         captured = io.StringIO()
         with mock.patch.object(sys, "stdout", captured):
             exit_code = verify_xmc.main()
@@ -470,32 +298,21 @@ vars:
         self.assertEqual(exit_code, 0)
         self.assertEqual(call_order, ["components", "wait_deployments", "k8s"])
         mock_ensure_venv.assert_called_once()
-        mock_resolve_config.assert_called_once()
-        mock_resolve_lm_enabled.assert_called_once()
         mock_k8s.assert_called_once()
         mock_connectivity.assert_called_once()
-        mock_log_monitor.assert_called_once_with("dev", "us-central1", "test-proj", False)
         mock_components.assert_called_once_with()
         mock_wait_deployments.assert_called_once_with()
 
     @mock.patch.object(verify_xmc, "_wait_for_xmc_deployments")
     @mock.patch.object(verify_xmc, "_check_components", return_value=False)
-    @mock.patch.object(verify_xmc, "_check_log_monitor", return_value=True)
     @mock.patch.object(verify_xmc, "_check_connectivity", return_value=True)
     @mock.patch.object(verify_xmc, "_check_k8s_resources", return_value=True)
-    @mock.patch.object(verify_xmc, "_resolve_log_monitor_deployment_enabled", return_value=False)
-    @mock.patch.object(
-        verify_xmc, "_resolve_config", return_value=("dev", "us-central1", "test-proj")
-    )
     @mock.patch.object(verify_xmc, "ensure_venv")
     def test_main_returns_1_on_check_failure(
         self,
         mock_ensure_venv,
-        mock_resolve_config,
-        mock_resolve_lm_enabled,
         mock_k8s,
         mock_connectivity,
-        mock_log_monitor,
         mock_components,
         mock_wait_deployments,
     ):
@@ -507,13 +324,8 @@ vars:
 
     @mock.patch.object(verify_xmc, "_wait_for_xmc_deployments", return_value=False)
     @mock.patch.object(verify_xmc, "_check_components", return_value=True)
-    @mock.patch.object(verify_xmc, "_check_log_monitor", return_value=True)
     @mock.patch.object(verify_xmc, "_check_connectivity", return_value=True)
     @mock.patch.object(verify_xmc, "_check_k8s_resources", return_value=True)
-    @mock.patch.object(verify_xmc, "_resolve_log_monitor_deployment_enabled", return_value=False)
-    @mock.patch.object(
-        verify_xmc, "_resolve_config", return_value=("dev", "us-central1", "test-proj")
-    )
     @mock.patch.object(verify_xmc, "ensure_venv")
     def test_main_returns_1_when_deployments_do_not_roll_out(self, *_mocks):
         """A stalled rollout fails verification even when the existing pods look healthy."""

@@ -27,7 +27,6 @@ import (
 	"xmanager_cloud/internal/storage/dbconfig"
 	"xmanager_cloud/pkg/components/summary"
 
-	run "google.golang.org/api/run/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health/grpc_health_v1"
@@ -45,19 +44,17 @@ type LazyDBCheckerProvider interface {
 }
 
 type HealthCheckerParams struct {
-	Config          *Config
-	LazyDB          LazyDBCheckerProvider
-	RedisClient     RedisPingClient
-	CloudRunService *run.Service
+	Config      *Config
+	LazyDB      LazyDBCheckerProvider
+	RedisClient RedisPingClient
 }
 
 type HealthChecker struct {
-	cfg             *Config
-	httpClient      *http.Client
-	xidConn         *grpc.ClientConn
-	lazyDB          LazyDBCheckerProvider
-	redisClient     RedisPingClient
-	cloudRunService *run.Service
+	cfg         *Config
+	httpClient  *http.Client
+	xidConn     *grpc.ClientConn
+	lazyDB      LazyDBCheckerProvider
+	redisClient RedisPingClient
 }
 
 func NewHealthChecker(params HealthCheckerParams) (*HealthChecker, error) {
@@ -77,10 +74,9 @@ func NewHealthChecker(params HealthCheckerParams) (*HealthChecker, error) {
 		httpClient: &http.Client{
 			Timeout: 3 * time.Second,
 		},
-		xidConn:         conn,
-		lazyDB:          params.LazyDB,
-		redisClient:     params.RedisClient,
-		cloudRunService: params.CloudRunService,
+		xidConn:     conn,
+		lazyDB:      params.LazyDB,
+		redisClient: params.RedisClient,
 	}, nil
 }
 
@@ -248,10 +244,15 @@ func (c *HealthChecker) getCheckTargets() []checkTarget {
 		{
 			name: "Log Monitor",
 			checkFn: func(ctx context.Context) *spb.ComponentHealth {
-				if c.cfg.LogMonitorURL != "" {
-					return c.checkHTTPComponent(ctx, "Log Monitor", c.cfg.LogMonitorURL, "/readyz")
+				if c.cfg.LogMonitorURL == "" {
+					return &spb.ComponentHealth{
+						Name:         "Log Monitor",
+						Type:         spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
+						HealthState:  spb.HealthState_HEALTH_STATE_UNSPECIFIED,
+						ErrorMessage: "log monitor URL is not configured",
+					}
 				}
-				return c.checkCloudRunComponent(ctx, "Log Monitor", c.cfg.LogMonitorResourceName)
+				return c.checkHTTPComponent(ctx, "Log Monitor", c.cfg.LogMonitorURL, "/readyz")
 			},
 		},
 		{
@@ -466,72 +467,6 @@ func (c *HealthChecker) checkRedis(ctx context.Context) *spb.ComponentHealth {
 	return &spb.ComponentHealth{
 		Name:        "Redis",
 		Type:        spb.ComponentType_COMPONENT_TYPE_EXTERNAL_DEPENDENCY,
-		HealthState: spb.HealthState_HEALTH_STATE_HEALTHY,
-	}
-}
-
-func (c *HealthChecker) checkCloudRunComponent(ctx context.Context, name string, serviceName string) *spb.ComponentHealth {
-	if serviceName == "" {
-		return &spb.ComponentHealth{
-			Name:         name,
-			Type:         spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
-			HealthState:  spb.HealthState_HEALTH_STATE_UNSPECIFIED,
-			ErrorMessage: "log monitor resource name is not configured",
-		}
-	}
-
-	if c.cloudRunService == nil {
-		return &spb.ComponentHealth{
-			Name:         name,
-			Type:         spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
-			HealthState:  spb.HealthState_HEALTH_STATE_UNSPECIFIED,
-			ErrorMessage: "cloud run client not initialized",
-		}
-	}
-
-	apiCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-
-	resp, err := c.cloudRunService.Projects.Locations.Services.Get(serviceName).Context(apiCtx).Do()
-	if err != nil {
-		return &spb.ComponentHealth{
-			Name:         name,
-			Type:         spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
-			HealthState:  spb.HealthState_HEALTH_STATE_UNHEALTHY,
-			ErrorMessage: fmt.Sprintf("failed to get service: %v", err),
-		}
-	}
-
-	if resp == nil {
-		return &spb.ComponentHealth{
-			Name:         name,
-			Type:         spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
-			HealthState:  spb.HealthState_HEALTH_STATE_UNHEALTHY,
-			ErrorMessage: "received empty response from cloud run API",
-		}
-	}
-
-	if resp.TerminalCondition == nil {
-		return &spb.ComponentHealth{
-			Name:         name,
-			Type:         spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
-			HealthState:  spb.HealthState_HEALTH_STATE_UNHEALTHY,
-			ErrorMessage: "terminal condition is missing",
-		}
-	}
-
-	if resp.TerminalCondition.State != "CONDITION_SUCCEEDED" {
-		return &spb.ComponentHealth{
-			Name:         name,
-			Type:         spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
-			HealthState:  spb.HealthState_HEALTH_STATE_UNHEALTHY,
-			ErrorMessage: fmt.Sprintf("service not ready: %s (reason: %s, message: %s)", resp.TerminalCondition.State, resp.TerminalCondition.Reason, resp.TerminalCondition.Message),
-		}
-	}
-
-	return &spb.ComponentHealth{
-		Name:        name,
-		Type:        spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
 		HealthState: spb.HealthState_HEALTH_STATE_HEALTHY,
 	}
 }

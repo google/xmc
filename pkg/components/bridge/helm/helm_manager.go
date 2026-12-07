@@ -57,6 +57,9 @@ type HelmManager interface {
 	// ProfileDrifted reports whether the component's profile (its xmc.dev/profile label) differs from the profile its
 	// release was last actuated with; a label change does not bump the generation.
 	ProfileDrifted(ctx context.Context, ref ComponentRef, profile string) bool
+	// ChartDrifted reports whether the embedded chart for the component's profile differs from the chart digest its
+	// release was last actuated with; a bridge image rollout with an updated embedded chart does not bump the generation.
+	ChartDrifted(ctx context.Context, ref ComponentRef, profile string) bool
 	// NeedsRepair reports whether the component's release, already actuated at the specified generation, was found
 	// missing, failed, or drifted and must be re-applied. A repair re-applies an approved spec, so it is not held for
 	// unready dependencies.
@@ -93,6 +96,9 @@ type K8sHelmManager struct {
 	// persistedProfiles caches, per namespace/name component key, the resolved profile stored with the component's
 	// values in the values ConfigMap (see persistedProfileKey). Hydration fills it from the ConfigMap after a restart.
 	persistedProfiles map[string]string
+	// persistedChartDigests caches, per namespace/name component key, the embedded chart digest stored with the
+	// component's values in the values ConfigMap (see persistedChartDigestKey). Hydration fills it from the ConfigMap.
+	persistedChartDigests map[string]string
 	// profileCharts are the embedded charts per profile; defaultProfileCharts unless WithProfileCharts replaces them.
 	profileCharts ProfileCharts
 	chartCache    map[string]*chart.Chart
@@ -183,27 +189,28 @@ func WithRESTClientGetter(getter genericclioptions.RESTClientGetter) HelmManager
 func NewK8sHelmManager(client kubernetes.Interface, namespace, releaseName string, opts ...HelmManagerOption) *K8sHelmManager {
 	ctx, cancel := context.WithCancel(context.Background())
 	mgr := &K8sHelmManager{
-		client:              client,
-		namespace:           namespace,
-		releaseName:         releaseName,
-		debounceDuration:    25 * time.Millisecond,
-		activeState:         make(map[string]bool),
-		actuatedGenerations: make(map[string]int64),
-		componentChartPaths: make(map[string]string),
-		persistedProfiles:   make(map[string]string),
-		profileCharts:       defaultProfileCharts,
-		chartCache:          make(map[string]*chart.Chart),
-		upgradeErrs:         make(map[string]error),
-		pendingUpgrades:     make(map[string]uint64),
-		healthVerifiedAt:    make(map[string]time.Time),
-		repairNeeded:        make(map[string]bool),
-		repairBackoff:       make(map[string]repairAttempt),
-		jitter:              rand.Float64,
-		upgradeSem:          make(chan struct{}, 1),
-		upgradeChan:         make(chan upgradeRequest, 100),
-		stopCh:              make(chan struct{}),
-		ctx:                 ctx,
-		cancel:              cancel,
+		client:                client,
+		namespace:             namespace,
+		releaseName:           releaseName,
+		debounceDuration:      25 * time.Millisecond,
+		activeState:           make(map[string]bool),
+		actuatedGenerations:   make(map[string]int64),
+		componentChartPaths:   make(map[string]string),
+		persistedProfiles:     make(map[string]string),
+		persistedChartDigests: make(map[string]string),
+		profileCharts:         defaultProfileCharts,
+		chartCache:            make(map[string]*chart.Chart),
+		upgradeErrs:           make(map[string]error),
+		pendingUpgrades:       make(map[string]uint64),
+		healthVerifiedAt:      make(map[string]time.Time),
+		repairNeeded:          make(map[string]bool),
+		repairBackoff:         make(map[string]repairAttempt),
+		jitter:                rand.Float64,
+		upgradeSem:            make(chan struct{}, 1),
+		upgradeChan:           make(chan upgradeRequest, 100),
+		stopCh:                make(chan struct{}),
+		ctx:                   ctx,
+		cancel:                cancel,
 	}
 	for _, opt := range opts {
 		opt(mgr)
@@ -363,14 +370,22 @@ func (m *K8sHelmManager) Ensure1PComponent(ctx context.Context, ref ComponentRef
 		return err
 	}
 	opts.Profile = m.profileCharts.resolve(ctx, opts.Profile)
+	var chartDigest string
+	if m.effectiveChartPath(ref, opts.ChartPath) == "" {
+		var err error
+		chartDigest, err = m.profileCharts.componentChartDigest(opts.Profile, ref.Name)
+		if err != nil {
+			return fmt.Errorf("failed to compute embedded chart digest for %q: %w", ref.Name, err)
+		}
+	}
 	values := BuildHelmValues(opts)
-	modified, err := m.persistComponentValues(ctx, ref.Namespace, ref.Name, withPersistedProfile(values, opts.Profile))
+	modified, err := m.persistComponentValues(ctx, ref.Namespace, ref.Name, withPersistedMetadata(values, opts.Profile, chartDigest))
 	if err != nil {
 		return fmt.Errorf("failed to persist Helm values for %q: %w", ref.Name, err)
 	}
 	// TODO: Read the chart override, repair mark, activity and upgrade error under one m.mu critical section so
 	// a concurrent teardown cannot land between these checks and the upgrade (pre-existing check-then-act gap).
-	chartPathChanged := m.recordChartSelection(ref, opts.ChartPath, opts.Profile)
+	chartPathChanged := m.recordChartSelection(ref, opts.ChartPath, opts.Profile, chartDigest)
 	repair := m.isRepairMarked(ref)
 	if !modified && !chartPathChanged && !repair && m.IsComponentActive(ref) && m.GetUpgradeError(ref) == nil {
 		return nil
@@ -391,13 +406,15 @@ func (m *K8sHelmManager) Ensure1PComponent(ctx context.Context, ref ComponentRef
 }
 
 // recordChartSelection stores, under one lock, the component's chart path override (clearing it when chartPath is
-// empty) and the resolved profile just persisted with its values. It reports whether the chart path override changed;
-// a profile change is already reported as a values change by persistComponentValues.
-func (m *K8sHelmManager) recordChartSelection(ref ComponentRef, chartPath, profile string) bool {
+// empty), the resolved profile, and the embedded chart digest just persisted with its values. It reports whether the
+// chart path override changed; profile and chart digest changes are already reported as values changes by
+// persistComponentValues.
+func (m *K8sHelmManager) recordChartSelection(ref ComponentRef, chartPath, profile, chartDigest string) bool {
 	key := componentKey(ref.Namespace, ref.Name)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.persistedProfiles[key] = profile
+	m.persistedChartDigests[key] = chartDigest
 	changed := m.componentChartPaths[key] != chartPath
 	if chartPath == "" {
 		delete(m.componentChartPaths, key)
@@ -405,6 +422,13 @@ func (m *K8sHelmManager) recordChartSelection(ref ComponentRef, chartPath, profi
 	}
 	m.componentChartPaths[key] = chartPath
 	return changed
+}
+
+func (m *K8sHelmManager) effectiveChartPath(ref ComponentRef, overridePath string) string {
+	if overridePath == "" && m.chartPathResolver != nil {
+		overridePath = m.chartPathResolver(ref)
+	}
+	return ResolveComponentChartPath(m.chartPath, ref, overridePath)
 }
 
 // ProfileDrifted reports whether profile, once resolved, differs from the profile stored with the component's values.
@@ -423,6 +447,48 @@ func (m *K8sHelmManager) ProfileDrifted(ctx context.Context, ref ComponentRef, p
 		stored = DefaultProfile
 	}
 	return stored != resolved
+}
+
+// ChartDrifted reports whether the embedded chart for the component's profile differs from the digest stored with the
+// component's values. Values stored without a digest record the current digest without triggering an upgrade.
+func (m *K8sHelmManager) ChartDrifted(ctx context.Context, ref ComponentRef, profile string) bool {
+	if m == nil || validateComponentRef(ref) != nil {
+		return false
+	}
+	if m.resolveChartPathForComponent(ref) != "" {
+		return false
+	}
+	resolved := m.profileCharts.lookup(profile)
+	currentDigest, err := m.profileCharts.componentChartDigest(resolved, ref.Name)
+	if err != nil || currentDigest == "" {
+		return false
+	}
+	key := componentKey(ref.Namespace, ref.Name)
+	m.mu.RLock()
+	stored, ok := m.persistedChartDigests[key]
+	m.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	if stored == "" {
+		m.backfillChartDigest(ctx, ref, key, currentDigest)
+		return false
+	}
+	return stored != currentDigest
+}
+
+func (m *K8sHelmManager) backfillChartDigest(ctx context.Context, ref ComponentRef, key, currentDigest string) {
+	if m.client != nil {
+		if _, err := m.persistComponentChartDigest(ctx, ref.Namespace, ref.Name, currentDigest); err != nil {
+			logging.Warn(ctx, "Failed to backfill embedded chart digest; will retry on next reconcile", "name", ref.Name, "namespace", ref.Namespace, "err", err)
+			return
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.persistedChartDigests[key] == "" {
+		m.persistedChartDigests[key] = currentDigest
+	}
 }
 
 // Delete1PComponent uninstalls the 1P component Helm release and records it as disabled in the ConfigMap.

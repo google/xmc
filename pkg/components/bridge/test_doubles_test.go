@@ -16,6 +16,7 @@ package bridge
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -108,6 +109,16 @@ type mockProber struct {
 	probeErr    error
 	probeRes    *healthprobe.HealthProbeResult
 	hasProbeRes bool
+	// lastTarget records the target of the most recent Probe call; read it via LastTarget.
+	mu         sync.Mutex
+	lastTarget string
+}
+
+// LastTarget returns the target of the most recent Probe call.
+func (m *mockProber) LastTarget() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastTarget
 }
 
 func (m *mockProber) DetectStatus(ctx context.Context, ref statusdetector.WrapperRef) (*statusdetector.ResourceStatus, error) {
@@ -130,6 +141,9 @@ func (m *mockProber) Probe(ctx context.Context, target string, timeout time.Dura
 	if m == nil {
 		return &healthprobe.HealthProbeResult{Healthy: true}, nil
 	}
+	m.mu.Lock()
+	m.lastTarget = target
+	m.mu.Unlock()
 	if m.probeErr != nil {
 		return nil, m.probeErr
 	}
@@ -242,6 +256,11 @@ func (m *mockHelm) NeedsRepair(ref helm.ComponentRef, generation int64) bool {
 // ProfileDrifted reports whether profile differs from the profile of the last Ensure1PComponent call.
 func (m *mockHelm) ProfileDrifted(_ context.Context, _ helm.ComponentRef, profile string) bool {
 	return m != nil && m.ensureCalls > 0 && m.lastOpts.Profile != profile
+}
+
+// ChartDrifted always returns false on the mock double.
+func (m *mockHelm) ChartDrifted(_ context.Context, _ helm.ComponentRef, _ string) bool {
+	return false
 }
 
 func (m *mockHelm) RecordActuation(ref helm.ComponentRef, generation int64) {

@@ -430,8 +430,7 @@ class SPAHandler(server.SPAHandler):  # type: ignore[misc, unused-ignore]
     def _handle_single_experiment(self, path: str) -> None:
         """Serves single experiment or work unit details."""
         clean_path = path.lstrip("/")
-        if clean_path.startswith("v1/"):
-            clean_path = clean_path[3:]
+        clean_path = clean_path.removeprefix("v1/")
 
         match = re.search(r"experiments/(\d+)", clean_path)
         if match:

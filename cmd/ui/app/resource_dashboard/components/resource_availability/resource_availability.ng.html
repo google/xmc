@@ -1,0 +1,193 @@
+<!--
+ Copyright 2026 Google LLC
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+<div class="availability-container">
+  <div class="availability-header">
+    <h2 class="availability-title">Accelerator Quota &amp; Availability</h2>
+    @if (lastUpdatedText(); as updatedText) {
+      <span class="last-updated" data-testid="availability-last-updated">{{ updatedText }}</span>
+    }
+    <button
+      mat-stroked-button
+      type="button"
+      data-testid="availability-refresh-btn"
+      [disabled]="loading()"
+      (click)="loadAvailability()"
+    >
+      <mat-icon aria-hidden="true">refresh</mat-icon>
+      Refresh
+    </button>
+  </div>
+
+  @if (errorMessage(); as error) {
+    <xmc-error-banner [message]="error" (retry)="loadAvailability()" />
+  }
+
+  @if (loading() && rows().length === 0) {
+    <div class="state-message" data-testid="availability-loading">
+      Loading accelerator quota and availability...
+    </div>
+  } @else if (rows().length === 0 && !errorMessage()) {
+    <div class="state-message" data-testid="availability-empty">
+      No accelerator resources found across ClusterQueues.
+    </div>
+  } @else if (rows().length > 0) {
+    <div class="availability-content" data-testid="availability-content">
+      <div class="accelerator-cards-grid" data-testid="availability-kpi-cards">
+        @for (card of acceleratorCards(); track card.resourceType) {
+          <button
+            type="button"
+            class="kpi-card"
+            data-testid="accelerator-card"
+            [class.selected]="selectedAccelerator() === card.resourceType"
+            [attr.aria-pressed]="selectedAccelerator() === card.resourceType"
+            (click)="toggleAcceleratorFilter(card.resourceType)"
+          >
+            <span class="kpi-card-header">
+              <span class="kpi-title mono" data-testid="card-title">{{ card.resourceType }}</span>
+              <span
+                class="kpi-free-badge"
+                data-testid="kpi-free"
+                [class.kpi-free-badge-empty]="card.freeCapacity === 0"
+                [title]="card.freeCapacity + ' Free Nominal'"
+                >{{ card.freeCapacity | compactNumber }} Free</span
+              >
+            </span>
+            <span class="kpi-hero">
+              <span
+                class="kpi-hero-primary"
+                data-testid="kpi-allocated"
+                [title]="card.allocated + ' Allocated'"
+                >{{ card.allocated | compactNumber }} Allocated</span
+              >
+              <span
+                class="kpi-hero-secondary"
+                data-testid="kpi-total"
+                [title]="card.totalCapacity + ' Total Nominal'"
+                >/ {{ card.totalCapacity | compactNumber }} Nominal</span
+              >
+            </span>
+            <span class="kpi-subtitle" data-testid="kpi-subtitle">
+              <span data-testid="card-queues"
+                >{{ card.queueCount }} {{ card.queueCount === 1 ? 'queue' : 'queues' }}</span
+              >
+            </span>
+          </button>
+        }
+      </div>
+
+      @if (selectedAccelerator(); as activeFilter) {
+        <div class="active-filter-bar" data-testid="active-accelerator-filter">
+          <span class="active-filter-label">
+            Filtered by <span class="mono">{{ activeFilter }}</span>
+          </span>
+          <button
+            mat-stroked-button
+            type="button"
+            data-testid="clear-accelerator-filter-btn"
+            (click)="selectedAccelerator.set(null)"
+          >
+            <mat-icon aria-hidden="true">close</mat-icon>
+            Clear filter
+          </button>
+        </div>
+      }
+
+      <div class="table-toolbar" data-testid="availability-toolbar">
+        <div class="filter-search">
+          <mat-icon class="filter-search-icon" aria-hidden="true">search</mat-icon>
+          <input
+            #filterInput
+            class="filter-input"
+            type="search"
+            placeholder="Filter by accelerator or queue..."
+            aria-label="Filter by accelerator or queue"
+            data-testid="availability-filter-input"
+            [value]="filterQuery()"
+            (input)="filterQuery.set(filterInput.value)"
+          />
+        </div>
+      </div>
+
+      <div class="table-wrapper">
+        <table class="availability-table" data-testid="availability-table">
+          <thead>
+            <tr>
+              @for (col of columnHeaders(); track col.key) {
+                <th [class.num-col]="col.numeric" [attr.aria-sort]="col.ariaSort">
+                  <button
+                    class="sort-header-btn"
+                    type="button"
+                    [attr.data-testid]="'sort-col-' + col.key"
+                    (click)="toggleSort(col.key)"
+                  >
+                    <span>{{ col.label }}</span>
+                    <mat-icon
+                      class="sort-icon"
+                      aria-hidden="true"
+                      [class.sort-icon-active]="col.isActive"
+                      >{{ col.sortIcon }}</mat-icon
+                    >
+                  </button>
+                </th>
+              }
+            </tr>
+          </thead>
+          <tbody>
+            @for (
+              row of displayedRows();
+              track row.resourceType + '|' + row.queueName + '|' + $index
+            ) {
+              <tr data-testid="availability-row">
+                <td class="mono">{{ row.resourceType }}</td>
+                <td>
+                  <span class="pill pill-queue">{{ row.queueName }}</span>
+                </td>
+                <td class="num-col" [attr.title]="row.allocated | number">
+                  {{ row.allocated | compactNumber }}
+                </td>
+                <td class="num-col free-cell" [attr.title]="row.freeCapacity | number">
+                  {{ row.freeCapacity | compactNumber }}
+                </td>
+                <td class="num-col" [attr.title]="row.totalCapacity | number">
+                  {{ row.totalCapacity | compactNumber }}
+                </td>
+                <td class="num-col" [attr.title]="row.freeCapacityWithBorrowing | number">
+                  {{ row.freeCapacityWithBorrowing | compactNumber }}
+                </td>
+              </tr>
+            } @empty {
+              <tr>
+                <td [attr.colspan]="columnHeaders().length">
+                  <div class="state-message filtered-empty" data-testid="availability-no-matches">
+                    <span>No queues match the current filters.</span>
+                    <button
+                      mat-stroked-button
+                      type="button"
+                      data-testid="availability-reset-filters-btn"
+                      (click)="resetFilters()"
+                    >
+                      Reset filters
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </div>
+  }
+</div>

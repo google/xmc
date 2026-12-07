@@ -75,7 +75,8 @@ mandatory identity logs once, silences itself, and lets the job run), and in a d
 envelopes — a million-step run renders honestly without transferring a million points.
 
 **Read more.** [Metrics & Observability §1](../flows/metrics_and_observability.md#1-the-metrics-pipeline),
-[Python SDK README](../../sdks/python/xmc/README.md).
+[Python SDK README](../../sdks/python/xmc/README.md),
+[Managed XProf User Guide](../managed_xprof.md).
 
 ### 1.4 Diagnose a work unit that is not running
 
@@ -201,8 +202,8 @@ served from a watch-backed cache so dashboards do not translate into API server 
 
 ### 2.4 Answer "is XMC up?"
 
-`GetHealthStatus` probes ESS, Actuator, and Reconciler over HTTP `/readyz`, XID over gRPC health,
-the Log Monitor via Cloud Run, and both Spanner databases.
+`GetHealthStatus` probes ESS, Actuator, Reconciler, and the Log Monitor over HTTP `/readyz`, XID
+over gRPC health, and both Spanner databases.
 
 The Spanner checks also compare live schema versions against what the binaries expect, so a
 partially applied migration reports as unhealthy immediately instead of manifesting later as

@@ -131,6 +131,7 @@ py_test(
     data = [
         "//deploy/ctk_v2:blueprint",
         "//deploy/helm:chart",
+        "//deploy/profiles/stable-2026b/components/hpo:chart",
     ],
     imports = [
         ".",
@@ -277,6 +278,37 @@ py_test(
         "../..",
     ],
     main = "ui_docs_url_test.py",
+    tags = [
+        "local",
+        "manual",
+    ],
+    deps = [":chart_test_lib"],
+)
+
+py_test(
+    name = "artifact_registry_iam_test",
+    srcs = ["artifact_registry_iam_test.py"],
+    data = [
+        "//deploy/ctk_v2:blueprint",
+        "//deploy/ctk_v2:deployment_template",
+    ],
+    imports = [
+        ".",
+        "../..",
+    ],
+    main = "artifact_registry_iam_test.py",
+    deps = [":chart_test_lib"],
+)
+
+py_test(
+    name = "postgres_migrations_job_test",
+    srcs = ["postgres_migrations_job_test.py"],
+    data = ["//deploy/helm:chart"],
+    imports = [
+        ".",
+        "../..",
+    ],
+    main = "postgres_migrations_job_test.py",
     tags = [
         "local",
         "manual",

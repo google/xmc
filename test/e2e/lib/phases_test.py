@@ -29,6 +29,7 @@ class TestPhase(unittest.TestCase):
             Phase.KIND_CREATE: True,
             Phase.IMAGE_LOAD: True,
             Phase.SPANNER_SETUP: True,
+            Phase.POSTGRES_SETUP: True,
             Phase.HELM_DEPLOY: False,
             Phase.TESTS: False,
         }

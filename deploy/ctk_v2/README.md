@@ -21,6 +21,7 @@ Open `deploy/ctk_v2/xmanager-cloud-deployment.yaml` and configure the deployment
 ### Core Variables
 *   **`deployment_name`**: A unique string identifier appended to all provisioned resource names (e.g., `xmc-v2-run`).
 *   **`project_id`**: The target Google Cloud Project ID where the XMC infrastructure will be deployed.
+*   **`reader_service_accounts`**: Optional list of additional custom GCP service account emails (default: `[]`, e.g. dedicated node service accounts for external MultiKueue worker clusters) granted repository-scoped `roles/artifactregistry.reader` on the `image_registry` Artifact Registry repository. Host cluster node pools use the blueprint-managed `xmc-np-sa` service account automatically.
 *   **`region`**: The GCP region for GKE compute node pools, Spanner, and networking assets (e.g., `us-west1`).
 *   **`environment`**: An environment suffix tag used in resource names (e.g., `xmcv2`).
 *   **`domain_name`**: The base DNS domain name for the API endpoints (e.g., `example.com`). For details on why a domain is required and how to configure free Google-managed domains, see [Domain Configuration in INSTALL.md](../../INSTALL.md#3-dns-and-domain-name-configuration).
@@ -39,11 +40,12 @@ For step-by-step setup of Google Trust Services (GTS) External Account Binding (
 *   **`gts_hmac_key`**: GTS External Account Binding HMAC secret.
 
 ### Feature Switches
-*   **`dashboard_service_deployment_enabled`**: Boolean flag (`true`/`false`, default: `false`). Set to `true` to provision the Dashboard Service backend and UI visualization components for custom chart and dashboard visualizations.
+*   **`dashboard_service_deployment_enabled`**: Boolean flag (`true`/`false`, default: `false`). Set to `true` to provision the Dashboard Service backend and UI visualization components for custom chart and dashboard visualizations, and to wire `ess_dashboard_service_addr` on ESS (which enables `STUDY` parallel-coordinates chart auto-provisioning and work-unit `ChartArtifact` provisioning; when `false`, work-unit `ChartArtifact`s fail immediately with `"dashboard service is not configured"` and `STUDY` chart auto-provisioning is skipped).
 *   **`rod_deployment_enabled`**: Boolean flag (`true`/`false`, default: `true`). Provisions the Resource Optimization & Diagnostics (ROD) Data Provider.
 *   **`health_service_deployment_enabled`**: Boolean flag (`true`/`false`, default: `true`). Provisions the Health Service backing the Admin Panel.
 *   **`pause_scheduling_enabled`**: Boolean flag (`true`/`false`, default: `true`). Set to `true` to enable the global workload scheduling pause feature across the Admin Panel, Health Service, Actuator, and ESS (`XMC_PAUSE_SCHEDULING_ENABLED`). Resumption batch size and backlog throttling can be tuned via `health_scheduling_resume_batch_size` (default: `100`) and `health_scheduling_resume_max_backlog` (default: `500`).
-*   **`log_monitor_deployment_enabled`**: Boolean flag (`true`/`false`, default: `true`). Controls whether the Log Monitor runs as a GKE Deployment (`true`) or as a Cloud Run service (`false`).
+*   **`rod_resource_availability_screen`**: Boolean flag (`true`/`false`, default: `false`). Set to `true` to show the Resource Availability tab on the Resource Observability Dashboard (`XMC_ROD_RESOURCE_AVAILABILITY_SCREEN`).
+*   **`log_monitor_deployment_enabled`**: Boolean flag (`true`/`false`, default: `true`). Provisions the Log Monitor GKE Deployment.
 *   **`enable_managed_mldiagnostics`**: Boolean flag (`true`/`false`, default: `false`). Set to `true` to enable Google Cloud Managed ML Diagnostics on the GKE cluster, enable the Hypercompute Cluster API, and configure IAM roles for MLRun management and GCS trace uploads.
 *   **`managed_xprof_gcs_bucket`**: GCS bucket for Managed XProf profiling data (e.g. `gs://<project>-mlruns`). When set, the actuator injects the GCS destination into workload JobSets so Managed ML Diagnostics (xprof) captures land in GCS. Requires Managed ML Diagnostics enabled on the cluster (see [Managed ML Diagnostics (Managed XProf)](#managed-ml-diagnostics-managed-xprof)).
 
@@ -75,7 +77,7 @@ gcloud container clusters update <CLUSTER_NAME> \
   --enable-managed-mldiagnostics
 ```
 
-> **Note:** Only clusters on `1.35.0-gke.3065000+` are supported. Older clusters (which would require installing the ML Diagnostics operator via Helm) are out of scope for this deployment path.
+> **Note:** Only clusters on `1.35.0-gke.3065000+` are supported. Older clusters (which would require installing the ML Diagnostics operator via Helm) are out of scope for this deployment path. For a complete end-to-end walkthrough of cluster configuration, workload instrumentation, and viewing profile data in the XMC UI, see the [Managed XProf User Guide](../../docs/managed_xprof.md).
 
 ### ClickHouse Connection & Credentials (Metrics Pipeline)
 ClickHouse is Bring-Your-Own infrastructure deployed out-of-band; see the [ClickHouse Addon Guide](../addons/metrics/clickhouse/README.md). When the [`clickhouse` `Component` CR](../profiles/stable-2026a/components/clickhouse/README.md) in `xmc-profile` is enabled at pod startup, `dashboard-service` dynamically resolves its ClickHouse connection coordinates (`host`, `nativePort`, `defaultDatabase`, `user`, and `secretName`) from `Component/clickhouse` and hot-swaps on subsequent CR or Secret updates without pod restarts. If you enable `Component/clickhouse` for the first time after `dashboard-service` is already running, wait for `xmc-bridge` to reconcile it (a CR still in `COMPONENT_STATE_DISABLED` counts as disabled at startup) and then restart the service once so it initializes its dynamic chart data engine:
@@ -91,14 +93,15 @@ Enabling `Component/clickhouse` also makes ClickHouse a readiness dependency of 
 ### Database Backend (Spanner or PostgreSQL)
 **`database_backend`** selects the storage backend: `spanner` (default) or `postgres`.
 *   **`spanner`**: The blueprint provisions the Cloud Spanner instance, the ESS and XID databases, and applies their schemas. Existing deployments are unaffected.
-*   **`postgres`**: Spanner, its schema appliers, and the `spanner.googleapis.com` API are skipped, and the log monitor runs in-cluster (the Cloud Run log monitor only supports Spanner). Point the workloads at your PostgreSQL instance with:
+*   **`postgres`**: Spanner, its schema appliers, and the `spanner.googleapis.com` API are skipped. Point the workloads at your PostgreSQL instance with:
     *   **`postgres_host`**: PostgreSQL hostname reachable from the cluster.
     *   **`postgres_port`**: PostgreSQL port (default: `5432`).
     *   **`postgres_user`** / **`postgres_password`**: Credentials used by the workloads.
     *   **`postgres_ess_database`** / **`postgres_xid_database`**: Databases for the Experiment State Server and XID service.
     *   **`postgres_ssl_mode`**: libpq `sslmode`. Empty uses the chart default (`verify-full`).
+    *   **`run_postgres_migrations`**: Runs a Kubernetes `batch/v1` `Job` to apply PostgreSQL schema migrations (`xid` and `ess`) during Helm installs and upgrades (default: `true`).
 
-> **Note:** The `tools/dev_env` deploy and upgrade tooling skips Spanner schema migrations when `database_backend` is `postgres` (overridable via the `DB_BACKEND` environment variable).
+> **Note:** The `tools/dev_env` deploy and upgrade tooling skips Spanner schema migrations when `database_backend` is `postgres` (overridable via the `DB_BACKEND` environment variable); PostgreSQL schema migrations run in-cluster via the Helm migration `Job` when `run_postgres_migrations` is `true`.
 
 ### Terraform State Storage (`terraform.tfstate`)
 
@@ -190,6 +193,17 @@ Execute the deployment to begin provisioning:
 ./cluster-toolkit/gcluster deploy ctk-out/xmc-v2-run
 ```
 Type `a` and press Enter to approve the rollout of each group when prompted by the CLI.
+
+> [!NOTE]
+> **Upgrading Existing Deployments (`compute_cluster` Node Pool Service Account & Repository-Scoped Artifact Registry IAM)**:
+> - `compute_cluster` now runs its `system` node pool as `node_pool_service_account` (`xmc-np-sa`) instead of `workload_service_account` (`xmc-wl-sa`), and `roles/artifactregistry.reader` is granted at repository scope (`image_registry`) via `artifact_registry_reader_iam` in group `compute` rather than project-wide on `xmc-wl-sa` and `xmc-np-sa`.
+> - **Deployer IAM Requirement (non-Owner / CI/CD or cross-project `image_registry`)**: Single-project `roles/owner` deployers already hold the required permissions, but non-Owner/CI/CD deployers (and deployers targeting a cross-project `image_registry`) must hold `artifactregistry.repositories.getIamPolicy` and `artifactregistry.repositories.setIamPolicy` on the `image_registry` repository—via a custom role or repository-scoped `roles/artifactregistry.admin`—before upgrading `primary`/`compute`. `roles/artifactregistry.writer`, `roles/artifactregistry.repoAdmin`, and `roles/resourcemanager.projectIamAdmin` do not grant these permissions; without them, `primary` drops project-wide `roles/artifactregistry.reader` and `compute` fails with `403`, leaving cluster nodes unable to pull private images.
+> - Because `system_node_pools.node_config.service_account` is `ForceNew` in the Cluster Toolkit `gke-cluster` module, the next full `gcluster deploy` on an existing deployment will **delete and recreate the `system` node pool** (the GKE cluster resource itself is unaffected).
+> - When upgrading infrastructure groups, run group `compute` immediately after group `primary`: `primary` drops project-wide `artifactregistry.reader` as well as `logging.logWriter`, `monitoring.viewer`, and `stackdriver.resourceMetadata.writer` from `xmc-wl-sa` while it is still the live `system` node pool's service account, so image pulls and node logs/metrics from the `system` pool pause until `compute` swaps the pool to `xmc-np-sa` and applies the repository-scoped IAM binding.
+> - `configure_workload_identity_sa: false` on `compute_cluster` deletes KSA `default/workload-identity-k8s-sa` and its `roles/iam.workloadIdentityUser` binding on the next `compute` apply. No in-repo workload uses that KSA, but any out-of-repo experiments referencing `workload-identity-k8s-sa` must migrate to a dedicated service account.
+> - `roles/storage.objectViewer` is removed from `node_pool_service_account` (`xmc-np-sa`).
+> - `image_registry` is required and must be an Artifact Registry `<LOCATION>-docker.pkg.dev/<PROJECT_ID>/<REPO>` URI; `gcr.io` registries are rejected by both `tools/dev_env` config validation and Terraform plan validation.
+> - `tools/dev_env/dev_env.py gke-upgrade` (`tools/dev_env/upgrade_dev_env.py`) runs `--only xmc_app`, so upgraded environments retain existing IAM grants and the old `system` pool service account until a full `gcluster deploy` runs.
 
 ---
 
