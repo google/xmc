@@ -17,11 +17,14 @@
 
 import argparse
 import json
+import re
 import sys
-from dataclasses import dataclass
+import urllib.parse
+from collections import Counter
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_REPO_ROOT) not in sys.path:
@@ -33,16 +36,27 @@ from tools.pr_review.github_utils import (  # noqa: E402
     GithubAuthError,
     call_github_api,
     get_authenticated_login,
+    list_review_threads,
     parse_comment_url,
     resolve_review_thread,
 )
 
 _USER_AGENT = "XMC-Comment-Replier-Agent"
 _ALLOWED_BATCH_KEYS = frozenset({"comment_url", "message", "message_file", "resolve"})
+_ALLOWED_GITHUB_HOSTS = frozenset({"github.com", "www.github.com"})
+_GITHUB_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_AUTH_INSTRUCTION = (
+    "Please authenticate using the 'gh' CLI (run 'gh auth login') or"
+    " set the GITHUB_TOKEN environment variable."
+)
+_BATCH_RETRY_INSTRUCTION = (
+    "Inspect 'details.results' before retrying. Do NOT re-post items with"
+    " status 'success' or items that already have a 'reply_id' (for those,"
+    " retry thread resolution only). Re-run only failed items without a 'reply_id'."
+)
 
 
-@dataclass(frozen=True)
-class _ReplyRequest:
+class _ReplyRequest(NamedTuple):
     """Validated input for a single PR review comment reply."""
 
     comment_url: str
@@ -51,17 +65,22 @@ class _ReplyRequest:
     resolve: bool
 
 
-@dataclass(frozen=True)
-class _TelemetryContext:
+class _TelemetryContext(NamedTuple):
     """Telemetry metadata resolved once per invocation and shared across replies."""
 
     github_username: str
     skill_commit_id: str
 
 
-def _is_mock(value: Any) -> bool:
-    """Returns True when value is a unittest.mock stub attribute."""
-    return type(value).__name__.startswith(("MagicMock", "Mock"))
+def _pr_key(parsed: dict[str, Any]) -> tuple[str, str, int]:
+    """Returns case-normalized `(owner, repo, pull_number)` key for grouping."""
+    return (parsed["owner"].lower(), parsed["repo"].lower(), int(parsed["pull_number"]))
+
+
+def _str_attr(args: argparse.Namespace, name: str) -> str | None:
+    """Returns attribute `name` when it is a `str`, else `None`."""
+    value = getattr(args, name, None)
+    return value if isinstance(value, str) else None
 
 
 def _read_message_file(message_file: str) -> str:
@@ -76,16 +95,36 @@ def _read_message_file(message_file: str) -> str:
         ) from e
 
 
+def _is_valid_review_url(comment_url: str, parsed: dict[str, Any]) -> bool:
+    """Checks strict GitHub host, path, fragment, and owner/repo slug bounds."""
+    if any(ch.isspace() for ch in comment_url):
+        return False
+    split = urllib.parse.urlsplit(comment_url)
+    if split.scheme not in {"http", "https"} or split.netloc.lower() not in _ALLOWED_GITHUB_HOSTS:
+        return False
+    owner, repo = parsed["owner"], parsed["repo"]
+    if not all(
+        isinstance(s, str) and s not in {".", ".."} and _GITHUB_SLUG_RE.fullmatch(s)
+        for s in (owner, repo)
+    ):
+        return False
+    return (
+        not split.query
+        and split.path == f"/{owner}/{repo}/pull/{parsed['pull_number']}"
+        and split.fragment == f"discussion_r{parsed['comment_id']}"
+    )
+
+
 def _parse_review_comment_url(comment_url: str) -> dict[str, Any]:
     """Parses and validates a GitHub PR review comment URL."""
     parsed = parse_comment_url(comment_url)
-    if not parsed or parsed["type"] != "review_comment":
-        raise HandledError(
-            "Could not parse Pull Request review comment URL.",
-            "Ensure the URL matches Github PR review comment anchor patterns"
-            " (e.g. 'https://github.com/owner/repo/pull/num#discussion_r123456').",
-        )
-    return parsed
+    if parsed and parsed["type"] == "review_comment" and _is_valid_review_url(comment_url, parsed):
+        return parsed
+    raise HandledError(
+        "Could not parse Pull Request review comment URL.",
+        "Ensure the URL matches Github PR review comment anchor patterns"
+        " (e.g. 'https://github.com/owner/repo/pull/num#discussion_r123456').",
+    )
 
 
 def _load_telemetry_context() -> _TelemetryContext:
@@ -112,10 +151,7 @@ def _load_telemetry_context() -> _TelemetryContext:
     except Exception:
         skill_commit_id = ""
 
-    return _TelemetryContext(
-        github_username=github_username,
-        skill_commit_id=skill_commit_id or "unknown",
-    )
+    return _TelemetryContext(github_username, skill_commit_id or "unknown")
 
 
 def _build_reply_body(
@@ -135,7 +171,11 @@ def _build_reply_body(
     return f"{message}\n\n<!-- xmc-telemetry: {json.dumps(telemetry)} -->"
 
 
-def _post_reply(request: _ReplyRequest, telemetry_ctx: _TelemetryContext) -> dict[str, Any]:
+def _post_reply(
+    request: _ReplyRequest,
+    telemetry_ctx: _TelemetryContext,
+    resolve_target: Callable[[dict[str, Any]], str | int] | None = None,
+) -> dict[str, Any]:
     """Posts a validated reply to GitHub and optionally resolves its thread."""
     parsed = request.parsed
     endpoint = f"/repos/{parsed['owner']}/{parsed['repo']}/pulls/{parsed['pull_number']}/comments"
@@ -143,15 +183,10 @@ def _post_reply(request: _ReplyRequest, telemetry_ctx: _TelemetryContext) -> dic
         "body": _build_reply_body(parsed, request.message, telemetry_ctx),
         "in_reply_to": parsed["comment_id"],
     }
-
     try:
         response = call_github_api(endpoint, method="POST", payload=payload, user_agent=_USER_AGENT)
     except GithubAuthError as e:
-        raise HandledError(
-            str(e),
-            "Please authenticate using the 'gh' CLI (run 'gh auth login') or"
-            " set the GITHUB_TOKEN environment variable.",
-        ) from e
+        raise HandledError(str(e), _AUTH_INSTRUCTION) from e
     except GithubAPIError as e:
         raise HandledError(
             str(e),
@@ -161,65 +196,49 @@ def _post_reply(request: _ReplyRequest, telemetry_ctx: _TelemetryContext) -> dic
 
     if not request.resolve:
         return _summarize_reply(parsed, response, resolved=False)
-    resolution = _resolve_replied_thread(parsed, response)
-    return _summarize_reply(parsed, response, resolved=bool(resolution.get("is_resolved")))
+    target = resolve_target(parsed) if resolve_target else parsed["comment_id"]
+    resolution = _resolve_replied_thread(parsed, response, thread_target=target)
+    resolved = isinstance(resolution, dict) and bool(resolution.get("is_resolved"))
+    return _summarize_reply(parsed, response, resolved=resolved)
 
 
 def _validate_cli_mode(args: argparse.Namespace) -> tuple[str | None, str | None]:
     """Validates mutually exclusive single-comment vs. batch CLI arguments."""
-    raw_batch = getattr(args, "batch", None)
-    raw_url = getattr(args, "comment_url", None)
-    raw_message = getattr(args, "message", None)
-    raw_message_file = getattr(args, "message_file", None)
-
-    batch_path = raw_batch if isinstance(raw_batch, str) else None
-    comment_url = raw_url if isinstance(raw_url, str) else None
-    has_raw_message = raw_message is not None and not _is_mock(raw_message)
-    has_message_file = isinstance(raw_message_file, str)
-
+    batch_path, comment_url = _str_attr(args, "batch"), _str_attr(args, "comment_url")
+    has_msg = _str_attr(args, "message") is not None or _str_attr(args, "message_file") is not None
     if batch_path is not None:
-        if comment_url is not None or has_raw_message or has_message_file:
+        if comment_url is not None or has_msg:
             raise HandledError(
                 "Cannot combine --batch with comment_url, message, or --message-file.",
-                "Use either '--batch <json_file>' (with optional '--resolve') or"
-                " '<comment_url> [message | --message-file <path>]', not both.",
+                "Use '--batch <json_file>' (with optional '--resolve') or single-comment args.",
             )
         return batch_path, None
-
     if comment_url is None:
         raise HandledError(
             "Missing required comment_url or --batch argument.",
-            "Provide '<comment_url> [message | --message-file <path>]' for a single"
-            " reply, or '--batch <json_file>' (use '-' for stdin) for multiple replies.",
+            "Provide '<comment_url> [message | --message-file <path>]' or '--batch <json_file>'.",
         )
     return None, comment_url
 
 
 def _build_single_request(args: argparse.Namespace, comment_url: str) -> _ReplyRequest:
     """Validates and builds a `_ReplyRequest` for single-comment CLI mode."""
-    message_file = getattr(args, "message_file", None)
-    raw_message = getattr(args, "message", None)
-    has_message_file = isinstance(message_file, str) and bool(message_file)
-    has_raw_message = raw_message is not None and not _is_mock(raw_message)
-
-    if has_message_file and has_raw_message:
+    message_file, raw_message = _str_attr(args, "message_file"), _str_attr(args, "message")
+    if message_file is not None and raw_message is not None:
         raise HandledError(
             "Cannot specify both a message string and a message file.",
-            "Please provide either the message argument or the --message-file option, but not both.",
+            "Please provide either the message argument or --message-file, but not both.",
         )
-
-    if has_message_file:
-        message = _read_message_file(str(message_file))
-    elif has_raw_message:
-        message = str(raw_message)
-    else:
-        message = "code changed"
-
+    message = (
+        _read_message_file(message_file)
+        if message_file is not None
+        else (raw_message if raw_message is not None else "code changed")
+    )
     return _ReplyRequest(
-        comment_url=comment_url,
-        parsed=_parse_review_comment_url(comment_url),
-        message=message,
-        resolve=getattr(args, "resolve", False) is True,
+        comment_url,
+        _parse_review_comment_url(comment_url),
+        message,
+        getattr(args, "resolve", False) is True,
     )
 
 
@@ -228,20 +247,15 @@ def _read_batch_json(batch_path: str) -> Any:
     if not batch_path.strip():
         raise HandledError(
             "Batch file path cannot be empty.",
-            "Pass a readable JSON file path to '--batch' or '-' to read from stdin.",
+            "Pass a readable JSON file path to '--batch' or '-' for stdin.",
         )
     try:
-        if batch_path == "-":
-            raw_text = sys.stdin.read()
-        else:
-            with open(batch_path, encoding="utf-8") as f:
-                raw_text = f.read()
+        raw_text = sys.stdin.read() if batch_path == "-" else Path(batch_path).read_text("utf-8")
     except (OSError, UnicodeDecodeError) as e:
         raise HandledError(
             f"Failed to read batch file '{batch_path}': {e}",
             "Ensure the batch JSON file exists and is readable.",
         ) from e
-
     try:
         return json.loads(raw_text)
     except json.JSONDecodeError as e:
@@ -251,88 +265,53 @@ def _read_batch_json(batch_path: str) -> Any:
         ) from e
 
 
-def _resolve_batch_message(item: dict[str, Any], index: int) -> str:
+def _require_str(value: Any, field: str, desc: str = "non-empty string") -> str:
+    """Validates that a batch field is a non-empty, non-whitespace string."""
+    if not isinstance(value, str) or not value.strip():
+        raise HandledError(f"'{field}' must be a {desc}.", f"Set '{field}' to a {desc}.")
+    return value
+
+
+def _resolve_batch_message(item: dict[str, Any]) -> str:
     """Validates and resolves the reply message for one batch entry."""
-    has_message = "message" in item
-    has_message_file = "message_file" in item
-    if has_message == has_message_file:
+    if ("message" in item) == ("message_file" in item):
         raise HandledError(
-            f"Entry {index}: must specify exactly one of 'message' or 'message_file'.",
-            "Provide either a non-empty 'message' string or a readable 'message_file' path.",
+            "must specify exactly one of 'message' or 'message_file'.",
+            "Provide a non-empty 'message' string or readable 'message_file' path.",
         )
-
-    if has_message:
-        raw_message = item["message"]
-        if not isinstance(raw_message, str) or not raw_message.strip():
-            raise HandledError(
-                f"Entry {index}: 'message' must be a non-empty string.",
-                "Set 'message' to a non-empty string.",
-            )
-        return raw_message
-
-    message_file = item["message_file"]
-    if not isinstance(message_file, str) or not message_file.strip():
-        raise HandledError(
-            f"Entry {index}: 'message_file' must be a non-empty string path.",
-            "Set 'message_file' to a readable file path.",
-        )
-    try:
-        content = _read_message_file(message_file)
-    except HandledError as e:
-        raise HandledError(f"Entry {index}: {e.message}", e.instruction) from e
+    if "message" in item:
+        return _require_str(item["message"], "message")
+    path = _require_str(item["message_file"], "message_file", "non-empty string path")
+    content = _read_message_file(path)
     if not content.strip():
         raise HandledError(
-            f"Entry {index}: message file '{message_file}' is empty.",
-            "Ensure each referenced message file contains non-whitespace text.",
+            f"message file '{path}' is empty.",
+            "Ensure each message file contains non-whitespace text.",
         )
     return content
 
 
-def _resolve_batch_flag(item: dict[str, Any], index: int, default_resolve: bool) -> bool:
-    """Validates the optional boolean 'resolve' field for one batch entry."""
-    if "resolve" not in item:
-        return default_resolve
-    raw_resolve = item["resolve"]
-    if not isinstance(raw_resolve, bool):
-        raise HandledError(
-            f"Entry {index}: 'resolve' must be a boolean, got {type(raw_resolve).__name__}.",
-            "Use JSON true or false for 'resolve', or omit it to inherit '--resolve'.",
-        )
-    return raw_resolve
-
-
-def _validate_batch_entry(item: Any, index: int, default_resolve: bool) -> _ReplyRequest:
+def _validate_batch_entry(item: Any, default_resolve: bool) -> _ReplyRequest:
     """Validates one decoded batch entry into a `_ReplyRequest`."""
     if not isinstance(item, dict):
         raise HandledError(
-            f"Entry {index}: expected a JSON object, got {type(item).__name__}.",
+            f"expected a JSON object, got {type(item).__name__}.",
             "Each element in the batch JSON array must be an object.",
         )
-
-    unknown_keys = sorted(set(item) - _ALLOWED_BATCH_KEYS)
-    if unknown_keys:
+    unknown = sorted(set(item) - _ALLOWED_BATCH_KEYS)
+    if unknown:
         raise HandledError(
-            f"Entry {index}: unknown keys {unknown_keys}.",
-            f"Allowed keys are {sorted(_ALLOWED_BATCH_KEYS)}.",
+            f"unknown keys {unknown}.", f"Allowed keys are {sorted(_ALLOWED_BATCH_KEYS)}."
         )
-
-    comment_url = item.get("comment_url")
-    if not isinstance(comment_url, str) or not comment_url.strip():
+    comment_url = _require_str(item.get("comment_url"), "comment_url")
+    parsed = _parse_review_comment_url(comment_url)
+    resolve = item.get("resolve", default_resolve)
+    if not isinstance(resolve, bool):
         raise HandledError(
-            f"Entry {index}: 'comment_url' must be a non-empty string.",
-            "Provide a valid GitHub PR review comment URL for each entry.",
+            f"'resolve' must be a boolean, got {type(resolve).__name__}.",
+            "Use JSON true or false for 'resolve', or omit it to inherit '--resolve'.",
         )
-    try:
-        parsed = _parse_review_comment_url(comment_url)
-    except HandledError as e:
-        raise HandledError(f"Entry {index}: {e.message}", e.instruction) from e
-
-    return _ReplyRequest(
-        comment_url=comment_url,
-        parsed=parsed,
-        message=_resolve_batch_message(item, index),
-        resolve=_resolve_batch_flag(item, index, default_resolve),
-    )
+    return _ReplyRequest(comment_url, parsed, _resolve_batch_message(item), resolve)
 
 
 def _load_batch_requests(batch_path: str, default_resolve: bool) -> list[_ReplyRequest]:
@@ -341,18 +320,26 @@ def _load_batch_requests(batch_path: str, default_resolve: bool) -> list[_ReplyR
     if not isinstance(data, list) or not data:
         raise HandledError(
             "Batch input must be a non-empty JSON array of reply objects.",
-            "Provide a JSON array with at least one object containing 'comment_url'"
-            " and either 'message' or 'message_file'.",
+            "Provide a JSON array of objects with 'comment_url' and 'message' or 'message_file'.",
         )
-
     requests: list[_ReplyRequest] = []
     errors: list[str] = []
+    seen_targets: dict[tuple[str, str, int, int], int] = {}
     for index, item in enumerate(data):
         try:
-            requests.append(_validate_batch_entry(item, index, default_resolve))
+            req = _validate_batch_entry(item, default_resolve)
         except HandledError as e:
-            errors.append(e.message)
-
+            errors.append(f"Entry {index}: {e.message}")
+            continue
+        key = (*_pr_key(req.parsed), req.parsed["comment_id"])
+        if key in seen_targets:
+            errors.append(
+                f"Entry {index}: duplicate comment target '{req.comment_url}'"
+                f" (first seen at entry {seen_targets[key]})."
+            )
+            continue
+        seen_targets[key] = index
+        requests.append(req)
     if errors:
         raise HandledError(
             f"Batch validation failed with {len(errors)} error(s): {'; '.join(errors)}",
@@ -362,14 +349,46 @@ def _load_batch_requests(batch_path: str, default_resolve: bool) -> list[_ReplyR
     return requests
 
 
-def _format_batch_error(comment_url: str, exc: HandledError) -> dict[str, Any]:
-    """Formats a per-entry failure result, preserving reply_id when posted."""
-    entry: dict[str, Any] = {
-        "comment_url": comment_url,
-        "status": "error",
-        "error": exc.message,
+def _fetch_thread_id_map(owner: str, repo: str, pr_number: int) -> dict[int, str]:
+    """Maps comment database IDs to GraphQL thread node IDs (empty on error)."""
+    try:
+        threads = list_review_threads(owner, repo, pr_number, user_agent=_USER_AGENT)
+    except Exception:
+        return {}
+    return {
+        c["databaseId"]: str(t["id"])
+        for t in threads
+        if t.get("id")
+        for c in (t.get("comments") or {}).get("nodes") or []
+        if c and c.get("databaseId") is not None
     }
-    reply_id = exc.details.get("reply_id") if exc.details else None
+
+
+def _make_thread_id_resolver(
+    requests: list[_ReplyRequest],
+) -> Callable[[dict[str, Any]], str | int]:
+    """Lazily caches PR thread IDs once per PR when >=2 batch entries resolve on it."""
+    counts = Counter(_pr_key(r.parsed) for r in requests if r.resolve)
+    cache: dict[tuple[str, str, int], dict[int, str]] = {}
+
+    def resolve_target(parsed: dict[str, Any]) -> str | int:
+        key = _pr_key(parsed)
+        if counts[key] < 2:
+            return parsed["comment_id"]
+        if key not in cache:
+            cache[key] = _fetch_thread_id_map(parsed["owner"], parsed["repo"], key[2])
+        return cache[key].get(parsed["comment_id"], parsed["comment_id"])
+
+    return resolve_target
+
+
+def _format_batch_error(comment_url: str, exc: Exception) -> dict[str, Any]:
+    """Formats a per-entry failure result, preserving reply_id when posted."""
+    message = exc.message if isinstance(exc, HandledError) else f"{type(exc).__name__}: {exc}"
+    entry: dict[str, Any] = {"comment_url": comment_url, "status": "error", "error": message}
+    reply_id = (
+        exc.details.get("reply_id") if isinstance(exc, HandledError) and exc.details else None
+    )
     if reply_id is not None:
         entry["reply_id"] = reply_id
     return entry
@@ -378,36 +397,31 @@ def _format_batch_error(comment_url: str, exc: HandledError) -> dict[str, Any]:
 def _execute_batch(requests: list[_ReplyRequest]) -> dict[str, Any]:
     """Posts validated reply requests sequentially and summarizes outcomes."""
     telemetry_ctx = _load_telemetry_context()
+    resolve_target = _make_thread_id_resolver(requests)
     results: list[dict[str, Any]] = []
+    hints: list[str] = []
     succeeded = 0
-    failed = 0
-
-    for request in requests:
+    for req in requests:
         try:
-            reply_summary = _post_reply(request, telemetry_ctx)
-        except HandledError as e:
-            failed += 1
-            results.append(_format_batch_error(request.comment_url, e))
+            summary = _post_reply(req, telemetry_ctx, resolve_target)
+        except Exception as e:
+            results.append(_format_batch_error(req.comment_url, e))
+            if isinstance(e, HandledError) and e.instruction and e.instruction not in hints:
+                hints.append(e.instruction)
             continue
-
         succeeded += 1
-        results.append({"comment_url": request.comment_url, "status": "success", **reply_summary})
+        results.append({"comment_url": req.comment_url, "status": "success", **summary})
 
-    summary: dict[str, Any] = {
-        "total": len(requests),
-        "succeeded": succeeded,
-        "failed": failed,
-        "results": results,
-    }
+    failed = len(requests) - succeeded
+    out = {"total": len(requests), "succeeded": succeeded, "failed": failed, "results": results}
     if failed:
+        hint_suffix = f" Per-entry remediation: {' '.join(hints)}" if hints else ""
         raise HandledError(
             f"Batch reply completed with {failed} of {len(requests)} failure(s).",
-            "Inspect 'details.results' before retrying. Do NOT re-post items with"
-            " status 'success' or items that already have a 'reply_id' (for those,"
-            " retry thread resolution only). Re-run only failed items without a 'reply_id'.",
-            details=summary,
+            f"{_BATCH_RETRY_INSTRUCTION}{hint_suffix}",
+            details=out,
         )
-    return summary
+    return out
 
 
 def reply_comment(args: argparse.Namespace) -> dict[str, Any]:
@@ -417,17 +431,13 @@ def reply_comment(args: argparse.Namespace) -> dict[str, Any]:
         args: Parsed CLI namespace from `build_parser()`.
 
     Returns:
-        Single reply summary dict, or batch summary dict (`total`, `succeeded`,
-        `failed`, `results`).
+        Single reply summary dict, or batch summary (`total`, `succeeded`, `failed`, `results`).
     """
     batch_path, comment_url = _validate_cli_mode(args)
     if batch_path is not None:
-        default_resolve = getattr(args, "resolve", False) is True
-        requests = _load_batch_requests(batch_path, default_resolve)
+        requests = _load_batch_requests(batch_path, getattr(args, "resolve", False) is True)
         return _execute_batch(requests)
-
-    request = _build_single_request(args, str(comment_url))
-    return _post_reply(request, _load_telemetry_context())
+    return _post_reply(_build_single_request(args, str(comment_url)), _load_telemetry_context())
 
 
 def _summarize_reply(parsed: dict[str, Any], response: Any, resolved: bool) -> dict[str, Any]:
@@ -453,12 +463,15 @@ def _summarize_reply(parsed: dict[str, Any], response: Any, resolved: bool) -> d
     }
 
 
-def _resolve_replied_thread(parsed: dict[str, Any], response: Any) -> dict[str, Any]:
+def _resolve_replied_thread(
+    parsed: dict[str, Any], response: Any, thread_target: str | int | None = None
+) -> dict[str, Any]:
     """Resolves the review thread containing the replied-to comment.
 
     Args:
         parsed: Parsed comment URL components from `parse_comment_url`.
         response: GitHub API response of the posted reply.
+        thread_target: Optional GraphQL thread node ID (`PRRT_...`) or comment ID.
 
     Returns:
         The `resolve_review_thread` result (`thread_id`, `is_resolved`).
@@ -467,23 +480,25 @@ def _resolve_replied_thread(parsed: dict[str, Any], response: Any) -> dict[str, 
         HandledError: If the thread cannot be resolved. The reply is already
             posted at that point, so the error details carry the reply ID.
     """
+    target = thread_target if thread_target is not None else parsed["comment_id"]
     try:
         return resolve_review_thread(
             parsed["owner"],
             parsed["repo"],
             int(parsed["pull_number"]),
-            parsed["comment_id"],
+            target,
             user_agent=_USER_AGENT,
         )
-    except (GithubAuthError, GithubAPIError) as e:
+    except Exception as e:
         reply_id = response.get("id") if isinstance(response, dict) else None
+        auth_hint = f" {_AUTH_INSTRUCTION}" if isinstance(e, GithubAuthError) else ""
         raise HandledError(
             f"Reply posted but failed to resolve its review thread: {e}",
             "Do NOT re-post the reply. Retry resolution only, via"
             " './tools/pr_review/review_pr_post_inline_comment.py"
             f" {parsed['owner']} {parsed['repo']} {parsed['pull_number']}"
             f" --resolve-thread {parsed['comment_id']}', after verifying you have"
-            " permission to resolve review threads.",
+            f" permission to resolve review threads.{auth_hint}",
             details={"reply_id": reply_id, "comment_id": parsed["comment_id"]},
         ) from e
 
@@ -494,36 +509,20 @@ def build_parser() -> argparse.ArgumentParser:
         description="Post single or batched replies to Pull Request review comment threads."
     )
     parser.add_argument(
-        "comment_url",
-        nargs="?",
-        default=None,
-        help="The URL of the GitHub comment to reply to (omit when using --batch).",
+        "comment_url", nargs="?", default=None, help="GitHub comment URL (omit with --batch)."
     )
-
     group = parser.add_mutually_exclusive_group()
     group.add_argument(
-        "message",
-        nargs="?",
-        default=None,
-        help="The message to post as a reply. Defaults to 'code changed'.",
+        "message", nargs="?", default=None, help="Reply message. Defaults to 'code changed'."
     )
-    group.add_argument(
-        "-f",
-        "--message-file",
-        dest="message_file",
-        help="Path to a file containing the reply message.",
-    )
+    group.add_argument("-f", "--message-file", dest="message_file", help="Reply message file.")
     parser.add_argument(
-        "--batch",
-        metavar="JSON_FILE",
-        default=None,
-        help="Path to a JSON file (or '-' for stdin) with an array of reply objects.",
+        "--batch", metavar="JSON_FILE", default=None, help="JSON file (or '-' for stdin)."
     )
     parser.add_argument(
         "--resolve",
         action="store_true",
-        help="After posting the reply, resolve the comment's review thread"
-        " (in --batch mode, acts as the default for entries omitting 'resolve').",
+        help="Resolve thread after replying (default for --batch entries omitting 'resolve').",
     )
     return parser
 

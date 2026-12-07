@@ -22,7 +22,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from tools.common.tool_utils import HandledError
 from tools.pr_review.github_utils import GithubAPIError, GithubAuthError
@@ -564,6 +564,10 @@ class TestReplyPRCommentBatch(unittest.TestCase):
             "tools.pr_review.reply_pr_comment.resolve_review_thread",
             return_value={"status": "success", "thread_id": "PRRT_1", "is_resolved": True},
         )
+        self.mock_list_threads = self._start_patch(
+            "tools.pr_review.reply_pr_comment.list_review_threads",
+            return_value=[],
+        )
         mock_now = MagicMock()
         mock_now.strftime.side_effect = lambda fmt: {
             "%Y-%m-%d": "2026-06-22",
@@ -583,9 +587,48 @@ class TestReplyPRCommentBatch(unittest.TestCase):
         path.write_text(json.dumps(payload), encoding="utf-8")
         return str(path)
 
+    def _expected_body(self, message, comment_id, pr_number="29"):
+        telemetry = {
+            "git_username": "test_user",
+            "date": "2026-06-22",
+            "time": "12:00:00 UTC",
+            "pr_number": pr_number,
+            "comment_id": comment_id,
+            "skill_name": "xmc_address_pr_comment",
+            "skill_commit_id": "mock_skill_commit_id",
+        }
+        return f"{message}\n\n<!-- xmc-telemetry: {json.dumps(telemetry)} -->"
+
+    def _api_reply(self, reply_id):
+        return {
+            "id": reply_id,
+            "html_url": f"https://github.com/google/xmc/pull/29#discussion_r{reply_id}",
+        }
+
+    def _post_call(self, message, comment_id):
+        return call(
+            "/repos/google/xmc/pulls/29/comments",
+            method="POST",
+            payload={"body": self._expected_body(message, comment_id), "in_reply_to": comment_id},
+            user_agent="XMC-Comment-Replier-Agent",
+        )
+
+    def _run_main(self, *cli_args):
+        stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+        with (
+            patch("tools.common.tool_utils.ensure_venv"),
+            patch.object(sys, "argv", ["reply_pr_comment.py", *cli_args]),
+            contextlib.redirect_stdout(stdout_buf),
+            contextlib.redirect_stderr(stderr_buf),
+            self.assertRaises(SystemExit) as exit_ctx,
+        ):
+            main()
+        return exit_ctx.exception.code, stdout_buf.getvalue(), stderr_buf.getvalue()
+
     def _assert_no_external_calls(self):
         self.mock_call.assert_not_called()
         self.mock_resolve.assert_not_called()
+        self.mock_list_threads.assert_not_called()
         self.mock_login.assert_not_called()
         self.mock_git.assert_not_called()
 
@@ -602,41 +645,34 @@ class TestReplyPRCommentBatch(unittest.TestCase):
             ],
         )
         self.mock_call.side_effect = [
-            {"id": 9001, "html_url": "https://github.com/google/xmc/pull/29#discussion_r9001"},
-            {"id": 9002, "html_url": "https://github.com/google/xmc/pull/29#discussion_r9002"},
-            {"id": 9003, "html_url": "https://github.com/google/xmc/pull/29#discussion_r9003"},
+            self._api_reply(9001),
+            self._api_reply(9002),
+            self._api_reply(9003),
         ]
 
-        args = build_parser().parse_args(["--batch", batch_file])
-        res = reply_comment(args)
-
-        self.assertEqual(res["total"], 3)
-        self.assertEqual(res["succeeded"], 3)
-        self.assertEqual(res["failed"], 0)
+        res = reply_comment(build_parser().parse_args(["--batch", batch_file]))
+        self.assertEqual((res["total"], res["succeeded"], res["failed"]), (3, 3, 0))
         self.assertEqual(
             res["results"],
             [
                 {
                     "comment_url": self.URL_1,
                     "status": "success",
-                    "id": 9001,
-                    "html_url": "https://github.com/google/xmc/pull/29#discussion_r9001",
+                    **self._api_reply(9001),
                     "in_reply_to": 1001,
                     "resolved": True,
                 },
                 {
                     "comment_url": self.URL_2,
                     "status": "success",
-                    "id": 9002,
-                    "html_url": "https://github.com/google/xmc/pull/29#discussion_r9002",
+                    **self._api_reply(9002),
                     "in_reply_to": 1002,
                     "resolved": False,
                 },
                 {
                     "comment_url": self.URL_3,
                     "status": "success",
-                    "id": 9003,
-                    "html_url": "https://github.com/google/xmc/pull/29#discussion_r9003",
+                    **self._api_reply(9003),
                     "in_reply_to": 1003,
                     "resolved": False,
                 },
@@ -647,12 +683,15 @@ class TestReplyPRCommentBatch(unittest.TestCase):
         self.mock_resolve.assert_called_once_with(
             "google", "xmc", 29, 1001, user_agent="XMC-Comment-Replier-Agent"
         )
-        posted_bodies = [c.kwargs["payload"]["body"] for c in self.mock_call.call_args_list]
-        self.assertTrue(posted_bodies[0].startswith("Fixed bug 1\n\n<!-- xmc-telemetry:"))
-        self.assertTrue(
-            posted_bodies[1].startswith("Addressed with `backticks`.\n\n<!-- xmc-telemetry:")
+        self.mock_list_threads.assert_not_called()
+        self.assertEqual(
+            self.mock_call.call_args_list,
+            [
+                self._post_call("Fixed bug 1", 1001),
+                self._post_call("Addressed with `backticks`.", 1002),
+                self._post_call("Inherits CLI default", 1003),
+            ],
         )
-        self.assertIn('"comment_id": 1003', posted_bodies[2])
 
     def test_batch_inherits_cli_resolve_flag_with_per_entry_override(self):
         """Test --resolve acts as default for entries omitting 'resolve', overridable to False."""
@@ -663,14 +702,9 @@ class TestReplyPRCommentBatch(unittest.TestCase):
                 {"comment_url": self.URL_2, "message": "Overrides to false", "resolve": False},
             ],
         )
-        self.mock_call.side_effect = [
-            {"id": 9101, "html_url": "https://github.com/google/xmc/pull/29#discussion_r9101"},
-            {"id": 9102, "html_url": "https://github.com/google/xmc/pull/29#discussion_r9102"},
-        ]
+        self.mock_call.side_effect = [self._api_reply(9101), self._api_reply(9102)]
 
-        args = build_parser().parse_args(["--batch", batch_file, "--resolve"])
-        res = reply_comment(args)
-
+        res = reply_comment(build_parser().parse_args(["--batch", batch_file, "--resolve"]))
         self.assertEqual(res["succeeded"], 2)
         self.assertTrue(res["results"][0]["resolved"])
         self.assertFalse(res["results"][1]["resolved"])
@@ -681,18 +715,12 @@ class TestReplyPRCommentBatch(unittest.TestCase):
     def test_batch_reads_from_stdin(self):
         """Test --batch - reads reply definitions from sys.stdin."""
         payload = json.dumps([{"comment_url": self.URL_1, "message": "From stdin"}])
-        self.mock_call.return_value = {
-            "id": 9201,
-            "html_url": "https://github.com/google/xmc/pull/29#discussion_r9201",
-        }
+        self.mock_call.return_value = self._api_reply(9201)
 
         with patch.object(sys, "stdin", io.StringIO(payload)):
-            args = build_parser().parse_args(["--batch", "-"])
-            res = reply_comment(args)
+            res = reply_comment(build_parser().parse_args(["--batch", "-"]))
 
-        self.assertEqual(res["total"], 1)
-        self.assertEqual(res["succeeded"], 1)
-        self.assertEqual(res["results"][0]["id"], 9201)
+        self.assertEqual((res["total"], res["succeeded"], res["results"][0]["id"]), (1, 1, 9201))
         self.assertIn("From stdin", self.mock_call.call_args.kwargs["payload"]["body"])
 
     def test_batch_validation_errors_make_zero_github_calls(self):
@@ -701,8 +729,18 @@ class TestReplyPRCommentBatch(unittest.TestCase):
         empty_file.write_text("   \n", encoding="utf-8")
         valid_file = self.tmp_path / "valid.txt"
         valid_file.write_text("ok", encoding="utf-8")
+        bad_utf8_file = self.tmp_path / "bad_utf8.txt"
+        bad_utf8_file.write_bytes(b"\xff\xfe")
         missing_file = str(self.tmp_path / "does_not_exist.txt")
 
+        bad_urls = [
+            "https://example.com/not-a-pr",
+            "https://evil.com/github.com/../admin/pull/29#discussion_r123",
+            "https://github.com/../admin/pull/29#discussion_r123",
+            "https://github.com/google/./pull/29#discussion_r123",
+            f"{self.URL_1}\n",
+            f"{self.URL_1}?extra",
+        ]
         cases = [
             ("empty_array", [], "non-empty JSON array"),
             ("non_array_object", {"comment_url": self.URL_1}, "non-empty JSON array"),
@@ -714,9 +752,17 @@ class TestReplyPRCommentBatch(unittest.TestCase):
             ),
             ("missing_url", [{"message": "ok"}], "'comment_url' must be a non-empty string"),
             (
-                "invalid_url",
-                [{"comment_url": "https://example.com/not-a-pr", "message": "ok"}],
-                "Could not parse Pull Request review comment URL",
+                "whitespace_url",
+                [{"comment_url": "   ", "message": "ok"}],
+                "'comment_url' must be a non-empty string",
+            ),
+            *(
+                (
+                    f"bad_url_{i}",
+                    [{"comment_url": u, "message": "ok"}],
+                    "Could not parse Pull Request review comment URL",
+                )
+                for i, u in enumerate(bad_urls)
             ),
             ("missing_message", [{"comment_url": self.URL_1}], "exactly one of 'message'"),
             (
@@ -730,6 +776,11 @@ class TestReplyPRCommentBatch(unittest.TestCase):
                 "'message' must be a non-empty string",
             ),
             (
+                "null_message",
+                [{"comment_url": self.URL_1, "message": None}],
+                "'message' must be a non-empty string",
+            ),
+            (
                 "non_string_message",
                 [{"comment_url": self.URL_1, "message": 42}],
                 "'message' must be a non-empty string",
@@ -737,6 +788,11 @@ class TestReplyPRCommentBatch(unittest.TestCase):
             (
                 "unreadable_message_file",
                 [{"comment_url": self.URL_1, "message_file": missing_file}],
+                "Failed to read message file",
+            ),
+            (
+                "invalid_utf8_message_file",
+                [{"comment_url": self.URL_1, "message_file": str(bad_utf8_file)}],
                 "Failed to read message file",
             ),
             (
@@ -760,6 +816,22 @@ class TestReplyPRCommentBatch(unittest.TestCase):
                 "'resolve' must be a boolean",
             ),
             (
+                "null_resolve",
+                [{"comment_url": self.URL_1, "message": "ok", "resolve": None}],
+                "'resolve' must be a boolean",
+            ),
+            (
+                "duplicate_target",
+                [
+                    {"comment_url": self.URL_1, "message": "first"},
+                    {
+                        "comment_url": "http://www.github.com/Google/XMC/pull/29#discussion_r1001",
+                        "message": "dup",
+                    },
+                ],
+                "Entry 1: duplicate comment target",
+            ),
+            (
                 "second_entry_invalid_blocks_first",
                 [
                     {"comment_url": self.URL_1, "message": "valid first"},
@@ -772,9 +844,8 @@ class TestReplyPRCommentBatch(unittest.TestCase):
         for name, payload, expected_err in cases:
             with self.subTest(case=name):
                 batch_file = self._write_json(f"{name}.json", payload)
-                args = build_parser().parse_args(["--batch", batch_file])
                 with self.assertRaises(HandledError) as ctx:
-                    reply_comment(args)
+                    reply_comment(build_parser().parse_args(["--batch", batch_file]))
                 self.assertIn(expected_err, ctx.exception.message)
                 self._assert_no_external_calls()
 
@@ -782,25 +853,26 @@ class TestReplyPRCommentBatch(unittest.TestCase):
         """Test invalid JSON, unreadable batch path, and empty batch path fail cleanly."""
         bad_json = self.tmp_path / "bad.json"
         bad_json.write_text("{not valid json", encoding="utf-8")
+        bad_utf8 = self.tmp_path / "bad_utf8.json"
+        bad_utf8.write_bytes(b"\xff\xfe")
 
         cases = [
             ("invalid_json_file", str(bad_json), "Invalid JSON"),
+            ("invalid_utf8_batch_file", str(bad_utf8), "Failed to read batch"),
             ("missing_batch_file", str(self.tmp_path / "missing.json"), "Failed to read batch"),
             ("empty_batch_path", "   ", "Batch file path cannot be empty"),
         ]
         for name, batch_arg, expected_err in cases:
             with self.subTest(case=name):
-                args = build_parser().parse_args(["--batch", batch_arg])
                 with self.assertRaises(HandledError) as ctx:
-                    reply_comment(args)
+                    reply_comment(build_parser().parse_args(["--batch", batch_arg]))
                 self.assertIn(expected_err, ctx.exception.message)
                 self._assert_no_external_calls()
 
         with self.subTest(case="invalid_json_stdin"):
             with patch.object(sys, "stdin", io.StringIO("{broken")):
-                args = build_parser().parse_args(["--batch", "-"])
                 with self.assertRaises(HandledError) as ctx:
-                    reply_comment(args)
+                    reply_comment(build_parser().parse_args(["--batch", "-"]))
             self.assertIn("Invalid JSON", ctx.exception.message)
             self._assert_no_external_calls()
 
@@ -840,7 +912,6 @@ class TestReplyPRCommentBatch(unittest.TestCase):
                 "Cannot combine --batch",
             ),
         ]
-
         for name, args, expected_err in cases:
             with self.subTest(case=name):
                 with self.assertRaises(HandledError) as ctx:
@@ -859,96 +930,196 @@ class TestReplyPRCommentBatch(unittest.TestCase):
             ],
         )
         self.mock_call.side_effect = [
-            {"id": 9301, "html_url": "https://github.com/google/xmc/pull/29#discussion_r9301"},
+            self._api_reply(9301),
             GithubAPIError("rate limit exceeded"),
-            {"id": 9303, "html_url": "https://github.com/google/xmc/pull/29#discussion_r9303"},
+            self._api_reply(9303),
         ]
         self.mock_resolve.side_effect = [
             {"status": "success", "thread_id": "PRRT_1", "is_resolved": True},
             GithubAPIError("forbidden to resolve"),
         ]
 
-        stderr_buf = io.StringIO()
-        with (
-            patch("tools.common.tool_utils.ensure_venv"),
-            patch.object(sys, "argv", ["reply_pr_comment.py", "--batch", batch_file]),
-            contextlib.redirect_stderr(stderr_buf),
-            self.assertRaises(SystemExit) as exit_ctx,
-        ):
-            main()
-
-        self.assertEqual(exit_ctx.exception.code, 1)
-        payload = json.loads(stderr_buf.getvalue())
-        self.assertEqual(payload["status"], "error")
-        self.assertEqual(payload["error_type"], "handled")
+        code, _, stderr = self._run_main("--batch", batch_file)
+        self.assertEqual(code, 1)
+        payload = json.loads(stderr)
+        self.assertEqual((payload["status"], payload["error_type"]), ("error", "handled"))
         self.assertIn("Do NOT re-post", payload["instruction"])
         self.assertIn("reply_id", payload["instruction"])
 
         details = payload["details"]
-        self.assertEqual(details["total"], 3)
-        self.assertEqual(details["succeeded"], 1)
-        self.assertEqual(details["failed"], 2)
+        self.assertEqual((details["total"], details["succeeded"], details["failed"]), (3, 1, 2))
         self.assertEqual(
             details["results"][0],
             {
                 "comment_url": self.URL_1,
                 "status": "success",
-                "id": 9301,
-                "html_url": "https://github.com/google/xmc/pull/29#discussion_r9301",
+                **self._api_reply(9301),
                 "in_reply_to": 1001,
                 "resolved": True,
             },
         )
         self.assertEqual(
             details["results"][1],
-            {
-                "comment_url": self.URL_2,
-                "status": "error",
-                "error": "rate limit exceeded",
-            },
+            {"comment_url": self.URL_2, "status": "error", "error": "rate limit exceeded"},
         )
         self.assertNotIn("reply_id", details["results"][1])
-        self.assertEqual(details["results"][2]["comment_url"], self.URL_3)
-        self.assertEqual(details["results"][2]["status"], "error")
-        self.assertEqual(details["results"][2]["reply_id"], 9303)
+        self.assertEqual(
+            (
+                details["results"][2]["comment_url"],
+                details["results"][2]["status"],
+                details["results"][2]["reply_id"],
+            ),
+            (self.URL_3, "error", 9303),
+        )
         self.assertIn("Reply posted but failed to resolve", details["results"][2]["error"])
 
     def test_main_batch_success_exits_0_with_json_summary(self):
         """Test full batch success through main() exits 0 with structured JSON output."""
         batch_file = self._write_json("ok.json", [{"comment_url": self.URL_1, "message": "Done"}])
-        self.mock_call.return_value = {
-            "id": 9401,
-            "html_url": "https://github.com/google/xmc/pull/29#discussion_r9401",
-        }
+        self.mock_call.return_value = self._api_reply(9401)
 
-        stdout_buf = io.StringIO()
-        with (
-            patch("tools.common.tool_utils.ensure_venv"),
-            patch.object(sys, "argv", ["reply_pr_comment.py", "--batch", batch_file]),
-            contextlib.redirect_stdout(stdout_buf),
-            self.assertRaises(SystemExit) as exit_ctx,
-        ):
-            main()
+        code, stdout, _ = self._run_main("--batch", batch_file)
+        self.assertEqual(code, 0)
+        payload = json.loads(stdout)
+        self.assertEqual(
+            (
+                payload["status"],
+                payload["result"]["total"],
+                payload["result"]["succeeded"],
+                payload["result"]["failed"],
+            ),
+            ("success", 1, 1, 0),
+        )
+        self.mock_resolve.assert_not_called()
+        self.mock_list_threads.assert_not_called()
 
-        self.assertEqual(exit_ctx.exception.code, 0)
-        payload = json.loads(stdout_buf.getvalue())
-        self.assertEqual(payload["status"], "success")
-        self.assertEqual(payload["result"]["total"], 1)
-        self.assertEqual(payload["result"]["succeeded"], 1)
-        self.assertEqual(payload["result"]["failed"], 0)
+    def test_batch_auth_errors_preserve_remediation_hints_and_reply_id(self):
+        """Test batch GithubAuthError on post and resolve preserves auth hints and reply_id."""
+        batch_file = self._write_json(
+            "auth.json",
+            [
+                {"comment_url": self.URL_1, "message": "Post auth fails"},
+                {"comment_url": self.URL_2, "message": "Resolve auth fails", "resolve": True},
+            ],
+        )
+        self.mock_call.side_effect = [GithubAuthError("bad token"), self._api_reply(9602)]
+        self.mock_resolve.side_effect = GithubAuthError("resolve auth failed")
+
+        with self.assertRaises(HandledError) as ctx:
+            reply_comment(build_parser().parse_args(["--batch", batch_file]))
+
+        for expected in ("gh auth login", "GITHUB_TOKEN", "--resolve-thread 1002"):
+            self.assertIn(expected, ctx.exception.instruction)
+        results = (ctx.exception.details or {})["results"]
+        self.assertEqual(
+            results[0], {"comment_url": self.URL_1, "status": "error", "error": "bad token"}
+        )
+        self.assertEqual(results[1]["reply_id"], 9602)
+        self.assertIn("Reply posted but failed to resolve", results[1]["error"])
+
+    def test_batch_unexpected_exceptions_preserve_results_and_reply_id(self):
+        """Test uncaught non-HandledError exceptions exit 1 with batch summary intact."""
+        batch_file = self._write_json(
+            "unexpected.json",
+            [
+                {"comment_url": self.URL_1, "message": "Succeeds"},
+                {"comment_url": self.URL_2, "message": "OSError on post"},
+                {
+                    "comment_url": self.URL_3,
+                    "message": "AttributeError on resolve",
+                    "resolve": True,
+                },
+            ],
+        )
+        self.mock_call.side_effect = [
+            self._api_reply(9701),
+            OSError("broken pipe"),
+            self._api_reply(9703),
+        ]
+        self.mock_resolve.side_effect = AttributeError("'NoneType' object has no attribute 'get'")
+
+        code, _, stderr = self._run_main("--batch", batch_file)
+        self.assertEqual(code, 1)
+        payload = json.loads(stderr)
+        self.assertEqual(payload["error_type"], "handled")
+        results = payload["details"]["results"]
+        self.assertEqual(results[0]["id"], 9701)
+        self.assertEqual(
+            results[1],
+            {"comment_url": self.URL_2, "status": "error", "error": "OSError: broken pipe"},
+        )
+        self.assertEqual(results[2]["reply_id"], 9703)
+        self.assertIn("Reply posted but failed to resolve", results[2]["error"])
+
+    def test_batch_caches_thread_ids_once_per_pr_with_fallback(self):
+        """Test >=2 resolves on one PR fetch list_review_threads once and fall back on miss/error."""
+        pr30_url = "https://github.com/google/xmc/pull/30#discussion_r2001"
+        batch_file = self._write_json(
+            "cached_resolve.json",
+            [
+                {"comment_url": self.URL_1, "message": "m1", "resolve": True},
+                {"comment_url": self.URL_2, "message": "m2", "resolve": True},
+                {"comment_url": self.URL_3, "message": "m3", "resolve": True},
+                {"comment_url": pr30_url, "message": "m4", "resolve": True},
+            ],
+        )
+        self.mock_list_threads.return_value = [
+            {"id": "PRRT_1001", "comments": {"nodes": [{"databaseId": 1001}]}},
+            {"id": "PRRT_1002", "comments": {"nodes": [{"databaseId": 1002}]}},
+        ]
+        self.mock_call.side_effect = [{"id": 9800 + i} for i in range(4)]
+
+        res = reply_comment(build_parser().parse_args(["--batch", batch_file]))
+        self.assertEqual(res["succeeded"], 4)
+        self.mock_list_threads.assert_called_once_with(
+            "google", "xmc", 29, user_agent="XMC-Comment-Replier-Agent"
+        )
+        self.assertEqual(
+            self.mock_resolve.call_args_list,
+            [
+                call("google", "xmc", 29, "PRRT_1001", user_agent="XMC-Comment-Replier-Agent"),
+                call("google", "xmc", 29, "PRRT_1002", user_agent="XMC-Comment-Replier-Agent"),
+                call("google", "xmc", 29, 1003, user_agent="XMC-Comment-Replier-Agent"),
+                call("google", "xmc", 30, 2001, user_agent="XMC-Comment-Replier-Agent"),
+            ],
+        )
+
+        self.mock_list_threads.reset_mock(side_effect=True)
+        self.mock_list_threads.side_effect = GithubAPIError("graphql down")
+        self.mock_resolve.reset_mock()
+        self.mock_call.side_effect = [{"id": 9901}, {"id": 9902}]
+        err_batch = self._write_json(
+            "cache_err.json",
+            [
+                {"comment_url": self.URL_1, "message": "a", "resolve": True},
+                {"comment_url": self.URL_2, "message": "b", "resolve": True},
+            ],
+        )
+        res2 = reply_comment(build_parser().parse_args(["--batch", err_batch]))
+        self.assertEqual(res2["succeeded"], 2)
+        self.mock_list_threads.assert_called_once()
+        self.assertEqual(
+            self.mock_resolve.call_args_list,
+            [
+                call("google", "xmc", 29, 1001, user_agent="XMC-Comment-Replier-Agent"),
+                call("google", "xmc", 29, 1002, user_agent="XMC-Comment-Replier-Agent"),
+            ],
+        )
+
+    def test_single_mode_empty_message_file_flag_fails_closed(self):
+        """Test explicit empty -f '' fails with HandledError instead of defaulting."""
+        with self.assertRaises(HandledError) as ctx:
+            reply_comment(build_parser().parse_args([self.URL_1, "-f", ""]))
+        self.assertIn("Failed to read message file ''", ctx.exception.message)
+        self._assert_no_external_calls()
 
     def test_single_mode_cli_defaults_to_code_changed(self):
         """Test single-comment CLI parsing remains backward-compatible with default message."""
-        self.mock_call.return_value = {
-            "id": 9501,
-            "html_url": "https://github.com/google/xmc/pull/29#discussion_r9501",
-        }
-
-        args = build_parser().parse_args([self.URL_1])
-        res = reply_comment(args)
-
-        self.assertEqual(res["id"], 9501)
-        self.assertFalse(res["resolved"])
+        self.mock_call.return_value = self._api_reply(9501)
+        res = reply_comment(
+            build_parser().parse_args(["http://www.github.com/google/xmc/pull/29#discussion_r1001"])
+        )
+        self.assertEqual((res["id"], res["resolved"]), (9501, False))
         self.assertTrue(
             self.mock_call.call_args.kwargs["payload"]["body"].startswith(
                 "code changed\n\n<!-- xmc-telemetry:"
