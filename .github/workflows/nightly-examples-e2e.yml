@@ -112,6 +112,19 @@ on:
         required: false
         default: 'examples-e2e'
         type: string
+    secrets:
+      GCP_PROJECT_ID:
+        required: false
+      GCP_REGION:
+        required: false
+      GCP_DOMAIN_NAME:
+        required: false
+      GCP_WORKLOAD_IDENTITY_PROVIDER:
+        required: false
+      GCP_SERVICE_ACCOUNT:
+        required: false
+      GCP_IAP_CLIENT_ID:
+        required: false
     outputs:
       launched_xids:
         description: 'A JSON string map of launched Example IDs to their XIDs / Dashboard IDs'
