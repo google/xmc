@@ -53,6 +53,8 @@ linters:
     - nosprintfhostport
     - predeclared
     - usestdlibvars
+    # Phase 7: Go 1.22+ loop-variable hygiene (flag redundant loop-var copies)
+    - copyloopvar
 
 linters-settings:
   gofmt:
@@ -109,6 +111,10 @@ linters-settings:
         deny:
           - pkg: "xmanager_cloud/cmd"
             desc: "Reusable pkg/ and internal/ libraries must not import service cmd/ packages"
+      prefer-masterminds-semver:
+        deny:
+          - pkg: "github.com/blang/semver"
+            desc: "Use github.com/Masterminds/semver/v3 (already declared in go.mod) instead of blang/semver"
   nestif:
     min-complexity: 4
   gocyclo:
