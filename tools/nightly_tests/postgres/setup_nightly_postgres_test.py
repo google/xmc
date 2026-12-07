@@ -86,7 +86,10 @@ class SetupNightlyPostgresTest(unittest.TestCase):
         self.assertEqual(secret_doc["stringData"]["POSTGRES_DB"], "xmc_ess")
 
         apply_manifest_call = mock_kubectl.call_args_list[2]
-        self.assertEqual(apply_manifest_call.args[0], ["apply", "-f", "/tmp/postgres.yaml"])
+        self.assertEqual(
+            apply_manifest_call.args[0],
+            ["apply", "-n", "xmc-postgres", "-f", "/tmp/postgres.yaml"],
+        )
 
         create_xid_call = mock_kubectl.call_args_list[6]
         self.assertIn('CREATE DATABASE "xmc_xid"', create_xid_call.args[0])

@@ -88,13 +88,18 @@ def _run_kubectl(
     args: list[str], *, input_text: str | None = None
 ) -> subprocess.CompletedProcess[str]:
     """Runs kubectl with the given arguments and optional stdin payload."""
-    return subprocess.run(
-        ["kubectl", *args],
-        input=input_text,
-        text=True,
-        capture_output=True,
-        check=True,
-    )
+    try:
+        return subprocess.run(
+            ["kubectl", *args],
+            input=input_text,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+    except subprocess.CalledProcessError as e:
+        if e.stderr:
+            print(f"kubectl {' '.join(args)} failed:\n{e.stderr}", file=sys.stderr)
+        raise
 
 
 def _build_namespace_manifest(namespace: str) -> str:
@@ -180,7 +185,7 @@ def setup_nightly_postgres(
     _run_kubectl(["apply", "-f", "-"], input_text=_build_secret_manifest(cfg))
 
     print(f"--> 3. Applying nightly test-only PostgreSQL StatefulSet from {manifest_path.name}...")
-    _run_kubectl(["apply", "-f", str(manifest_path)])
+    _run_kubectl(["apply", "-n", cfg.namespace, "-f", str(manifest_path)])
 
     print(f"--> 4. Waiting for StatefulSet rollout in '{cfg.namespace}'...")
     _run_kubectl(
