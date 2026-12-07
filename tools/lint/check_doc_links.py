@@ -61,7 +61,7 @@ _MD_INLINE_LINK_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 _MD_REF_LINK_RE = re.compile(r"!?\[([^\]]+)\]\[[^\]]*\]")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _HTML_ANCHOR_RE = re.compile(
-    r"""<[^>]*\b(?:id|name)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'=<>`]+))""",
+    r"""<[^>]*\s(?:id|name)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'=<>`]+))""",
     re.IGNORECASE,
 )
 
@@ -286,11 +286,12 @@ def find_line_violations(
     return violations
 
 
-def _build_anchor_lookup(repo_root: Path) -> Callable[[str], frozenset[str]]:
-    """Return a cached anchor extractor for repository Markdown files."""
+def scan_docs(repo_root: Path, docs: list[str], existing: frozenset[str]) -> list[DocViolation]:
+    """Scan all tracked Markdown docs outside `.agents/` for link and URL issues."""
+    violations: list[DocViolation] = []
     cache: dict[str, frozenset[str]] = {}
 
-    def lookup(target_doc: str) -> frozenset[str]:
+    def anchor_lookup(target_doc: str) -> frozenset[str]:
         if target_doc not in cache:
             target_path = repo_root / target_doc
             if target_path.is_file():
@@ -300,18 +301,12 @@ def _build_anchor_lookup(repo_root: Path) -> Callable[[str], frozenset[str]]:
                 cache[target_doc] = frozenset()
         return cache[target_doc]
 
-    return lookup
-
-
-def scan_docs(repo_root: Path, docs: list[str], existing: frozenset[str]) -> list[DocViolation]:
-    """Scan all tracked Markdown docs outside `.agents/` for link and URL issues."""
-    violations: list[DocViolation] = []
-    anchor_lookup = _build_anchor_lookup(repo_root)
     for doc in docs:
         doc_path = repo_root / doc
         if not doc_path.is_file():
             continue
         text = doc_path.read_text(encoding="utf-8", errors="replace")
+        cache[doc] = extract_markdown_anchors(text)
         for lineno, prose in iter_prose_lines(text):
             violations.extend(find_line_violations(doc, lineno, prose, existing, anchor_lookup))
     return violations

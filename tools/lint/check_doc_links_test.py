@@ -252,6 +252,8 @@ class ExtractMarkdownAnchorsTest(unittest.TestCase):
             '<a name="legacy-anchor"></a>\n'
             '<div id="custom-id">Body</div>\n'
             "<span id='single-quoted'></span>\n"
+            '<div data-id="ignored-data-id" client-name="ignored-client-name"></div>\n'
+            '<a href="index.html?id=123&name=abc">Link</a>\n'
             'Inline `<a name="ignored-inline"></a>` text.\n'
         )
         self.assertEqual(
