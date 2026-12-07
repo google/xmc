@@ -14,6 +14,7 @@
 
 load("@rules_python//python:py_binary.bzl", "py_binary")
 load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -80,8 +81,8 @@ py_binary(
     ],
 )
 
-py_binary(
-    name = "admin_panel_ui_test",
+py_library(
+    name = "admin_panel_ui_test_lib",
     srcs = ["admin_panel_ui_test.py"],
     imports = ["../../.."],
     deps = [
@@ -90,6 +91,21 @@ py_binary(
         "//tools/nightly_tests/verification:verification_report",
         "//tools/nightly_tests/verification:verifier_cli",
     ],
+)
+
+py_binary(
+    name = "admin_panel_ui_test",
+    srcs = ["admin_panel_ui_test.py"],
+    imports = ["../../.."],
+    deps = [":admin_panel_ui_test_lib"],
+)
+
+py_test(
+    name = "admin_panel_ui_unit_test",
+    size = "small",
+    srcs = ["admin_panel_ui_unit_test.py"],
+    imports = ["../../.."],
+    deps = [":admin_panel_ui_test_lib"],
 )
 
 py_binary(

@@ -32,14 +32,16 @@ EXPECTED_PAGE_TITLE = "XMC Admin Panel"
 INVALID_VERSION_VALUES = ("", "-", "UNAVAILABLE")
 VALID_OVERALL_BADGES = ("HEALTHY", "DEGRADED")
 EXPECTED_HEALTH_GROUPS = ("Core XMC Instances", "GCP Hosted Services")
-EXPECTED_COMPONENTS = (
+EXPECTED_CORE_COMPONENTS = (
     "ESS",
     "XID",
     "Actuator",
     "Reconciler",
     "Redis",
-    "Spanner ESS",
-    "Spanner XID",
+)
+EXPECTED_DB_COMPONENT_PAIRS = (
+    ("Spanner ESS", "Spanner XID"),
+    ("Postgres ESS", "Postgres XID"),
 )
 VALID_COMPONENT_STATUSES = ("Running", "Online", "Connected", "Degraded")
 EXPECTED_CONFIG_GROUPS = (
@@ -92,6 +94,17 @@ def _collect_component_statuses(session: Session) -> dict[str, str]:
     return statuses
 
 
+def _validate_expected_components(statuses: dict[str, str]) -> None:
+    """Validates required core and database-backend health components are present."""
+    if missing_core := [c for c in EXPECTED_CORE_COMPONENTS if c not in statuses]:
+        raise UIError(f"Missing expected health components {missing_core} in {statuses}")
+    if not any(all(c in statuses for c in pair) for pair in EXPECTED_DB_COMPONENT_PAIRS):
+        raise UIError(
+            f"Missing expected database health component pair "
+            f"(one of {EXPECTED_DB_COMPONENT_PAIRS}) in {statuses}"
+        )
+
+
 def _verify_health_groups_and_items(session: Session, timeout_ms: int) -> dict[str, str]:
     """Verifies health group titles and component status rows in XMC Services Health."""
     session.page.wait_for_selector(sel.HEALTH_ITEM_ROW_SEL, timeout=timeout_ms)
@@ -102,8 +115,7 @@ def _verify_health_groups_and_items(session: Session, timeout_ms: int) -> dict[s
     ]:
         raise UIError(f"Missing expected health groups {missing_groups} in {groups}")
     statuses = _collect_component_statuses(session)
-    if missing_comps := [c for c in EXPECTED_COMPONENTS if c not in statuses]:
-        raise UIError(f"Missing expected health components {missing_comps} in {statuses}")
+    _validate_expected_components(statuses)
     if bad := {k: v for k, v in statuses.items() if v not in VALID_COMPONENT_STATUSES}:
         raise UIError(f"Unexpected component health status labels: {bad}")
     return statuses
