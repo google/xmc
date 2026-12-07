@@ -503,12 +503,6 @@ func TestResolveOperatorlessEndpointAndIPv6(t *testing.T) {
 func TestReconcile_3PWrapperAccessEnvVarsContract(t *testing.T) {
 	t.Parallel()
 
-	prober := &mockProber{probeRes: &healthprobe.HealthProbeResult{Healthy: true, Message: "ok"}}
-	r, err := NewReconciler(&mockCMS{}, prober, nil)
-	if err != nil {
-		t.Fatalf("NewReconciler() error = %v", err)
-	}
-
 	tests := []struct {
 		name    string
 		comp    string
@@ -570,6 +564,11 @@ func TestReconcile_3PWrapperAccessEnvVarsContract(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			prober := &mockProber{probeRes: &healthprobe.HealthProbeResult{Healthy: true, Message: "ok"}}
+			r, err := NewReconciler(&mockCMS{}, prober, nil)
+			if err != nil {
+				t.Fatalf("NewReconciler() error = %v", err)
+			}
 			in := ReconcileComponentInput{
 				Namespace:  "xmc",
 				Name:       tc.comp,
