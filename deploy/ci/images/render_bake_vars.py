@@ -28,9 +28,9 @@ from pathlib import Path
 from typing import Any
 
 _DEFAULT_VERSIONS_PATH = Path(__file__).resolve().parent / "versions.json"
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_BASE_IMAGE_RE = re.compile(r"^\S+@sha256:[0-9a-f]{64}$")
-_CLEAN_TOKEN_RE = re.compile(r"^[^\s\x00-\x1f\x7f]+$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
+_BASE_IMAGE_RE = re.compile(r"^[^\s\x00-\x1f\x7f]+@sha256:[0-9a-f]{64}\Z")
+_CLEAN_TOKEN_RE = re.compile(r"^[^\s\x00-\x1f\x7f]+\Z")
 
 _TOOL_FIELD_MAP: tuple[tuple[str, str, str], ...] = (
     ("PYTHON_VERSION", "python", "version"),

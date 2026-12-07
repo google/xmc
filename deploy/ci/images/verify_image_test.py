@@ -163,13 +163,11 @@ def _playwright_runtime_fixture(
     *,
     browsers_dir_exists: bool = True,
     chrome_mode: int = 0o755,
-    fake_pw: _FakePlaywrightModule | None = None,
-    pw_version: str | None = None,
 ) -> Iterator[tuple[dict[str, str], Path, mock.MagicMock]]:
     """Provides a hermetic temp CHROME_BIN, /ms-playwright dir check, and importlib mocks."""
     manifest = _load_manifest()
-    expected_pw_ver = pw_version or manifest["tools"]["playwright_python"]["version"]
-    pw_mod = fake_pw or _FakePlaywrightModule()
+    expected_pw_ver = manifest["tools"]["playwright_python"]["version"]
+    pw_mod = _FakePlaywrightModule()
     orig_is_dir = Path.is_dir
 
     def _is_dir(path_obj: Path) -> bool:

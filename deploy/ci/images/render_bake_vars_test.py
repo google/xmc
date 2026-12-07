@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 import io
 import json
+import os
 import re
 import tempfile
 import unittest
@@ -95,7 +96,14 @@ class BuildBakeVariablesTest(unittest.TestCase):
         )
 
     def test_rejects_invalid_base_image(self) -> None:
-        for bad_value in ("   ", "ubuntu:24.04", " ubuntu:24.04@sha256:" + "a" * 64):
+        bad_values = (
+            "   ",
+            "ubuntu:24.04",
+            " ubuntu:24.04@sha256:" + "a" * 64,
+            "ubuntu:24.04@sha256:" + "a" * 64 + "\n",
+            "ubuntu:24.04\x07@sha256:" + "a" * 64,
+        )
+        for bad_value in bad_values:
             with self.subTest(base_image=bad_value):
                 manifest = _load_baseline_manifest()
                 manifest["base_image"] = bad_value
@@ -119,8 +127,10 @@ class BuildBakeVariablesTest(unittest.TestCase):
         cases = (
             ("python", "sha256", "", "sha256"),
             ("python", "sha256", "not-a-sha256", "64 lowercase hex"),
+            ("python", "sha256", "a" * 64 + "\n", "sha256"),
             ("node", "version", 22, "version"),
             ("node", "version", " 22.23.5 ", "version"),
+            ("node", "version", "22.23.5\n", "version"),
             ("python", "release_tag", "2026\n1124", "release_tag"),
         )
         for tool_key, field_key, bad_value, pattern in cases:
@@ -146,10 +156,12 @@ class BakeAndDockerfileParityTest(unittest.TestCase):
     def test_bake_target_args_exist_in_dockerfiles(self) -> None:
         bake_text = _REPO_BAKE_PATH.read_text(encoding="utf-8")
         target_pattern = re.compile(r'target\s+"([^"]+)"\s*\{(.*?)\n\}', re.DOTALL)
+        checked_targets: set[str] = set()
         for target_name, body in target_pattern.findall(bake_text):
             df_match = re.search(r'dockerfile\s*=\s*"([^"]+)"', body)
             if not df_match:
                 continue
+            checked_targets.add(target_name)
             df_path = _IMAGES_DIR / Path(df_match.group(1)).name
             df_args = set(
                 re.findall(
@@ -161,10 +173,12 @@ class BakeAndDockerfileParityTest(unittest.TestCase):
                 set(re.findall(r"([A-Z0-9_]+)\s*=", args_block.group(1))) if args_block else set()
             )
             with self.subTest(target=target_name):
-                self.assertTrue(
-                    bake_args.issubset(df_args),
-                    f"{target_name}: Bake args {bake_args - df_args} missing in {df_path.name}",
+                self.assertEqual(
+                    bake_args,
+                    df_args,
+                    f"{target_name}: Bake args mismatch against {df_path.name}",
                 )
+        self.assertIn("ci-base", checked_targets)
 
     def test_base_dockerfile_fallback_digest_matches_manifest(self) -> None:
         manifest = _load_baseline_manifest()
@@ -229,13 +243,23 @@ class RenderBakeVarsCliTest(unittest.TestCase):
 
     def test_fails_cleanly_on_stdout_broken_pipe(self) -> None:
         fake_stdout = mock.Mock()
+        fake_stdout.fileno.return_value = 99
         fake_stdout.flush.side_effect = BrokenPipeError("broken pipe")
         err = io.StringIO()
-        with mock.patch("sys.stdout", fake_stdout), mock.patch("sys.stderr", err):
+        with (
+            mock.patch("sys.stdout", fake_stdout),
+            mock.patch("sys.stderr", err),
+            mock.patch("os.open", return_value=77) as mock_open,
+            mock.patch("os.dup2") as mock_dup2,
+            mock.patch("os.close") as mock_close,
+        ):
             exit_code = render_bake_vars.main(["--versions", str(_REPO_VERSIONS_PATH)])
         self.assertEqual(exit_code, 1)
         fake_stdout.write.assert_called_once()
         fake_stdout.flush.assert_called_once()
+        mock_open.assert_called_once_with(os.devnull, os.O_WRONLY)
+        mock_dup2.assert_called_once_with(77, 99)
+        mock_close.assert_called_once_with(77)
         self.assertIn("broken pipe", err.getvalue())
 
 
