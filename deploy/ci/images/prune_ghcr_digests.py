@@ -165,7 +165,7 @@ def select_stale_versions(
         and isinstance(v.get("name"), str)
         and v["name"] not in roots
         and v.get("created_at")
-        and datetime.fromisoformat(str(v["created_at"]).replace("Z", "+00:00")) < cutoff
+        and datetime.fromisoformat(str(v["created_at"])) < cutoff
     ]
     if not cands:
         return []
