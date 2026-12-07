@@ -21,7 +21,9 @@ MANIFESTS_DIR="${SCRIPT_DIR}/manifests"
 readonly WORKER_CLUSTER_NAME="xmc-nightly-worker-1"
 JOBSET_VERSION="${JOBSET_VERSION:-v0.12.0}"
 KUEUE_VERSION="${KUEUE_VERSION:-v0.18.2}"
+JOBSET_RETENTION_DAYS="${JOBSET_RETENTION_DAYS:-7}"
 K3S_KUBECONFIG="/var/lib/rancher/k3s/k3s.yaml"
+CONFIGURE_HELPER="${SCRIPT_DIR}/configure_worker_cluster.py"
 
 worker_kubectl() {
   kubectl exec -i -n kueue-system multikueue-worker-0 -- kubectl --kubeconfig="${K3S_KUBECONFIG}" "$@"
@@ -39,12 +41,30 @@ worker_kubectl wait --for=condition=Established --timeout=60s \
   crd/resourceflavors.kueue.x-k8s.io crd/workloadpriorityclasses.kueue.x-k8s.io
 worker_kubectl wait --for=condition=Available deployment/jobset-controller-manager -n jobset-system --timeout=180s
 worker_kubectl wait --for=condition=Available deployment/kueue-controller-manager -n kueue-system --timeout=180s
+echo "--> 2b. Disabling leader election on single-replica nested controllers..."
+updated_jobset_deploy="$(worker_kubectl get deployment jobset-controller-manager -n jobset-system -o json | python3 "${CONFIGURE_HELPER}" patch-jobset-deployment)"
+if [[ -n "${updated_jobset_deploy}" ]]; then
+  printf '%s\n' "${updated_jobset_deploy}" | worker_kubectl apply -f -
+  worker_kubectl rollout status deployment/jobset-controller-manager -n jobset-system --timeout=180s
+fi
+updated_kueue_cm="$(worker_kubectl get configmap kueue-manager-config -n kueue-system -o json | python3 "${CONFIGURE_HELPER}" patch-kueue-config)"
+if [[ -n "${updated_kueue_cm}" ]]; then
+  printf '%s\n' "${updated_kueue_cm}" | worker_kubectl apply -f -
+  worker_kubectl rollout restart deployment/kueue-controller-manager -n kueue-system
+  worker_kubectl rollout status deployment/kueue-controller-manager -n kueue-system --timeout=180s
+fi
 echo "--> 3. Applying worker WorkloadPriorityClasses and queues on k3s worker..."
 worker_manifests="$(kubectl create --dry-run=client -o yaml -f "${REPO_ROOT}/deploy/helm/templates/wpc" -f "${MANIFESTS_DIR}/worker-queues.yaml")"
 for attempt in {1..15}; do
   printf '%s\n' "${worker_manifests}" | worker_kubectl apply -f - && break
   [[ "${attempt}" -lt 15 ]] && sleep 2 || exit 1
 done
+echo "--> 3b. Pruning finished JobSets older than ${JOBSET_RETENTION_DAYS} days in multikueue-cpu-queue..."
+expired_jobsets="$(worker_kubectl get jobsets.jobset.x-k8s.io -n multikueue-cpu-queue -o json | python3 "${CONFIGURE_HELPER}" expired-jobsets --max-age-days "${JOBSET_RETENTION_DAYS}")"
+if [[ -n "${expired_jobsets}" ]]; then
+  readarray -t expired_jobset_names <<< "${expired_jobsets}"
+  worker_kubectl delete jobset.jobset.x-k8s.io -n multikueue-cpu-queue --ignore-not-found "${expired_jobset_names[@]}"
+fi
 echo "--> 4. Syncing worker kubeconfig Secret into management cluster..."
 worker_kubeconfig="$(kubectl exec -n kueue-system multikueue-worker-0 -- cat "${K3S_KUBECONFIG}" | sed 's|https://127.0.0.1:6443|https://multikueue-worker.kueue-system.svc:6443|g')"
 if [[ -z "${worker_kubeconfig}" ]]; then

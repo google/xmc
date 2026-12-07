@@ -32,6 +32,15 @@ spec:
     spec:
       automountServiceAccountToken: false
       securityContext: {seccompProfile: {type: RuntimeDefault}}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels: {app.kubernetes.io/managed-by: xmc}
+                namespaceSelector: {}
+                topologyKey: kubernetes.io/hostname
       containers:
         - name: k3s-server
           image: rancher/k3s:v1.32.3-k3s1
@@ -47,9 +56,11 @@ spec:
           # trivy:ignore:KSV-0017 Nightly in-cluster k3s worker requires privileged execution for nested kubelet/containerd.
           securityContext: {privileged: true, readOnlyRootFilesystem: false}
           readinessProbe:
-            exec: {command: [kubectl, --kubeconfig=/var/lib/rancher/k3s/k3s.yaml, wait, --for=condition=Ready, node/multikueue-worker-0, --timeout=1s]}
+            httpGet: {path: /readyz, port: 6443, scheme: HTTPS}
             initialDelaySeconds: 10
-            periodSeconds: 5
-          resources: {requests: {cpu: 500m, memory: 1536Mi}, limits: {cpu: 2000m, memory: 3072Mi}}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources: {requests: {cpu: 1000m, memory: 1536Mi}, limits: {cpu: 2000m, memory: 3072Mi}}
           volumeMounts: [{name: k3s-data, mountPath: /var/lib/rancher/k3s}, {name: k3s-kubelet, mountPath: /var/lib/kubelet}, {name: k3s-run, mountPath: /run}]
       volumes: [{name: k3s-data, emptyDir: {}}, {name: k3s-kubelet, emptyDir: {}}, {name: k3s-run, emptyDir: {}}]
