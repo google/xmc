@@ -17,25 +17,13 @@ from __future__ import annotations
 
 import datetime
 import io
+import sys
 import types
 import unittest
 from typing import Any
 from unittest import mock
 
 from xm_cloud.cli import list_command
-
-
-class _FakeRpcError(Exception):
-    def __init__(self, code_name: str, details: str) -> None:
-        super().__init__(details)
-        self._code = types.SimpleNamespace(name=code_name)
-        self._details = details
-
-    def code(self) -> object:
-        return self._code
-
-    def details(self) -> str:
-        return self._details
 
 
 def _fake_pb2() -> Any:
@@ -102,16 +90,18 @@ class ListCommandTest(unittest.TestCase):
         )
         code, out, err = self._run([], api)
         self.assertEqual((code, out, err), (0, "No experiments found.\n", ""))
-        api.search_experiments.assert_called_once_with(types.SimpleNamespace(), timeout=None)
+        api.search_experiments.assert_called_once_with(
+            types.SimpleNamespace(page_size=100), timeout=None
+        )
 
-    def test_paginates_and_formats_table_with_sanitized_fields(self) -> None:
+    def test_paginates_and_formats_exact_sanitized_table(self) -> None:
         api = mock.Mock()
         api.search_experiments.side_effect = [
             types.SimpleNamespace(
                 experiments=[
                     _fake_experiment(
                         name="experiments/101",
-                        title="Safe\x1b[31mTitle",
+                        title="Safe\x1b[31m\nSpoof",
                         creator="alice@example.com",
                         active_state=1,
                         child_state_counts=((11, 2), (11, 1), (4, 5)),
@@ -138,14 +128,17 @@ class ListCommandTest(unittest.TestCase):
             api,
         )
         self.assertEqual((code, err), (0, ""))
-        self.assertIn("XID", out)
-        self.assertIn("101", out)
-        self.assertIn("Safe\\x1b[31mTitle", out)
-        self.assertIn("2026-01-01 00:00:00 UTC", out)
-        self.assertIn("ACTIVE", out)
-        self.assertIn("3", out)
-        self.assertIn("custom/raw", out)
-        self.assertIn("UNKNOWN(99)", out)
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertEqual(
+            lines,
+            [
+                "XID         Title                Author             Creation Time            Status       Failed Work Units",
+                "----------  -------------------  -----------------  -----------------------  -----------  -----------------",
+                "101         Safe\\x1b[31m\\nSpoof  alice@example.com  2026-01-01 00:00:00 UTC  ACTIVE       3",
+                "custom/raw  Second               bob@example.com                             UNKNOWN(99)  0",
+            ],
+        )
         self.assertEqual(
             api.search_experiments.call_args_list,
             [
@@ -167,30 +160,70 @@ class ListCommandTest(unittest.TestCase):
         )
         code, out, err = self._run(["--strongly_consistent", "--filter_query", "x=1"], api)
         self.assertEqual((code, err), (0, ""))
-        self.assertIn("42", out)
+        self.assertEqual(len(out.splitlines()), 3)
+        self.assertIn("42", out.splitlines()[2])
         api.list_experiments.assert_called_once_with(
-            types.SimpleNamespace(filter="x=1"), timeout=None
+            types.SimpleNamespace(filter="x=1", page_size=100), timeout=None
         )
         api.search_experiments.assert_not_called()
 
+    def test_handles_missing_status_and_extreme_timestamps_through_run_list(self) -> None:
+        api = mock.Mock()
+        api.search_experiments.return_value = types.SimpleNamespace(
+            experiments=[
+                types.SimpleNamespace(
+                    name="experiments/7",
+                    title="NoStatus",
+                    creator="u@example.com",
+                    create_time=types.SimpleNamespace(seconds=10**18, nanos=0),
+                    status=None,
+                ),
+                types.SimpleNamespace(
+                    name="experiments/8",
+                    title="DateTime",
+                    creator="u@example.com",
+                    create_time=datetime.datetime(2026, 6, 15, 12, 30, 0, tzinfo=datetime.UTC),
+                    status=types.SimpleNamespace(active_state=2, child_state_counts=[]),
+                ),
+            ],
+            next_page_token="",
+        )
+        fake_status_pb2 = types.SimpleNamespace(
+            ExperimentStatus=types.SimpleNamespace(
+                ActiveState=types.SimpleNamespace(
+                    Name=lambda v: "INACTIVE" if v == 2 else "ACTIVE_STATE_UNSPECIFIED"
+                )
+            ),
+            WorkUnitStatus=types.SimpleNamespace(WorkUnitState=types.SimpleNamespace(FAILED=11)),
+        )
+        code, out, err = self._run([], api, status_pb2=fake_status_pb2)
+        self.assertEqual((code, err), (0, ""))
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertIn("ACTIVE_STATE_UNSPECIFIED", lines[2])
+        self.assertIn("2026-06-15 12:30:00 UTC", lines[3])
+        self.assertIn("INACTIVE", lines[3])
+
     def test_rejects_invalid_flags_and_surrogates(self) -> None:
         api = mock.Mock()
-        for argv in (
-            ["--page-size", "0"],
-            ["--page-size", "abc"],
-            ["--page-size", str(1 << 31)],
-            ["--timeout", "0"],
-            ["--timeout", "nan"],
-            ["--filter-query", "\ud800"],
-            ["--unknown-flag"],
-        ):
+        cases: tuple[tuple[list[str], str], ...] = (
+            (["--page-size", "0"], "--page-size"),
+            (["--page-size", "abc"], "--page-size"),
+            (["--page-size", str(1 << 31)], "--page-size"),
+            (["--timeout", "0"], "--timeout"),
+            (["--timeout", "nan"], "--timeout"),
+            (["--filter-query", "\ud800"], "UTF-8"),
+            (["--unknown-flag"], "unrecognized arguments"),
+        )
+        for argv, expected_err in cases:
             with self.subTest(argv=argv):
                 code, out, err = self._run(argv, api)
                 self.assertEqual((code, out), (2, ""))
-                self.assertTrue(err)
+                self.assertIn(expected_err, err)
         api.search_experiments.assert_not_called()
+        api.list_experiments.assert_not_called()
 
-    def test_detects_repeated_page_token_and_page_limit(self) -> None:
+    def test_detects_repeated_page_token(self) -> None:
         api = mock.Mock()
         api.search_experiments.side_effect = [
             types.SimpleNamespace(experiments=[], next_page_token="loop"),
@@ -200,37 +233,54 @@ class ListCommandTest(unittest.TestCase):
         self.assertEqual((code, out), (1, ""))
         self.assertIn("repeated next_page_token", err)
 
+    def test_enforces_max_list_pages_limit(self) -> None:
         counter = iter(range(10))
-        api2 = mock.Mock()
-        api2.search_experiments.side_effect = lambda req, timeout=None: types.SimpleNamespace(
+        api = mock.Mock()
+        api.search_experiments.side_effect = lambda req, timeout=None: types.SimpleNamespace(
             experiments=[], next_page_token=f"t{next(counter)}"
         )
         with mock.patch.object(list_command, "_MAX_LIST_PAGES", 2):
-            code2, out2, err2 = self._run([], api2)
-        self.assertEqual((code2, out2), (1, ""))
-        self.assertIn("2-page safety limit", err2)
-
-    def test_handles_rpc_error_cleanly(self) -> None:
-        api = mock.Mock()
-        api.search_experiments.side_effect = _FakeRpcError("UNAUTHENTICATED", "login required")
-        code, out, err = self._run([], api)
+            code, out, err = self._run([], api)
         self.assertEqual((code, out), (1, ""))
-        self.assertEqual(err, "xmc list: error: UNAUTHENTICATED: login required\n")
+        self.assertIn("2-page safety limit", err)
 
-    def test_formats_datetime_creation_time_and_status_pb2_enum(self) -> None:
-        dt = datetime.datetime(2026, 6, 15, 12, 30, 0, tzinfo=datetime.UTC)
-        self.assertEqual(list_command._format_creation_time(dt), "2026-06-15 12:30:00 UTC")
-        self.assertEqual(list_command._format_creation_time(None), "")
-        fake_status_pb2 = types.SimpleNamespace(
-            ExperimentStatus=types.SimpleNamespace(
-                ActiveState=types.SimpleNamespace(
-                    Name=lambda v: "ACTIVE" if v == 1 else (_ for _ in ()).throw(ValueError("bad"))
-                )
+    def test_catches_expected_errors_and_reraises_unexpected_bugs(self) -> None:
+        for exc, expected in (
+            (ImportError("missing proto"), "missing proto"),
+            (ValueError("bad endpoint"), "bad endpoint"),
+            (RuntimeError("auth failed"), "auth failed"),
+            (OSError("io fail"), "io fail"),
+        ):
+            with self.subTest(exc=type(exc).__name__):
+                api = mock.Mock()
+                api.search_experiments.side_effect = exc
+                code, out, err = self._run([], api)
+                self.assertEqual((code, out), (1, ""))
+                self.assertEqual(err, f"xmc list: error: {expected}\n")
+
+        bug_api = mock.Mock()
+        bug_api.search_experiments.side_effect = KeyError("bug")
+        with self.assertRaises(KeyError):
+            self._run([], bug_api)
+
+    def test_load_status_pb2_returns_module_when_installed_or_none(self) -> None:
+        sentinel = types.SimpleNamespace(name="status_pb2")
+        fake_modules = {
+            "xmanager_cloud": types.ModuleType("xmanager_cloud"),
+            "xmanager_cloud.experiment_state_server": types.ModuleType(
+                "xmanager_cloud.experiment_state_server"
             ),
-            WorkUnitStatus=types.SimpleNamespace(WorkUnitState=types.SimpleNamespace(FAILED=11)),
-        )
-        self.assertEqual(list_command._format_active_state(1, fake_status_pb2), "ACTIVE")
-        self.assertEqual(list_command._format_active_state(77, fake_status_pb2), "UNKNOWN(77)")
+            "xmanager_cloud.experiment_state_server.proto": types.ModuleType(
+                "xmanager_cloud.experiment_state_server.proto"
+            ),
+            "xmanager_cloud.experiment_state_server.proto.status_pb2": sentinel,
+        }
+        with mock.patch.dict(sys.modules, fake_modules):
+            self.assertIs(list_command._load_status_pb2(), sentinel)
+        with mock.patch.dict(
+            sys.modules, {"xmanager_cloud.experiment_state_server.proto.status_pb2": None}
+        ):
+            self.assertIsNone(list_command._load_status_pb2())
 
 
 if __name__ == "__main__":

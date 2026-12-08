@@ -23,6 +23,7 @@ from typing import Any, TextIO
 
 from xm_cloud.cli import arg_parsing, experiment_client, terminal_text
 
+_DEFAULT_PAGE_SIZE = 100
 _MAX_INT32 = (1 << 31) - 1
 _MAX_INT32_DIGITS = len(str(_MAX_INT32))
 _MAX_LIST_PAGES = 1000
@@ -85,8 +86,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--page-size",
         type=_validate_page_size,
-        default=None,
-        help="maximum number of experiments requested per RPC page",
+        default=_DEFAULT_PAGE_SIZE,
+        help=f"maximum number of experiments requested per RPC page (default {_DEFAULT_PAGE_SIZE})",
     )
     parser.add_argument(
         "--timeout",
@@ -119,11 +120,14 @@ def _format_creation_time(create_time: Any) -> str:
     if create_time is None:
         return ""
     if isinstance(create_time, datetime.datetime):
-        dt = (
-            create_time.astimezone(datetime.UTC)
-            if create_time.tzinfo is not None
-            else create_time.replace(tzinfo=datetime.UTC)
-        )
+        try:
+            dt = (
+                create_time.astimezone(datetime.UTC)
+                if create_time.tzinfo is not None
+                else create_time.replace(tzinfo=datetime.UTC)
+            )
+        except (OverflowError, OSError, ValueError):
+            return ""
         return dt.strftime("%Y-%m-%d %H:%M:%S UTC")
     seconds = getattr(create_time, "seconds", 0)
     nanos = getattr(create_time, "nanos", 0)
@@ -158,6 +162,11 @@ def _failed_work_units_count(experiment: Any, failed_state: int) -> int:
     )
 
 
+def _sanitize_cell(value: str) -> str:
+    """Escapes non-printable characters and newlines for single-line table cells."""
+    return terminal_text.escape_nonprintable(value).replace("\n", "\\n")
+
+
 def _format_table(experiments: Sequence[Any], status_pb2: Any) -> str:
     """Renders ``experiments`` as a sanitized, column-aligned plain-text table."""
     failed_state = (
@@ -171,9 +180,9 @@ def _format_table(experiments: Sequence[Any], status_pb2: Any) -> str:
         active_state = int(getattr(status, "active_state", 0)) if status is not None else 0
         rows.append(
             (
-                terminal_text.escape_nonprintable(_extract_xid(str(getattr(exp, "name", "")))),
-                terminal_text.escape_nonprintable(str(getattr(exp, "title", ""))),
-                terminal_text.escape_nonprintable(str(getattr(exp, "creator", ""))),
+                _sanitize_cell(_extract_xid(str(getattr(exp, "name", "")))),
+                _sanitize_cell(str(getattr(exp, "title", ""))),
+                _sanitize_cell(str(getattr(exp, "creator", ""))),
                 _format_creation_time(getattr(exp, "create_time", None)),
                 _format_active_state(active_state, status_pb2),
                 str(_failed_work_units_count(exp, failed_state)),
@@ -246,6 +255,9 @@ def run_list(
 
     Returns:
         0 on success, 2 on usage error, or 1 on client/RPC failure.
+
+    Raises:
+        OSError: If writing to ``out`` or ``err`` fails.
     """
     out = sys.stdout if out is None else out
     err = sys.stderr if err is None else err
