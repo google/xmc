@@ -28,6 +28,7 @@ When invoking helper tools under `tools/` (e.g., `run_affected_tests.py`):
    - Analyze user request and identify target packages/directories (e.g., `pkg/auth/oauth2`, `cmd/xid_service`).
    - Identify existing 1-to-1 unit test files (e.g., `handlers_test.go` for `handlers.go`). If missing, plan to create a dedicated unit test file.
    - **Search for existing implementations** before planning new code: `git grep` the capability (in-repo packages, `tools/`), then check the standard library and declared dependencies, per the [Reuse-First Policy](../../rules/core_engineering.md#1-single-responsibility-principle-srp-yagni--focused-functions).
+   - **Check Architectural Contracts early**: Whenever touching `cmd/actuator`, `cmd/reconciler`, `internal/workunit`, or integrating any external service / 1P/3P component, read [Architectural Contracts §5](../../rules/architectural_contracts.md#5-component-integration--core-plane-boundary-contracts) before designing placement or data flows.
 2. **Dependency & Target Discovery**:
    - Inspect the CI-equivalent affected test scope (including reverse dependencies and any UI/Helm suites under `other_suites`) without running tests:
      ```bash
