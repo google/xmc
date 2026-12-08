@@ -138,7 +138,8 @@ _NON_BAZEL_PY_TEST_DIRS = (
     # Packaging install-smoke tests run against built wheels/sdists outside Bazel.
     "test/packaging/",
     "sdks/python/xmanager-cloud/src/xmanager_cloud/",
-    # Wheel/sdist-only tests requiring PyPI dependencies not packaged in Bazel.
+    # Wheel/sdist-only tests requiring generated protos or PyPI deps not packaged in Bazel.
+    "sdks/python/xmanager-cloud/src/xm_cloud/artifact_test.py",
     "sdks/python/xmanager-cloud/src/xm_cloud/dashboard_test.py",
     "sdks/python/xmanager-cloud/src/xm_cloud/snapshot_code_test.py",
 )
