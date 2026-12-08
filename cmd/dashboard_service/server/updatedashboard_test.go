@@ -26,7 +26,6 @@ import (
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	dpb "xmanager_cloud/api/protos/dashboard"
-	xidapipb "xmanager_cloud/api/protos/xid"
 	xpb "xmanager_cloud/api/protos/xid"
 	"xmanager_cloud/internal/auth"
 )
@@ -154,8 +153,8 @@ func TestUpdateDashboard(t *testing.T) {
 			},
 		}
 		xidMock := &mockXidClient{
-			checkUserAuthorizationFn: func(ctx context.Context, in *xidapipb.CheckUserAuthorizationRequest, opts ...grpc.CallOption) (*xidapipb.CheckUserAuthorizationResponse, error) {
-				return &xidapipb.CheckUserAuthorizationResponse{Authorized: proto.Bool(in.GetName() == "xids/11")}, nil
+			checkUserAuthorizationFn: func(ctx context.Context, in *xpb.CheckUserAuthorizationRequest, opts ...grpc.CallOption) (*xpb.CheckUserAuthorizationResponse, error) {
+				return &xpb.CheckUserAuthorizationResponse{Authorized: proto.Bool(in.GetName() == "xids/11")}, nil
 			},
 		}
 		s := NewServer(&Config{}, repo, authMock, xidMock, nil)
@@ -586,9 +585,9 @@ func TestUpdateDashboard(t *testing.T) {
 					},
 				}
 				xidMock := &mockXidClient{
-					checkUserAuthorizationFn: func(ctx context.Context, in *xidapipb.CheckUserAuthorizationRequest, opts ...grpc.CallOption) (*xidapipb.CheckUserAuthorizationResponse, error) {
+					checkUserAuthorizationFn: func(ctx context.Context, in *xpb.CheckUserAuthorizationRequest, opts ...grpc.CallOption) (*xpb.CheckUserAuthorizationResponse, error) {
 						xidChecked = true
-						return &xidapipb.CheckUserAuthorizationResponse{Authorized: proto.Bool(in.GetName() == "xids/11")}, nil
+						return &xpb.CheckUserAuthorizationResponse{Authorized: proto.Bool(in.GetName() == "xids/11")}, nil
 					},
 				}
 
