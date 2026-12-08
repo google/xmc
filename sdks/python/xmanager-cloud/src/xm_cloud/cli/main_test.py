@@ -22,7 +22,13 @@ from collections.abc import Sequence
 from typing import TextIO
 from unittest import mock
 
-from xm_cloud.cli import login_command, logout_command, main
+from xm_cloud.cli import (
+    login_command,
+    logout_command,
+    main,
+    restart_command,
+    stop_command,
+)
 
 
 class MainTest(unittest.TestCase):
@@ -33,9 +39,11 @@ class MainTest(unittest.TestCase):
         code = main.main(argv, out=out, err=err)
         return code, out.getvalue(), err.getvalue()
 
-    def test_registers_login_and_logout(self) -> None:
+    def test_registers_all_subcommands(self) -> None:
         self.assertIs(main.SUBCOMMANDS["login"].run, login_command.run_login)
         self.assertIs(main.SUBCOMMANDS["logout"].run, logout_command.run_logout)
+        self.assertIs(main.SUBCOMMANDS["stop"].run, stop_command.run_stop)
+        self.assertIs(main.SUBCOMMANDS["restart"].run, restart_command.run_restart)
 
     def test_help_lists_every_subcommand_on_stdout(self) -> None:
         for flag in ("-h", "--help"):
@@ -43,7 +51,7 @@ class MainTest(unittest.TestCase):
                 code, out, err = self._main([flag])
 
                 self.assertEqual((code, err), (0, ""))
-                self.assertTrue(out.startswith("usage: xmc {login,logout} ...\n"))
+                self.assertTrue(out.startswith("usage: xmc {login,logout,stop,restart} ...\n"))
                 for name, command in main.SUBCOMMANDS.items():
                     self.assertIn(f"  {name:<8}{command.summary}\n", out)
 
@@ -53,10 +61,10 @@ class MainTest(unittest.TestCase):
         self.assertEqual((code, out, err), (2, "", main.format_usage()))
 
     def test_unknown_command_is_a_usage_error(self) -> None:
-        code, out, err = self._main(["stop", "--help"])
+        code, out, err = self._main(["unknown", "--help"])
 
         self.assertEqual((code, out), (2, ""))
-        self.assertEqual(err, f"xmc: error: unknown command 'stop'\n{main.format_usage()}")
+        self.assertEqual(err, f"xmc: error: unknown command 'unknown'\n{main.format_usage()}")
 
     def test_dispatches_remaining_arguments_and_streams_to_subcommand(self) -> None:
         run = mock.Mock(return_value=3)

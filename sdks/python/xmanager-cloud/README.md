@@ -4,9 +4,9 @@
 > This package is under construction and is **not published to PyPI yet**. Today it ships the
 > XMC gRPC client protos, the `experiment_state_server` gRPC client & auth layer, the
 > `xm_cloud.artifact` CRUD helpers, the bundled `xdash` SDK, `xm_cloud.dashboard`,
-> `xm_cloud.snapshot_code`, and the `xmc login` / `xmc logout` commands. The `xm_cloud` launcher,
-> the remaining `xmc` commands, and the `xmanager` dependency arrive in later changes. Until then,
-> set up launch environments with
+> `xm_cloud.snapshot_code`, and the `xmc` CLI (`login`, `logout`, `stop`, `restart`). The
+> `xm_cloud` launcher, `xmc list`/`launch`, and the `xmanager` dependency arrive in later changes.
+> Until then, set up launch environments with
 > [`deploy/cli/install_xmanager.py`](../../../deploy/cli/install_xmanager.py) as described in
 > [CLI Setup](../../../deploy/cli/README.md).
 

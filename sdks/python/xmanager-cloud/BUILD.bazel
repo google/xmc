@@ -29,10 +29,13 @@ py_library(
         "src/xm_cloud/cli/__init__.py",
         "src/xm_cloud/cli/arg_parsing.py",
         "src/xm_cloud/cli/credentials.py",
+        "src/xm_cloud/cli/experiment_client.py",
         "src/xm_cloud/cli/login_command.py",
         "src/xm_cloud/cli/logout_command.py",
         "src/xm_cloud/cli/loopback_callback.py",
         "src/xm_cloud/cli/main.py",
+        "src/xm_cloud/cli/restart_command.py",
+        "src/xm_cloud/cli/stop_command.py",
         "src/xm_cloud/cli/terminal_text.py",
     ],
     imports = ["src"],
@@ -81,6 +84,24 @@ py_test(
 py_test(
     name = "main_test",
     srcs = ["src/xm_cloud/cli/main_test.py"],
+    deps = [":xm_cloud_cli"],
+)
+
+py_test(
+    name = "experiment_client_test",
+    srcs = ["src/xm_cloud/cli/experiment_client_test.py"],
+    deps = [":xm_cloud_cli"],
+)
+
+py_test(
+    name = "stop_command_test",
+    srcs = ["src/xm_cloud/cli/stop_command_test.py"],
+    deps = [":xm_cloud_cli"],
+)
+
+py_test(
+    name = "restart_command_test",
+    srcs = ["src/xm_cloud/cli/restart_command_test.py"],
     deps = [":xm_cloud_cli"],
 )
 

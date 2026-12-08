@@ -25,7 +25,14 @@ import sys
 from collections.abc import Mapping, Sequence
 from typing import NamedTuple, Protocol, TextIO
 
-from xm_cloud.cli import arg_parsing, login_command, logout_command, terminal_text
+from xm_cloud.cli import (
+    arg_parsing,
+    login_command,
+    logout_command,
+    restart_command,
+    stop_command,
+    terminal_text,
+)
 
 
 class SubcommandRunner(Protocol):
@@ -53,6 +60,14 @@ SUBCOMMANDS: Mapping[str, Subcommand] = {
         login_command.run_login,
     ),
     "logout": Subcommand("Clears cached XMC credentials.", logout_command.run_logout),
+    "stop": Subcommand(
+        "Stops all work units of an XMC experiment.",
+        stop_command.run_stop,
+    ),
+    "restart": Subcommand(
+        "Restarts all work units of an XMC experiment.",
+        restart_command.run_restart,
+    ),
 }
 _HELP_FLAGS = frozenset({"-h", "--help"})
 
