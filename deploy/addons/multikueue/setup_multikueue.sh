@@ -33,26 +33,16 @@ echo "--> 1. Deploying in-cluster k3s MultiKueue worker StatefulSet..."
 kubectl apply -f "${MANIFESTS_DIR}/multikueue-worker.yaml"
 kubectl rollout status statefulset/multikueue-worker -n kueue-system --timeout=180s
 echo "--> 2. Installing JobSet (${JOBSET_VERSION}) and Kueue (${KUEUE_VERSION}) on k3s worker..."
-worker_kubectl apply --server-side \
+kubectl create --dry-run=client -o json \
   -f "https://github.com/kubernetes-sigs/jobset/releases/download/${JOBSET_VERSION}/manifests.yaml" \
-  -f "https://github.com/kubernetes-sigs/kueue/releases/download/${KUEUE_VERSION}/manifests.yaml"
+  -f "https://github.com/kubernetes-sigs/kueue/releases/download/${KUEUE_VERSION}/manifests.yaml" \
+  | python3 "${CONFIGURE_HELPER}" patch-manifests \
+  | worker_kubectl apply --server-side -f -
 worker_kubectl wait --for=condition=Established --timeout=60s \
   crd/jobsets.jobset.x-k8s.io crd/clusterqueues.kueue.x-k8s.io crd/localqueues.kueue.x-k8s.io \
   crd/resourceflavors.kueue.x-k8s.io crd/workloadpriorityclasses.kueue.x-k8s.io
 worker_kubectl wait --for=condition=Available deployment/jobset-controller-manager -n jobset-system --timeout=180s
 worker_kubectl wait --for=condition=Available deployment/kueue-controller-manager -n kueue-system --timeout=180s
-echo "--> 2b. Disabling leader election on single-replica nested controllers..."
-updated_jobset_deploy="$(worker_kubectl get deployment jobset-controller-manager -n jobset-system -o json | python3 "${CONFIGURE_HELPER}" patch-jobset-deployment)"
-if [[ -n "${updated_jobset_deploy}" ]]; then
-  printf '%s\n' "${updated_jobset_deploy}" | worker_kubectl apply -f -
-  worker_kubectl rollout status deployment/jobset-controller-manager -n jobset-system --timeout=180s
-fi
-updated_kueue_cm="$(worker_kubectl get configmap kueue-manager-config -n kueue-system -o json | python3 "${CONFIGURE_HELPER}" patch-kueue-config)"
-if [[ -n "${updated_kueue_cm}" ]]; then
-  printf '%s\n' "${updated_kueue_cm}" | worker_kubectl apply -f -
-  worker_kubectl rollout restart deployment/kueue-controller-manager -n kueue-system
-  worker_kubectl rollout status deployment/kueue-controller-manager -n kueue-system --timeout=180s
-fi
 echo "--> 3. Applying worker WorkloadPriorityClasses and queues on k3s worker..."
 worker_manifests="$(kubectl create --dry-run=client -o yaml -f "${REPO_ROOT}/deploy/helm/templates/wpc" -f "${MANIFESTS_DIR}/worker-queues.yaml")"
 for attempt in {1..15}; do

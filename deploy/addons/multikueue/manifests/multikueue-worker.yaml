@@ -56,7 +56,7 @@ spec:
           # trivy:ignore:KSV-0017 Nightly in-cluster k3s worker requires privileged execution for nested kubelet/containerd.
           securityContext: {privileged: true, readOnlyRootFilesystem: false}
           readinessProbe:
-            httpGet: {path: /readyz, port: 6443, scheme: HTTPS}
+            exec: {command: [kubectl, --kubeconfig=/var/lib/rancher/k3s/k3s.yaml, get, --raw=/readyz]}
             initialDelaySeconds: 10
             periodSeconds: 10
             timeoutSeconds: 5

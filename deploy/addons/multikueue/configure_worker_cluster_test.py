@@ -15,13 +15,48 @@
 
 from __future__ import annotations
 
+import io
+import json
 import unittest
 from datetime import UTC, datetime
+from unittest import mock
 
 from deploy.addons.multikueue import configure_worker_cluster
 
 
 class DisableJobsetLeaderElectionTest(unittest.TestCase):
+    def test_appends_flag_to_upstream_v0_12_args_and_sets_recreate(self) -> None:
+        deployment = {
+            "spec": {
+                "strategy": {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": "25%"}},
+                "template": {
+                    "spec": {
+                        "containers": [
+                            {
+                                "name": "manager",
+                                "args": [
+                                    "--config=/controller_manager_config.yaml",
+                                    "--zap-log-level=2",
+                                ],
+                            }
+                        ]
+                    }
+                },
+            }
+        }
+        updated, changed = configure_worker_cluster.disable_jobset_leader_election(deployment)
+        self.assertTrue(changed)
+        self.assertEqual(updated["spec"]["strategy"], {"type": "Recreate"})
+        args = updated["spec"]["template"]["spec"]["containers"][0]["args"]
+        self.assertEqual(
+            args,
+            [
+                "--config=/controller_manager_config.yaml",
+                "--zap-log-level=2",
+                "--leader-elect=false",
+            ],
+        )
+
     def test_replaces_existing_leader_elect_flag(self) -> None:
         deployment = {
             "spec": {
@@ -42,9 +77,10 @@ class DisableJobsetLeaderElectionTest(unittest.TestCase):
         args = updated["spec"]["template"]["spec"]["containers"][0]["args"]
         self.assertEqual(args, ["--zap-log-level=2", "--leader-elect=false"])
 
-    def test_idempotent_when_already_disabled(self) -> None:
+    def test_idempotent_when_already_disabled_and_recreate(self) -> None:
         deployment = {
             "spec": {
+                "strategy": {"type": "Recreate"},
                 "template": {
                     "spec": {
                         "containers": [
@@ -54,7 +90,7 @@ class DisableJobsetLeaderElectionTest(unittest.TestCase):
                             }
                         ]
                     }
-                }
+                },
             }
         }
         _, changed = configure_worker_cluster.disable_jobset_leader_election(deployment)
@@ -93,6 +129,48 @@ class DisableKueueLeaderElectionTest(unittest.TestCase):
             updated["data"]["controller_manager_config.yaml"],
         )
 
+    def test_inserts_into_existing_leader_election_section_without_key(self) -> None:
+        cm = {
+            "data": {
+                "controller_manager_config.yaml": (
+                    "kind: Configuration\n"
+                    "leaderElection:\n"
+                    "  resourceName: c1f6bfd2.kueue.x-k8s.io\n"
+                )
+            }
+        }
+        updated, changed = configure_worker_cluster.disable_kueue_configmap_leader_election(cm)
+        self.assertTrue(changed)
+        self.assertEqual(
+            updated["data"]["controller_manager_config.yaml"],
+            (
+                "kind: Configuration\n"
+                "leaderElection:\n"
+                "  leaderElect: false\n"
+                "  resourceName: c1f6bfd2.kueue.x-k8s.io\n"
+            ),
+        )
+
+    def test_ignores_indented_nested_leader_election_and_updates_top_level(self) -> None:
+        cm = {
+            "data": {
+                "controller_manager_config.yaml": (
+                    "foo:\n  leaderElection:\n    x: 1\nleaderElection:\n  leaderElect: true\n"
+                )
+            }
+        }
+        updated, changed = configure_worker_cluster.disable_kueue_configmap_leader_election(cm)
+        self.assertTrue(changed)
+        self.assertEqual(
+            updated["data"]["controller_manager_config.yaml"],
+            ("foo:\n  leaderElection:\n    x: 1\nleaderElection:\n  leaderElect: false\n"),
+        )
+
+    def test_rejects_inline_leader_election_yaml(self) -> None:
+        cm = {"data": {"controller_manager_config.yaml": "leaderElection: {leaderElect: true}\n"}}
+        with self.assertRaises(ValueError):
+            configure_worker_cluster.disable_kueue_configmap_leader_election(cm)
+
     def test_idempotent_when_already_false(self) -> None:
         cm = {
             "data": {
@@ -122,6 +200,54 @@ class DisableKueueLeaderElectionTest(unittest.TestCase):
         self.assertEqual(
             updated["data"]["controller_manager_config.yaml"],
             "leaderElection:\n  leaderElect: false\n",
+        )
+
+
+class PatchManifestsTest(unittest.TestCase):
+    def test_patches_jobset_kueue_deployments_and_configmap_in_list(self) -> None:
+        manifest_list = {
+            "apiVersion": "v1",
+            "kind": "List",
+            "items": [
+                {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "kueue-system"}},
+                {
+                    "apiVersion": "apps/v1",
+                    "kind": "Deployment",
+                    "metadata": {"name": "jobset-controller-manager"},
+                    "spec": {
+                        "template": {
+                            "spec": {
+                                "containers": [{"name": "manager", "args": ["--zap-log-level=2"]}]
+                            }
+                        }
+                    },
+                },
+                {
+                    "apiVersion": "apps/v1",
+                    "kind": "Deployment",
+                    "metadata": {"name": "kueue-controller-manager"},
+                    "spec": {},
+                },
+                {
+                    "apiVersion": "v1",
+                    "kind": "ConfigMap",
+                    "metadata": {"name": "kueue-manager-config"},
+                    "data": {
+                        "controller_manager_config.yaml": "leaderElection:\n  leaderElect: true\n"
+                    },
+                },
+            ],
+        }
+        updated, changed = configure_worker_cluster.patch_manifests(manifest_list)
+        self.assertTrue(changed)
+        self.assertEqual(updated["items"][1]["spec"]["strategy"], {"type": "Recreate"})
+        self.assertEqual(
+            updated["items"][1]["spec"]["template"]["spec"]["containers"][0]["args"],
+            ["--zap-log-level=2", "--leader-elect=false"],
+        )
+        self.assertEqual(updated["items"][2]["spec"]["strategy"], {"type": "Recreate"})
+        self.assertIn(
+            "leaderElect: false", updated["items"][3]["data"]["controller_manager_config.yaml"]
         )
 
 
@@ -220,6 +346,88 @@ class SelectExpiredFinishedJobsetsTest(unittest.TestCase):
             ),
             [],
         )
+
+
+class MainCliTest(unittest.TestCase):
+    def test_patch_kueue_config_emits_empty_stdout_when_unchanged(self) -> None:
+        cm = {"data": {"controller_manager_config.yaml": "leaderElection:\n  leaderElect: false\n"}}
+        stdout = io.StringIO()
+        with (
+            mock.patch("sys.stdin", io.StringIO(json.dumps(cm))),
+            mock.patch("sys.stdout", stdout),
+        ):
+            rc = configure_worker_cluster.main(["patch-kueue-config"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(stdout.getvalue(), "")
+
+    def test_patch_jobset_deployment_emits_json_when_changed(self) -> None:
+        deploy = {
+            "spec": {
+                "template": {
+                    "spec": {"containers": [{"name": "manager", "args": ["--zap-log-level=2"]}]}
+                }
+            }
+        }
+        stdout = io.StringIO()
+        with (
+            mock.patch("sys.stdin", io.StringIO(json.dumps(deploy))),
+            mock.patch("sys.stdout", stdout),
+        ):
+            rc = configure_worker_cluster.main(["patch-jobset-deployment"])
+        self.assertEqual(rc, 0)
+        parsed = json.loads(stdout.getvalue())
+        self.assertEqual(parsed["spec"]["strategy"], {"type": "Recreate"})
+
+    def test_patch_manifests_always_emits_json(self) -> None:
+        manifest_list = {"kind": "List", "items": [{"kind": "Namespace"}]}
+        stdout = io.StringIO()
+        with (
+            mock.patch("sys.stdin", io.StringIO(json.dumps(manifest_list))),
+            mock.patch("sys.stdout", stdout),
+        ):
+            rc = configure_worker_cluster.main(["patch-manifests"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(stdout.getvalue()), manifest_list)
+
+    def test_expired_jobsets_emits_one_name_per_line(self) -> None:
+        jobsets = {
+            "items": [
+                {
+                    "metadata": {"name": "js-b"},
+                    "status": {
+                        "conditions": [
+                            {
+                                "type": "Completed",
+                                "status": "True",
+                                "lastTransitionTime": "2026-11-01T00:00:00Z",
+                            }
+                        ]
+                    },
+                },
+                {
+                    "metadata": {"name": "js-a"},
+                    "status": {
+                        "conditions": [
+                            {
+                                "type": "Failed",
+                                "status": "True",
+                                "lastTransitionTime": "2026-11-02T00:00:00Z",
+                            }
+                        ]
+                    },
+                },
+            ]
+        }
+        stdout = io.StringIO()
+        with (
+            mock.patch("sys.stdin", io.StringIO(json.dumps(jobsets))),
+            mock.patch("sys.stdout", stdout),
+        ):
+            rc = configure_worker_cluster.main(
+                ["expired-jobsets", "--max-age-days", "7", "--now", "2026-12-07T15:00:00Z"]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(stdout.getvalue(), "js-a\njs-b\n")
 
 
 if __name__ == "__main__":
