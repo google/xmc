@@ -28,7 +28,8 @@ from xmc.types import Metric, format_metric_batch_payload, is_valid_metric_name
 def _exec_fresh_types_module() -> types.ModuleType:
     """Executes xmc/types.py into a new module object, leaving sys.modules intact."""
     spec = importlib.util.find_spec("xmc.types")
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

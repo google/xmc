@@ -105,6 +105,17 @@ const ALERT_PROFILES = {
       ['Verification Assertions', verifyOutcome],
     ],
   },
+  'examples-e2e-postgres': {
+    labelName: 'nightly-postgres-failure',
+    title: 'Nightly PostgreSQL Test Suite Failure',
+    heading: '🐘 Nightly PostgreSQL E2E Test Suite Failed',
+    description: 'The automated nightly test suite against the `xmc-nightly-pg` (PostgreSQL) deployment encountered a failure.',
+    resultRows: ({ xid, triggerOutcome = 'unknown', verifyOutcome = 'unknown' }) => [
+      ['Experiment XID', xid || 'N/A'],
+      ['Trigger Action', triggerOutcome],
+      ['Verification Assertions', verifyOutcome],
+    ],
+  },
   'unit-tests': {
     labelName: 'nightly-unit-test-failure',
     title: 'Nightly Uncached Unit Test Failure',

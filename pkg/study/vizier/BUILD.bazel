@@ -44,9 +44,9 @@ go_test(
     size = "small",
     srcs = [
         "adapter_test.go",
-        "client_test.go",
         "convert_test.go",
         "resolver_test.go",
+        "vizier_test.go",
     ],
     embed = [":vizier"],
     deps = [

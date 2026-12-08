@@ -32,6 +32,7 @@ import (
 	"xmanager_cloud/cmd/study_controller/config"
 	"xmanager_cloud/cmd/study_controller/essclient"
 	"xmanager_cloud/cmd/study_controller/worker"
+	"xmanager_cloud/internal/kubernetes/common/constants"
 	"xmanager_cloud/internal/logging"
 	"xmanager_cloud/internal/task_queue_redis/redisclient"
 	"xmanager_cloud/pkg/components/crreader"
@@ -94,14 +95,16 @@ func listenAndServe(ctx context.Context, cfg config.Config) error {
 			logging.Warn(ctx, "Failed to close ESS client", "error", closeErr)
 		}
 	}()
+	consumerClient := worker.NewRedisConsumer(cfg.RedisAddr)
+	scheduler := redisclient.NewDelayedPublisherWithClient(consumerClient.Client, constants.RedisStudyReconcileStream)
 	newReconciler := func(vc *vizier.Client) (worker.ReconcileFunc, error) {
 		engine, err := vizier.NewEngine(vc)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create Vizier engine: %w", err)
 		}
-		return worker.NewESSReconciler(essClient, engine)
+		return worker.NewESSReconciler(essClient, engine, scheduler)
 	}
-	return serveWithClient(ctx, lis, worker.NewRedisConsumer(cfg.RedisAddr), newReconciler, cfg.ComponentsNamespace, crreader.NewK8sGetter)
+	return serveWithClient(ctx, lis, consumerClient, newReconciler, cfg.ComponentsNamespace, crreader.NewK8sGetter)
 }
 
 func serveWithClient(
@@ -156,6 +159,10 @@ func serveWithClient(
 
 	consumer := worker.Start(ctx, client, handler)
 	defer stopConsumer(ctx, consumer)
+
+	promoter := redisclient.NewDelayedPromoter(client.Client, constants.RedisStudyReconcileStream, redisclient.DelayedPromoterConfig{})
+	promoter.Start(ctx)
+	defer stopPromoter(promoter)
 	return <-serveErr
 }
 
@@ -184,6 +191,15 @@ func resolveAndDialVizier(ctx context.Context, ns string, newGetter func() (crre
 		return nil, err
 	}
 	return vizier.Dial(endpoint)
+}
+
+// stopPromoter stops the delayed promoter and waits for its loop to exit.
+func stopPromoter(promoter *redisclient.DelayedPromoter) {
+	if promoter == nil {
+		return
+	}
+	promoter.Stop()
+	promoter.Wait()
 }
 
 // stopConsumer stops consumer, logging rather than returning a failure: it runs on shutdown.

@@ -839,10 +839,14 @@ describe('resolveAlertProfile', () => {
 
   test('returns the named profile', () => {
     assert.equal(resolveAlertProfile('unit-tests'), ALERT_PROFILES['unit-tests']);
+    assert.equal(resolveAlertProfile('examples-e2e-postgres'), ALERT_PROFILES['examples-e2e-postgres']);
   });
 
   test('throws for an unknown profile name', () => {
-    assert.throws(() => resolveAlertProfile('nope'), /Unknown ALERT_PROFILE 'nope'; expected one of: examples-e2e, unit-tests/);
+    assert.throws(
+      () => resolveAlertProfile('nope'),
+      /Unknown ALERT_PROFILE 'nope'; expected one of: examples-e2e, examples-e2e-postgres, unit-tests/
+    );
   });
 
   test('gives every profile a distinct issue label', () => {
@@ -1003,5 +1007,28 @@ describe('unit-tests alert profile', () => {
       if (origProfile === undefined) delete process.env.ALERT_PROFILE;
       else process.env.ALERT_PROFILE = origProfile;
     }
+  });
+});
+
+describe('examples-e2e-postgres alert profile', () => {
+  test('formats PostgreSQL nightly examples results with distinct label', () => {
+    const body = formatFailureIssueBody({
+      owner: 'google',
+      repo: 'xmc',
+      runId: 99,
+      sha: 'abcdef1234567890abcdef1234567890abcdef12',
+      xid: '12345',
+      triggerOutcome: 'success',
+      verifyOutcome: 'failure',
+      activeOwners: ['userA'],
+      profile: ALERT_PROFILES['examples-e2e-postgres'],
+    });
+
+    assert.equal(ALERT_PROFILES['examples-e2e-postgres'].labelName, 'nightly-postgres-failure');
+    assert.ok(body.startsWith('### 🐘 Nightly PostgreSQL E2E Test Suite Failed'));
+    assert.ok(body.includes('`xmc-nightly-pg`'));
+    assert.ok(body.includes('| **Experiment XID** | `12345` |'));
+    assert.ok(body.includes('| **Verification Assertions** | `failure` |'));
+    assert.ok(body.includes('cc @userA'));
   });
 });

@@ -33,6 +33,7 @@ import (
 
 const (
 	defaultLeaseTTL         = 70 * time.Second
+	releaseFailureTickDelay = defaultLeaseTTL + 5*time.Second
 	defaultReconcileTimeout = 60 * time.Second
 	defaultReleaseTimeout   = 2 * time.Second
 	studyLockKeyPrefix      = "xmc:study-reconcile-lock:"
@@ -77,15 +78,17 @@ func (r redisLocker) Acquire(ctx context.Context, key string) (Lease, error) {
 }
 
 // ReconcileFunc reconciles the study identified by xid under a held per-study lease.
-type ReconcileFunc func(ctx context.Context, xid int64) error
+// It returns nextTick > 0 when HandleTask should schedule the next tick after releasing the lease.
+type ReconcileFunc func(ctx context.Context, xid int64) (nextTick time.Duration, err error)
 
-func noopReconcile(context.Context, int64) error { return nil }
-func studyLockKey(xid int64) string              { return fmt.Sprintf("%s%d", studyLockKeyPrefix, xid) }
+func noopReconcile(context.Context, int64) (time.Duration, error) { return 0, nil }
+func studyLockKey(xid int64) string                               { return fmt.Sprintf("%s%d", studyLockKeyPrefix, xid) }
 
 // HandlerParams configures a study reconcile Handler.
 type HandlerParams struct {
 	Locker                           Locker
 	Reconcile                        ReconcileFunc
+	Scheduler                        StudyReconcileScheduler
 	ReconcileTimeout, ReleaseTimeout time.Duration
 }
 
@@ -93,6 +96,7 @@ type HandlerParams struct {
 type Handler struct {
 	locker                           Locker
 	reconcile                        ReconcileFunc
+	scheduler                        StudyReconcileScheduler
 	reconcileTimeout, releaseTimeout time.Duration
 }
 
@@ -109,7 +113,8 @@ func NewRedisHandler(consumer *redisclient.ConsumerClient, reconcile ReconcileFu
 	if err != nil {
 		return nil, err
 	}
-	return NewHandler(HandlerParams{Locker: redisLocker{locker: locker}, Reconcile: reconcile})
+	scheduler := redisclient.NewDelayedPublisherWithClient(consumer.Client, constants.RedisStudyReconcileStream)
+	return NewHandler(HandlerParams{Locker: redisLocker{locker: locker}, Reconcile: reconcile, Scheduler: scheduler})
 }
 
 // NewHandler validates p and returns a Handler with defaults applied to zero-valued parameters.
@@ -135,6 +140,7 @@ func NewHandler(p HandlerParams) (*Handler, error) {
 	return &Handler{
 		locker:           p.Locker,
 		reconcile:        p.Reconcile,
+		scheduler:        p.Scheduler,
 		reconcileTimeout: p.ReconcileTimeout,
 		releaseTimeout:   p.ReleaseTimeout,
 	}, nil
@@ -148,7 +154,8 @@ func (h *Handler) HandleTask(ctx context.Context, workerID, data string) rediscl
 		logging.Warn(ctx, "Dropping invalid study reconcile tick", "worker_id", workerID, "payload_bytes", len(data), "error", err)
 		return redisclient.TaskResult{WasRunSuccessful: false, ShouldBeRetried: false, Error: err}
 	}
-	ctx = logging.WithExperimentName(ctx, validator.ConstructExperimentName(xid))
+	name := validator.ConstructExperimentName(xid)
+	ctx = logging.WithExperimentName(ctx, name)
 	lease, err := h.locker.Acquire(ctx, studyLockKey(xid))
 	if errors.Is(err, redislock.ErrNotAcquired) {
 		reconcileTicksTotal.WithLabelValues(outcomeContended).Inc()
@@ -160,12 +167,27 @@ func (h *Handler) HandleTask(ctx context.Context, workerID, data string) rediscl
 		logging.Warn(ctx, "Failed to acquire study reconcile lock", "worker_id", workerID, "error", err)
 		return redisclient.TaskResult{WasRunSuccessful: false, ShouldBeRetried: true, Error: err}
 	}
-	if err := h.reconcileWithLease(ctx, workerID, xid, lease); err != nil {
-		if errors.Is(err, study.ErrInvalidStudyConfig) && ctx.Err() == nil {
-			reconcileTicksTotal.WithLabelValues(outcomeInvalidStudy).Inc()
-			logging.Warn(ctx, "Dropping invalid study config tick", "worker_id", workerID)
-			return redisclient.TaskResult{WasRunSuccessful: false, ShouldBeRetried: false, Error: err}
+	nextTick, releaseErr, err := h.reconcileWithLease(ctx, workerID, xid, lease)
+	if errors.Is(err, study.ErrInvalidStudyConfig) && ctx.Err() == nil {
+		if h.scheduler != nil {
+			cancelReconcileTick(ctx, h.scheduler, xid)
 		}
+		reconcileTicksTotal.WithLabelValues(outcomeInvalidStudy).Inc()
+		logging.Warn(ctx, "Dropping invalid study config tick", "worker_id", workerID)
+		return redisclient.TaskResult{WasRunSuccessful: false, ShouldBeRetried: false, Error: err}
+	}
+	if nextTick > 0 && h.scheduler != nil {
+		var schedErr error
+		if releaseErr != nil && !errors.Is(releaseErr, redislock.ErrLeaseLost) {
+			schedErr = scheduleReconcileTickWith(ctx, h.scheduler.PostponeDelayedMessage, name, xid, releaseFailureTickDelay)
+		} else {
+			schedErr = scheduleReconcileTick(ctx, h.scheduler, name, xid, nextTick)
+		}
+		if schedErr != nil {
+			err = errors.Join(err, schedErr)
+		}
+	}
+	if err != nil {
 		reconcileTicksTotal.WithLabelValues(outcomeRetryError).Inc()
 		logErr := err
 		if errors.Is(err, study.ErrInvalidStudyConfig) {
@@ -179,26 +201,30 @@ func (h *Handler) HandleTask(ctx context.Context, workerID, data string) rediscl
 	return redisclient.TaskResult{WasRunSuccessful: true}
 }
 
-func (h *Handler) reconcileWithLease(ctx context.Context, workerID string, xid int64, lease Lease) error {
+func (h *Handler) reconcileWithLease(ctx context.Context, workerID string, xid int64, lease Lease) (nextTick time.Duration, releaseErr error, err error) {
 	reconcileCtx, cancel := context.WithTimeout(ctx, h.reconcileTimeout)
-	defer h.releaseLease(ctx, workerID, lease)
+	defer func() {
+		releaseErr = h.releaseLease(ctx, workerID, lease)
+	}()
 	defer cancel()
-	if err := h.reconcile(reconcileCtx, xid); err != nil {
-		return err
+	nextTick, err = h.reconcile(reconcileCtx, xid)
+	if err == nil {
+		err = reconcileCtx.Err()
 	}
-	return reconcileCtx.Err()
+	return nextTick, nil, err
 }
 
-func (h *Handler) releaseLease(ctx context.Context, workerID string, lease Lease) {
+func (h *Handler) releaseLease(ctx context.Context, workerID string, lease Lease) error {
 	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.releaseTimeout)
 	defer cancel()
 	err := lease.Release(releaseCtx)
 	if err == nil {
-		return
+		return nil
 	}
 	msg := "Failed to release study reconcile lock"
 	if errors.Is(err, redislock.ErrLeaseLost) {
 		msg = "Study reconcile lock lease was already lost before release"
 	}
 	logging.Warn(ctx, msg, "worker_id", workerID, "error", err)
+	return err
 }

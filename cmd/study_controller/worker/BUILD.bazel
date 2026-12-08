@@ -39,6 +39,7 @@ go_library(
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//status",
         "@org_golang_google_protobuf//encoding/protojson",
+        "@org_golang_google_protobuf//proto",
     ],
 )
 
@@ -53,6 +54,7 @@ go_test(
     embed = [":worker"],
     deps = [
         "//api/protos/experiment",
+        "//api/protos/task_queue:task_go_proto",
         "//internal/experiment/experimenttest",
         "//internal/kubernetes/common/constants",
         "//internal/logging",
@@ -64,6 +66,7 @@ go_test(
         "@com_github_redis_go_redis_v9//:go-redis",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//encoding/protojson",
         "@org_golang_google_protobuf//testing/protocmp",
     ],
 )
