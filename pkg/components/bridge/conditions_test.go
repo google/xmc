@@ -16,6 +16,7 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -27,11 +28,12 @@ func TestSetReadiness_KstatusConditions(t *testing.T) {
 		name            string
 		ready           string
 		reason          string
+		wantNoReady     bool
 		wantReconciling string
 		wantStalled     string
 	}{
 		{name: "healthy settled", ready: ConditionStatusTrue, reason: ReasonComponentHealthy},
-		{name: "disabled settled", ready: ConditionStatusFalse, reason: reasonComponentDisabled},
+		{name: "disabled settled", ready: ConditionStatusFalse, reason: reasonComponentDisabled, wantNoReady: true},
 		{name: "initial sync pending", ready: ConditionStatusUnknown, reason: ReasonInitialSyncPending, wantReconciling: ReasonProgressing},
 		{name: "helm upgrade pending", ready: ConditionStatusFalse, reason: ReasonHelmUpgradePending, wantReconciling: ReasonUpgradePending},
 		{name: "dependencies not ready", ready: ConditionStatusFalse, reason: ReasonDependenciesNotReady, wantReconciling: ReasonDependenciesPending},
@@ -65,7 +67,11 @@ func TestSetReadiness_KstatusConditions(t *testing.T) {
 			res := &ReconcileResult{}
 			setReadiness(res, ReconcileComponentInput{Generation: 3}, tt.ready, tt.reason, "msg")
 			readyCond := findCondition(res.Conditions, ConditionTypeReady)
-			if readyCond == nil || readyCond.Status != tt.ready || readyCond.Reason != tt.reason {
+			if tt.wantNoReady {
+				if readyCond != nil {
+					t.Errorf("unexpected Ready condition for %s: %+v", tt.name, readyCond)
+				}
+			} else if readyCond == nil || readyCond.Status != tt.ready || readyCond.Reason != tt.reason {
 				t.Errorf("Ready condition = %+v, want status=%s reason=%s", readyCond, tt.ready, tt.reason)
 			}
 			recCond := findCondition(res.Conditions, ConditionTypeReconciling)
@@ -310,5 +316,28 @@ func TestSyncReadyToCMS_PreservesReadyTransitionTimeAcrossHeartbeats(t *testing.
 	}
 	if ready := findCondition(res3.Conditions, ConditionTypeReady); ready == nil || !ready.LastTransitionTime.Equal(initialLTT) {
 		t.Errorf("pass 3: Ready.LastTransitionTime = %v, want %v", ready, initialLTT)
+	}
+}
+
+func TestRecordCMSSyncFailure_SettledDisabledKeepsReadyOmitted(t *testing.T) {
+	in := ReconcileComponentInput{
+		Namespace:                  "xmc",
+		Name:                       "redpanda",
+		Generation:                 2,
+		Enabled:                    false,
+		ExistingObservedGeneration: 2,
+		ExistingState:              componentspb.ComponentState_COMPONENT_STATE_DISABLED,
+	}
+	res := &ReconcileResult{}
+	recordCMSSyncFailure(res, in, errors.New("cms unavailable"))
+
+	synced := findCondition(res.Conditions, ConditionTypeSynced)
+	if synced == nil || synced.Status != ConditionStatusFalse || synced.Reason != ReasonCMSSyncFailed {
+		t.Errorf("Synced condition = %+v, want False/%s", synced, ReasonCMSSyncFailed)
+	}
+	for _, condType := range []string{ConditionTypeReady, ConditionTypeReconciling, ConditionTypeStalled} {
+		if c := findCondition(res.Conditions, condType); c != nil {
+			t.Errorf("unexpected %s condition on settled disabled CMS failure: %+v", condType, c)
+		}
 	}
 }

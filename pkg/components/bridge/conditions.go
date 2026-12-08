@@ -138,12 +138,17 @@ func setCondition(conditions *[]Condition, existing []Condition, condType, statu
 }
 
 // setReadiness records the Ready condition and manages kstatus abnormal-true conditions (Reconciling and Stalled).
-// Settled states (Ready=True or ComponentDisabled) omit both Reconciling and Stalled.
+// Settled states (Ready=True or ComponentDisabled) omit both Reconciling and Stalled; ComponentDisabled also omits
+// Ready because kstatus evaluates Ready=False as InProgress regardless of reason.
 func setReadiness(res *ReconcileResult, in ReconcileComponentInput, ready, reason, msg string) {
-	setCondition(&res.Conditions, in.ExistingConditions, ConditionTypeReady, ready, in.Generation, reason, msg)
 	deleteCondition(&res.Conditions, ConditionTypeReconciling)
 	deleteCondition(&res.Conditions, ConditionTypeStalled)
-	if ready == ConditionStatusTrue || reason == reasonComponentDisabled {
+	if reason == reasonComponentDisabled {
+		deleteCondition(&res.Conditions, ConditionTypeReady)
+		return
+	}
+	setCondition(&res.Conditions, in.ExistingConditions, ConditionTypeReady, ready, in.Generation, reason, msg)
+	if ready == ConditionStatusTrue {
 		return
 	}
 	if isStalledReason(reason) {
@@ -251,6 +256,12 @@ func recordCMSSyncFailure(res *ReconcileResult, in ReconcileComponentInput, err 
 	preserveExistingAccess(res, in.ExistingAccess)
 	existingReady := findCondition(in.ExistingConditions, ConditionTypeReady)
 	if existingReady == nil {
+		if !in.Enabled && in.ExistingState == componentspb.ComponentState_COMPONENT_STATE_DISABLED {
+			deleteCondition(&res.Conditions, ConditionTypeReady)
+			deleteCondition(&res.Conditions, ConditionTypeReconciling)
+			deleteCondition(&res.Conditions, ConditionTypeStalled)
+			return
+		}
 		setReadiness(res, in, ConditionStatusUnknown, ReasonInitialSyncPending, err.Error())
 		return
 	}
