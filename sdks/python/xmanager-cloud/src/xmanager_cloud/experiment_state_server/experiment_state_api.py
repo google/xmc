@@ -35,6 +35,8 @@ from xmanager_cloud.experiment_state_server.proto import (
 # `xmanager_cloud.experiment_state_server.experiment_state_api`.
 AuditMetadataInterceptor = grpc_auth.AuditMetadataInterceptor
 AuthMetadataPlugin = grpc_auth.AuthMetadataPlugin
+BearerAuthInterceptor = grpc_auth.BearerAuthInterceptor
+IamIdTokenProvider = grpc_auth.IamIdTokenProvider
 get_current_user_email = grpc_auth.get_current_user_email
 
 
@@ -70,6 +72,8 @@ class ExperimentStateGRpcApi:
                 resolving authentication fails.
             ValueError: If the endpoint target or authentication configuration
                 is invalid.
+            grpc.FutureTimeoutError: If an `http://` or insecure-fallback
+                channel is not ready in time.
         """
         target = grpc_auth.get_xmanager_endpoint() if endpoint is None else endpoint
         self._stub, self._channel = _create_experiment_state_server_stub(target)
@@ -151,6 +155,8 @@ def get_experiment_state_api() -> ExperimentStateGRpcApi:
             resolving authentication fails.
         ValueError: If the endpoint target or authentication configuration
             is invalid.
+        grpc.FutureTimeoutError: If an `http://` or insecure-fallback channel
+            is not ready in time.
     """
     global _API_SINGLETON
     with _API_SINGLETON_LOCK:

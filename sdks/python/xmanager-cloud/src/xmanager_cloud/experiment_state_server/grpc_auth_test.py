@@ -17,13 +17,18 @@
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import contextlib
 import datetime
+import io
 import json
 import os
 import pathlib
 import tempfile
+import threading
+import types
 import unittest
+import uuid
 from collections import namedtuple
 from collections.abc import Iterable, Iterator
 from typing import Any
@@ -40,6 +45,10 @@ from xm_cloud.cli import login_command
 from xmanager_cloud.experiment_state_server import grpc_auth
 
 _ClientCallDetails = namedtuple("_ClientCallDetails", ("method", "timeout", "metadata"))
+# A credentials file under a directory that does not exist, so `load_credentials`
+# returns {} without a warning and never reads the real HOME.
+_NO_CLI_PATH = pathlib.Path(tempfile.gettempdir()) / f"xmc-absent-{uuid.uuid4().hex}" / "c.json"
+_NO_CLI_CREDS = {"XMC_CREDENTIALS_FILE": str(_NO_CLI_PATH)}
 
 
 def _future_epoch(delta_sec: int = 600) -> int:
@@ -670,6 +679,200 @@ class AuthMetadataAndAuditInterceptorTest(unittest.TestCase):
                     grpc_auth.AuditMetadataInterceptor(bad_email)
 
 
+class IamIdTokenProviderAndBearerInterceptorTest(unittest.TestCase):
+    """Tests for IamIdTokenProvider and BearerAuthInterceptor."""
+
+    _SA = "sa@proj.iam.gserviceaccount.com"
+    _ERR = "Failed to get identity token"
+
+    @contextlib.contextmanager
+    def _patch_iam(self, resp: Any, creds: Any = None, err: Any = None, stage: str = "ok") -> Any:
+        creds = creds or mock.MagicMock(valid=True)
+        req_s, sess = mock.MagicMock(), _make_session(resp)
+        sess.post.return_value = resp
+        kw: dict[str, Any] = {"side_effect": err} if err else {"return_value": (creds, "p")}
+        p1 = mock.patch.object(requests, "Session", return_value=req_s)
+        p2 = mock.patch.object(auth_requests, "AuthorizedSession", return_value=sess)
+        with mock.patch.object(google.auth, "default", **kw) as default, p1, p2 as authed:
+            try:
+                yield sess
+            finally:
+                req = default.call_args.kwargs["request"]
+                self.assertIsInstance(req, grpc_auth._BoundedTimeoutRequest)
+                self.assertIsInstance(req, auth_requests.Request)
+                self.assertIs(req.session, req_s)
+                default.assert_called_once_with(scopes=list(grpc_auth._IAM_SCOPES), request=req)
+                if not creds.valid and err is None:
+                    creds.refresh.assert_called_once_with(req)
+                has_auth = stage in ("ok", "post")
+                if has_auth:
+                    authed.assert_called_once_with(creds, auth_request=req)
+                ex, cl = sess.__exit__.call_count, req_s.close.call_count
+                self.assertEqual((ex, cl), (int(has_auth), 1))
+                if stage == "ok":
+                    resp.close.assert_called_once()
+
+    def _fetch(self, provider: Any, resp: Any, creds: Any = None) -> Any:
+        """Calls `provider()` with ADC, `requests.Session`, and `AuthorizedSession` mocked."""
+        with self._patch_iam(resp, creds) as sess:
+            provider()
+        return sess
+
+    def test_iam_provider_posts_bounded_request_and_caches_until_ttl(self) -> None:
+        provider = grpc_auth.IamIdTokenProvider(f" {self._SA} ", " aud-123 ")
+        creds = mock.MagicMock(valid=False)
+        no_adc = mock.patch.object(google.auth, "default", side_effect=AssertionError("no ADC"))
+        ticks = [100.0, 3399.0, 3400.0, 3401.0, 3402.0]
+        with mock.patch.object(grpc_auth.time, "monotonic", side_effect=ticks):
+            sess = self._fetch(provider, _make_http_response(200, {"token": " tok-1 "}), creds)
+            with no_adc:
+                self.assertEqual(provider(), "tok-1")
+            with self.assertRaisesRegex(RuntimeError, self._ERR):
+                self._fetch(provider, _make_http_response(500, {}))
+            self._fetch(provider, _make_http_response(200, {"token": "tok-2"}))
+            with no_adc:
+                self.assertEqual(provider(), "tok-2")
+        url = f"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{self._SA}:generateIdToken"
+        body = {"audience": "aud-123", "includeEmail": True}
+        sess.post.assert_called_once_with(
+            url, json=body, timeout=grpc_auth._HTTP_TIMEOUT_SEC, allow_redirects=False, stream=True
+        )
+
+    def test_iam_provider_percent_encodes_the_service_account_in_the_url(self) -> None:
+        provider = grpc_auth.IamIdTokenProvider("a%b@proj.iam.gserviceaccount.com", "aud")
+        sess = self._fetch(provider, _make_http_response(200, {"token": "t"}))
+        self.assertIn("/serviceAccounts/a%25b@proj.", sess.post.call_args.args[0])
+
+    def test_iam_provider_fetches_once_for_concurrent_callers(self) -> None:
+        provider = grpc_auth.IamIdTokenProvider(self._SA, "aud")
+        resp = _make_http_response(200, {"token": "tok"})
+        started, entered, release = (threading.Event() for _ in range(3))
+
+        def slow_post(*_: Any, **__: Any) -> mock.MagicMock:
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError("release not signaled")
+            return resp
+
+        def call_second() -> str:
+            entered.set()
+            return provider()
+
+        with self._patch_iam(resp) as sess, concurrent.futures.ThreadPoolExecutor(2) as pool:
+            sess.post.side_effect = slow_post
+            try:
+                first = pool.submit(provider)
+                self.assertTrue(started.wait(5))
+                second = pool.submit(call_second)
+                self.assertTrue(entered.wait(5))
+                with self.assertRaises(concurrent.futures.TimeoutError):
+                    second.result(0.05)
+            finally:
+                release.set()
+            self.assertEqual((first.result(5), second.result(5)), ("tok", "tok"))
+        sess.post.assert_called_once()
+
+    def test_iam_provider_rejects_url_injection_and_invalid_audience(self) -> None:
+        sa, iam = self._SA, grpc_auth.IamIdTokenProvider
+        bad: list[Any] = [f"{sa}:generateAccessToken#", f"../other/{sa}", "sa@p..com"]
+        bad.extend([f"{sa}?alt=json", "a" * 251 + "@p.com", "not-an-email", "", None])
+        for bad_sa in bad:
+            with self.subTest(bad_sa=bad_sa), self.assertRaises(ValueError):
+                iam(bad_sa, "aud-123")
+        longest_sa = "a" * 250 + "@p.com"  # 256 characters, the maximum accepted.
+        sess = self._fetch(iam(longest_sa, "aud"), _make_http_response(200, {"token": "t"}))
+        self.assertIn(f"/{longest_sa}:generateIdToken", sess.post.call_args.args[0])
+        for bad_aud in ("", "  ", "bad\r\naud", "a" * (grpc_auth._MAX_IDENTITY_LEN + 1)):
+            with self.subTest(bad_aud=bad_aud), self.assertRaises(ValueError):
+                iam(sa, bad_aud)
+
+    def test_iam_provider_wraps_adc_refresh_and_post_failures(self) -> None:
+        provider = grpc_auth.IamIdTokenProvider(self._SA, "aud-123")
+        cases: tuple[tuple[str, Exception], ...] = (
+            ("default", google_auth_exceptions.DefaultCredentialsError("no adc")),
+            ("refresh", google_auth_exceptions.TransportError("refresh failed")),
+            ("post", requests.ConnectionError("iam unreachable")),
+        )
+        for stage, err in cases:
+            creds = mock.MagicMock(valid=(stage != "refresh"))
+            creds.refresh.side_effect = err if stage == "refresh" else None
+            def_err = err if stage == "default" else None
+            p = self._patch_iam(mock.MagicMock(), creds, def_err, stage)
+            with self.subTest(stage=stage):
+                with p as sess, self.assertRaisesRegex(RuntimeError, self._ERR) as ctx:
+                    sess.post.side_effect = err if stage == "post" else None
+                    provider()
+                self.assertEqual((ctx.exception.__cause__, provider._cached_token), (err, None))
+
+    def test_iam_provider_wraps_failures_without_caching_them(self) -> None:
+        read_past_limit = False
+
+        def _oversized_chunks() -> Any:
+            nonlocal read_past_limit
+            yield from (b"a" * 8192 for _ in range(grpc_auth._MAX_HTTP_RESPONSE_BYTES // 8192))
+            yield b"b"
+            read_past_limit = True
+            yield b"should-not-be-read"
+
+        mk, provider = _make_http_response, grpc_auth.IamIdTokenProvider(self._SA, "aud-123")
+        big = mk(200, raw_chunks=_oversized_chunks())
+        cases = (
+            ("empty", mk(200, {"token": ""}), "invalid or empty token"),
+            ("int", mk(200, {"token": 123}), "invalid or empty token"),
+            ("crlf", mk(200, {"token": "bad\r\ntok"}), "invalid or empty"),
+            ("201", mk(201, {"token": "tok"}), "HTTP 201"),
+            ("302", mk(302, {}), "HTTP 302"),
+            ("non_dict", mk(200, ["list"]), "Expected a JSON object"),
+            ("oversized", big, "exceeded maximum allowed size"),
+        )
+        for label, resp, expected_cause in cases:
+            with self.subTest(case=label):
+                with self.assertRaisesRegex(RuntimeError, self._ERR) as ctx:
+                    self._fetch(provider, resp)
+                self.assertIn(expected_cause, str(ctx.exception.__cause__))
+                self.assertIsNone(provider._cached_token)
+                if label == "oversized":
+                    self.assertFalse(read_past_limit)
+                    big.iter_content.assert_called_once_with(chunk_size=8192)
+
+    def test_bearer_interceptor_adds_static_or_provided_token_and_email(self) -> None:
+        au, em = "authorization", "x-goog-user-email"
+        cases: tuple[tuple[Any, str, list[tuple[str, str]]], ...] = (
+            (" tok ", "u@x.com", [(au, "Bearer tok"), (em, "u@x.com")]),
+            (lambda: " dyn ", "", [(au, "Bearer dyn")]),
+            ("", "", []),
+            (lambda: "", " u@x.com ", [(em, "u@x.com")]),
+        )
+        for token, email, expected in cases:
+            with self.subTest(token=token, email=email):
+                cont = mock.MagicMock(return_value="resp")
+                call = _ClientCallDetails("/M", None, [("k", "v")])
+                fn = grpc_auth.BearerAuthInterceptor(token, email).intercept_unary_unary
+                got = (fn(cont, call, "r"), cont.call_args.args[0].metadata)
+                self.assertEqual(got, ("resp", [("k", "v"), *expected]))
+
+    def test_bearer_interceptor_rejects_unsafe_tokens_and_emails(self) -> None:
+        cls, call = grpc_auth.BearerAuthInterceptor, _ClientCallDetails("/svc/M", None, None)
+        for token, email in (("a\r\nb", ""), ("tok", "bad\r\nemail"), ("tok", "u" * 2000)):
+            with self.subTest(token=token, email=email[:10]), self.assertRaises(ValueError):
+                cls(token, email)
+        bad_types: tuple[Any, ...] = (None, 123)
+        for bad_token in bad_types:
+            with self.subTest(bad_token=bad_token), self.assertRaises(TypeError):
+                cls(bad_token)
+        bad_returns: tuple[Any, ...] = ("a b", 123, None)
+        for provided in bad_returns:
+            with self.subTest(provided=provided):
+                cont = mock.MagicMock()
+                with self.assertRaises(ValueError):
+                    cls(mock.Mock(return_value=provided)).intercept_unary_unary(cont, call, "req")
+                cont.assert_not_called()
+        err, cont = RuntimeError("iam down"), mock.MagicMock()
+        with self.assertRaises(RuntimeError) as ctx:
+            cls(mock.Mock(side_effect=err)).intercept_unary_unary(cont, call, "req")
+        self.assertEqual((ctx.exception, cont.call_count), (err, 0))
+
+
 class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
     """Tests for _build_secure_channel, _connect_channel, and create_grpc_channel."""
 
@@ -680,11 +883,18 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
             "call_creds": mock.MagicMock(),
             "comp_creds": mock.MagicMock(),
             "raw_ch": mock.MagicMock(),
+            "insec_raw": mock.MagicMock(),
             "intercepted": mock.MagicMock(),
+            "insec_intercepted": mock.MagicMock(),
             "ready": mock.MagicMock(),
         }
         if ready_side_effect is not None:
             mocks["ready"].result.side_effect = ready_side_effect
+
+        def intercept_channel(channel: Any, *_: Any) -> mock.MagicMock:
+            insecure = channel is mocks["insec_raw"]
+            return mocks["insec_intercepted" if insecure else "intercepted"]
+
         with (
             mock.patch.object(grpc, "ssl_channel_credentials", return_value=mocks["ssl_creds"]),
             mock.patch.object(
@@ -695,7 +905,10 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
             ) as composite,
             mock.patch.object(grpc, "secure_channel", return_value=mocks["raw_ch"]) as sec_ch,
             mock.patch.object(
-                grpc, "intercept_channel", return_value=mocks["intercepted"]
+                grpc, "insecure_channel", return_value=mocks["insec_raw"]
+            ) as insec_ch,
+            mock.patch.object(
+                grpc, "intercept_channel", side_effect=intercept_channel
             ) as intercept,
             mock.patch.object(grpc, "channel_ready_future", return_value=mocks["ready"]) as ready_f,
         ):
@@ -703,6 +916,7 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
                 meta_creds=meta_creds,
                 composite=composite,
                 sec_ch=sec_ch,
+                insec_ch=insec_ch,
                 intercept=intercept,
                 ready_fn=ready_f,
             )
@@ -852,9 +1066,12 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
         with _temp_creds_file(entries) as cred_path:
             env = {"XMC_CREDENTIALS_FILE": str(cred_path), "XMC_API_URL": "https://api.x"}
             for uncached in ("https://127.0.0.1:8443", "https://[::1]:8443"):
-                with self.subTest(endpoint=uncached):
-                    with self.assertRaisesRegex(RuntimeError, "No authentication token available"):
+                rx = self.assertRaisesRegex(RuntimeError, "IAP_CLIENT_ID is required")
+                st = mock.Mock(isatty=lambda: False)
+                with self.subTest(endpoint=uncached), self._adc():
+                    with self._stdio(st, inp=None), self._warn() as logs, rx:
                         grpc_auth.create_grpc_channel(uncached, env=env)
+                    self.assertIn("IAP_CLIENT_ID not set", logs.output[0])
             with self._patch_grpc_stack() as m:
                 grpc_auth.create_grpc_channel("https://localhost:8443", env=env)
             self._assert_channel_auth(m, local_tok, "local@example.com")
@@ -896,14 +1113,171 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
         self.assertEqual(len(logs.output), 1)
         self.assertIn("No identity claim in the bearer token", logs.output[0])
 
-    def test_rejects_missing_auth_token_and_cli_credentials(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            env = {"XMC_CREDENTIALS_FILE": os.path.join(tmp, "m.json"), "XMC_API_URL": "https://x"}
-            with (
-                self.assertNoLogs(grpc_auth._LOGGER, level="WARNING"),
-                self.assertRaisesRegex(RuntimeError, "No authentication token available"),
-            ):
-                grpc_auth.create_grpc_channel("grpc.example.com:443", env=env)
+    _EP = "grpc.example.com:443"
+    _SA = "sa@p.iam.gserviceaccount.com"
+    _ADC_EMAIL = "adc@proj.iam.gserviceaccount.com"
+    _EM, _AU = "x-goog-user-email", "authorization"
+    _BASE_ENV = types.MappingProxyType(
+        {**_NO_CLI_CREDS, "XMC_AUTH_TOKEN": "t", "XMC_USER_EMAIL": "u@x.com"}
+    )
+    _FB_ENV = types.MappingProxyType({**_BASE_ENV, "XMC_INSECURE_GRPC": "1"})
+
+    def _ch(self, ep: str, env: Any) -> Any:
+        return grpc_auth.create_grpc_channel(ep, env=env)
+
+    def _adc(self, err: Exception | None = None) -> Any:
+        if err is not None:
+            return mock.patch.object(google.auth, "default", side_effect=err)
+        creds = mock.MagicMock(valid=True, service_account_email=self._ADC_EMAIL)
+        return mock.patch.object(google.auth, "default", return_value=(creds, "proj"))
+
+    def _warn(self) -> Any:
+        return self.assertLogs(grpc_auth._LOGGER, "WARNING")
+
+    def _plugin_auth(self, m: dict[str, mock.MagicMock]) -> list[tuple[str, str]]:
+        cb = mock.MagicMock()
+        m["meta_creds"].call_args.args[0](mock.MagicMock(), cb)
+        self.assertIsNone(cb.call_args.args[1])
+        return cb.call_args.args[0]
+
+    def _closes(self, m: dict[str, mock.MagicMock]) -> tuple[int, int]:
+        return (m["intercepted"].close.call_count, m["insec_intercepted"].close.call_count)
+
+    def _assert_wired_iam_auth(self, m: dict[str, Any], sa: str, aud: str, email: str = "") -> None:
+        resp, req_s = _make_http_response(200, {"token": "iam-tok"}), mock.MagicMock()
+        sess = _make_session(resp)
+        sess.post.return_value = resp
+        p1 = mock.patch.object(requests, "Session", return_value=req_s)
+        p2 = mock.patch.object(auth_requests, "AuthorizedSession", return_value=sess)
+        with self._adc() as d, p1, p2:
+            self.assertEqual(self._plugin_auth(m), [(self._AU, "Bearer iam-tok")])
+        self.assertIsInstance(d.call_args.kwargs["request"], grpc_auth._BoundedTimeoutRequest)
+        tls = self._interceptor_metadata(m["intercept"].call_args_list[0].args[1])
+        self.assertEqual((resp.close.call_count, req_s.close.call_count), (1, 1))
+        self.assertEqual(tls, [(self._EM, email or self._ADC_EMAIL)])
+        want = {"audience": aud, "includeEmail": True}
+        self.assertEqual(sess.post.call_args.kwargs["json"], want)
+        self.assertTrue(sess.post.call_args.args[0].endswith(f"/{sa}:generateIdToken"))
+
+    def test_without_token_uses_iap_impersonation_provider(self) -> None:
+        env = {**_NO_CLI_CREDS, "IAP_CLIENT_ID": "aud-1", "XMC_CLIENT_SA": self._SA}
+        with self._adc(), self._patch_grpc_stack() as m:
+            self._ch(self._EP, env)
+        self._assert_wired_iam_auth(m, self._SA, "aud-1")
+        m["insec_ch"].assert_not_called()
+
+    @contextlib.contextmanager
+    def _stdio(self, stdin: Any, out: Any = ..., err: Any = ..., inp: Any = ...) -> Any:
+        with contextlib.ExitStack() as s:
+            for attr, val in (("stdin", stdin), ("stdout", out), ("stderr", err)):
+                if val is not ...:
+                    s.enter_context(mock.patch.object(grpc_auth.sys, attr, val))
+            if inp is not ...:
+                yield s.enter_context(mock.patch("builtins.input", side_effect=inp))
+            else:
+                yield None
+
+    class _FakeIO(io.StringIO):
+        def __init__(self, text: str = "", flush_err: Exception | None = None) -> None:
+            super().__init__(text)
+            self._flush_err = flush_err
+
+        def isatty(self) -> bool:
+            return True
+
+        def flush(self) -> None:
+            if self._flush_err is not None:
+                raise self._flush_err
+
+    def test_without_token_prompts_for_iap_settings_only_on_a_tty(self) -> None:
+        req, no_tty = "set the IAP_CLIENT_ID environment variable", "cannot be prompted for here"
+        errs = [mock.Mock(isatty=mock.Mock(side_effect=e)) for e in (ValueError(), OSError())]
+        bad_in: list[Any] = [mock.Mock(isatty=lambda: False), None, object(), *errs]
+        tty_in = mock.Mock(isatty=lambda: True)
+        cases: list[tuple[Any, bool, Any, str]] = [
+            *((s, False, None, no_tty) for s in bad_in),
+            (tty_in, True, EOFError(), req),
+            (tty_in, True, OSError("EIO"), req),
+            (tty_in, True, UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"), req),
+            (tty_in, True, ValueError("closed"), req),
+            (tty_in, True, ["  "], "IAP_CLIENT_ID cannot be empty"),
+        ]
+        for st, tty, entered, err in cases:
+            rx = self.assertRaisesRegex(RuntimeError, err)
+            with self.subTest(tty=tty, entered=entered), self._adc(), self._patch_grpc_stack():
+                with self._stdio(st, inp=entered) as prompt, self._warn() as logs, rx as ctx:
+                    self._ch(self._EP, _NO_CLI_CREDS)
+                self.assertEqual((prompt.called, len(logs.output)), (tty, 1))
+                self.assertIn("IAP_CLIENT_ID not set", logs.output[0])
+                if isinstance(entered, Exception):
+                    self.assertIs(ctx.exception.__cause__, entered)
+        events, answers = [], iter(["aud-2", self._SA])
+
+        def read_prompt(_: str) -> str:
+            events.append("in")
+            return next(answers)
+
+        out = mock.Mock(flush=lambda: events.append("out"))
+        err_s = mock.Mock(flush=lambda: events.append("err"))
+        with self._adc(), self._patch_grpc_stack() as m:
+            with self._stdio(tty_in, out, err_s, read_prompt), self._warn() as logs:
+                self._ch(self._EP, _NO_CLI_CREDS)
+            self._assert_wired_iam_auth(m, self._SA, "aud-2")
+        self.assertEqual((events, len(logs.output)), (["out", "err", "in"] * 2, 2))
+
+    def test_prompt_handles_degraded_flush_and_missing_stdio_against_real_input(self) -> None:
+        wo = types.SimpleNamespace(write=lambda s: len(s))
+        ok_cases: tuple[tuple[str, Any, Any], ...] = (
+            ("oserror", self._FakeIO(flush_err=BrokenPipeError()), io.StringIO()),
+            ("valueerror", io.StringIO(), self._FakeIO(flush_err=ValueError("closed"))),
+            ("attrerror", wo, wo),
+        )
+        for label, s_out, s_err in ok_cases:
+            tty = self._FakeIO(f"aud-3\n{self._SA}\n")
+            with self.subTest(ok=label), self._adc(), self._patch_grpc_stack() as m:
+                with self._stdio(tty, s_out, s_err), self._warn() as logs:
+                    self._ch(self._EP, _NO_CLI_CREDS)
+                self.assertEqual(len(logs.output), 2)
+                self._assert_wired_iam_auth(m, self._SA, "aud-3")
+        closed_out = io.StringIO()
+        closed_out.close()
+        bad: tuple[tuple[str, Any, Any, type[Exception]], ...] = (
+            ("stdout_none", None, io.StringIO(), RuntimeError),
+            ("stderr_none", io.StringIO(), None, RuntimeError),
+            ("stdout_nowrite", object(), io.StringIO(), AttributeError),
+            ("stdout_closed", closed_out, io.StringIO(), ValueError),
+        )
+        for label, s_out, s_err, cause_type in bad:
+            rx = self.assertRaisesRegex(RuntimeError, "set the IAP_CLIENT_ID")
+            tty = self._FakeIO("a\n")
+            with self.subTest(fail=label), self._adc():
+                with self._stdio(tty, s_out, s_err), self._warn() as logs, rx as ctx:
+                    self._ch(self._EP, _NO_CLI_CREDS)
+                self.assertIsInstance(ctx.exception.__cause__, cause_type)
+                self.assertIn("IAP_CLIENT_ID not set", logs.output[0])
+
+    def test_without_token_never_prompts_for_xmc_client_sa_off_tty_or_on_fallback(self) -> None:
+        env = {**_NO_CLI_CREDS, "IAP_CLIENT_ID": "aud-1", "XMC_CLIENT_SA": "  "}  # whitespace=unset
+        for tty, extra in ((False, {}), (True, {"XMC_INSECURE_GRPC": "1"})):
+            err_rx = self.assertRaisesRegex(RuntimeError, "XMC_CLIENT_SA is required")
+            rx: Any = contextlib.nullcontext() if extra else err_rx
+            st = mock.Mock(isatty=lambda t=tty: t)
+            with self.subTest(tty=tty, extra=extra), self._adc(), self._patch_grpc_stack() as m:
+                with self._stdio(st, inp=None) as prompt, self._warn() as logs, rx:
+                    ch = self._ch(self._EP, {**env, **extra})
+                self.assertEqual((prompt.call_count, m["insec_ch"].called), (0, bool(extra)))
+                self.assertIn("XMC_CLIENT_SA not set", logs.output[0])
+                if extra:
+                    self.assertIn("falling back", logs.output[-1])
+                    want = (m["insec_intercepted"], [(self._EM, self._ADC_EMAIL)])
+                    self.assertEqual((ch, self._insecure_auth(m)), want)
+
+    def test_invalid_iap_settings_raise_value_error_without_insecure_fallback(self) -> None:
+        env = {**_NO_CLI_CREDS, "IAP_CLIENT_ID": "aud-1", "XMC_CLIENT_SA": f"{self._SA}:x#"}
+        with self._adc(), self._patch_grpc_stack() as m:
+            with self.assertRaisesRegex(ValueError, "Invalid service account email"):
+                self._ch(self._EP, {**env, "XMANAGER_INSECURE_GRPC": "true"})
+        m["insec_ch"].assert_not_called()
 
     def test_rejects_invalid_xmc_auth_token(self) -> None:
         for bad_token in ("tok\r\ninjected", "tok bad", "tok\x00bad", "tok-\u03c0"):
@@ -919,9 +1293,224 @@ class SecureChannelBuilderAndCreateGrpcChannelTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "target cannot be empty"):
                     grpc_auth.create_grpc_channel(bad_endpoint, env={"XMC_AUTH_TOKEN": "tok"})
 
-    def test_rejects_http_endpoint(self) -> None:
-        with self.assertRaisesRegex(ValueError, "http://"):
-            grpc_auth.create_grpc_channel("http://localhost:8080", env={"XMC_AUTH_TOKEN": "tok"})
+    def _interceptor_metadata(self, interceptor: Any) -> list[tuple[str, str]]:
+        cont = mock.MagicMock()
+        interceptor.intercept_unary_unary(cont, _ClientCallDetails("/svc/M", None, None), "req")
+        return cont.call_args.args[0].metadata
+
+    def _insecure_auth(self, m: dict[str, mock.MagicMock]) -> list[tuple[str, str]]:
+        interceptor = m["intercept"].call_args.args[1]
+        self.assertIsInstance(interceptor, grpc_auth.BearerAuthInterceptor)
+        return self._interceptor_metadata(interceptor)
+
+    def test_http_endpoint_sends_explicit_token_over_plaintext_only(self) -> None:
+        env = {**_NO_CLI_CREDS, "XMC_AUTH_TOKEN": "tok-1", "XMC_USER_EMAIL": "u@example.com"}
+        with self._patch_grpc_stack() as m:
+            channel = self._ch("HTTP://grpc.example.com:8080", env)
+        m["insec_ch"].assert_called_once_with("grpc.example.com:8080")
+        want = (
+            m["insec_intercepted"],
+            0,
+            [(self._AU, "Bearer tok-1"), (self._EM, "u@example.com")],
+        )
+        self.assertEqual((channel, m["sec_ch"].call_count, self._insecure_auth(m)), want)
+
+    def test_plaintext_channels_never_send_iap_impersonation_tokens(self) -> None:
+        env = {**_NO_CLI_CREDS, "IAP_CLIENT_ID": "aud-1", "XMC_CLIENT_SA": self._SA}
+        env["XMC_USER_EMAIL"] = "u@x.com"
+        no_adc = self._adc(AssertionError("no ADC"))
+        no_iam = mock.patch.object(auth_requests, "AuthorizedSession", side_effect=AssertionError())
+        with no_adc, no_iam, self._patch_grpc_stack() as m:
+            self._ch(f"http://{self._EP}", env)
+            self.assertEqual(self._insecure_auth(m), [(self._EM, "u@x.com")])
+        to = [grpc.FutureTimeoutError(), None]
+        with no_adc, no_iam, self._patch_grpc_stack(to) as m, self._warn() as logs:
+            self._ch(self._EP, {**env, "XMC_INSECURE_GRPC": "1"})
+            self.assertEqual(self._insecure_auth(m), [(self._EM, "u@x.com")])
+        self.assertEqual((len(logs.output), "falling back" in logs.output[0]), (1, True))
+        self._assert_wired_iam_auth(m, self._SA, "aud-1", email="u@x.com")
+
+    def test_http_endpoint_email_comes_from_env_jwt_adc_or_nothing(self) -> None:
+        jwt, au, em = _make_jwt({"email": "jwt@x.com"}), self._AU, self._EM
+        b = (au, f"Bearer {jwt}")
+        cases: tuple[tuple[dict[str, str], list[tuple[str, str]]], ...] = (
+            ({"XMC_AUTH_TOKEN": jwt, "XMC_USER_EMAIL": "e@x.com"}, [b, (em, "e@x.com")]),
+            ({"XMC_AUTH_TOKEN": jwt}, [b, (em, "jwt@x.com")]),
+            ({}, [(em, self._ADC_EMAIL)]),
+        )
+        for extra, expected in cases:
+            with self.subTest(expected=expected[-1]), self._adc(), self._patch_grpc_stack() as m:
+                self._ch(f"http://{self._EP}", {**_NO_CLI_CREDS, **extra})
+                self.assertEqual(self._insecure_auth(m), expected)
+        with self._adc(OSError("no adc")), self._patch_grpc_stack() as m, self._warn() as logs:
+            self._ch(f"http://{self._EP}", _NO_CLI_CREDS)
+        self.assertEqual(self._insecure_auth(m), [])
+        self.assertIn("No audit email for the insecure channel (RuntimeError)", logs.output[-1])
+
+    def test_plaintext_targets_reject_userinfo_query_and_fragment_without_echoing(self) -> None:
+        msg, ep = "userinfo, a query, or a fragment", self._EP
+        for raw in (f"u:SECRET@{ep}", f"{ep}?k=SECRET", f"{ep}#SECRET"):
+            with self.subTest(target=raw), self._patch_grpc_stack() as m:
+                with self.assertRaisesRegex(ValueError, msg) as ctx:
+                    self._ch(f"http://{raw}", {"XMC_AUTH_TOKEN": "tok"})
+                has_sec = "SECRET" in str(ctx.exception)
+                self.assertEqual((has_sec, m["insec_ch"].call_count), (False, 0))
+        with self._patch_grpc_stack(grpc.FutureTimeoutError()) as m, self._warn() as logs:
+            with self.assertRaisesRegex(ValueError, msg) as ctx:
+                self._ch(f"u:SECRET@{ep}", self._FB_ENV)
+        sec = "SECRET" in (str(ctx.exception) + "\n".join(logs.output))
+        red = "<redacted-target>" in logs.output[-1]
+        self.assertEqual((sec, red, m["insec_ch"].call_count), (False, True, 0))
+
+    def test_http_endpoint_rejects_invalid_explicit_token(self) -> None:
+        with self.assertRaisesRegex(ValueError, "XMC_AUTH_TOKEN"):
+            self._ch(f"http://{self._EP}", {"XMC_AUTH_TOKEN": "bad\r\ntok"})
+
+    @contextlib.contextmanager
+    def _cached_env(self, p: str = "PROD", loc: str = "LOCAL", em: str | None = "u@x.com") -> Any:
+        entries = {"https://prod.example.com": p, "http://localhost:8080": loc}
+        with _temp_creds_file(entries) as path:
+            env = {"XMC_CREDENTIALS_FILE": str(path), "XMC_API_URL": "https://prod.example.com"}
+            yield {**env, "XMC_USER_EMAIL": em} if em is not None else env
+
+    def test_http_endpoint_sends_only_its_own_loopback_cached_token(self) -> None:
+        for ep, auth in (
+            ("http://localhost:8080", [(self._AU, "Bearer LOCAL")]),
+            ("http://localhost:9090", []),
+            ("http://grpc.prod.example.com", []),
+        ):
+            with self.subTest(endpoint=ep), self._cached_env() as env:
+                with self._patch_grpc_stack() as m, self.assertNoLogs(grpc_auth._LOGGER, "WARNING"):
+                    self._ch(ep, env)
+                self.assertEqual(self._insecure_auth(m), [*auth, (self._EM, "u@x.com")])
+        ejwt = _make_jwt({"email": "explicit@x.com"})
+        with self.subTest("explicit token wins"), self._cached_env(em=None) as env:
+            with self._patch_grpc_stack() as m, self.assertNoLogs(grpc_auth._LOGGER, "WARNING"):
+                self._ch("http://localhost:8080", {**env, "XMC_AUTH_TOKEN": ejwt})
+            want = [(self._AU, f"Bearer {ejwt}"), (self._EM, "explicit@x.com")]
+            self.assertEqual(self._insecure_auth(m), want)
+
+    def test_insecure_fallback_never_sends_the_ambient_https_token_in_plaintext(self) -> None:
+        to = [grpc.FutureTimeoutError("secret-detail"), None]
+        for flag, target in (
+            ("XMANAGER_INSECURE_GRPC", "localhost:50051"),
+            ("XMC_INSECURE_GRPC", "dns://8.8.8.8/localhost:50051"),
+        ):
+            with self.subTest(flag=flag), self._cached_env() as env:
+                with self._patch_grpc_stack(to) as m, self._warn() as logs:
+                    self._ch(target, {**env, flag: " Yes "})
+                self.assertEqual(self._plugin_auth(m), [(self._AU, "Bearer PROD")])
+                m["insec_ch"].assert_called_once_with(target)
+                self.assertEqual(self._insecure_auth(m), [(self._EM, "u@x.com")])
+                self.assertEqual(self._closes(m), (1, 0))
+                msg = logs.output[-1]
+                self.assertTrue("localhost:50051" in msg and "FutureTimeoutError" in msg)
+                self.assertNotIn("secret-detail", msg)
+
+    def test_insecure_fallback_pairs_each_token_with_its_own_email(self) -> None:
+        pj, lj = _make_jwt({"email": "prod@x.com"}), _make_jwt({"email": "local@x.com"})
+        to = [grpc.FutureTimeoutError(), None]
+        for target, want in (
+            ("localhost:8080", [(self._AU, f"Bearer {lj}"), (self._EM, "local@x.com")]),
+            ("localhost:50051", [(self._EM, self._ADC_EMAIL)]),
+        ):
+            with self.subTest(target=target), self._cached_env(pj, lj, None) as env:
+                with self._adc(), self._patch_grpc_stack(to) as m, self._warn() as logs:
+                    self._ch(target, {**env, "XMC_INSECURE_GRPC": "1"})
+                self.assertEqual((len(logs.output), "falling back" in logs.output[0]), (1, True))
+                self.assertEqual(self._plugin_auth(m), [(self._AU, f"Bearer {pj}")])
+                tls = self._interceptor_metadata(m["intercept"].call_args_list[0].args[1])
+                self.assertEqual((tls, self._insecure_auth(m)), ([(self._EM, "prod@x.com")], want))
+
+    def test_insecure_fallback_requires_a_truthy_flag_and_no_explicit_https(self) -> None:
+        cases = [(self._EP, v) for v in ("0", "false", "", "no")]
+        cases += [("https://localhost:50051", "1"), ("  https://localhost:50051  ", "1")]
+        cases.append((f"HTTPS://{self._EP}", "true"))
+        to = grpc.FutureTimeoutError()
+        for ep, val in cases:
+            with self.subTest(ep=ep, val=val), self._patch_grpc_stack(to) as m:
+                with self.assertRaisesRegex(RuntimeError, "secure gRPC connection"):
+                    self._ch(ep, {**self._BASE_ENV, "XMC_INSECURE_GRPC": val})
+                m["insec_ch"].assert_not_called()
+        err_rx = self.assertRaisesRegex(RuntimeError, "Failed to get current user email")
+        env = {**_NO_CLI_CREDS, "XMC_INSECURE_GRPC": "1"}
+        with self._adc(OSError("no adc")), self._patch_grpc_stack() as m, err_rx:
+            self._ch("https://localhost:50051", env)
+        m["insec_ch"].assert_not_called()
+
+    def test_non_timeout_connect_failure_wraps_or_falls_back(self) -> None:
+        err, rx = OSError("tls"), f"secure gRPC connection to {self._EP}"
+        with self._patch_grpc_stack() as m:
+            m["sec_ch"].side_effect = err
+            with self.assertRaisesRegex(RuntimeError, rx) as ctx:
+                self._ch(self._EP, self._BASE_ENV)
+            self.assertEqual((ctx.exception.__cause__, m["insec_ch"].call_count), (err, 0))
+        with self._patch_grpc_stack() as m, self._warn() as logs:
+            m["sec_ch"].side_effect = err
+            ch = self._ch(self._EP, self._FB_ENV)
+        got = (ch, len(logs.output), "(OSError); falling back" in logs.output[0])
+        self.assertEqual(got, (m["insec_intercepted"], 1, True))
+
+    def test_insecure_fallback_on_missing_adc_sends_no_email(self) -> None:
+        env, err = {**_NO_CLI_CREDS, "XMANAGER_INSECURE_GRPC": "1"}, OSError("no adc")
+        with self._adc(err) as adc, self._patch_grpc_stack() as m, self._warn() as logs:
+            self._ch(self._EP, env)
+        got = (m["sec_ch"].call_count, self._insecure_auth(m), adc.call_count)
+        self.assertEqual(got, (0, [], 2))
+        self.assertIn("(OSError); falling back", logs.output[0])
+        self.assertIn("No audit email for the insecure channel", logs.output[-1])
+
+    def test_insecure_fallback_on_missing_iap_never_prompts_and_sends_adc_email(self) -> None:
+        st, env = mock.Mock(isatty=lambda: True), {**_NO_CLI_CREDS, "XMC_INSECURE_GRPC": "true"}
+        with self._adc() as adc, self._stdio(st, inp=None) as prompt:
+            with self._patch_grpc_stack() as m, self._warn() as logs:
+                self._ch(self._EP, env)
+        got = (prompt.call_count, adc.call_count, m["sec_ch"].call_count, self._insecure_auth(m))
+        self.assertEqual(got, (0, 1, 0, [(self._EM, self._ADC_EMAIL)]))
+        self.assertIn("IAP_CLIENT_ID not set", logs.output[0])
+        self.assertIn("falling back", logs.output[-1])
+
+    def test_channel_closes_on_keyboard_interrupt_without_insecure_fallback(self) -> None:
+        with self._patch_grpc_stack() as m:
+            m["intercept"].side_effect = KeyboardInterrupt()
+            with self.assertRaises(KeyboardInterrupt):
+                self._ch("http://localhost:1", self._BASE_ENV)
+        m["insec_raw"].close.assert_called_once()
+        with self._patch_grpc_stack() as m:
+            m["intercept"].side_effect = KeyboardInterrupt()
+            with self.assertRaises(KeyboardInterrupt):
+                self._ch(self._EP, self._FB_ENV)
+        m["raw_ch"].close.assert_called_once()
+        m["insec_ch"].assert_not_called()
+        with self._patch_grpc_stack(KeyboardInterrupt()) as m:
+            with self.assertRaises(KeyboardInterrupt):
+                self._ch(self._EP, self._FB_ENV)
+        m["intercepted"].close.assert_called_once()
+        m["insec_ch"].assert_not_called()
+
+    def test_http_endpoint_timeout_closes_channel_and_propagates(self) -> None:
+        to, env = grpc.FutureTimeoutError(), {**_NO_CLI_CREDS, "XMC_USER_EMAIL": "u@x.com"}
+        with self._patch_grpc_stack(to) as m, self.assertRaises(grpc.FutureTimeoutError):
+            self._ch("http://localhost:1", env)
+        m["insec_intercepted"].close.assert_called_once()
+
+    def test_insecure_fallback_timeout_closes_both_channels_and_propagates(self) -> None:
+        to = [grpc.FutureTimeoutError()] * 2
+        with self._patch_grpc_stack(to) as m, self._warn() as logs:
+            with self.assertRaises(grpc.FutureTimeoutError):
+                self._ch(self._EP, self._FB_ENV)
+        self.assertEqual((len(logs.output), "FutureTimeoutError" in logs.output[0]), (1, True))
+        self.assertEqual(self._closes(m), (1, 1))
+        m["insec_ch"].assert_called_once_with(self._EP)
+
+    def test_insecure_fallback_reuses_the_tls_email_for_the_same_explicit_token(self) -> None:
+        env = {**_NO_CLI_CREDS, "XMC_AUTH_TOKEN": "opaque-tok", "XMC_INSECURE_GRPC": "1"}
+        to = [grpc.FutureTimeoutError(), None]
+        with self._adc() as adc, self._patch_grpc_stack(to) as m, self._warn() as logs:
+            self._ch(self._EP, env)
+        self.assertIn("falling back", logs.output[-1])
+        want = (1, [(self._AU, "Bearer opaque-tok"), (self._EM, self._ADC_EMAIL)])
+        self.assertEqual((adc.call_count, self._insecure_auth(m)), want)
 
     def test_rejects_invalid_target_characters_without_echoing_target(self) -> None:
         for bad_target in (
