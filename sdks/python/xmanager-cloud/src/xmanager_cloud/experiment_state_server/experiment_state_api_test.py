@@ -21,7 +21,9 @@ import unittest
 from typing import Any
 from unittest import mock
 
+import grpc
 from google.longrunning import operations_pb2
+from google.protobuf import empty_pb2
 
 from xmanager_cloud.experiment_state_server import experiment_state_api, grpc_auth
 from xmanager_cloud.experiment_state_server.proto import (
@@ -31,6 +33,11 @@ from xmanager_cloud.experiment_state_server.proto import (
     experiment_pb2,
     work_unit_pb2,
 )
+
+
+def _rpc_name(method_name: str) -> str:
+    """Returns the service RPC name for a snake_case wrapper method name."""
+    return "".join(part.title() for part in method_name.split("_"))
 
 
 class _FakeGrpcChannel:
@@ -48,16 +55,22 @@ class _FakeGrpcChannel:
         _registered_method: bool = False,
     ) -> Any:
         del _registered_method
-        rpc_name = method.rsplit("/", 1)[-1]
+        service_name, rpc_name = method.rsplit("/", 2)[-2:]
+        service = experiment_state_service_pb2.DESCRIPTOR.services_by_name[
+            service_name.rsplit(".", 1)[-1]
+        ]
+        input_type = service.methods_by_name[rpc_name].input_type.full_name
         handler = mock.MagicMock(name=rpc_name)
         self.handlers[rpc_name] = handler
 
-        def _invoke(request: Any) -> Any:
+        def _invoke(request: Any, **kwargs: Any) -> Any:
+            if request.DESCRIPTOR.full_name != input_type:
+                raise TypeError(f"{rpc_name}: expected {input_type} request")
             if request_serializer is not None:
                 raw_req = request_serializer(request)
                 if not isinstance(raw_req, bytes):
                     raise TypeError(f"{rpc_name}: request_serializer did not return bytes")
-            response = handler(request)
+            response = handler(request, **kwargs)
             if response_deserializer is not None:
                 roundtrip = response_deserializer(response.SerializeToString())
                 if type(roundtrip) is not type(response):
@@ -74,7 +87,7 @@ class _FakeGrpcChannel:
 
 
 class ExperimentStateGRpcApiTest(unittest.TestCase):
-    """Tests that ExperimentStateGRpcApi delegates core RPCs against the real stub."""
+    """Tests that ExperimentStateGRpcApi delegates its RPCs against the real stub."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -92,52 +105,155 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
         self._api = experiment_state_api.ExperimentStateGRpcApi(endpoint="grpc.example.com:443")
         self._fake_channel = self._channels[-1]
 
-    def test_delegates_core_experiment_state_rpcs_with_real_protos(self) -> None:
-        cases = [
+    def _core_rpc_cases(self) -> list[tuple[str, str, Any, Any]]:
+        api = experiment_state_service_pb2
+        return [
             (
                 "create_experiment",
                 "CreateExperiment",
-                experiment_state_service_pb2.CreateExperimentRequest(),
+                api.CreateExperimentRequest(),
                 experiment_pb2.Experiment(),
             ),
             (
                 "create_work_unit",
                 "CreateWorkUnit",
-                experiment_state_service_pb2.CreateWorkUnitRequest(),
+                api.CreateWorkUnitRequest(),
                 operations_pb2.Operation(),
             ),
-            (
-                "get_work_unit",
-                "GetWorkUnit",
-                experiment_state_service_pb2.GetWorkUnitRequest(),
-                work_unit_pb2.WorkUnit(),
-            ),
+            ("get_work_unit", "GetWorkUnit", api.GetWorkUnitRequest(), work_unit_pb2.WorkUnit()),
             (
                 "update_experiment_launch_state",
                 "UpdateExperimentLaunchState",
-                experiment_state_service_pb2.UpdateExperimentLaunchStateRequest(),
+                api.UpdateExperimentLaunchStateRequest(),
                 experiment_pb2.Experiment(),
             ),
             (
                 "create_artifact",
                 "CreateArtifact",
-                experiment_state_service_pb2.CreateArtifactRequest(),
+                api.CreateArtifactRequest(),
                 artifact_pb2.Artifact(),
             ),
             (
                 "list_artifacts",
                 "ListArtifacts",
-                experiment_state_service_pb2.ListArtifactsRequest(),
-                experiment_state_service_pb2.ListArtifactsResponse(),
+                api.ListArtifactsRequest(),
+                api.ListArtifactsResponse(),
             ),
         ]
-        for method_name, rpc_name, request, expected_response in cases:
+
+    def _remaining_rpc_cases(self) -> list[tuple[str, Any, Any]]:
+        api = experiment_state_service_pb2
+        return [
+            ("get_experiment", api.GetExperimentRequest(name="e"), experiment_pb2.Experiment()),
+            ("list_experiments", api.ListExperimentsRequest(), api.ListExperimentsResponse()),
+            ("search_experiments", api.ListExperimentsRequest(), api.ListExperimentsResponse()),
+            ("list_work_units", api.ListWorkUnitsRequest(), api.ListWorkUnitsResponse()),
+            ("search_work_units", api.ListWorkUnitsRequest(), api.ListWorkUnitsResponse()),
+            ("update_experiment", api.UpdateExperimentRequest(), experiment_pb2.Experiment()),
+            ("update_work_unit", api.UpdateWorkUnitRequest(), work_unit_pb2.WorkUnit()),
+            ("search_artifacts", api.ListArtifactsRequest(), api.ListArtifactsResponse()),
+            ("delete_artifact", api.DeleteArtifactRequest(), empty_pb2.Empty()),
+            ("update_artifact", api.UpdateArtifactRequest(), artifact_pb2.Artifact()),
+            (
+                "list_status_messages",
+                api.ListStatusMessagesRequest(),
+                api.ListStatusMessagesResponse(),
+            ),
+            (
+                "search_status_messages",
+                api.ListStatusMessagesRequest(),
+                api.ListStatusMessagesResponse(),
+            ),
+            (
+                "batch_restart_work_units",
+                api.BatchRestartWorkUnitsRequest(),
+                operations_pb2.Operation(),
+            ),
+            ("batch_stop_work_units", api.BatchStopWorkUnitsRequest(), operations_pb2.Operation()),
+        ]
+
+    def _all_rpc_cases(self) -> list[tuple[str, Any, Any]]:
+        core = [(method, req, resp) for method, _, req, resp in self._core_rpc_cases()]
+        return core + self._remaining_rpc_cases()
+
+    def _assert_delegates(self, cases: list[tuple[str, Any, Any]]) -> None:
+        """Asserts each wrapper forwards its request with default `timeout=None` and returns the response."""
+        for method_name, request, expected_response in cases:
             with self.subTest(method=method_name):
-                handler = self._fake_channel.handlers[rpc_name]
+                handler = self._fake_channel.handlers[_rpc_name(method_name)]
                 handler.return_value = expected_response
-                actual = getattr(self._api, method_name)(request)
-                self.assertIs(actual, expected_response)
-                handler.assert_called_once_with(request)
+                self.assertIs(getattr(self._api, method_name)(request), expected_response)
+                handler.assert_called_once()
+                self.assertIs(handler.call_args.args[0], request)
+                self.assertEqual(handler.call_args.kwargs, {"timeout": None})
+
+    def test_delegates_core_experiment_state_rpcs_with_real_protos(self) -> None:
+        cases = self._core_rpc_cases()
+        for method_name, rpc_name, _, _ in cases:
+            with self.subTest(method=method_name):
+                self.assertEqual(_rpc_name(method_name), rpc_name)
+        self._assert_delegates([(method, req, resp) for method, _, req, resp in cases])
+
+    def test_delegates_remaining_experiment_state_rpcs_with_real_protos(self) -> None:
+        self._assert_delegates(self._remaining_rpc_cases())
+
+    def test_wrappers_forward_keyword_only_timeout_and_reject_positional_timeout(self) -> None:
+        for method_name, request, expected_response in self._all_rpc_cases():
+            handler = self._fake_channel.handlers[_rpc_name(method_name)]
+            wrapper = getattr(self._api, method_name)
+            for timeout in (7.5, 0.0):
+                with self.subTest(method=method_name, timeout=timeout):
+                    handler.reset_mock(return_value=True, side_effect=True)
+                    handler.return_value = expected_response
+                    self.assertIs(wrapper(request, timeout=timeout), expected_response)
+                    handler.assert_called_once()
+                    self.assertIs(handler.call_args.args[0], request)
+                    self.assertEqual(handler.call_args.kwargs, {"timeout": timeout})
+            with self.subTest(method=method_name, positional_timeout=True):
+                handler.reset_mock(return_value=True, side_effect=True)
+                with self.assertRaises(TypeError):
+                    wrapper(request, 7.5)
+                handler.assert_not_called()
+
+    def test_wrappers_propagate_rpc_errors_unchanged(self) -> None:
+        for method_name, request, _ in self._all_rpc_cases():
+            with self.subTest(method=method_name):
+                handler = self._fake_channel.handlers[_rpc_name(method_name)]
+                handler.reset_mock(return_value=True, side_effect=True)
+                rpc_error = grpc.RpcError()
+                handler.side_effect = rpc_error
+                with self.assertRaises(grpc.RpcError) as ctx:
+                    getattr(self._api, method_name)(request)
+                self.assertIs(ctx.exception, rpc_error)
+                handler.assert_called_once()
+                self.assertIs(handler.call_args.args[0], request)
+                self.assertEqual(handler.call_args.kwargs, {"timeout": None})
+
+    def test_fake_channel_pins_each_rpc_request_type(self) -> None:
+        # The wrappers and the generated stub accept any message; this guard
+        # only keeps the delegation tables honest about request types.
+        with self.assertRaisesRegex(TypeError, "DeleteArtifactRequest"):
+            self._api.delete_artifact(experiment_state_service_pb2.GetArtifactRequest(name="a"))
+
+    def test_wraps_every_experiment_state_service_rpc_except_known_gaps(self) -> None:
+        wrapped = {
+            _rpc_name(name)
+            for name in vars(experiment_state_api.ExperimentStateGRpcApi)
+            if not name.startswith("_") and name not in ("close", "closed")
+        }
+        # The client deliberately leaves these RPCs unwrapped for now; pinning
+        # them makes adding a wrapper or a new service RPC an explicit change.
+        unwrapped = {
+            "BatchCreateWorkUnits",
+            "GetArtifact",
+            "GetCurrentWorkUnitExecution",
+            "GetExperimentStatus",
+            "ListWorkUnitExecutions",
+            "RestartWorkUnit",
+            "StopWorkUnit",
+        }
+        self.assertEqual(wrapped | unwrapped, set(self._fake_channel.handlers))
+        self.assertFalse(wrapped & unwrapped)
 
     def test_close_closes_underlying_channel(self) -> None:
         self.assertFalse(self._api.closed)

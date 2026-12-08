@@ -21,6 +21,7 @@ from typing import Any
 
 import grpc
 from google.longrunning import operations_pb2
+from google.protobuf import empty_pb2
 
 from xmanager_cloud.experiment_state_server import grpc_auth
 from xmanager_cloud.experiment_state_server.proto import (
@@ -56,8 +57,10 @@ class ExperimentStateGRpcApi:
     """Convenience wrapper for the Experiment State Server gRPC API.
 
     Proto service definition: `api/protos/experiment/api.proto`. Each RPC
-    method takes its typed protobuf `request` message and returns the server's
-    typed protobuf response message (raising `grpc.RpcError` on RPC failure).
+    method takes its typed protobuf `request` message and an optional
+    keyword-only `timeout` deadline in seconds, and returns the server's typed
+    protobuf response message. Every RPC method raises `grpc.RpcError` when the
+    RPC fails or exceeds `timeout`.
     """
 
     def __init__(self, endpoint: str | None = None) -> None:
@@ -99,40 +102,356 @@ class ExperimentStateGRpcApi:
         self.close()
 
     def create_experiment(
-        self, request: experiment_state_service_pb2.CreateExperimentRequest
+        self,
+        request: experiment_state_service_pb2.CreateExperimentRequest,
+        *,
+        timeout: float | None = None,
     ) -> experiment_pb2.Experiment:
-        """Creates a new experiment."""
-        return self._stub.CreateExperiment(request)
+        """Creates a new experiment.
+
+        Args:
+            request: CreateExperimentRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            Created Experiment protobuf message.
+        """
+        return self._stub.CreateExperiment(request, timeout=timeout)
 
     def create_work_unit(
-        self, request: experiment_state_service_pb2.CreateWorkUnitRequest
+        self,
+        request: experiment_state_service_pb2.CreateWorkUnitRequest,
+        *,
+        timeout: float | None = None,
     ) -> operations_pb2.Operation:
-        """Creates a work unit and returns its long-running operation."""
-        return self._stub.CreateWorkUnit(request)
+        """Creates a work unit and returns its long-running operation.
+
+        Args:
+            request: CreateWorkUnitRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            Long-running Operation protobuf message.
+        """
+        return self._stub.CreateWorkUnit(request, timeout=timeout)
+
+    def get_experiment(
+        self,
+        request: experiment_state_service_pb2.GetExperimentRequest,
+        *,
+        timeout: float | None = None,
+    ) -> experiment_pb2.Experiment:
+        """Fetches an experiment by resource name.
+
+        Args:
+            request: GetExperimentRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            Experiment protobuf message.
+        """
+        return self._stub.GetExperiment(request, timeout=timeout)
+
+    def list_experiments(
+        self,
+        request: experiment_state_service_pb2.ListExperimentsRequest,
+        *,
+        timeout: float | None = None,
+    ) -> experiment_state_service_pb2.ListExperimentsResponse:
+        """Lists experiments matching the request.
+
+        Args:
+            request: ListExperimentsRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            ListExperimentsResponse protobuf message.
+        """
+        return self._stub.ListExperiments(request, timeout=timeout)
+
+    def search_experiments(
+        self,
+        request: experiment_state_service_pb2.ListExperimentsRequest,
+        *,
+        timeout: float | None = None,
+    ) -> experiment_state_service_pb2.ListExperimentsResponse:
+        """Searches experiments matching the request.
+
+        Unlike `list_experiments`, results are eventually consistent and at
+        most 15 seconds stale, as `api/protos/experiment/api.proto` documents.
+
+        Args:
+            request: ListExperimentsRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            ListExperimentsResponse protobuf message.
+        """
+        return self._stub.SearchExperiments(request, timeout=timeout)
 
     def get_work_unit(
-        self, request: experiment_state_service_pb2.GetWorkUnitRequest
+        self,
+        request: experiment_state_service_pb2.GetWorkUnitRequest,
+        *,
+        timeout: float | None = None,
     ) -> work_unit_pb2.WorkUnit:
-        """Fetches a work unit by resource name."""
-        return self._stub.GetWorkUnit(request)
+        """Fetches a work unit by resource name.
+
+        Args:
+            request: GetWorkUnitRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            WorkUnit protobuf message.
+        """
+        return self._stub.GetWorkUnit(request, timeout=timeout)
+
+    def list_work_units(
+        self,
+        request: experiment_state_service_pb2.ListWorkUnitsRequest,
+        *,
+        timeout: float | None = None,
+    ) -> experiment_state_service_pb2.ListWorkUnitsResponse:
+        """Lists work units for an experiment.
+
+        Args:
+            request: ListWorkUnitsRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            ListWorkUnitsResponse protobuf message.
+        """
+        return self._stub.ListWorkUnits(request, timeout=timeout)
+
+    def search_work_units(
+        self,
+        request: experiment_state_service_pb2.ListWorkUnitsRequest,
+        *,
+        timeout: float | None = None,
+    ) -> experiment_state_service_pb2.ListWorkUnitsResponse:
+        """Searches work units matching the request.
+
+        Unlike `list_work_units`, results are eventually consistent and at
+        most 15 seconds stale, as `api/protos/experiment/api.proto` documents.
+
+        Args:
+            request: ListWorkUnitsRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            ListWorkUnitsResponse protobuf message.
+        """
+        return self._stub.SearchWorkUnits(request, timeout=timeout)
 
     def update_experiment_launch_state(
-        self, request: experiment_state_service_pb2.UpdateExperimentLaunchStateRequest
+        self,
+        request: experiment_state_service_pb2.UpdateExperimentLaunchStateRequest,
+        *,
+        timeout: float | None = None,
     ) -> experiment_pb2.Experiment:
-        """Updates an experiment's launch state."""
-        return self._stub.UpdateExperimentLaunchState(request)
+        """Updates an experiment's launch state.
+
+        Args:
+            request: UpdateExperimentLaunchStateRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            Updated Experiment protobuf message.
+        """
+        return self._stub.UpdateExperimentLaunchState(request, timeout=timeout)
+
+    def update_experiment(
+        self,
+        request: experiment_state_service_pb2.UpdateExperimentRequest,
+        *,
+        timeout: float | None = None,
+    ) -> experiment_pb2.Experiment:
+        """Updates mutable fields on an experiment.
+
+        Args:
+            request: UpdateExperimentRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            Updated Experiment protobuf message.
+        """
+        return self._stub.UpdateExperiment(request, timeout=timeout)
+
+    def update_work_unit(
+        self,
+        request: experiment_state_service_pb2.UpdateWorkUnitRequest,
+        *,
+        timeout: float | None = None,
+    ) -> work_unit_pb2.WorkUnit:
+        """Updates mutable fields on a work unit.
+
+        Args:
+            request: UpdateWorkUnitRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            Updated WorkUnit protobuf message.
+        """
+        return self._stub.UpdateWorkUnit(request, timeout=timeout)
 
     def create_artifact(
-        self, request: experiment_state_service_pb2.CreateArtifactRequest
+        self,
+        request: experiment_state_service_pb2.CreateArtifactRequest,
+        *,
+        timeout: float | None = None,
     ) -> artifact_pb2.Artifact:
-        """Creates an artifact record."""
-        return self._stub.CreateArtifact(request)
+        """Creates an artifact record.
+
+        Args:
+            request: CreateArtifactRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            Created Artifact protobuf message.
+        """
+        return self._stub.CreateArtifact(request, timeout=timeout)
 
     def list_artifacts(
-        self, request: experiment_state_service_pb2.ListArtifactsRequest
+        self,
+        request: experiment_state_service_pb2.ListArtifactsRequest,
+        *,
+        timeout: float | None = None,
     ) -> experiment_state_service_pb2.ListArtifactsResponse:
-        """Lists artifacts matching the request."""
-        return self._stub.ListArtifacts(request)
+        """Lists artifacts matching the request.
+
+        Args:
+            request: ListArtifactsRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            ListArtifactsResponse protobuf message.
+        """
+        return self._stub.ListArtifacts(request, timeout=timeout)
+
+    def search_artifacts(
+        self,
+        request: experiment_state_service_pb2.ListArtifactsRequest,
+        *,
+        timeout: float | None = None,
+    ) -> experiment_state_service_pb2.ListArtifactsResponse:
+        """Searches artifacts matching the request.
+
+        Unlike `list_artifacts`, results are eventually consistent and at
+        most 15 seconds stale, as `api/protos/experiment/api.proto` documents.
+
+        Args:
+            request: ListArtifactsRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            ListArtifactsResponse protobuf message.
+        """
+        return self._stub.SearchArtifacts(request, timeout=timeout)
+
+    def delete_artifact(
+        self,
+        request: experiment_state_service_pb2.DeleteArtifactRequest,
+        *,
+        timeout: float | None = None,
+    ) -> empty_pb2.Empty:
+        """Deletes an artifact record.
+
+        Args:
+            request: DeleteArtifactRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            Empty protobuf message.
+        """
+        return self._stub.DeleteArtifact(request, timeout=timeout)
+
+    def update_artifact(
+        self,
+        request: experiment_state_service_pb2.UpdateArtifactRequest,
+        *,
+        timeout: float | None = None,
+    ) -> artifact_pb2.Artifact:
+        """Updates mutable fields on an artifact.
+
+        Args:
+            request: UpdateArtifactRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            Updated Artifact protobuf message.
+        """
+        return self._stub.UpdateArtifact(request, timeout=timeout)
+
+    def list_status_messages(
+        self,
+        request: experiment_state_service_pb2.ListStatusMessagesRequest,
+        *,
+        timeout: float | None = None,
+    ) -> experiment_state_service_pb2.ListStatusMessagesResponse:
+        """Lists status messages matching the request.
+
+        Args:
+            request: ListStatusMessagesRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            ListStatusMessagesResponse protobuf message.
+        """
+        return self._stub.ListStatusMessages(request, timeout=timeout)
+
+    def search_status_messages(
+        self,
+        request: experiment_state_service_pb2.ListStatusMessagesRequest,
+        *,
+        timeout: float | None = None,
+    ) -> experiment_state_service_pb2.ListStatusMessagesResponse:
+        """Searches status messages matching the request.
+
+        Unlike `list_status_messages`, results are eventually consistent and at
+        most 15 seconds stale, as `api/protos/experiment/api.proto` documents.
+
+        Args:
+            request: ListStatusMessagesRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            ListStatusMessagesResponse protobuf message.
+        """
+        return self._stub.SearchStatusMessages(request, timeout=timeout)
+
+    def batch_restart_work_units(
+        self,
+        request: experiment_state_service_pb2.BatchRestartWorkUnitsRequest,
+        *,
+        timeout: float | None = None,
+    ) -> operations_pb2.Operation:
+        """Restarts a batch of work units and returns the long-running operation.
+
+        Args:
+            request: BatchRestartWorkUnitsRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            Long-running Operation protobuf message.
+        """
+        return self._stub.BatchRestartWorkUnits(request, timeout=timeout)
+
+    def batch_stop_work_units(
+        self,
+        request: experiment_state_service_pb2.BatchStopWorkUnitsRequest,
+        *,
+        timeout: float | None = None,
+    ) -> operations_pb2.Operation:
+        """Stops a batch of work units and returns the long-running operation.
+
+        Args:
+            request: BatchStopWorkUnitsRequest protobuf message.
+            timeout: Optional RPC deadline in seconds; None waits without one.
+
+        Returns:
+            Long-running Operation protobuf message.
+        """
+        return self._stub.BatchStopWorkUnits(request, timeout=timeout)
 
 
 _API_SINGLETON: ExperimentStateGRpcApi | None = None
