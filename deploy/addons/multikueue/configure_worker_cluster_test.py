@@ -349,45 +349,83 @@ class SelectExpiredFinishedJobsetsTest(unittest.TestCase):
 
 
 class MainCliTest(unittest.TestCase):
-    def test_patch_kueue_config_emits_empty_stdout_when_unchanged(self) -> None:
-        cm = {"data": {"controller_manager_config.yaml": "leaderElection:\n  leaderElect: false\n"}}
+    def test_patch_manifests_decodes_multi_document_json_stream(self) -> None:
+        docs = [
+            {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "jobset-system"}},
+            {
+                "apiVersion": "apps/v1",
+                "kind": "Deployment",
+                "metadata": {"name": "jobset-controller-manager"},
+                "spec": {
+                    "template": {
+                        "spec": {"containers": [{"name": "manager", "args": ["--zap-log-level=2"]}]}
+                    }
+                },
+            },
+            {
+                "apiVersion": "v1",
+                "kind": "ConfigMap",
+                "metadata": {"name": "kueue-manager-config"},
+                "data": {
+                    "controller_manager_config.yaml": "leaderElection:\n  leaderElect: true\n"
+                },
+            },
+        ]
+        stream = "\n".join(json.dumps(doc, indent=4) for doc in docs) + "\n"
         stdout = io.StringIO()
         with (
-            mock.patch("sys.stdin", io.StringIO(json.dumps(cm))),
-            mock.patch("sys.stdout", stdout),
-        ):
-            rc = configure_worker_cluster.main(["patch-kueue-config"])
-        self.assertEqual(rc, 0)
-        self.assertEqual(stdout.getvalue(), "")
-
-    def test_patch_jobset_deployment_emits_json_when_changed(self) -> None:
-        deploy = {
-            "spec": {
-                "template": {
-                    "spec": {"containers": [{"name": "manager", "args": ["--zap-log-level=2"]}]}
-                }
-            }
-        }
-        stdout = io.StringIO()
-        with (
-            mock.patch("sys.stdin", io.StringIO(json.dumps(deploy))),
-            mock.patch("sys.stdout", stdout),
-        ):
-            rc = configure_worker_cluster.main(["patch-jobset-deployment"])
-        self.assertEqual(rc, 0)
-        parsed = json.loads(stdout.getvalue())
-        self.assertEqual(parsed["spec"]["strategy"], {"type": "Recreate"})
-
-    def test_patch_manifests_always_emits_json(self) -> None:
-        manifest_list = {"kind": "List", "items": [{"kind": "Namespace"}]}
-        stdout = io.StringIO()
-        with (
-            mock.patch("sys.stdin", io.StringIO(json.dumps(manifest_list))),
+            mock.patch("sys.stdin", io.StringIO(stream)),
             mock.patch("sys.stdout", stdout),
         ):
             rc = configure_worker_cluster.main(["patch-manifests"])
         self.assertEqual(rc, 0)
-        self.assertEqual(json.loads(stdout.getvalue()), manifest_list)
+        parsed = json.loads(stdout.getvalue())
+        self.assertEqual(parsed["kind"], "List")
+        self.assertEqual(
+            [item["kind"] for item in parsed["items"]], ["Namespace", "Deployment", "ConfigMap"]
+        )
+        self.assertEqual(parsed["items"][1]["spec"]["strategy"], {"type": "Recreate"})
+        self.assertEqual(
+            parsed["items"][1]["spec"]["template"]["spec"]["containers"][0]["args"],
+            ["--zap-log-level=2", "--leader-elect=false"],
+        )
+        self.assertIn(
+            "leaderElect: false", parsed["items"][2]["data"]["controller_manager_config.yaml"]
+        )
+
+    def test_patch_manifests_flattens_list_in_stream(self) -> None:
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "a"}}, indent=4
+                ),
+                json.dumps(
+                    {
+                        "apiVersion": "v1",
+                        "kind": "List",
+                        "items": [
+                            {
+                                "apiVersion": "apps/v1",
+                                "kind": "Deployment",
+                                "metadata": {"name": "kueue-controller-manager"},
+                                "spec": {},
+                            }
+                        ],
+                    },
+                    indent=4,
+                ),
+            ]
+        )
+        stdout = io.StringIO()
+        with (
+            mock.patch("sys.stdin", io.StringIO(stream)),
+            mock.patch("sys.stdout", stdout),
+        ):
+            rc = configure_worker_cluster.main(["patch-manifests"])
+        self.assertEqual(rc, 0)
+        parsed = json.loads(stdout.getvalue())
+        self.assertEqual(len(parsed["items"]), 2)
+        self.assertEqual(parsed["items"][1]["spec"]["strategy"], {"type": "Recreate"})
 
     def test_expired_jobsets_emits_one_name_per_line(self) -> None:
         jobsets = {

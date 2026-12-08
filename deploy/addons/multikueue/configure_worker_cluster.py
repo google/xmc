@@ -280,21 +280,32 @@ def select_expired_finished_jobsets(
     return sorted(expired)
 
 
+def _decode_manifest_stream(text: str) -> dict[str, Any]:
+    """Decodes one or more JSON documents from `kubectl create -o json` into a List."""
+    decoder = json.JSONDecoder()
+    items: list[Any] = []
+    idx = 0
+    length = len(text)
+    while idx < length:
+        while idx < length and text[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        obj, idx = decoder.raw_decode(text, idx)
+        if isinstance(obj, dict) and obj.get("kind") == "List":
+            items.extend(obj.get("items") or [])
+        else:
+            items.append(obj)
+    return {"apiVersion": "v1", "kind": "List", "items": items}
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     subparsers.add_parser(
-        "patch-jobset-deployment",
-        help="Read JobSet Deployment JSON from stdin and emit updated JSON if changed.",
-    )
-    subparsers.add_parser(
-        "patch-kueue-config",
-        help="Read Kueue ConfigMap JSON from stdin and emit updated JSON if changed.",
-    )
-    subparsers.add_parser(
         "patch-manifests",
-        help="Read Kubernetes List JSON from stdin and emit patched JSON to stdout.",
+        help="Read Kubernetes JSON document stream from stdin and emit patched List JSON.",
     )
     expired_parser = subparsers.add_parser(
         "expired-jobsets",
@@ -308,29 +319,16 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for patching nested worker manifests and pruning JobSets."""
     args = _build_parser().parse_args(argv)
-    payload = json.load(sys.stdin)
-
-    if args.command == "patch-jobset-deployment":
-        updated, changed = disable_jobset_leader_election(payload)
-        if changed:
-            json.dump(updated, sys.stdout)
-            sys.stdout.write("\n")
-        return 0
-
-    if args.command == "patch-kueue-config":
-        updated, changed = disable_kueue_configmap_leader_election(payload)
-        if changed:
-            json.dump(updated, sys.stdout)
-            sys.stdout.write("\n")
-        return 0
 
     if args.command == "patch-manifests":
+        payload = _decode_manifest_stream(sys.stdin.read())
         updated, _ = patch_manifests(payload)
         json.dump(updated, sys.stdout)
         sys.stdout.write("\n")
         return 0
 
     if args.command == "expired-jobsets":
+        payload = json.load(sys.stdin)
         now = _parse_k8s_timestamp(args.now) if args.now else None
         for name in select_expired_finished_jobsets(
             payload, max_age_days=args.max_age_days, now=now
