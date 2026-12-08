@@ -19,6 +19,7 @@ load("@rules_python//python:py_test.bzl", "py_test")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "README.md",
     "postgres.yaml",
     "setup_nightly_postgres.py",
     "setup_nightly_postgres_test.py",

@@ -1478,6 +1478,36 @@ image_tag: latest
             self.assertEqual(cm.exception.code, 2)
             self.assertIn("unrecognized arguments", err_stream.getvalue())
 
+    def test_stop_after_step_resolution_and_validation(self):
+        self.assertEqual(
+            deploy_dev_env._resolve_execution_steps(None, "prereqs", None),
+            deploy_dev_env.STEPS[: deploy_dev_env.STEPS.index("prereqs") + 1],
+        )
+        self.assertEqual(
+            deploy_dev_env._resolve_execution_steps("compute", "prereqs", None),
+            ["compute", "gateway-api", "prereqs"],
+        )
+        with self.assertRaises(ValueError):
+            deploy_dev_env._resolve_execution_steps(None, "prereqs", "app")
+        with self.assertRaises(ValueError):
+            deploy_dev_env._resolve_execution_steps("app", "prereqs", None)
+
+    def test_build_resume_cmd_preserves_stop_after(self):
+        parsed = deploy_dev_env.parse_args(
+            [
+                "--config",
+                "cfg.yaml",
+                "--dns-project",
+                "dns-proj",
+                "--dns-zone",
+                "dns-zone",
+                "--stop-after",
+                "prereqs",
+            ]
+        )
+        cmd = deploy_dev_env._build_resume_cmd(parsed, "compute")
+        self.assertTrue(cmd.endswith("--start-from compute --stop-after prereqs"))
+
 
 if __name__ == "__main__":
     unittest.main(argv=["first_arg_ignored", "-v"])

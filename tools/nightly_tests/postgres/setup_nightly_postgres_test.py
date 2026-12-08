@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import pathlib
 import subprocess
@@ -55,19 +56,22 @@ class SetupNightlyPostgresTest(unittest.TestCase):
     """Tests for setup_nightly_postgres kubectl orchestration."""
 
     @mock.patch.object(mod, "_run_kubectl")
-    def test_setup_creates_missing_databases(self, mock_kubectl: mock.MagicMock) -> None:
+    def test_setup_syncs_password_and_creates_missing_databases(
+        self, mock_kubectl: mock.MagicMock
+    ) -> None:
         mock_kubectl.side_effect = [
             subprocess.CompletedProcess(["kubectl"], 0, "", ""),  # namespace
             subprocess.CompletedProcess(["kubectl"], 0, "", ""),  # secret
             subprocess.CompletedProcess(["kubectl"], 0, "", ""),  # statefulset
             subprocess.CompletedProcess(["kubectl"], 0, "", ""),  # rollout
+            subprocess.CompletedProcess(["kubectl"], 0, "", ""),  # sync password
             subprocess.CompletedProcess(["kubectl"], 0, "1\n", ""),  # ess exists
             subprocess.CompletedProcess(["kubectl"], 0, "", ""),  # xid missing
             subprocess.CompletedProcess(["kubectl"], 0, "", ""),  # create xid
         ]
         cfg = mod.NightlyPostgresConfig(
             user="xmc",
-            password="test-password",
+            password="test'password",
             ess_database="xmc_ess",
             xid_database="xmc_xid",
         )
@@ -75,14 +79,14 @@ class SetupNightlyPostgresTest(unittest.TestCase):
 
         mod.setup_nightly_postgres(cfg, manifest_path=manifest)
 
-        self.assertEqual(mock_kubectl.call_count, 7)
+        self.assertEqual(mock_kubectl.call_count, 8)
 
         secret_call = mock_kubectl.call_args_list[1]
         self.assertEqual(secret_call.args[0], ["apply", "-f", "-"])
         secret_doc = json.loads(secret_call.kwargs["input_text"])
         self.assertEqual(secret_doc["kind"], "Secret")
         self.assertEqual(secret_doc["metadata"]["namespace"], "xmc-postgres")
-        self.assertEqual(secret_doc["stringData"]["POSTGRES_PASSWORD"], "test-password")
+        self.assertEqual(secret_doc["stringData"]["POSTGRES_PASSWORD"], "test'password")
         self.assertEqual(secret_doc["stringData"]["POSTGRES_DB"], "xmc_ess")
 
         apply_manifest_call = mock_kubectl.call_args_list[2]
@@ -91,8 +95,52 @@ class SetupNightlyPostgresTest(unittest.TestCase):
             ["apply", "-n", "xmc-postgres", "-f", "/tmp/postgres.yaml"],
         )
 
-        create_xid_call = mock_kubectl.call_args_list[6]
+        sync_password_call = mock_kubectl.call_args_list[4]
+        self.assertEqual(
+            sync_password_call.args[0],
+            [
+                "exec",
+                "-i",
+                "-n",
+                "xmc-postgres",
+                "postgres-0",
+                "--",
+                "psql",
+                "-U",
+                "xmc",
+                "-d",
+                "postgres",
+                "-v",
+                "ON_ERROR_STOP=1",
+            ],
+        )
+        self.assertNotIn("test'password", " ".join(sync_password_call.args[0]))
+        self.assertEqual(
+            sync_password_call.kwargs["input_text"],
+            "ALTER USER \"xmc\" WITH PASSWORD 'test''password';\n",
+        )
+
+        create_xid_call = mock_kubectl.call_args_list[7]
         self.assertIn('CREATE DATABASE "xmc_xid"', create_xid_call.args[0])
+
+    @mock.patch("sys.stderr", new_callable=io.StringIO)
+    @mock.patch.object(mod.subprocess, "run")
+    def test_run_kubectl_logs_stderr_and_reraises_on_failure(
+        self,
+        mock_run: mock.MagicMock,
+        mock_stderr: io.StringIO,
+    ) -> None:
+        mock_run.side_effect = subprocess.CalledProcessError(
+            returncode=1,
+            cmd=["kubectl", "apply", "-f", "-"],
+            stderr="Error from server (Forbidden): namespaces is forbidden",
+        )
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            mod._run_kubectl(["apply", "-f", "-"])
+
+        self.assertIn("kubectl apply -f - failed:", mock_stderr.getvalue())
+        self.assertIn("namespaces is forbidden", mock_stderr.getvalue())
 
 
 if __name__ == "__main__":

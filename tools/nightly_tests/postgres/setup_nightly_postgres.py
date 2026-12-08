@@ -133,6 +133,29 @@ def _build_secret_manifest(cfg: NightlyPostgresConfig) -> str:
     )
 
 
+def _sync_user_password(cfg: NightlyPostgresConfig) -> None:
+    """Syncs the PostgreSQL role password so rotated secrets take effect on existing PVCs."""
+    escaped_password = cfg.password.replace("'", "''")
+    _run_kubectl(
+        [
+            "exec",
+            "-i",
+            "-n",
+            cfg.namespace,
+            "postgres-0",
+            "--",
+            "psql",
+            "-U",
+            cfg.user,
+            "-d",
+            "postgres",
+            "-v",
+            "ON_ERROR_STOP=1",
+        ],
+        input_text=f'ALTER USER "{cfg.user}" WITH PASSWORD \'{escaped_password}\';\n',
+    )
+
+
 def _ensure_database_exists(cfg: NightlyPostgresConfig, database: str) -> None:
     """Creates the target PostgreSQL database inside postgres-0 if absent."""
     check_result = _run_kubectl(
@@ -199,7 +222,10 @@ def setup_nightly_postgres(
         ]
     )
 
-    print(f"--> 5. Ensuring databases '{cfg.ess_database}' and '{cfg.xid_database}' exist...")
+    print(f"--> 5. Syncing password for PostgreSQL role '{cfg.user}'...")
+    _sync_user_password(cfg)
+
+    print(f"--> 6. Ensuring databases '{cfg.ess_database}' and '{cfg.xid_database}' exist...")
     for database in dict.fromkeys((cfg.ess_database, cfg.xid_database)):
         _ensure_database_exists(cfg, database)
 
