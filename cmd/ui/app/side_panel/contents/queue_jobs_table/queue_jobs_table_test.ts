@@ -216,6 +216,21 @@ describe('QueueJobsTable Component', () => {
     );
   });
 
+  it('filters by the DESCHEDULING status', async () => {
+    bootstrap(TestHostComponent);
+    await flush();
+    const harness = await getHarness(QueueJobsTableHarness);
+    await harness.filterStatus('DESCHEDULING');
+    await flush();
+    expect(state.resourceService.getQueueJobs).toHaveBeenCalledWith(
+      'gpu-cluster-queue',
+      10,
+      '',
+      '',
+      'status = DESCHEDULING',
+    );
+  });
+
   it('resets pagination when author or status changes', async () => {
     state.resourceService.getQueueJobs.and.returnValue(
       of({

@@ -34,6 +34,24 @@ mat-chip {
   );
 }
 
+.light-green {
+  @include mat.chips-overrides(
+    (
+      elevated-container-color: var(--xmc-chip-light-green-container-color),
+      label-text-color: var(--xmc-chip-light-green-text-color),
+    )
+  );
+}
+
+.grey {
+  @include mat.chips-overrides(
+    (
+      elevated-container-color: var(--xmc-chip-grey-container-color),
+      label-text-color: var(--xmc-chip-grey-text-color),
+    )
+  );
+}
+
 .red {
   @include mat.chips-overrides(
     (

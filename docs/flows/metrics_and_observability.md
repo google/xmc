@@ -279,10 +279,11 @@ Sorting the jobs table by `author`, `status`, or `priority` applies to the full 
 pagination and resets the displayed page. An empty `order_by` preserves the scheduling-oriented
 default display order. Display sorting does not change scheduling priority or the reported queue
 position. Author ordering uses case-sensitive byte order, ascending status order is `RUNNING`,
-`STARTING`, `INITIALIZING`, then `SCHEDULING`, and ties break by work-unit ID then experiment ID
-(ascending). Filtering by `author` (case-insensitive substring) or active `status` (`RUNNING`,
-`STARTING`, `INITIALIZING`, `SCHEDULING`) also applies to the full queue before pagination and
-resets the displayed page while keeping `userAllocations` queue-wide. Clicking a user chip in the
+`DESCHEDULING`, `STARTING`, `INITIALIZING`, then `SCHEDULING`, and ties break by work-unit ID then
+experiment ID (ascending). Filtering by `author` (case-insensitive substring) or active `status`
+(`RUNNING`, `DESCHEDULING`, `STARTING`, `INITIALIZING`, `SCHEDULING`) also applies to the full
+queue before pagination and resets the displayed page while keeping `userAllocations` queue-wide.
+Clicking a user chip in the
 `"Who holds <resource>?"` breakdown bar toggles that user's email as the `author` filter
 (substring match).
 
@@ -313,9 +314,10 @@ in the queue, not just the current page.
 
 - Storage returns each active work unit's creator, executable and state; ROD canonicalizes the
   resource types (CPU in cores, memory in GiB, GPU devices, TPU chips) and sums them.
-- `RUNNING` and `STARTING` count as running (admitted by Kueue); `SCHEDULING` and `INITIALIZING`
-  count as pending. `INITIALIZING` precedes admission, even though the jobs table orders it with
-  running jobs.
+- `RUNNING`, `STARTING` and `DESCHEDULING` count as running (they hold a Kueue admission; a
+  descheduling work unit keeps its admission until it is back in `SCHEDULING`); `SCHEDULING` and
+  `INITIALIZING` count as pending. `INITIALIZING` precedes admission, even though the jobs table
+  orders it with running jobs.
 - A generic accelerator request (e.g. `nvidia.com/gpu`) is attributed to a model only when the
   queue's flavors resolve that accelerator to exactly one model.
 - The jobs page and `user_allocations` are read from one read-only snapshot, so they always agree.

@@ -100,9 +100,9 @@ CREATE TABLE WorkUnits (
   ExecutionState BIGINT NOT NULL, -- WorkUnitStatus.WorkUnitState, populated on write from WorkUnitStatus.state.
   ExecutionStatusMessageSeverity BIGINT, -- Max severity of the system/user status messages, populated on write.
   PositionInQueue BIGINT NOT NULL DEFAULT 9223372036854775807, -- ROD queue position, populated on write.
-  -- 1=INITIALIZING, 2=SCHEDULING, 3=STARTING, 4=RUNNING.
-  IsPendingOrRunningJob BOOLEAN GENERATED ALWAYS AS (CASE WHEN ExecutionState IN (1, 2, 3, 4) THEN TRUE ELSE NULL END) STORED,
-  SortPhase BIGINT GENERATED ALWAYS AS (CASE WHEN ExecutionState IN (1, 3, 4) THEN 1 WHEN ExecutionState IN (2) THEN 0 ELSE -1 END) STORED,
+  -- 1=INITIALIZING, 2=SCHEDULING, 3=STARTING, 4=RUNNING, 9=DESCHEDULING.
+  IsPendingOrRunningJob BOOLEAN GENERATED ALWAYS AS (CASE WHEN ExecutionState IN (1, 2, 3, 4, 9) THEN TRUE ELSE NULL END) STORED,
+  SortPhase BIGINT GENERATED ALWAYS AS (CASE WHEN ExecutionState IN (1, 3, 4, 9) THEN 1 WHEN ExecutionState IN (2) THEN 0 ELSE -1 END) STORED,
   CreateTime TIMESTAMPTZ NOT NULL,
   UpdateTime TIMESTAMPTZ NOT NULL,
   Parameters BYTEA, -- google.protobuf.Struct, NULL for work units that are not study trials.

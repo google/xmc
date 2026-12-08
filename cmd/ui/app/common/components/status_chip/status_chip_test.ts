@@ -18,7 +18,7 @@ import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 
 import { bootstrap, cleanState, flush, setupModule } from 'app/testing/test';
 
-import { StatusChip, StatusOption } from './status_chip';
+import { StatusChip, StatusOption, workUnitStateToStatusOption } from './status_chip';
 
 @Component({
   standalone: true,
@@ -55,7 +55,7 @@ describe('StatusChip Component', () => {
     { status: StatusOption.INITIALIZING, expectedClass: 'yellow' },
     { status: StatusOption.UNKNOWN, expectedClass: 'yellow' },
     { status: StatusOption.RESTARTING, expectedClass: 'yellow' },
-    { status: StatusOption.DESCHEDULING, expectedClass: 'grey' },
+    { status: StatusOption.DESCHEDULING, expectedClass: 'orange' },
     { status: StatusOption.SCHEDULING, expectedClass: 'grey' },
     { status: StatusOption.SCHEDULING_PAUSED, expectedClass: 'orange' },
     { status: StatusOption.STOPPING, expectedClass: 'black' },
@@ -92,4 +92,31 @@ describe('StatusChip Component', () => {
     expect(await chipHost.hasClass('blue')).toBeFalse();
     expect(await chipHost.hasClass('green')).toBeTrue();
   });
+});
+
+describe('workUnitStateToStatusOption', () => {
+  const expectedOptions: ReadonlyArray<{ state?: string; expected: StatusOption }> = [
+    { state: 'INITIALIZING', expected: StatusOption.INITIALIZING },
+    { state: 'SCHEDULING', expected: StatusOption.SCHEDULING },
+    { state: 'STARTING', expected: StatusOption.STARTING },
+    { state: 'RUNNING', expected: StatusOption.RUNNING },
+    { state: 'STOPPING', expected: StatusOption.STOPPING },
+    { state: 'RESTARTING', expected: StatusOption.RESTARTING },
+    { state: 'STOPPED', expected: StatusOption.STOPPED },
+    { state: 'DESCHEDULING', expected: StatusOption.DESCHEDULING },
+    { state: 'COMPLETED', expected: StatusOption.COMPLETED },
+    { state: 'FAILED', expected: StatusOption.FAILED },
+    { state: 'SCHEDULING_PAUSED', expected: StatusOption.SCHEDULING_PAUSED },
+    { state: 'PARTIALLY_FAILED', expected: StatusOption.UNKNOWN },
+    { state: 'WORK_UNIT_STATE_UNSPECIFIED', expected: StatusOption.UNKNOWN },
+    { state: 'constructor', expected: StatusOption.UNKNOWN },
+    { state: '', expected: StatusOption.UNKNOWN },
+    { state: undefined, expected: StatusOption.UNKNOWN },
+  ];
+
+  for (const tc of expectedOptions) {
+    it(`maps ${JSON.stringify(tc.state)} to ${tc.expected}`, () => {
+      expect(workUnitStateToStatusOption(tc.state)).toBe(tc.expected);
+    });
+  }
 });
