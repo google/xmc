@@ -19,11 +19,14 @@ import (
 	"errors"
 	"testing"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	dpb "xmanager_cloud/api/protos/dashboard"
+	xidapipb "xmanager_cloud/api/protos/xid"
 	xpb "xmanager_cloud/api/protos/xid"
 	"xmanager_cloud/internal/auth"
 )
@@ -118,6 +121,7 @@ func TestUpdateDashboard(t *testing.T) {
 	})
 
 	t.Run("successful partial update with chart_ids and chartIds field masks", func(t *testing.T) {
+		const targetChartID = "c9a646d3-9c61-4cd7-bf10-8e96dc638210"
 		repo := &mockRepository{
 			getDashboardFn: func(ctx context.Context, dashboardId string) (*dpb.Dashboard, error) {
 				return &dpb.Dashboard{
@@ -126,6 +130,12 @@ func TestUpdateDashboard(t *testing.T) {
 					ChartIds: []string{"f47ac10b-58cc-4372-a567-0e02b2c3d479"},
 					Owner:    "user@example.com",
 				}, nil
+			},
+			getChartFn: func(ctx context.Context, chartID string) (*dpb.Chart, error) {
+				if chartID == targetChartID {
+					return chartWithXid("charts/"+chartID, 11), nil
+				}
+				return nil, status.Error(codes.NotFound, "not found")
 			},
 			updateDashboardFn: func(ctx context.Context, dashboard *dpb.Dashboard, updateMask *fieldmaskpb.FieldMask) (*dpb.Dashboard, error) {
 				return &dpb.Dashboard{
@@ -143,24 +153,31 @@ func TestUpdateDashboard(t *testing.T) {
 				return true, nil
 			},
 		}
-		s := NewServer(&Config{}, repo, authMock, &mockXidClient{}, nil)
-
-		req := &dpb.UpdateDashboardRequest{
-			Dashboard: &dpb.Dashboard{
-				Name:     "dashboards/dash-123",
-				ChartIds: []string{"c9a646d3-9c61-4cd7-bf10-8e96dc638210"},
-			},
-			UpdateMask: &fieldmaskpb.FieldMask{
-				Paths: []string{"chart_ids"},
+		xidMock := &mockXidClient{
+			checkUserAuthorizationFn: func(ctx context.Context, in *xidapipb.CheckUserAuthorizationRequest, opts ...grpc.CallOption) (*xidapipb.CheckUserAuthorizationResponse, error) {
+				return &xidapipb.CheckUserAuthorizationResponse{Authorized: proto.Bool(in.GetName() == "xids/11")}, nil
 			},
 		}
+		s := NewServer(&Config{}, repo, authMock, xidMock, nil)
 
-		resp, err := s.UpdateDashboard(ctx, req)
-		if err != nil {
-			t.Fatalf("UpdateDashboard failed: %v", err)
-		}
-		if len(resp.GetChartIds()) != 1 || resp.GetChartIds()[0] != "c9a646d3-9c61-4cd7-bf10-8e96dc638210" {
-			t.Errorf("Expected updated chart_ids, got %v", resp.GetChartIds())
+		for _, maskPath := range []string{"chart_ids", "chartIds"} {
+			req := &dpb.UpdateDashboardRequest{
+				Dashboard: &dpb.Dashboard{
+					Name:     "dashboards/dash-123",
+					ChartIds: []string{targetChartID},
+				},
+				UpdateMask: &fieldmaskpb.FieldMask{
+					Paths: []string{maskPath},
+				},
+			}
+
+			resp, err := s.UpdateDashboard(ctx, req)
+			if err != nil {
+				t.Fatalf("UpdateDashboard (%s) failed: %v", maskPath, err)
+			}
+			if len(resp.GetChartIds()) != 1 || resp.GetChartIds()[0] != targetChartID {
+				t.Errorf("Expected updated chart_ids (%s), got %v", maskPath, resp.GetChartIds())
+			}
 		}
 	})
 
@@ -393,6 +410,211 @@ func TestUpdateDashboard(t *testing.T) {
 		})
 		if status.Code(err) != codes.FailedPrecondition {
 			t.Errorf("Expected code FailedPrecondition, got %v", status.Code(err))
+		}
+	})
+
+	t.Run("chart reference authorization", func(t *testing.T) {
+		const (
+			existingReadableChart = "11111111-1111-4111-8111-111111111111"
+			existingForeignChart  = "22222222-2222-4222-8222-222222222222"
+			newAuthorizedChart    = "33333333-3333-4333-8333-333333333333"
+			newForeignChart       = "44444444-4444-4444-8444-444444444444"
+			missingChart          = "55555555-5555-4555-8555-555555555555"
+		)
+
+		charts := map[string]*dpb.Chart{
+			existingReadableChart: chartWithXid("charts/"+existingReadableChart, 11),
+			existingForeignChart:  chartWithXid("charts/"+existingForeignChart, 22),
+			newAuthorizedChart:    chartWithXid("charts/"+newAuthorizedChart, 11),
+			newForeignChart:       chartWithXid("charts/"+newForeignChart, 22),
+		}
+
+		tests := []struct {
+			name               string
+			existingChartIDs   []string
+			requestedChartIDs  []string
+			updateMask         *fieldmaskpb.FieldMask
+			wantCode           codes.Code
+			wantRepoUpdateCall bool
+			wantChartLookups   bool
+			wantXIDChecks      bool
+		}{
+			{
+				name:               "unauthorized foreign chart with chart_ids mask",
+				requestedChartIDs:  []string{newForeignChart},
+				updateMask:         &fieldmaskpb.FieldMask{Paths: []string{"chart_ids"}},
+				wantCode:           codes.PermissionDenied,
+				wantRepoUpdateCall: false,
+				wantChartLookups:   true,
+				wantXIDChecks:      true,
+			},
+			{
+				name:               "unauthorized foreign chart with chartIds mask",
+				requestedChartIDs:  []string{newForeignChart},
+				updateMask:         &fieldmaskpb.FieldMask{Paths: []string{"chartIds"}},
+				wantCode:           codes.PermissionDenied,
+				wantRepoUpdateCall: false,
+				wantChartLookups:   true,
+				wantXIDChecks:      true,
+			},
+			{
+				name:               "unauthorized foreign chart with nil update_mask",
+				requestedChartIDs:  []string{newForeignChart},
+				updateMask:         nil,
+				wantCode:           codes.PermissionDenied,
+				wantRepoUpdateCall: false,
+				wantChartLookups:   true,
+				wantXIDChecks:      true,
+			},
+			{
+				name:               "unauthorized foreign chart with empty update_mask",
+				requestedChartIDs:  []string{newForeignChart},
+				updateMask:         &fieldmaskpb.FieldMask{},
+				wantCode:           codes.PermissionDenied,
+				wantRepoUpdateCall: false,
+				wantChartLookups:   true,
+				wantXIDChecks:      true,
+			},
+			{
+				name:               "non-existent chart returns InvalidArgument",
+				requestedChartIDs:  []string{missingChart},
+				updateMask:         &fieldmaskpb.FieldMask{Paths: []string{"chart_ids"}},
+				wantCode:           codes.InvalidArgument,
+				wantRepoUpdateCall: false,
+				wantChartLookups:   true,
+				wantXIDChecks:      false,
+			},
+			{
+				name:               "authorized chart with chart_ids mask succeeds",
+				requestedChartIDs:  []string{newAuthorizedChart},
+				updateMask:         &fieldmaskpb.FieldMask{Paths: []string{"chart_ids"}},
+				wantCode:           codes.OK,
+				wantRepoUpdateCall: true,
+				wantChartLookups:   true,
+				wantXIDChecks:      true,
+			},
+			{
+				name:               "authorized chart with chartIds mask succeeds",
+				requestedChartIDs:  []string{newAuthorizedChart},
+				updateMask:         &fieldmaskpb.FieldMask{Paths: []string{"chartIds"}},
+				wantCode:           codes.OK,
+				wantRepoUpdateCall: true,
+				wantChartLookups:   true,
+				wantXIDChecks:      true,
+			},
+			{
+				name:               "authorized chart with nil update_mask succeeds",
+				requestedChartIDs:  []string{newAuthorizedChart},
+				updateMask:         nil,
+				wantCode:           codes.OK,
+				wantRepoUpdateCall: true,
+				wantChartLookups:   true,
+				wantXIDChecks:      true,
+			},
+			{
+				name:               "metadata-only mask skips chart authorization",
+				requestedChartIDs:  []string{newForeignChart, missingChart},
+				updateMask:         &fieldmaskpb.FieldMask{Paths: []string{"title", "description"}},
+				wantCode:           codes.OK,
+				wantRepoUpdateCall: true,
+				wantChartLookups:   false,
+				wantXIDChecks:      false,
+			},
+			{
+				name:               "clearing chart_ids succeeds without chart or XID lookups",
+				existingChartIDs:   []string{existingReadableChart},
+				requestedChartIDs:  nil,
+				updateMask:         &fieldmaskpb.FieldMask{Paths: []string{"chart_ids"}},
+				wantCode:           codes.OK,
+				wantRepoUpdateCall: true,
+				wantChartLookups:   false,
+				wantXIDChecks:      false,
+			},
+			{
+				name:               "keeping already-linked foreign chart while adding authorized chart succeeds",
+				existingChartIDs:   []string{existingForeignChart, existingReadableChart},
+				requestedChartIDs:  []string{existingReadableChart, existingForeignChart, newAuthorizedChart},
+				updateMask:         &fieldmaskpb.FieldMask{Paths: []string{"chart_ids"}},
+				wantCode:           codes.OK,
+				wantRepoUpdateCall: true,
+				wantChartLookups:   true,
+				wantXIDChecks:      true,
+			},
+			{
+				name:               "keeping already-linked chart while adding new unauthorized chart fails",
+				existingChartIDs:   []string{existingReadableChart},
+				requestedChartIDs:  []string{existingReadableChart, newForeignChart},
+				updateMask:         &fieldmaskpb.FieldMask{Paths: []string{"chart_ids"}},
+				wantCode:           codes.PermissionDenied,
+				wantRepoUpdateCall: false,
+				wantChartLookups:   true,
+				wantXIDChecks:      true,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				var repoUpdated, chartLookedUp, xidChecked bool
+				repo := &mockRepository{
+					getDashboardFn: func(ctx context.Context, dashboardId string) (*dpb.Dashboard, error) {
+						return &dpb.Dashboard{
+							Name:     "dashboards/" + dashboardId,
+							Title:    "Original",
+							ChartIds: tc.existingChartIDs,
+							Owner:    "user@example.com",
+						}, nil
+					},
+					getChartFn: func(ctx context.Context, chartID string) (*dpb.Chart, error) {
+						chartLookedUp = true
+						c, ok := charts[chartID]
+						if !ok {
+							return nil, status.Error(codes.NotFound, "not found")
+						}
+						return c, nil
+					},
+					updateDashboardFn: func(ctx context.Context, dashboard *dpb.Dashboard, updateMask *fieldmaskpb.FieldMask) (*dpb.Dashboard, error) {
+						repoUpdated = true
+						return dashboard, nil
+					},
+				}
+				authMock := &mockAuthorizer{
+					authenticateFn: func(ctx context.Context) (string, string, error) {
+						return "user@example.com", "u-1", nil
+					},
+					isUserAuthorizedFn: func(ctx context.Context, user string, acls *xpb.XidAcls, role auth.Role) (bool, error) {
+						return true, nil
+					},
+				}
+				xidMock := &mockXidClient{
+					checkUserAuthorizationFn: func(ctx context.Context, in *xidapipb.CheckUserAuthorizationRequest, opts ...grpc.CallOption) (*xidapipb.CheckUserAuthorizationResponse, error) {
+						xidChecked = true
+						return &xidapipb.CheckUserAuthorizationResponse{Authorized: proto.Bool(in.GetName() == "xids/11")}, nil
+					},
+				}
+
+				s := NewServer(&Config{}, repo, authMock, xidMock, nil)
+				_, err := s.UpdateDashboard(ctx, &dpb.UpdateDashboardRequest{
+					Dashboard: &dpb.Dashboard{
+						Name:     "dashboards/dash-123",
+						Title:    "Updated Title",
+						ChartIds: tc.requestedChartIDs,
+					},
+					UpdateMask: tc.updateMask,
+				})
+
+				if status.Code(err) != tc.wantCode {
+					t.Errorf("status.Code(err) = %v, want %v (err=%v)", status.Code(err), tc.wantCode, err)
+				}
+				if repoUpdated != tc.wantRepoUpdateCall {
+					t.Errorf("repoUpdated = %v, want %v", repoUpdated, tc.wantRepoUpdateCall)
+				}
+				if chartLookedUp != tc.wantChartLookups {
+					t.Errorf("chartLookedUp = %v, want %v", chartLookedUp, tc.wantChartLookups)
+				}
+				if xidChecked != tc.wantXIDChecks {
+					t.Errorf("xidChecked = %v, want %v", xidChecked, tc.wantXIDChecks)
+				}
+			})
 		}
 	})
 }
