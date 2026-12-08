@@ -24,19 +24,6 @@ from unittest import mock
 from xm_cloud.cli import restart_command
 
 
-class _FakeRpcError(Exception):
-    def __init__(self, code_name: str, details: str) -> None:
-        super().__init__(details)
-        self._code = types.SimpleNamespace(name=code_name)
-        self._details = details
-
-    def code(self) -> object:
-        return self._code
-
-    def details(self) -> str:
-        return self._details
-
-
 def _fake_pb2() -> Any:
     return types.SimpleNamespace(
         BatchRestartWorkUnitsRequest=lambda **kwargs: types.SimpleNamespace(**kwargs)
@@ -74,17 +61,13 @@ class RestartCommandTest(unittest.TestCase):
                 self.assertTrue(err)
         api.batch_restart_work_units.assert_not_called()
 
-    def test_handles_rpc_errors(self) -> None:
+    def test_handles_runtime_error_cleanly(self) -> None:
         api = mock.Mock()
-        api.batch_restart_work_units.side_effect = _FakeRpcError("FAILED_PRECONDITION", "running")
+        api.batch_restart_work_units.side_effect = RuntimeError("endpoint unreachable")
         code, out, err = self._run(["456"], api)
         self.assertEqual(
             (code, out, err),
-            (
-                1,
-                "Restarting experiment 456.\n",
-                "xmc restart: error: FAILED_PRECONDITION: running\n",
-            ),
+            (1, "Restarting experiment 456.\n", "xmc restart: error: endpoint unreachable\n"),
         )
 
 

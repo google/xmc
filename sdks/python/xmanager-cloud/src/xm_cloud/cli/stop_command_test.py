@@ -24,19 +24,6 @@ from unittest import mock
 from xm_cloud.cli import stop_command
 
 
-class _FakeRpcError(Exception):
-    def __init__(self, code_name: str, details: str) -> None:
-        super().__init__(details)
-        self._code = types.SimpleNamespace(name=code_name)
-        self._details = details
-
-    def code(self) -> object:
-        return self._code
-
-    def details(self) -> str:
-        return self._details
-
-
 def _fake_pb2() -> Any:
     return types.SimpleNamespace(
         BatchStopWorkUnitsRequest=lambda **kwargs: types.SimpleNamespace(**kwargs)
@@ -74,13 +61,13 @@ class StopCommandTest(unittest.TestCase):
                 self.assertTrue(err)
         api.batch_stop_work_units.assert_not_called()
 
-    def test_handles_rpc_and_runtime_errors(self) -> None:
+    def test_handles_runtime_error_cleanly(self) -> None:
         api = mock.Mock()
-        api.batch_stop_work_units.side_effect = _FakeRpcError("NOT_FOUND", "missing")
+        api.batch_stop_work_units.side_effect = RuntimeError("auth expired")
         code, out, err = self._run(["99"], api)
         self.assertEqual(
             (code, out, err),
-            (1, "Stopping experiment 99.\n", "xmc stop: error: NOT_FOUND: missing\n"),
+            (1, "Stopping experiment 99.\n", "xmc stop: error: auth expired\n"),
         )
 
 

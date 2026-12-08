@@ -23,12 +23,14 @@ today, for example `xmanager_cloud.experiment_state_server.proto.api_pb2`.
 
 ## Command-line interface
 
-The `xmc` console script needs only the standard library, so it works without `xmanager`:
+The `xmc` console script works without `xmanager` (`login` and `logout` use only the standard library; `stop` and `restart` lazily load the bundled `experiment_state_server` gRPC client):
 
 | Command | Purpose |
 | :--- | :--- |
 | `xmc login [--no-browser] [--timeout SECONDS] [--status \| --print-token]` | Signs in to an XMC deployment (XMC `>= 0.16.0`) with a browser-based PKCE flow and caches the token |
 | `xmc logout [--all]` | Removes the cached token for the current deployment, or for every deployment with `--all` |
+| `xmc stop <experiment_id> [--timeout SECONDS]` | Stops all work units of an XMC experiment via `BatchStopWorkUnits` |
+| `xmc restart <experiment_id> [--timeout SECONDS]` | Restarts all work units of an XMC experiment via `BatchRestartWorkUnits` |
 
 Both commands find the deployment from `XMANAGER_ENDPOINT`, `XMC_API_URL`, `XMANAGER_UI_URL`, or
 `XMC_DOMAIN`, and use the credentials file `$XMC_CREDENTIALS_FILE` or

@@ -16,15 +16,20 @@
 from __future__ import annotations
 
 import argparse
+import io
+import sys
+import types
 import unittest
+from typing import Any
+from unittest import mock
 
 from xm_cloud.cli import experiment_client
 
 
 class _FakeRpcError(Exception):
-    def __init__(self, code_name: str, details: str) -> None:
+    def __init__(self, code_name: str, details: str = "") -> None:
         super().__init__(details)
-        self._code = type("Code", (), {"name": code_name})()
+        self._code = types.SimpleNamespace(name=code_name)
         self._details = details
 
     def code(self) -> object:
@@ -34,8 +39,22 @@ class _FakeRpcError(Exception):
         return self._details
 
 
+class _BareRpcError(Exception):
+    """Simulates a bare `grpc.RpcError()` without `.code()` / `.details()`."""
+
+
+class _FakeFutureTimeoutError(Exception):
+    """Simulates `grpc.FutureTimeoutError` raised during channel readiness."""
+
+
+def _fake_pb2() -> Any:
+    return types.SimpleNamespace(
+        BatchStopWorkUnitsRequest=lambda **kwargs: types.SimpleNamespace(**kwargs)
+    )
+
+
 class ExperimentClientTest(unittest.TestCase):
-    """Tests validation and error formatting in `experiment_client`."""
+    """Tests validation, error formatting, and action dispatch in `experiment_client`."""
 
     def test_validate_experiment_id_accepts_canonical_positive_int64(self) -> None:
         for valid in ("1", "42", str((1 << 63) - 1)):
@@ -53,7 +72,7 @@ class ExperimentClientTest(unittest.TestCase):
             "42/workUnits/1",
             "../1",
             "abc",
-            "\u0661\u0662",  # Arabic-Indic digits
+            "\u0661\u0662",
             str(1 << 63),
             "9" * 10_000,
         )
@@ -62,26 +81,114 @@ class ExperimentClientTest(unittest.TestCase):
                 with self.assertRaises(argparse.ArgumentTypeError):
                     experiment_client.validate_experiment_id(bad)
 
-    def test_validate_timeout_accepts_positive_floats_and_rejects_invalid(self) -> None:
-        self.assertEqual(experiment_client.validate_timeout("0.5"), 0.5)
-        self.assertEqual(experiment_client.validate_timeout("30"), 30.0)
-        for bad in ("0", "-1", "nan", "inf", "-inf", "abc"):
+    def test_validate_timeout_accepts_bounded_positive_floats(self) -> None:
+        for raw, expected in (("0.5", 0.5), ("30", 30.0), ("86400", 86400.0)):
+            with self.subTest(raw=raw):
+                self.assertEqual(experiment_client.validate_timeout(raw), expected)
+
+    def test_validate_timeout_rejects_non_positive_non_finite_and_oversized(self) -> None:
+        for bad in ("0", "-1", "nan", "inf", "-inf", "abc", "86400.1", "1e308"):
             with self.subTest(bad=bad):
                 with self.assertRaises(argparse.ArgumentTypeError):
                     experiment_client.validate_timeout(bad)
 
-    def test_format_cli_error_handles_rpc_and_generic_errors_and_escapes_controls(self) -> None:
-        rpc_err = _FakeRpcError("PERMISSION_DENIED", "bad\x1b[31mtoken")
-        self.assertTrue(experiment_client.is_grpc_rpc_error(rpc_err))
+    def test_format_cli_error_handles_rpc_details_and_empty_details(self) -> None:
+        rpc_err = _FakeRpcError("PERMISSION_DENIED", "bad\x1b[31m\ntoken")
+        self.assertTrue(experiment_client.is_grpc_error(rpc_err))
         self.assertEqual(
             experiment_client.format_cli_error(rpc_err),
-            "PERMISSION_DENIED: bad\\x1b[31mtoken",
+            "PERMISSION_DENIED: bad\\x1b[31m\\ntoken",
         )
         self.assertEqual(
-            experiment_client.format_cli_error(RuntimeError("boom\r\n")),
-            "boom\\r\n",
+            experiment_client.format_cli_error(_FakeRpcError("DEADLINE_EXCEEDED", "")),
+            "DEADLINE_EXCEEDED",
+        )
+
+    def test_format_cli_error_handles_bare_rpc_error_and_generic_errors(self) -> None:
+        fake_grpc = types.SimpleNamespace(
+            RpcError=_BareRpcError,
+            FutureTimeoutError=_FakeFutureTimeoutError,
+        )
+        with mock.patch.dict(sys.modules, {"grpc": fake_grpc}):
+            self.assertTrue(experiment_client.is_grpc_error(_BareRpcError()))
+            self.assertTrue(experiment_client.is_grpc_error(_FakeFutureTimeoutError("timed out")))
+        self.assertEqual(experiment_client.format_cli_error(_BareRpcError()), "_BareRpcError")
+        self.assertEqual(
+            experiment_client.format_cli_error(RuntimeError("boom\r\nline2")),
+            "boom\\r\\nline2",
         )
         self.assertEqual(experiment_client.format_cli_error(ValueError()), "ValueError")
+
+    def test_run_batch_work_unit_action_flushes_progress_and_catches_expected_errors(self) -> None:
+        out, err = io.StringIO(), io.StringIO()
+        api = mock.Mock()
+        with mock.patch.object(out, "flush", wraps=out.flush) as flush_spy:
+            code = experiment_client.run_batch_work_unit_action(
+                prog="xmc stop",
+                description="Stop.",
+                verb_present="Stopping",
+                rpc_method_name="batch_stop_work_units",
+                request_type_name="BatchStopWorkUnitsRequest",
+                argv=["42"],
+                out=out,
+                err=err,
+                api_factory=lambda: api,
+                pb2_factory=_fake_pb2,
+            )
+        self.assertEqual(
+            (code, out.getvalue(), err.getvalue()), (0, "Stopping experiment 42.\n", "")
+        )
+        flush_spy.assert_called_once()
+
+        fake_grpc = types.SimpleNamespace(
+            RpcError=_BareRpcError,
+            FutureTimeoutError=_FakeFutureTimeoutError,
+        )
+        caught_cases: tuple[tuple[str, BaseException, str], ...] = (
+            ("rpc", _FakeRpcError("NOT_FOUND", "missing"), "NOT_FOUND: missing"),
+            ("bare_rpc", _BareRpcError(), "_BareRpcError"),
+            ("future_timeout", _FakeFutureTimeoutError("connect timeout"), "connect timeout"),
+            ("value_error", ValueError("bad endpoint"), "bad endpoint"),
+            ("runtime_error", RuntimeError("not logged in"), "not logged in"),
+            ("os_error", OSError("disk error"), "disk error"),
+        )
+        with mock.patch.dict(sys.modules, {"grpc": fake_grpc}):
+            for label, exc, expected_msg in caught_cases:
+                with self.subTest(case=label):
+                    out_i, err_i = io.StringIO(), io.StringIO()
+                    bad_api = mock.Mock()
+                    bad_api.batch_stop_work_units.side_effect = exc
+                    rc = experiment_client.run_batch_work_unit_action(
+                        prog="xmc stop",
+                        description="Stop.",
+                        verb_present="Stopping",
+                        rpc_method_name="batch_stop_work_units",
+                        request_type_name="BatchStopWorkUnitsRequest",
+                        argv=["42"],
+                        out=out_i,
+                        err=err_i,
+                        api_factory=mock.Mock(return_value=bad_api),
+                        pb2_factory=_fake_pb2,
+                    )
+                    self.assertEqual(rc, 1)
+                    self.assertEqual(err_i.getvalue(), f"xmc stop: error: {expected_msg}\n")
+
+    def test_run_batch_work_unit_action_reraises_unexpected_bugs(self) -> None:
+        bad_api = mock.Mock()
+        bad_api.batch_stop_work_units.side_effect = KeyError("unexpected")
+        with self.assertRaises(KeyError):
+            experiment_client.run_batch_work_unit_action(
+                prog="xmc stop",
+                description="Stop.",
+                verb_present="Stopping",
+                rpc_method_name="batch_stop_work_units",
+                request_type_name="BatchStopWorkUnitsRequest",
+                argv=["42"],
+                out=io.StringIO(),
+                err=io.StringIO(),
+                api_factory=lambda: bad_api,
+                pb2_factory=_fake_pb2,
+            )
 
 
 if __name__ == "__main__":
