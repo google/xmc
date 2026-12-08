@@ -116,7 +116,7 @@ func (h *ArtifactHandler) validateArtifactPayloadUpdate(ctx context.Context, aid
 	if err != nil {
 		if status.Code(err) == codes.NotFound || errors.Is(err, grpcerr.ErrNotFound) {
 			logging.Warn(ctx, "Artifact not found in storage")
-			return fmt.Errorf("artifact with ID %s not found: %w (%v)", name, grpcerr.ErrNotFound, err)
+			return fmt.Errorf("artifact %s not found: %w (%v)", name, grpcerr.ErrNotFound, err)
 		}
 		logging.Error(ctx, "Failed to retrieve artifact from storage", "error", err)
 		return fmt.Errorf("failed to retrieve artifact %s from storage: %w (%v)", name, grpcerr.ErrInternal, err)
