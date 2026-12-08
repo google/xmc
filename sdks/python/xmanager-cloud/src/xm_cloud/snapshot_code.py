@@ -327,6 +327,25 @@ def find_user_command() -> list[str]:
     return list(sys.argv)
 
 
+_COMMIT_TO_FILE_SEGMENTS = (
+    ("/-/commit", "/-/blob"),
+    ("/commits", "/src"),
+    ("/commit", "/blob"),
+)
+
+
+def _commit_to_file_base_url(commit_url: str) -> str:
+    """Maps a host commit URL (`commit`, `-/commit`, `commits`) to its file-view base URL."""
+    base = commit_url.rstrip("/")
+    prefix, sep, sha = base.rpartition("/")
+    if not sep or not sha:
+        return base
+    for commit_seg, file_seg in _COMMIT_TO_FILE_SEGMENTS:
+        if prefix.endswith(commit_seg):
+            return f"{prefix[: -len(commit_seg)]}{file_seg}/{sha}"
+    return base
+
+
 def _get_file_url(commit_url: str, launch_script_path: str, repo_root: str) -> str:
     if not launch_script_path:
         return ""
@@ -340,13 +359,16 @@ def _get_file_url(commit_url: str, launch_script_path: str, repo_root: str) -> s
         return launch_script_path
     posix_rel = relative_path.replace(os.sep, "/")
     encoded_rel = urllib.parse.quote(posix_rel, safe="/", errors="surrogateescape")
-    return f"{commit_url.rstrip('/')}/{encoded_rel}"
+    return f"{_commit_to_file_base_url(commit_url)}/{encoded_rel}"
 
 
 def _resolve_launch_script_path() -> str:
-    for arg in sys.argv[1:]:
-        if not arg.startswith("-") and arg.endswith(".py"):
-            return arg
+    if len(sys.argv) >= 2 and sys.argv[1] == "launch":
+        for arg in sys.argv[2:]:
+            if arg == "--":
+                break
+            if not arg.startswith("-") and arg.endswith(".py"):
+                return arg
     main_file_path = getattr(sys.modules.get("__main__"), "__file__", None)
     if (
         isinstance(main_file_path, str)

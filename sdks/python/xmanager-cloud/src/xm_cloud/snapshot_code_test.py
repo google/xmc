@@ -569,9 +569,77 @@ class SnapshotLaunchScriptTest(unittest.TestCase):
                 self.assertEqual(result.launch_script_path, str(script))
                 self.assertEqual(
                     result.launch_script_url,
-                    "https://github.com/google/xmc/commit/abc123/my%20folder/launch%20script.py",
+                    "https://github.com/google/xmc/blob/abc123/my%20folder/launch%20script.py",
                 )
                 self.assertEqual(result.launch_script_content, "print('hello')\n")
+
+    def test_maps_host_commit_urls_to_file_view_routes(self) -> None:
+        script = self.root / "dir" / "launch.py"
+        script.parent.mkdir(parents=True)
+        script.write_text("pass\n", encoding="utf-8")
+        cases = (
+            (
+                "https://github.com/google/xmc/commit/abc123",
+                "https://github.com/google/xmc/blob/abc123/dir/launch.py",
+            ),
+            (
+                "https://github.com/org/commit/commit/abc123/",
+                "https://github.com/org/commit/blob/abc123/dir/launch.py",
+            ),
+            (
+                "https://gitlab.com/org/repo/-/commit/abc123",
+                "https://gitlab.com/org/repo/-/blob/abc123/dir/launch.py",
+            ),
+            (
+                "https://bitbucket.org/org/repo/commits/abc123",
+                "https://bitbucket.org/org/repo/src/abc123/dir/launch.py",
+            ),
+            (
+                "https://git.example.com/org/repo/rev/abc123",
+                "https://git.example.com/org/repo/rev/abc123/dir/launch.py",
+            ),
+            (
+                "abc123",
+                "abc123/dir/launch.py",
+            ),
+        )
+        for commit_url, expected_url in cases:
+            with self.subTest(commit_url=commit_url):
+                repo_state = snapshot_code.RepoStateSnapshot(
+                    commit_hash="abc123", commit_url=commit_url, repo_root=str(self.root)
+                )
+                with mock.patch.object(sys, "argv", ["xmanager", "launch", str(script)]):
+                    result = snapshot_code.snapshot_launch_script(repo_state)
+                self.assertEqual(result.launch_script_url, expected_url)
+
+    def test_direct_python_argv_and_double_dash_separator_resolve_main_file(self) -> None:
+        launch_script = self.root / "launch.py"
+        launch_script.write_text("main = True\n", encoding="utf-8")
+        train_script = self.root / "train.py"
+        train_script.write_text("train = True\n", encoding="utf-8")
+        repo_state = snapshot_code.RepoStateSnapshot(
+            commit_hash="abc123",
+            commit_url="https://github.com/google/xmc/commit/abc123",
+            repo_root=str(self.root),
+        )
+        main_mod = {"__main__": types.SimpleNamespace(__file__=str(launch_script))}
+        for argv in (
+            [str(launch_script), "--train_script", str(train_script)],
+            [str(launch_script), "--entrypoint", "/app/train.py"],
+            ["xmanager", "launch", "--", str(train_script)],
+            ["xmanager", "launch", str(launch_script), "--", str(train_script)],
+        ):
+            with (
+                self.subTest(argv=argv),
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.dict(sys.modules, main_mod),
+            ):
+                result = snapshot_code.snapshot_launch_script(repo_state)
+                self.assertEqual(result.launch_script_path, str(launch_script))
+                self.assertEqual(
+                    result.launch_script_url, "https://github.com/google/xmc/blob/abc123/launch.py"
+                )
+                self.assertEqual(result.launch_script_content, "main = True\n")
 
     def test_non_utf8_posix_path_percent_encodes_without_crashing(self) -> None:
         bad_path = os.path.join(str(self.root), os.fsdecode(b"launch_\xff.py"))
@@ -584,7 +652,7 @@ class SnapshotLaunchScriptTest(unittest.TestCase):
             result = snapshot_code.snapshot_launch_script(repo_state)
 
         self.assertEqual(
-            result.launch_script_url, "https://github.com/google/xmc/commit/abc/launch_%FF.py"
+            result.launch_script_url, "https://github.com/google/xmc/blob/abc/launch_%FF.py"
         )
 
     def test_falls_back_to_main_module_file_when_argv_not_python(self) -> None:
@@ -603,7 +671,7 @@ class SnapshotLaunchScriptTest(unittest.TestCase):
 
         self.assertEqual(result.launch_script_path, str(script))
         self.assertEqual(
-            result.launch_script_url, "https://github.com/google/xmc/commit/abc123/run_exp.py"
+            result.launch_script_url, "https://github.com/google/xmc/blob/abc123/run_exp.py"
         )
         self.assertEqual(result.launch_script_content, "x = 1\n")
 
@@ -679,7 +747,7 @@ class SnapshotLaunchScriptTest(unittest.TestCase):
         self.assertIsNone(over_res.launch_script_content)
         self.assertEqual(over_res.launch_script_path, str(oversized))
         self.assertEqual(
-            over_res.launch_script_url, "https://github.com/google/xmc/commit/abc/huge.py"
+            over_res.launch_script_url, "https://github.com/google/xmc/blob/abc/huge.py"
         )
         self.assertTrue(any("exceeds" in msg for msg in logs.output))
 
