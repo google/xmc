@@ -1,0 +1,237 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Unit tests for `xm_cloud.cli.list_command`."""
+
+from __future__ import annotations
+
+import datetime
+import io
+import types
+import unittest
+from typing import Any
+from unittest import mock
+
+from xm_cloud.cli import list_command
+
+
+class _FakeRpcError(Exception):
+    def __init__(self, code_name: str, details: str) -> None:
+        super().__init__(details)
+        self._code = types.SimpleNamespace(name=code_name)
+        self._details = details
+
+    def code(self) -> object:
+        return self._code
+
+    def details(self) -> str:
+        return self._details
+
+
+def _fake_pb2() -> Any:
+    return types.SimpleNamespace(
+        ListExperimentsRequest=lambda **kwargs: types.SimpleNamespace(**kwargs)
+    )
+
+
+def _fake_experiment(
+    *,
+    name: str = "experiments/42",
+    title: str = "Train Model",
+    creator: str = "alice@example.com",
+    seconds: int = 1767225600,  # 2026-01-01 00:00:00 UTC
+    active_state: int = 1,
+    child_state_counts: tuple[tuple[int, int], ...] = ((11, 2), (4, 3)),
+) -> Any:
+    return types.SimpleNamespace(
+        name=name,
+        title=title,
+        creator=creator,
+        create_time=types.SimpleNamespace(seconds=seconds, nanos=0),
+        status=types.SimpleNamespace(
+            active_state=active_state,
+            child_state_counts=[
+                types.SimpleNamespace(state=s, count=c) for s, c in child_state_counts
+            ],
+        ),
+    )
+
+
+class ListCommandTest(unittest.TestCase):
+    """Unit tests for `xmc list`."""
+
+    def _run(
+        self,
+        argv: list[str],
+        api: Any,
+        status_pb2: Any = None,
+    ) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        code = list_command.run_list(
+            argv,
+            out=out,
+            err=err,
+            api_factory=lambda: api,
+            pb2_factory=_fake_pb2,
+            status_pb2_factory=lambda: status_pb2,
+        )
+        return code, out.getvalue(), err.getvalue()
+
+    def test_help_exits_zero_without_calling_api(self) -> None:
+        api = mock.Mock()
+        code, out, err = self._run(["--help"], api)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("usage: xmc list", out)
+        api.search_experiments.assert_not_called()
+        api.list_experiments.assert_not_called()
+
+    def test_empty_result_prints_no_experiments_found(self) -> None:
+        api = mock.Mock()
+        api.search_experiments.return_value = types.SimpleNamespace(
+            experiments=[], next_page_token=""
+        )
+        code, out, err = self._run([], api)
+        self.assertEqual((code, out, err), (0, "No experiments found.\n", ""))
+        api.search_experiments.assert_called_once_with(types.SimpleNamespace(), timeout=None)
+
+    def test_paginates_and_formats_table_with_sanitized_fields(self) -> None:
+        api = mock.Mock()
+        api.search_experiments.side_effect = [
+            types.SimpleNamespace(
+                experiments=[
+                    _fake_experiment(
+                        name="experiments/101",
+                        title="Safe\x1b[31mTitle",
+                        creator="alice@example.com",
+                        active_state=1,
+                        child_state_counts=((11, 2), (11, 1), (4, 5)),
+                    )
+                ],
+                next_page_token="tok-2",
+            ),
+            types.SimpleNamespace(
+                experiments=[
+                    _fake_experiment(
+                        name="custom/raw",
+                        title="Second",
+                        creator="bob@example.com",
+                        seconds=0,
+                        active_state=99,
+                        child_state_counts=(),
+                    )
+                ],
+                next_page_token="",
+            ),
+        ]
+        code, out, err = self._run(
+            ["--filter-query", 'title="Safe"', "--page-size", "25", "--timeout", "12.5"],
+            api,
+        )
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("XID", out)
+        self.assertIn("101", out)
+        self.assertIn("Safe\\x1b[31mTitle", out)
+        self.assertIn("2026-01-01 00:00:00 UTC", out)
+        self.assertIn("ACTIVE", out)
+        self.assertIn("3", out)
+        self.assertIn("custom/raw", out)
+        self.assertIn("UNKNOWN(99)", out)
+        self.assertEqual(
+            api.search_experiments.call_args_list,
+            [
+                mock.call(
+                    types.SimpleNamespace(filter='title="Safe"', page_size=25),
+                    timeout=12.5,
+                ),
+                mock.call(
+                    types.SimpleNamespace(filter='title="Safe"', page_size=25, page_token="tok-2"),
+                    timeout=12.5,
+                ),
+            ],
+        )
+
+    def test_strongly_consistent_routes_to_list_experiments(self) -> None:
+        api = mock.Mock()
+        api.list_experiments.return_value = types.SimpleNamespace(
+            experiments=[_fake_experiment()], next_page_token=""
+        )
+        code, out, err = self._run(["--strongly_consistent", "--filter_query", "x=1"], api)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("42", out)
+        api.list_experiments.assert_called_once_with(
+            types.SimpleNamespace(filter="x=1"), timeout=None
+        )
+        api.search_experiments.assert_not_called()
+
+    def test_rejects_invalid_flags_and_surrogates(self) -> None:
+        api = mock.Mock()
+        for argv in (
+            ["--page-size", "0"],
+            ["--page-size", "abc"],
+            ["--page-size", str(1 << 31)],
+            ["--timeout", "0"],
+            ["--timeout", "nan"],
+            ["--filter-query", "\ud800"],
+            ["--unknown-flag"],
+        ):
+            with self.subTest(argv=argv):
+                code, out, err = self._run(argv, api)
+                self.assertEqual((code, out), (2, ""))
+                self.assertTrue(err)
+        api.search_experiments.assert_not_called()
+
+    def test_detects_repeated_page_token_and_page_limit(self) -> None:
+        api = mock.Mock()
+        api.search_experiments.side_effect = [
+            types.SimpleNamespace(experiments=[], next_page_token="loop"),
+            types.SimpleNamespace(experiments=[], next_page_token="loop"),
+        ]
+        code, out, err = self._run([], api)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("repeated next_page_token", err)
+
+        counter = iter(range(10))
+        api2 = mock.Mock()
+        api2.search_experiments.side_effect = lambda req, timeout=None: types.SimpleNamespace(
+            experiments=[], next_page_token=f"t{next(counter)}"
+        )
+        with mock.patch.object(list_command, "_MAX_LIST_PAGES", 2):
+            code2, out2, err2 = self._run([], api2)
+        self.assertEqual((code2, out2), (1, ""))
+        self.assertIn("2-page safety limit", err2)
+
+    def test_handles_rpc_error_cleanly(self) -> None:
+        api = mock.Mock()
+        api.search_experiments.side_effect = _FakeRpcError("UNAUTHENTICATED", "login required")
+        code, out, err = self._run([], api)
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err, "xmc list: error: UNAUTHENTICATED: login required\n")
+
+    def test_formats_datetime_creation_time_and_status_pb2_enum(self) -> None:
+        dt = datetime.datetime(2026, 6, 15, 12, 30, 0, tzinfo=datetime.UTC)
+        self.assertEqual(list_command._format_creation_time(dt), "2026-06-15 12:30:00 UTC")
+        self.assertEqual(list_command._format_creation_time(None), "")
+        fake_status_pb2 = types.SimpleNamespace(
+            ExperimentStatus=types.SimpleNamespace(
+                ActiveState=types.SimpleNamespace(
+                    Name=lambda v: "ACTIVE" if v == 1 else (_ for _ in ()).throw(ValueError("bad"))
+                )
+            ),
+            WorkUnitStatus=types.SimpleNamespace(WorkUnitState=types.SimpleNamespace(FAILED=11)),
+        )
+        self.assertEqual(list_command._format_active_state(1, fake_status_pb2), "ACTIVE")
+        self.assertEqual(list_command._format_active_state(77, fake_status_pb2), "UNKNOWN(77)")
+
+
+if __name__ == "__main__":
+    unittest.main()

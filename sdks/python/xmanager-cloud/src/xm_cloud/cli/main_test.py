@@ -23,6 +23,7 @@ from typing import TextIO
 from unittest import mock
 
 from xm_cloud.cli import (
+    list_command,
     login_command,
     logout_command,
     main,
@@ -42,6 +43,7 @@ class MainTest(unittest.TestCase):
     def test_registers_all_subcommands(self) -> None:
         self.assertIs(main.SUBCOMMANDS["login"].run, login_command.run_login)
         self.assertIs(main.SUBCOMMANDS["logout"].run, logout_command.run_logout)
+        self.assertIs(main.SUBCOMMANDS["list"].run, list_command.run_list)
         self.assertIs(main.SUBCOMMANDS["stop"].run, stop_command.run_stop)
         self.assertIs(main.SUBCOMMANDS["restart"].run, restart_command.run_restart)
 
@@ -51,7 +53,7 @@ class MainTest(unittest.TestCase):
                 code, out, err = self._main([flag])
 
                 self.assertEqual((code, err), (0, ""))
-                self.assertTrue(out.startswith("usage: xmc {login,logout,stop,restart} ...\n"))
+                self.assertTrue(out.startswith("usage: xmc {login,logout,list,stop,restart} ...\n"))
                 for name, command in main.SUBCOMMANDS.items():
                     self.assertIn(f"  {name:<8}{command.summary}\n", out)
 

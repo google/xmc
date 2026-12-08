@@ -27,6 +27,7 @@ from typing import NamedTuple, Protocol, TextIO
 
 from xm_cloud.cli import (
     arg_parsing,
+    list_command,
     login_command,
     logout_command,
     restart_command,
@@ -60,6 +61,10 @@ SUBCOMMANDS: Mapping[str, Subcommand] = {
         login_command.run_login,
     ),
     "logout": Subcommand("Clears cached XMC credentials.", logout_command.run_logout),
+    "list": Subcommand(
+        "Lists experiments from the configured XMC deployment.",
+        list_command.run_list,
+    ),
     "stop": Subcommand(
         "Stops all work units of an XMC experiment.",
         stop_command.run_stop,

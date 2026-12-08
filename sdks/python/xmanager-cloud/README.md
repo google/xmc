@@ -4,9 +4,9 @@
 > This package is under construction and is **not published to PyPI yet**. Today it ships the
 > XMC gRPC client protos, the `experiment_state_server` gRPC client & auth layer, the
 > `xm_cloud.artifact` CRUD helpers, the bundled `xdash` SDK, `xm_cloud.dashboard`,
-> `xm_cloud.snapshot_code`, and the `xmc` CLI (`login`, `logout`, `stop`, `restart`). The
-> `xm_cloud` launcher, `xmc list`/`launch`, and the `xmanager` dependency arrive in later changes.
-> Until then, set up launch environments with
+> `xm_cloud.snapshot_code`, and the `xmc` CLI (`login`, `logout`, `list`, `stop`, `restart`). The
+> `xm_cloud` launcher, `xmc launch`, and the `xmanager` dependency arrive in later changes. Until
+> then, set up launch environments with
 > [`deploy/cli/install_xmanager.py`](../../../deploy/cli/install_xmanager.py) as described in
 > [CLI Setup](../../../deploy/cli/README.md).
 
@@ -23,12 +23,13 @@ today, for example `xmanager_cloud.experiment_state_server.proto.api_pb2`.
 
 ## Command-line interface
 
-The `xmc` console script works without `xmanager` (`login` and `logout` use only the standard library; `stop` and `restart` lazily load the bundled `experiment_state_server` gRPC client):
+The `xmc` console script works without `xmanager` (`login` and `logout` use only the standard library; `list`, `stop`, and `restart` lazily load the bundled `experiment_state_server` gRPC client):
 
 | Command | Purpose |
 | :--- | :--- |
 | `xmc login [--no-browser] [--timeout SECONDS] [--status \| --print-token]` | Signs in to an XMC deployment (XMC `>= 0.16.0`) with a browser-based PKCE flow and caches the token |
 | `xmc logout [--all]` | Removes the cached token for the current deployment, or for every deployment with `--all` |
+| `xmc list [--strongly-consistent] [--filter-query EXPR] [--page-size N] [--timeout SECONDS]` | Lists experiments from the configured XMC deployment |
 | `xmc stop <experiment_id> [--timeout SECONDS]` | Stops all work units of an XMC experiment via `BatchStopWorkUnits` |
 | `xmc restart <experiment_id> [--timeout SECONDS]` | Restarts all work units of an XMC experiment via `BatchRestartWorkUnits` |
 
