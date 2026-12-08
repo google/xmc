@@ -378,6 +378,10 @@ class CheckFileNamingEndToEndTest(unittest.TestCase):
             "sdks/python/xmanager-cloud/src/xmanager_cloud/_version_guard_test.py",
             "import unittest\n",
         )
+        self._write_and_stage(
+            "sdks/python/xmanager-cloud/src/xm_cloud/snapshot_code_test.py",
+            "import unittest\n",
+        )
         self._write_and_stage("test/packaging/xmc_metrics_install_test.py", "import unittest\n")
         result = cli.check_file_naming(argparse.Namespace(repo_root=str(self.root)))
         self.assertEqual(result["violations"], 0)
