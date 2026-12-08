@@ -183,9 +183,7 @@ def _are_component_crs_ready(crs_json_str: str) -> tuple[bool, int, str]:
         disabled_state = st in ("COMPONENT_STATE_DISABLED", "STATE_DISABLED")
         # Settled disabled CRs omit Ready for kstatus compatibility; accept legacy Ready=False too.
         ready_ok = (
-            ready == "True"
-            if enabled
-            else (ready == "False" or (ready is None and disabled_state))
+            ready == "True" if enabled else (ready == "False" or (ready is None and disabled_state))
         )
         if (
             # Status from a previous spec generation must not count as converged.
