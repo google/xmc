@@ -15,7 +15,9 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -84,6 +86,48 @@ func (h *ArtifactHandler) applyArtifactXIDACLs(ctx context.Context, aid int64, u
 	return updatedXidEntry.GetAcls(), nil
 }
 
+func payloadUpdateMaskState(paths []string) (hasPayload bool, hasSubPath bool) {
+	for _, path := range paths {
+		if path == "payload" {
+			hasPayload = true
+			continue
+		}
+		if strings.HasPrefix(path, "payload.") {
+			hasSubPath = true
+		}
+	}
+	return hasPayload, hasSubPath
+}
+
+func (h *ArtifactHandler) validateArtifactPayloadUpdate(ctx context.Context, aid int64, name string, req *msgpb.UpdateArtifactRequest) error {
+	hasPayload, hasSubPath := payloadUpdateMaskState(req.GetUpdateMask().GetPaths())
+	if !hasPayload && !hasSubPath {
+		return nil
+	}
+	if hasSubPath {
+		logging.Warn(ctx, "UpdateArtifact rejected payload sub-path update", "paths", req.GetUpdateMask().GetPaths())
+		return fmt.Errorf("payload sub-paths cannot be updated via UpdateArtifact: %w", grpcerr.ErrInvalidArgument)
+	}
+	if req.GetArtifact().GetPayload().GetChart() != nil {
+		logging.Warn(ctx, "UpdateArtifact rejected ChartArtifact payload")
+		return fmt.Errorf("ChartArtifact payload cannot be set via UpdateArtifact: %w", grpcerr.ErrInvalidArgument)
+	}
+	existing, err := h.storage.FetchArtifact(ctx, aid)
+	if err != nil {
+		if status.Code(err) == codes.NotFound || errors.Is(err, grpcerr.ErrNotFound) {
+			logging.Warn(ctx, "Artifact not found in storage")
+			return fmt.Errorf("artifact with ID %s not found: %w (%v)", name, grpcerr.ErrNotFound, err)
+		}
+		logging.Error(ctx, "Failed to retrieve artifact from storage", "error", err)
+		return fmt.Errorf("failed to retrieve artifact %s from storage: %w (%v)", name, grpcerr.ErrInternal, err)
+	}
+	if existing.GetPayload().GetChart() != nil {
+		logging.Warn(ctx, "UpdateArtifact rejected payload mutation on existing ChartArtifact")
+		return fmt.Errorf("ChartArtifact payload cannot be modified via UpdateArtifact: %w", grpcerr.ErrInvalidArgument)
+	}
+	return nil
+}
+
 // UpdateArtifact updates an artifact's data.
 func (h *ArtifactHandler) UpdateArtifact(ctx context.Context, req *msgpb.UpdateArtifactRequest) (*msgpb.Artifact, error) {
 	ctx = logging.InjectOperation(ctx, "")
@@ -94,6 +138,10 @@ func (h *ArtifactHandler) UpdateArtifact(ctx context.Context, req *msgpb.UpdateA
 		return nil, err
 	}
 	ctx = logging.WithArtifactName(ctx, name)
+
+	if err := h.validateArtifactPayloadUpdate(ctx, aid, name, req); err != nil {
+		return nil, err
+	}
 
 	xidEntryForUpdate, updateMask, err := data.ArtifactRequiresXIDUpdate(req.GetArtifact(), req.GetUpdateMask())
 	if err != nil {

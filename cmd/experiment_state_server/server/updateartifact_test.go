@@ -22,6 +22,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
+	dashboard_apipb "xmanager_cloud/api/protos/dashboard"
 	msgpb "xmanager_cloud/api/protos/experiment"
 	xidmsgpb "xmanager_cloud/api/protos/xid"
 	"xmanager_cloud/internal/auth"
@@ -381,6 +382,233 @@ func TestUpdateArtifact_DependencyFailures(t *testing.T) {
 			_, err := server.UpdateArtifact(ctx, tc.req)
 			if !errors.Is(err, tc.wantErr) {
 				t.Errorf("UpdateArtifact(%q) returned error %v, want %v", tc.req.GetArtifact().GetName(), err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestUpdateArtifact_RejectsChartArtifactPayloadMutations(t *testing.T) {
+	ctx := context.Background()
+	urlPayload := &msgpb.ArtifactPayload{
+		Type: &msgpb.ArtifactPayload_Url{
+			Url: &msgpb.UrlArtifact{Url: "http://example.com"},
+		},
+	}
+	spoofedChartPayload := &msgpb.ArtifactPayload{
+		Type: &msgpb.ArtifactPayload_Chart{
+			Chart: &msgpb.ChartArtifact{
+				Title:        "Spoofed Chart",
+				MetricNames:  []string{"loss"},
+				Status:       msgpb.ChartArtifact_SUCCESS,
+				Chart:        &dashboard_apipb.Chart{Name: "charts/spoofed"},
+				ErrorMessage: "spoofed",
+			},
+		},
+	}
+	provisionedChartPayload := &msgpb.ArtifactPayload{
+		Type: &msgpb.ArtifactPayload_Chart{
+			Chart: &msgpb.ChartArtifact{
+				Title:       "Parallel Coordinates",
+				MetricNames: []string{"accuracy"},
+				Status:      msgpb.ChartArtifact_SUCCESS,
+				Chart:       &dashboard_apipb.Chart{Name: "charts/study-123"},
+			},
+		},
+	}
+
+	testCases := []struct {
+		name             string
+		existingArtifact *msgpb.Artifact
+		fetchErr         error
+		req              *msgpb.UpdateArtifactRequest
+		wantErr          error
+	}{
+		{
+			name: "url_artifact_to_chart_on_experiment",
+			existingArtifact: &msgpb.Artifact{
+				Name: "artifacts/123", Parent: "experiments/123", Payload: urlPayload,
+			},
+			req: &msgpb.UpdateArtifactRequest{
+				Artifact:   &msgpb.Artifact{Name: "artifacts/123", Payload: spoofedChartPayload},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"payload"}},
+			},
+			wantErr: grpcerr.ErrInvalidArgument,
+		},
+		{
+			name: "url_artifact_to_chart_on_work_unit",
+			existingArtifact: &msgpb.Artifact{
+				Name: "artifacts/123", Parent: "experiments/123/workUnits/1", Payload: urlPayload,
+			},
+			req: &msgpb.UpdateArtifactRequest{
+				Artifact:   &msgpb.Artifact{Name: "artifacts/123", Payload: spoofedChartPayload},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"payload"}},
+			},
+			wantErr: grpcerr.ErrInvalidArgument,
+		},
+		{
+			name: "overwrite_study_chart_with_chart",
+			existingArtifact: &msgpb.Artifact{
+				Name: "artifacts/123", Parent: "experiments/123", Payload: provisionedChartPayload,
+			},
+			req: &msgpb.UpdateArtifactRequest{
+				Artifact:   &msgpb.Artifact{Name: "artifacts/123", Payload: spoofedChartPayload},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"payload"}},
+			},
+			wantErr: grpcerr.ErrInvalidArgument,
+		},
+		{
+			name: "overwrite_work_unit_chart_with_url",
+			existingArtifact: &msgpb.Artifact{
+				Name: "artifacts/123", Parent: "experiments/123/workUnits/1", Payload: provisionedChartPayload,
+			},
+			req: &msgpb.UpdateArtifactRequest{
+				Artifact:   &msgpb.Artifact{Name: "artifacts/123", Payload: urlPayload},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"payload"}},
+			},
+			wantErr: grpcerr.ErrInvalidArgument,
+		},
+		{
+			name: "clear_existing_chart_payload_with_nil",
+			existingArtifact: &msgpb.Artifact{
+				Name: "artifacts/123", Parent: "experiments/123", Payload: provisionedChartPayload,
+			},
+			req: &msgpb.UpdateArtifactRequest{
+				Artifact:   &msgpb.Artifact{Name: "artifacts/123"},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"payload"}},
+			},
+			wantErr: grpcerr.ErrInvalidArgument,
+		},
+		{
+			name: "reject_payload_subpath_chart_status",
+			existingArtifact: &msgpb.Artifact{
+				Name: "artifacts/123", Parent: "experiments/123", Payload: provisionedChartPayload,
+			},
+			req: &msgpb.UpdateArtifactRequest{
+				Artifact:   &msgpb.Artifact{Name: "artifacts/123", Payload: spoofedChartPayload},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"payload.chart.status"}},
+			},
+			wantErr: grpcerr.ErrInvalidArgument,
+		},
+		{
+			name: "reject_payload_subpath_on_url_artifact",
+			existingArtifact: &msgpb.Artifact{
+				Name: "artifacts/123", Parent: "experiments/123", Payload: urlPayload,
+			},
+			req: &msgpb.UpdateArtifactRequest{
+				Artifact:   &msgpb.Artifact{Name: "artifacts/123", Payload: spoofedChartPayload},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"payload.chart"}},
+			},
+			wantErr: grpcerr.ErrInvalidArgument,
+		},
+		{
+			name:     "fetch_artifact_not_found_on_payload_update",
+			fetchErr: grpcerr.ErrNotFound,
+			req: &msgpb.UpdateArtifactRequest{
+				Artifact:   &msgpb.Artifact{Name: "artifacts/123", Payload: urlPayload},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"payload"}},
+			},
+			wantErr: grpcerr.ErrNotFound,
+		},
+		{
+			name:     "fetch_artifact_internal_error_on_payload_update",
+			fetchErr: errors.New("storage failure"),
+			req: &msgpb.UpdateArtifactRequest{
+				Artifact:   &msgpb.Artifact{Name: "artifacts/123", Payload: urlPayload},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"payload"}},
+			},
+			wantErr: grpcerr.ErrInternal,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			xidClient := &mockXidClient{
+				checkUserAuthorizationResp: &xidmsgpb.CheckUserAuthorizationResponse{Authorized: proto.Bool(true)},
+				getXidEntryResp:            &xidmsgpb.XidEntry{Name: proto.String("xids/123")},
+			}
+			srv := newTestServer(t,
+				withStorage(&storage.MockStorage{
+					Artifact:         tc.existingArtifact,
+					FetchArtifactErr: tc.fetchErr,
+				}),
+				withXidClient(xidClient),
+			)
+			_, err := srv.UpdateArtifact(ctx, tc.req)
+			if !errors.Is(err, tc.wantErr) {
+				t.Errorf("UpdateArtifact(%q) error = %v, want %v", tc.name, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestUpdateArtifact_AllowsNonChartPayloadAndChartMetadataUpdates(t *testing.T) {
+	ctx := context.Background()
+	chartPayload := &msgpb.ArtifactPayload{
+		Type: &msgpb.ArtifactPayload_Chart{
+			Chart: &msgpb.ChartArtifact{
+				Title:       "Work Unit Chart",
+				MetricNames: []string{"loss"},
+			},
+		},
+	}
+	urlPayload := &msgpb.ArtifactPayload{
+		Type: &msgpb.ArtifactPayload_Url{
+			Url: &msgpb.UrlArtifact{Url: "http://example.com"},
+		},
+	}
+	textPayload := &msgpb.ArtifactPayload{
+		Type: &msgpb.ArtifactPayload_Text{
+			Text: &msgpb.TextArtifact{Title: "Summary", Text: "Run completed"},
+		},
+	}
+
+	testCases := []struct {
+		name             string
+		existingArtifact *msgpb.Artifact
+		req              *msgpb.UpdateArtifactRequest
+	}{
+		{
+			name: "non_payload_updates_on_chart_artifact",
+			existingArtifact: &msgpb.Artifact{
+				Name:    "artifacts/123",
+				Parent:  "experiments/123/workUnits/1",
+				Payload: chartPayload,
+			},
+			req: &msgpb.UpdateArtifactRequest{
+				Artifact: &msgpb.Artifact{
+					Name:  "artifacts/123",
+					Notes: "updated chart notes",
+					Tags:  []string{"chart_tag"},
+				},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"notes", "tags"}},
+			},
+		},
+		{
+			name: "non_chart_payload_update_on_url_artifact",
+			existingArtifact: &msgpb.Artifact{
+				Name:    "artifacts/123",
+				Parent:  "experiments/123",
+				Payload: urlPayload,
+			},
+			req: &msgpb.UpdateArtifactRequest{
+				Artifact:   &msgpb.Artifact{Name: "artifacts/123", Payload: textPayload},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"payload"}},
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			xidClient := &mockXidClient{
+				checkUserAuthorizationResp: &xidmsgpb.CheckUserAuthorizationResponse{Authorized: proto.Bool(true)},
+				getXidEntryResp:            &xidmsgpb.XidEntry{Name: proto.String("xids/123")},
+			}
+			srv := newTestServer(t,
+				withStorage(&storage.MockStorage{Artifact: tc.existingArtifact}),
+				withXidClient(xidClient),
+			)
+			if _, err := srv.UpdateArtifact(ctx, tc.req); err != nil {
+				t.Fatalf("UpdateArtifact(%q) unexpected error: %v", tc.name, err)
 			}
 		})
 	}
