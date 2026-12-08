@@ -264,6 +264,12 @@ func TestBatchCreateWorkUnits_Rejections(t *testing.T) {
 		}), wantCode: codes.InvalidArgument, wantErrSub: "requests[1]"},
 		{name: "missing trial ID", req: batchRequest(1, func(r *msgpb.BatchCreateWorkUnitsRequest) { r.Requests[0].WorkUnit.TrialId = "" }), wantCode: codes.InvalidArgument},
 		{name: "unknown execution environment", opts: []testServerOpt{withConfig(&config.Config{DefaultExecutionEnvironment: "unknown"})}, wantCode: codes.Internal, wantErrSub: "requests[0]"},
+		{name: "preemption protection while the flag is off", req: batchRequest(2, func(r *msgpb.BatchCreateWorkUnitsRequest) {
+			r.Requests[1].WorkUnit.Executable = protectedExecutable(1)
+		}), wantCode: codes.FailedPrecondition, wantErrSub: "requests[1]: preemption_protection is disabled on this cluster"},
+		{name: "preemption protection on an ineligible spec", opts: []testServerOpt{withConfig(preemptionProtectionConfig(true))}, req: batchRequest(2, func(r *msgpb.BatchCreateWorkUnitsRequest) {
+			r.Requests[1].WorkUnit.Executable = protectedExecutable(0)
+		}), wantCode: codes.InvalidArgument, wantErrSub: "requests[1]: preemption_protection cannot be enabled"},
 		{name: "storage failure", storage: func() *batchStorage {
 			st := newBatchStorage("test@example.com")
 			st.InsertWorkUnitsErr = errors.New("insert failed")
@@ -295,6 +301,26 @@ func TestBatchCreateWorkUnits_Rejections(t *testing.T) {
 				t.Errorf("rejected request inserted %d work units and made %d enqueue calls, want none", len(st.InsertedWorkUnits), actuator.EnqueueBatchCalls)
 			}
 		})
+	}
+}
+
+func TestBatchCreateWorkUnits_AcceptsEligiblePreemptionProtection(t *testing.T) {
+	st := newBatchStorage("test@example.com")
+	server := newBatchServer(t, st, &tq.FakeClient{}, withConfig(preemptionProtectionConfig(true)))
+	req := batchRequest(2, func(r *msgpb.BatchCreateWorkUnitsRequest) {
+		r.Requests[1].WorkUnit.Executable = protectedExecutable(1)
+	})
+
+	if _, err := server.BatchCreateWorkUnits(context.Background(), req); err != nil {
+		t.Fatalf("BatchCreateWorkUnits() failed: %v", err)
+	}
+
+	var got []bool
+	for _, wu := range st.InsertedWorkUnits {
+		got = append(got, wu.GetExecutable().GetJobset().GetJobs()[0].GetPreemptionProtection())
+	}
+	if diff := cmp.Diff([]bool{false, true}, got); diff != "" {
+		t.Errorf("inserted preemption_protection values mismatch (-want +got):\n%s", diff)
 	}
 }
 
