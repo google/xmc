@@ -82,6 +82,7 @@ class ModulesToCheckTest(InstallSmokeCheckTestCase):
             "xm_cloud",
             required=(
                 "xm_cloud",
+                "xm_cloud._study",
                 "xm_cloud.artifact",
                 "xm_cloud.cli",
                 "xm_cloud.cli.login_command",
