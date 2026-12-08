@@ -16,7 +16,7 @@ package validator
 
 import (
 	"fmt"
-	"path/filepath"
+	"path"
 	"slices"
 	"strings"
 
@@ -230,11 +230,11 @@ func validateProtectedContainer(c podContainer, writableGCS map[string]bool) err
 // validateProtectedMount checks one volume mount of the container named container.
 func validateProtectedMount(container string, mount *essmsgpb.VolumeMount, writableGCS map[string]bool) error {
 	volume := mount.GetName()
-	path := filepath.Clean("/" + strings.TrimSpace(mount.GetMountPath()))
+	mountPath := path.Clean("/" + strings.TrimSpace(mount.GetMountPath()))
 	switch {
-	case isForbiddenMountPath(path):
+	case isForbiddenMountPath(mountPath):
 		return ineligiblef("container %q mounts volume %q at %q, which is reserved", container, volume, mount.GetMountPath())
-	case volume == devShmVolumeName || path == devShmMountPath:
+	case volume == devShmVolumeName || mountPath == devShmMountPath:
 		return ineligiblef("container %q mounts volume %q at %q; XMC manages a memory-backed /dev/shm automatically", container, volume, mount.GetMountPath())
 	case writableGCS[volume] && !mount.GetReadOnly():
 		return ineligiblef("container %q mounts GCS volume %q read-write; set read_only on the volume or on the mount", container, volume)
@@ -242,13 +242,13 @@ func validateProtectedMount(container string, mount *essmsgpb.VolumeMount, writa
 	return nil
 }
 
-// isForbiddenMountPath reports whether the cleaned absolute path is one the checkpoint engine owns
-// or cannot checkpoint a volume at.
-func isForbiddenMountPath(path string) bool {
-	if forbiddenMountPaths[path] || strings.HasPrefix(path, "/etc/ld.so.") {
+// isForbiddenMountPath reports whether mountPath, a cleaned absolute path, is one the checkpoint
+// engine owns or cannot checkpoint a volume at.
+func isForbiddenMountPath(mountPath string) bool {
+	if forbiddenMountPaths[mountPath] || strings.HasPrefix(mountPath, "/etc/ld.so.") {
 		return true
 	}
 	return slices.ContainsFunc(forbiddenMountTrees, func(tree string) bool {
-		return path == tree || strings.HasPrefix(path, tree+"/")
+		return mountPath == tree || strings.HasPrefix(mountPath, tree+"/")
 	})
 }

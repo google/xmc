@@ -332,3 +332,19 @@ func TestValidatePreemptionProtection_FlagDisabled(t *testing.T) {
 		})
 	}
 }
+
+func TestValidatePreemptionProtection_NilElements(t *testing.T) {
+	// Generated getters are nil-receiver safe, so nil elements read as empty messages.
+	jobSet := protectedJobSet(func(job *essmsgpb.KubernetesJob) {
+		job.Volumes = []*essmsgpb.Volume{nil}
+		job.Sidecars = []*essmsgpb.ExecutableSpec{nil}
+		job.InitContainers = []*essmsgpb.ExecutableSpec{nil}
+		job.Spec.Ports = []*essmsgpb.ContainerPort{nil}
+	})
+	if err := ValidatePreemptionProtection(jobSet, true); err != nil {
+		t.Errorf("ValidatePreemptionProtection() with nil elements = %v, want nil", err)
+	}
+	checkIneligible(t, protectedJobSet(func(job *essmsgpb.KubernetesJob) {
+		job.Spec.VolumeMounts = []*essmsgpb.VolumeMount{nil}
+	}), "which is reserved")
+}
