@@ -139,6 +139,9 @@ class ExperimentClientTest(unittest.TestCase):
             (code, out.getvalue(), err.getvalue()), (0, "Stopping experiment 42.\n", "")
         )
         flush_spy.assert_called_once()
+        api.batch_stop_work_units.assert_called_once_with(
+            types.SimpleNamespace(parent="experiments/42"), timeout=None
+        )
 
         fake_grpc = types.SimpleNamespace(
             RpcError=_BareRpcError,
@@ -148,6 +151,7 @@ class ExperimentClientTest(unittest.TestCase):
             ("rpc", _FakeRpcError("NOT_FOUND", "missing"), "NOT_FOUND: missing"),
             ("bare_rpc", _BareRpcError(), "_BareRpcError"),
             ("future_timeout", _FakeFutureTimeoutError("connect timeout"), "connect timeout"),
+            ("import_error", ImportError("missing grpc"), "missing grpc"),
             ("value_error", ValueError("bad endpoint"), "bad endpoint"),
             ("runtime_error", RuntimeError("not logged in"), "not logged in"),
             ("os_error", OSError("disk error"), "disk error"),
@@ -189,6 +193,25 @@ class ExperimentClientTest(unittest.TestCase):
                 api_factory=lambda: bad_api,
                 pb2_factory=_fake_pb2,
             )
+
+    def test_lazy_loaders_resolve_experiment_state_api_and_pb2(self) -> None:
+        sentinel_api = object()
+        fake_api_mod = types.SimpleNamespace(get_experiment_state_api=lambda: sentinel_api)
+        fake_pb2_mod = types.SimpleNamespace(BatchStopWorkUnitsRequest=object())
+        fake_modules = {
+            "xmanager_cloud": types.ModuleType("xmanager_cloud"),
+            "xmanager_cloud.experiment_state_server": types.ModuleType(
+                "xmanager_cloud.experiment_state_server"
+            ),
+            "xmanager_cloud.experiment_state_server.experiment_state_api": fake_api_mod,
+            "xmanager_cloud.experiment_state_server.proto": types.ModuleType(
+                "xmanager_cloud.experiment_state_server.proto"
+            ),
+            "xmanager_cloud.experiment_state_server.proto.api_pb2": fake_pb2_mod,
+        }
+        with mock.patch.dict(sys.modules, fake_modules):
+            self.assertIs(experiment_client.load_experiment_state_api(), sentinel_api)
+            self.assertIs(experiment_client.load_experiment_api_pb2(), fake_pb2_mod)
 
 
 if __name__ == "__main__":

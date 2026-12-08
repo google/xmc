@@ -20,7 +20,7 @@ load("@rules_python//python:defs.bzl", "py_library", "py_test")
 # compiled protos) that Bazel does not provide, so src/xmanager_cloud/**/*_test.py
 # and src/xm_cloud/*_test.py run against the installed wheel and sdist in
 # .github/workflows/xmanager-cloud-package.yml instead.
-# The xm_cloud CLI uses only the standard library; its tests run in both places.
+# The xm_cloud CLI tests use only the standard library (gRPC/proto imports are lazy); they run in both places.
 
 py_library(
     name = "xm_cloud_cli",

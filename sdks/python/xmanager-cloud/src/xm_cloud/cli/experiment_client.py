@@ -203,7 +203,9 @@ def run_batch_work_unit_action(
         request = request_cls(parent=f"experiments/{args.experiment_id}")
         getattr(api, rpc_method_name)(request, timeout=args.timeout)
     except Exception as exc:
-        if not (is_grpc_error(exc) or isinstance(exc, (ValueError, RuntimeError, OSError))):
+        if not (
+            is_grpc_error(exc) or isinstance(exc, (ImportError, ValueError, RuntimeError, OSError))
+        ):
             raise
         terminal_text.write(err, f"{prog}: error: {format_cli_error(exc)}\n")
         return 1
