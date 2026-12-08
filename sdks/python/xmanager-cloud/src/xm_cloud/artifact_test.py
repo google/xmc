@@ -741,6 +741,24 @@ class CreateArtifactTest(unittest.TestCase):
                 url(url="https://x.co", icon="new"),
             ),
             (
+                "url_clear_icon",
+                {"url": {"url": "https://x.co", "icon": "old"}, "icon": ""},
+                ap(url=ua(url="https://x.co")),
+                url(url="https://x.co"),
+            ),
+            (
+                "code_empty_url",
+                {"code_source": "x=1", "url": ""},
+                ap(code_source=cs(code_block="x=1")),
+                default_url,
+            ),
+            (
+                "chart_clear_metrics",
+                {"chart": {"metric_names": ["a"]}, "metric_names": []},
+                ap(chart=ch()),
+                default_url,
+            ),
+            (
                 "code_source_with_sibling_url",
                 {"code_source": "print(1)", "url": "https://c.co", "title": "Code"},
                 ap(code_source=cs(title="Code", code_block="print(1)", code_url="https://c.co")),
@@ -970,49 +988,47 @@ class CreateArtifactTest(unittest.TestCase):
             with self.subTest(unexpected=sorted(call_kwargs)):
                 self._assert_create_error(TypeError, "unexpected keyword arguments", call_kwargs)
 
-        type_cases: tuple[tuple[str, dict[str, Any], str], ...] = (
+        m_err = "metric_names must be an iterable of strings"
+        type_cases: list[tuple[str, dict[str, Any], str]] = [
             ("non_str_key", {"text": {123: "v"}}, "text payload keys must be strings"),
             ("url_proto", {"url": url_pb2.Url(url="https://x")}, "url must be a str"),
             ("bytes_text", {"text": b"hi"}, "text must be a str"),
             ("int_url", {"url": 123}, "url must be a str"),
-            ("bytes_dn", {"url": "https://x", "display_name": b"X"}, "display_name must be a str"),
             (
-                "bad_override",
+                "bad_ov",
                 {"url": {"url": "https://x", "icon": 123}, "icon": "i"},
                 "icon must be a str",
             ),
             (
-                "bad_unused_url",
+                "bad_u",
                 {"code_source": {"code_block": "x", "code_url": "https://ok"}, "url": 123},
                 "url must be a str",
             ),
-            ("bytes_sibling_url", {"code_source": "x=1", "url": b"https://x"}, "url must be a str"),
-            (
-                "top_str_metrics",
-                {"chart": {}, "metric_names": "loss"},
-                "metric_names must be an iterable",
+            *(
+                (f"dn_{v!r}", {"url": "https://x", "display_name": v}, "display_name must be a str")
+                for v in (b"X", None, 0, False)
             ),
-        )
+            *(
+                (f"surl_{v!r}", {"code_source": "x=1", "url": v}, "url must be a str")
+                for v in (b"https://x", 0, False, None, b"")
+            ),
+            *(
+                (
+                    f"c_{v!r}",
+                    {"code_source": {"code_block": "x", "code_url": v}, "url": "https://s"},
+                    "code_url must be a str",
+                )
+                for v in (0, False, None, b"")
+            ),
+            *((f"tm_{v!r}", {"chart": {}, "metric_names": v}, m_err) for v in ("loss", None, "")),
+            *(
+                (f"m_{type(v).__name__}", {"chart": {"metric_names": v}}, m_err)
+                for v in ("loss", bytearray(), memoryview(b""), {"loss": 1})
+            ),
+        ]
         for label, call_kwargs, regex in type_cases:
             with self.subTest(type_err=label):
                 self._assert_create_error(TypeError, regex, call_kwargs)
-        for bad_code_url in (0, False, None, b""):
-            with self.subTest(falsy_code_url=repr(bad_code_url)):
-                self._assert_create_error(
-                    TypeError,
-                    "code_url must be a str",
-                    {
-                        "code_source": {"code_block": "x", "code_url": bad_code_url},
-                        "url": "https://s",
-                    },
-                )
-        for bad_metrics in ("loss", bytearray(), memoryview(b""), {"loss": 1}):
-            with self.subTest(bad_metrics=type(bad_metrics).__name__):
-                self._assert_create_error(
-                    TypeError,
-                    "metric_names must be an iterable of strings",
-                    {"chart": {"metric_names": bad_metrics}},
-                )
 
     def test_create_rejects_invalid_metadata_types_and_utf8_before_rpc(self) -> None:
         meta_err = self._assert_create_error
