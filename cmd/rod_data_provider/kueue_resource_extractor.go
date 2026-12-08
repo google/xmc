@@ -42,7 +42,9 @@ var acceleratorLabelKeys = []string{
 }
 
 // computeClassAccelerators maps the suffix of a ComputeClass name to the canonical GKE GPU
-// accelerator name of the nodes that class provisions.
+// accelerator name of the nodes that class provisions. The first matching suffix wins, so a suffix
+// that ends with another entry's suffix (for example "-super-h100" and "-h100") must be listed
+// before that entry.
 var computeClassAccelerators = []struct{ suffix, accelerator string }{
 	{"-l4", "nvidia-l4"},
 	{"-h100-mega", "nvidia-h100-mega-80gb"},
