@@ -206,7 +206,7 @@ def _fetch_all_experiments(
     pb2_module: Any,
     strongly_consistent: bool,
     filter_query: str | None,
-    page_size: int | None,
+    page_size: int,
     timeout: float | None,
 ) -> list[Any]:
     """Fetches all pages of experiments up to ``_MAX_LIST_PAGES``."""
@@ -215,11 +215,9 @@ def _fetch_all_experiments(
     page_token = ""
     seen_tokens: set[str] = set()
     for _ in range(_MAX_LIST_PAGES):
-        req_kwargs: dict[str, Any] = {}
+        req_kwargs: dict[str, Any] = {"page_size": page_size}
         if filter_query is not None:
             req_kwargs["filter"] = filter_query
-        if page_size is not None:
-            req_kwargs["page_size"] = page_size
         if page_token:
             req_kwargs["page_token"] = page_token
         response = rpc(pb2_module.ListExperimentsRequest(**req_kwargs), timeout=timeout)

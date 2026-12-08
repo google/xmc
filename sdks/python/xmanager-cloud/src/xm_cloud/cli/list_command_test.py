@@ -168,6 +168,13 @@ class ListCommandTest(unittest.TestCase):
         api.search_experiments.assert_not_called()
 
     def test_handles_missing_status_and_extreme_timestamps_through_run_list(self) -> None:
+        def _active_state_name(value: int) -> str:
+            if value == 0:
+                return "ACTIVE_STATE_UNSPECIFIED"
+            if value == 2:
+                return "INACTIVE"
+            raise ValueError(f"unknown state {value}")
+
         api = mock.Mock()
         api.search_experiments.return_value = types.SimpleNamespace(
             experiments=[
@@ -180,29 +187,51 @@ class ListCommandTest(unittest.TestCase):
                 ),
                 types.SimpleNamespace(
                     name="experiments/8",
-                    title="DateTime",
+                    title="NaiveDateTime",
                     creator="u@example.com",
-                    create_time=datetime.datetime(2026, 6, 15, 12, 30, 0, tzinfo=datetime.UTC),
+                    create_time=datetime.datetime(2026, 6, 15, 12, 30, 0),
                     status=types.SimpleNamespace(active_state=2, child_state_counts=[]),
+                ),
+                types.SimpleNamespace(
+                    name="experiments/9",
+                    title="NoneTimeAndUnknownState",
+                    creator="u@example.com",
+                    create_time=None,
+                    status=types.SimpleNamespace(active_state=77, child_state_counts=[]),
+                ),
+                types.SimpleNamespace(
+                    name="experiments/10",
+                    title="OverflowDateTime",
+                    creator="u@example.com",
+                    create_time=datetime.datetime(
+                        9999,
+                        12,
+                        31,
+                        23,
+                        0,
+                        0,
+                        tzinfo=datetime.timezone(datetime.timedelta(hours=-5)),
+                    ),
+                    status=types.SimpleNamespace(active_state=0, child_state_counts=[]),
                 ),
             ],
             next_page_token="",
         )
         fake_status_pb2 = types.SimpleNamespace(
             ExperimentStatus=types.SimpleNamespace(
-                ActiveState=types.SimpleNamespace(
-                    Name=lambda v: "INACTIVE" if v == 2 else "ACTIVE_STATE_UNSPECIFIED"
-                )
+                ActiveState=types.SimpleNamespace(Name=_active_state_name)
             ),
             WorkUnitStatus=types.SimpleNamespace(WorkUnitState=types.SimpleNamespace(FAILED=11)),
         )
         code, out, err = self._run([], api, status_pb2=fake_status_pb2)
         self.assertEqual((code, err), (0, ""))
         lines = out.splitlines()
-        self.assertEqual(len(lines), 4)
+        self.assertEqual(len(lines), 6)
         self.assertIn("ACTIVE_STATE_UNSPECIFIED", lines[2])
         self.assertIn("2026-06-15 12:30:00 UTC", lines[3])
         self.assertIn("INACTIVE", lines[3])
+        self.assertIn("UNKNOWN(77)", lines[4])
+        self.assertIn("OverflowDateTime", lines[5])
 
     def test_rejects_invalid_flags_and_surrogates(self) -> None:
         api = mock.Mock()
@@ -245,6 +274,13 @@ class ListCommandTest(unittest.TestCase):
         self.assertIn("2-page safety limit", err)
 
     def test_catches_expected_errors_and_reraises_unexpected_bugs(self) -> None:
+        class _FakeRpcError(Exception):
+            def code(self) -> Any:
+                return types.SimpleNamespace(name="UNAUTHENTICATED")
+
+            def details(self) -> str:
+                return "login\nrequired"
+
         for exc, expected in (
             (ImportError("missing proto"), "missing proto"),
             (ValueError("bad endpoint"), "bad endpoint"),
@@ -257,6 +293,14 @@ class ListCommandTest(unittest.TestCase):
                 code, out, err = self._run([], api)
                 self.assertEqual((code, out), (1, ""))
                 self.assertEqual(err, f"xmc list: error: {expected}\n")
+
+        rpc_api = mock.Mock()
+        rpc_api.search_experiments.side_effect = _FakeRpcError()
+        fake_grpc = types.SimpleNamespace(RpcError=_FakeRpcError, FutureTimeoutError=TimeoutError)
+        with mock.patch.dict(sys.modules, {"grpc": fake_grpc}):
+            code, out, err = self._run([], rpc_api)
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err, "xmc list: error: UNAUTHENTICATED: login\\nrequired\n")
 
         bug_api = mock.Mock()
         bug_api.search_experiments.side_effect = KeyError("bug")
@@ -278,7 +322,13 @@ class ListCommandTest(unittest.TestCase):
         with mock.patch.dict(sys.modules, fake_modules):
             self.assertIs(list_command._load_status_pb2(), sentinel)
         with mock.patch.dict(
-            sys.modules, {"xmanager_cloud.experiment_state_server.proto.status_pb2": None}
+            sys.modules,
+            {
+                "xmanager_cloud.experiment_state_server.proto": types.ModuleType(
+                    "xmanager_cloud.experiment_state_server.proto"
+                ),
+                "xmanager_cloud.experiment_state_server.proto.status_pb2": None,
+            },
         ):
             self.assertIsNone(list_command._load_status_pb2())
 
