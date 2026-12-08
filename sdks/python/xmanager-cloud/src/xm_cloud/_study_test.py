@@ -19,14 +19,31 @@ from __future__ import annotations
 import dataclasses
 import enum
 import importlib
+import importlib.util
 import sys
 import types
 import unittest
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
 import xm_cloud
-from xm_cloud import _pyvizier_fakes_test as vz, _study
+from xm_cloud import _study
+
+
+def _load_pyvizier_fakes() -> Any:
+    """Loads sibling `_pyvizier_fakes_test.py` even under `python -I`."""
+    fakes_path = Path(__file__).with_name("_pyvizier_fakes_test.py")
+    spec = importlib.util.spec_from_file_location("_xm_cloud_pyvizier_fakes_test", fakes_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not load {fakes_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+vz = _load_pyvizier_fakes()
 
 _INT64_MIN = -(2**63)
 _INT64_MAX = 2**63 - 1
@@ -65,7 +82,7 @@ class _FakeXmcProto(types.SimpleNamespace):
     DESCRIPTOR = types.SimpleNamespace(full_name="cloud.xmanager.v1.StudyConfig")
 
 
-def _problem(*parameters: Any, metrics: Any = (_ACCURACY,)) -> vz.ProblemStatement:
+def _problem(*parameters: Any, metrics: Any = (_ACCURACY,)) -> Any:
     return vz.ProblemStatement(vz.SearchSpace(list(parameters)), list(metrics))
 
 
@@ -431,14 +448,16 @@ class StudyPyVizierTest(unittest.TestCase):
                     )
 
     def test_rejects_invalid_python_value_types(self) -> None:
-        cases: tuple[tuple[str, vz.ParameterConfig, str], ...] = (
+        cases: tuple[tuple[str, Any, str], ...] = (
             ("double_bool", vz.double("p", False, 1.0), "finite number"),
             ("double_nan", vz.double("p", float("nan"), 1.0), "finite number"),
             ("double_inf", vz.double("p", 0.0, float("inf")), "finite number"),
+            ("double_neg_inf", vz.double("p", float("-inf"), 1.0), "finite number"),
             ("double_overflow", vz.double("p", 0, 10**400), "finite number"),
             ("double_str", vz.double("p", "0", 1.0), "finite number"),
             ("int_bool", vz.integer("p", 0, True), "int64 integer"),
             ("int_float", vz.integer("p", 0.5, 2), "int64 integer"),
+            ("int_underflow", vz.integer("p", _INT64_MIN - 1, 0), "int64 integer"),
             ("int_overflow", vz.integer("p", 0, _INT64_MAX + 1), "int64 integer"),
             (
                 "discrete_bool",
@@ -456,6 +475,11 @@ class StudyPyVizierTest(unittest.TestCase):
                 "sequence",
             ),
             (
+                "discrete_bare_bytes",
+                vz.ParameterConfig("p", vz.ParameterType.DISCRETE, feasible_values=b"12"),
+                "sequence",
+            ),
+            (
                 "categorical_non_str",
                 vz.ParameterConfig("p", vz.ParameterType.CATEGORICAL, feasible_values=[1]),
                 "strings",
@@ -463,6 +487,11 @@ class StudyPyVizierTest(unittest.TestCase):
             (
                 "categorical_bare_str",
                 vz.ParameterConfig("p", vz.ParameterType.CATEGORICAL, feasible_values="ab"),
+                "strings",
+            ),
+            (
+                "categorical_bare_bytes",
+                vz.ParameterConfig("p", vz.ParameterType.CATEGORICAL, feasible_values=b"ab"),
                 "strings",
             ),
         )
@@ -566,6 +595,11 @@ class StudyPyVizierTest(unittest.TestCase):
                 {"study_stopping_config": object()},
                 r"study_stopping_config.*max_trial_budget=",
             ),
+            (
+                "study_stopping_non_proto_attr",
+                {"study_stopping_config": types.SimpleNamespace(max_num_trials=5, extra=None)},
+                r"study_stopping_config.*max_trial_budget=",
+            ),
             ("pythia_endpoint", {"pythia_endpoint": "localhost:1234"}, "pythia_endpoint"),
             (
                 "oss_noise_low",
@@ -573,6 +607,7 @@ class StudyPyVizierTest(unittest.TestCase):
                 "observation_noise LOW",
             ),
             ("internal_noise_high_int", {"observation_noise": 3}, "observation_noise HIGH"),
+            ("noise_unknown_int", {"observation_noise": 99}, "observation_noise 99"),
             ("noise_bool", {"observation_noise": True}, "observation_noise True"),
             (
                 "best_measurement",
@@ -604,6 +639,15 @@ class StudyPyVizierTest(unittest.TestCase):
                 "transfer_learning_config",
             ),
             (
+                "transfer_learning_auto_gen",
+                {
+                    "transfer_learning_config": vz.TransferLearningConfig(
+                        auto_generation_options=object()
+                    )
+                },
+                "transfer_learning_config",
+            ),
+            (
                 "transfer_learning_sentinel",
                 {"transfer_learning_config": object()},
                 "transfer_learning_config",
@@ -624,15 +668,44 @@ class StudyPyVizierTest(unittest.TestCase):
             vz.SearchSpace([vz.integer("p", 0, 1)]),
             [_ACCURACY],
             algorithm="RANDOM_SEARCH",
-            study_stopping_config=vz.StudyStoppingConfig(),
+            study_stopping_config=types.SimpleNamespace(max_num_trials=None),
             measurement_selection_config=vz.MeasurementSelectionConfig(),
             transfer_learning_config=vz.TransferLearningConfig(auto_generate_priors=False),
-            observation_noise=vz.InternalObservationNoise.AUTOMATIC,
+            observation_noise=0,
             measurement_selection_type=vz.MeasurementSelectionType.LAST_MEASUREMENT,
         )
         self.assertEqual(
             xm_cloud.study(unconfigured_cfg, max_trial_budget=5).to_proto().max_trial_budget, 5
         )
+
+    def test_categorical_accepts_one_shot_iterator(self) -> None:
+        param = vz.ParameterConfig(
+            "opt", vz.ParameterType.CATEGORICAL, feasible_values=(v for v in ("adam", "sgd"))
+        )
+        proto = xm_cloud.study(
+            _problem(param), max_trial_budget=5, algorithm="RANDOM_SEARCH"
+        ).to_proto()
+        self.assertEqual(proto.parameters[0].categorical_value_spec.values, ["adam", "sgd"])
+
+
+class StudyRealProtoTest(unittest.TestCase):
+    """Exercises real compiled study_pb2 when running against an installed wheel."""
+
+    def test_real_study_pb2_round_trip_when_installed(self) -> None:
+        try:
+            study_pb2 = _study._load_study_pb2()
+        except ImportError:
+            self.skipTest("compiled study_pb2 is not installed in Bazel")
+        problem = _problem(
+            vz.double("lr", 1e-4, 1e-1, vz.ScaleType.LOG),
+            vz.categorical("opt", ["adam", "sgd"]),
+        )
+        wrapped = xm_cloud.study(
+            problem, max_trial_budget=10, num_parallel_work_units=2, algorithm="RANDOM_SEARCH"
+        )
+        proto = wrapped.to_proto()
+        self.assertIsInstance(proto, study_pb2.StudyConfig)
+        self.assertEqual(xm_cloud.study(proto).to_proto(), proto)
 
 
 if __name__ == "__main__":

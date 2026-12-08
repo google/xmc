@@ -122,10 +122,13 @@ def _to_parameter_proto(cfg: Any, study_pb2: Any) -> Any:
     if kind == "CATEGORICAL":
         if scale_name is not None:
             raise ValueError(f"Categorical {name!r} must not set scale_type.")
-        vals = cfg.feasible_values
-        if isinstance(vals, (str, bytes)) or not all(isinstance(v, str) for v in vals):
+        raw_vals = cfg.feasible_values
+        if isinstance(raw_vals, (str, bytes)):
             raise ValueError(f"Categorical {name!r} values must be strings.")
-        spec = study_pb2.CategoricalValueSpec(values=list(vals))
+        vals = list(raw_vals)
+        if not all(isinstance(v, str) for v in vals):
+            raise ValueError(f"Categorical {name!r} values must be strings.")
+        spec = study_pb2.CategoricalValueSpec(values=vals)
         return study_pb2.ParameterSpec(parameter_id=name, categorical_value_spec=spec)
     if scale_name not in _SCALES:
         raise ValueError(f"Parameter {name!r} uses unsupported scale {scale_name}.")
@@ -333,6 +336,9 @@ def study(
             disallowed parameter prefix, or the keyword arguments are missing,
             invalid, or conflict with ``study_config``.
         TypeError: If ``study_config`` has an unsupported type.
+        ImportError: If ``study_config`` is a PyVizier object and the compiled
+            ``xmanager_cloud.experiment_state_server.proto.study_pb2`` module
+            is unavailable.
     """
     if isinstance(study_config, Study):
         _reject_conflicting_overrides(
