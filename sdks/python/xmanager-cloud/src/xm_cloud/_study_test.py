@@ -12,25 +12,61 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for xm_cloud._study core wrapper and proto passthrough."""
+"""Unit tests for xm_cloud._study wrapper and PyVizier translation."""
 
 from __future__ import annotations
 
 import dataclasses
 import enum
 import importlib
+import sys
 import types
 import unittest
 from typing import Any
+from unittest import mock
 
 import xm_cloud
-from xm_cloud import _study
+from xm_cloud import _pyvizier_fakes_test as vz, _study
+
+_INT64_MIN = -(2**63)
+_INT64_MAX = 2**63 - 1
+_ACCURACY = vz.objective("accuracy")
+
+
+class _FakeMessage(types.SimpleNamespace):
+    """Records proto message fields; compares equal only to the same type."""
+
+    def __eq__(self, other: Any) -> bool:
+        return type(self) is type(other) and super().__eq__(other)
+
+    def __ne__(self, other: Any) -> bool:
+        return not self == other
+
+
+_FAKE_PB2 = types.SimpleNamespace(
+    **{
+        name: type(name, (_FakeMessage,), {})
+        for name in (
+            "StudyConfig",
+            "ParameterSpec",
+            "MetricSpec",
+            "DoubleValueSpec",
+            "IntegerValueSpec",
+            "CategoricalValueSpec",
+            "DiscreteValueSpec",
+        )
+    }
+)
 
 
 class _FakeXmcProto(types.SimpleNamespace):
     """Fake of a ``cloud.xmanager.v1.StudyConfig`` proto message."""
 
     DESCRIPTOR = types.SimpleNamespace(full_name="cloud.xmanager.v1.StudyConfig")
+
+
+def _problem(*parameters: Any, metrics: Any = (_ACCURACY,)) -> vz.ProblemStatement:
+    return vz.ProblemStatement(vz.SearchSpace(list(parameters)), list(metrics))
 
 
 def _xmc_proto(*param_ids: Any, **overrides: Any) -> _FakeXmcProto:
@@ -139,6 +175,7 @@ class StudyCoreTest(unittest.TestCase):
             None,
             3,
             _FakeXmcProto,
+            vz.ProblemStatement,
             types.SimpleNamespace(
                 DESCRIPTOR=types.SimpleNamespace(full_name="other.StudySpec"),
                 search_space="s",
@@ -156,6 +193,446 @@ class StudyCoreTest(unittest.TestCase):
         self.assertIs(xm_cloud.study, _study.study)
         for unexported in ("StudyConfig", "DoubleParameter", "Algorithm", "Goal"):
             self.assertFalse(hasattr(xm_cloud, unexported))
+
+    def test_load_study_pb2_loads_module_or_raises_import_error(self) -> None:
+        sentinel = types.SimpleNamespace(name="study_pb2")
+        fake_modules = {
+            "xmanager_cloud": types.ModuleType("xmanager_cloud"),
+            "xmanager_cloud.experiment_state_server": types.ModuleType(
+                "xmanager_cloud.experiment_state_server"
+            ),
+            "xmanager_cloud.experiment_state_server.proto": types.ModuleType(
+                "xmanager_cloud.experiment_state_server.proto"
+            ),
+            "xmanager_cloud.experiment_state_server.proto.study_pb2": sentinel,
+        }
+        with mock.patch.dict(sys.modules, fake_modules):
+            self.assertIs(_study._load_study_pb2(), sentinel)
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "xmanager_cloud.experiment_state_server.proto": None,
+                "xmanager_cloud.experiment_state_server.proto.study_pb2": None,
+            },
+        ):
+            with self.assertRaises(ImportError):
+                _study._load_study_pb2()
+
+
+class StudyPyVizierTest(unittest.TestCase):
+    """Tests for duck-typed PyVizier ProblemStatement and StudyConfig translation."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(mock.patch.object(_study, "_load_study_pb2", return_value=_FAKE_PB2))
+
+    def test_converts_all_parameter_types_and_scales(self) -> None:
+        pb2 = _FAKE_PB2
+        for scale, expected_scale in (
+            (None, 0),
+            (vz.ScaleType.LINEAR, 1),
+            (vz.ScaleType.LOG, 2),
+            (vz.ScaleType.REVERSE_LOG, 3),
+        ):
+            with self.subTest(scale=scale):
+                problem = _problem(
+                    vz.double("model.lr", 1e-5, 1e-1, scale),
+                    vz.integer("layers", _INT64_MIN, _INT64_MAX, scale),
+                    vz.discrete(
+                        "batch", [64, 16, 32], scale, external_type=vz.ExternalType.INTEGER
+                    ),
+                    vz.categorical("opt", ["sgd", "adam"]),
+                )
+                proto = xm_cloud.study(
+                    problem,
+                    max_trial_budget=50,
+                    num_parallel_work_units=4,
+                    algorithm="RANDOM_SEARCH",
+                ).to_proto()
+                self.assertEqual(
+                    proto,
+                    pb2.StudyConfig(
+                        parameters=[
+                            pb2.ParameterSpec(
+                                parameter_id="model.lr",
+                                double_value_spec=pb2.DoubleValueSpec(
+                                    min_value=1e-5, max_value=1e-1
+                                ),
+                                scale_type=expected_scale,
+                            ),
+                            pb2.ParameterSpec(
+                                parameter_id="layers",
+                                integer_value_spec=pb2.IntegerValueSpec(
+                                    min_value=_INT64_MIN, max_value=_INT64_MAX
+                                ),
+                                scale_type=expected_scale,
+                            ),
+                            pb2.ParameterSpec(
+                                parameter_id="batch",
+                                discrete_value_spec=pb2.DiscreteValueSpec(
+                                    values=[16.0, 32.0, 64.0]
+                                ),
+                                scale_type=expected_scale,
+                            ),
+                            pb2.ParameterSpec(
+                                parameter_id="opt",
+                                categorical_value_spec=pb2.CategoricalValueSpec(
+                                    values=["adam", "sgd"]
+                                ),
+                            ),
+                        ],
+                        metrics=[pb2.MetricSpec(metric_id="accuracy", goal=1)],
+                        max_trial_budget=50,
+                        max_parallel_trials=4,
+                        algorithm="RANDOM_SEARCH",
+                    ),
+                )
+                self.assertIsInstance(proto.parameters[2].discrete_value_spec.values[0], float)
+
+    def test_fake_messages_compare_by_type(self) -> None:
+        self.assertNotEqual(
+            _FAKE_PB2.DoubleValueSpec(min_value=1, max_value=2),
+            _FAKE_PB2.IntegerValueSpec(min_value=1, max_value=2),
+        )
+
+    def test_converts_objective_goal_and_defaults_parallelism_to_one(self) -> None:
+        for goal, expected_goal in (
+            (vz.ObjectiveMetricGoal.MAXIMIZE, 1),
+            (vz.ObjectiveMetricGoal.MINIMIZE, 2),
+        ):
+            with self.subTest(goal=goal):
+                problem = _problem(vz.integer("p", 0, 1), metrics=[vz.objective("loss", goal)])
+                proto = xm_cloud.study(
+                    problem, max_trial_budget=5, algorithm="GRID_SEARCH"
+                ).to_proto()
+                self.assertEqual(
+                    proto.metrics,
+                    [_FAKE_PB2.MetricSpec(metric_id="loss", goal=expected_goal)],
+                )
+                self.assertEqual(proto.max_parallel_trials, 1)
+
+    def test_passes_arbitrary_algorithm_strings_and_enums_with_override(self) -> None:
+        class _Algorithm(enum.Enum):
+            GRID_SEARCH = "GRID_SEARCH"
+            RANDOM_SEARCH = "RANDOM_SEARCH"
+
+        for algorithm in (
+            "RANDOM_SEARCH",
+            "QUASI_RANDOM_SEARCH",
+            "GRID_SEARCH",
+            "GAUSSIAN_PROCESS_BANDIT",
+            "CUSTOM_ALGO",
+        ):
+            with self.subTest(algorithm=algorithm):
+                cfg = vz.StudyConfig(
+                    vz.SearchSpace([vz.integer("p", 0, 1)]),
+                    [_ACCURACY],
+                    algorithm=algorithm,
+                )
+                self.assertEqual(
+                    xm_cloud.study(cfg, max_trial_budget=5).to_proto().algorithm, algorithm
+                )
+
+        enum_cfg = vz.StudyConfig(
+            vz.SearchSpace([vz.integer("p", 0, 1)]),
+            [_ACCURACY],
+            algorithm=_Algorithm.GRID_SEARCH,
+        )
+        self.assertEqual(
+            xm_cloud.study(enum_cfg, max_trial_budget=5).to_proto().algorithm, "GRID_SEARCH"
+        )
+        self.assertEqual(
+            xm_cloud.study(enum_cfg, max_trial_budget=5, algorithm=_Algorithm.RANDOM_SEARCH)
+            .to_proto()
+            .algorithm,
+            "RANDOM_SEARCH",
+        )
+        self.assertEqual(
+            xm_cloud.study(enum_cfg, max_trial_budget=5, algorithm="GAUSSIAN_PROCESS_BANDIT")
+            .to_proto()
+            .algorithm,
+            "GAUSSIAN_PROCESS_BANDIT",
+        )
+
+    def test_accepts_internal_study_config_defaults_and_duck_typed_shape(self) -> None:
+        internal_cfg = vz.InternalStudyConfig(vz.SearchSpace([vz.integer("p", 0, 1)]), [_ACCURACY])
+        self.assertEqual(
+            xm_cloud.study(internal_cfg, max_trial_budget=15).to_proto().algorithm, "DEFAULT"
+        )
+        self.assertEqual(
+            xm_cloud.study(internal_cfg, max_trial_budget=15, algorithm="RANDOM_SEARCH")
+            .to_proto()
+            .algorithm,
+            "RANDOM_SEARCH",
+        )
+        duck = types.SimpleNamespace(
+            search_space=vz.SearchSpace([vz.integer("p", 0, 1)]),
+            metric_information=[_ACCURACY],
+            algorithm="RANDOM_SEARCH",
+        )
+        self.assertEqual(xm_cloud.study(duck, max_trial_budget=3).to_proto().max_trial_budget, 3)
+
+    def test_requires_algorithm_and_budget_on_pyvizier_inputs(self) -> None:
+        for unset_algo in (None, "ALGORITHM_UNSPECIFIED", " ALGORITHM_UNSPECIFIED ", "", "   ", 0):
+            with self.subTest(unset_algo=unset_algo):
+                cfg = vz.StudyConfig(
+                    vz.SearchSpace([vz.integer("p", 0, 1)]),
+                    [_ACCURACY],
+                    algorithm=unset_algo,
+                )
+                with self.assertRaisesRegex(ValueError, "pass algorithm="):
+                    xm_cloud.study(cfg, max_trial_budget=5)
+
+        bad_algos: tuple[Any, ...] = ("", "   ", "ALGORITHM_UNSPECIFIED", 3, True)
+        for bad_algo in bad_algos:
+            with self.subTest(bad_algo=bad_algo):
+                with self.assertRaisesRegex(ValueError, "algorithm"):
+                    xm_cloud.study(
+                        _problem(vz.integer("p", 0, 1)),
+                        max_trial_budget=5,
+                        algorithm=bad_algo,
+                    )
+
+        with self.assertRaisesRegex(ValueError, "Pass max_trial_budget"):
+            xm_cloud.study(_problem(vz.integer("p", 0, 1)), algorithm="RANDOM_SEARCH")
+
+    def test_rejects_invalid_execution_limits_and_parameter_ids(self) -> None:
+        for kwarg in ("max_trial_budget", "num_parallel_work_units"):
+            for bad_value in (0, -1, True, False, 1.5, 2**31, "5"):
+                with self.subTest(kwarg=kwarg, bad_value=bad_value):
+                    kwargs: dict[str, Any] = {
+                        "max_trial_budget": 5,
+                        "algorithm": "RANDOM_SEARCH",
+                        kwarg: bad_value,
+                    }
+                    with self.assertRaisesRegex(ValueError, f"{kwarg} must be a positive int32"):
+                        xm_cloud.study(_problem(vz.integer("p", 0, 1)), **kwargs)
+
+        for param_id in ("learning_rate", "model.lr", "args", "args_lr", "env_vars"):
+            with self.subTest(param_id=param_id):
+                proto = xm_cloud.study(
+                    _problem(vz.integer(param_id, 0, 1)),
+                    max_trial_budget=5,
+                    algorithm="RANDOM_SEARCH",
+                ).to_proto()
+                self.assertEqual(proto.parameters[0].parameter_id, param_id)
+
+        for name, error in (
+            ("args.lr", "bare parameter name 'lr'"),
+            ("env_vars.FOO", "'env_vars.\\*' prefixes"),
+            (7, "parameter_id must be a string"),
+        ):
+            with self.subTest(bad_param_id=name):
+                with self.assertRaisesRegex(ValueError, error):
+                    xm_cloud.study(
+                        _problem(vz.integer(name, 0, 1)),
+                        max_trial_budget=5,
+                        algorithm="RANDOM_SEARCH",
+                    )
+
+    def test_rejects_invalid_python_value_types(self) -> None:
+        cases: tuple[tuple[str, vz.ParameterConfig, str], ...] = (
+            ("double_bool", vz.double("p", False, 1.0), "finite number"),
+            ("double_nan", vz.double("p", float("nan"), 1.0), "finite number"),
+            ("double_inf", vz.double("p", 0.0, float("inf")), "finite number"),
+            ("double_overflow", vz.double("p", 0, 10**400), "finite number"),
+            ("double_str", vz.double("p", "0", 1.0), "finite number"),
+            ("int_bool", vz.integer("p", 0, True), "int64 integer"),
+            ("int_float", vz.integer("p", 0.5, 2), "int64 integer"),
+            ("int_overflow", vz.integer("p", 0, _INT64_MAX + 1), "int64 integer"),
+            (
+                "discrete_bool",
+                vz.ParameterConfig("p", vz.ParameterType.DISCRETE, feasible_values=[True]),
+                "finite number",
+            ),
+            (
+                "discrete_overflow",
+                vz.ParameterConfig("p", vz.ParameterType.DISCRETE, feasible_values=[10**400]),
+                "finite number",
+            ),
+            (
+                "discrete_bare_str",
+                vz.ParameterConfig("p", vz.ParameterType.DISCRETE, feasible_values="12"),
+                "sequence",
+            ),
+            (
+                "categorical_non_str",
+                vz.ParameterConfig("p", vz.ParameterType.CATEGORICAL, feasible_values=[1]),
+                "strings",
+            ),
+            (
+                "categorical_bare_str",
+                vz.ParameterConfig("p", vz.ParameterType.CATEGORICAL, feasible_values="ab"),
+                "strings",
+            ),
+        )
+        for label, param, error in cases:
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(ValueError, error):
+                    xm_cloud.study(_problem(param), max_trial_budget=5, algorithm="RANDOM_SEARCH")
+
+    def test_rejects_unmapped_parameter_features_and_metrics(self) -> None:
+        parent = vz.categorical("model", ["cnn"])
+        parent.child_parameter_configs = [vz.integer("filters", 1, 8)]
+        scaled_cat = vz.categorical("opt", ["a"])
+        scaled_cat.scale_type = vz.ScaleType.LINEAR
+        default_lr = vz.double("lr", 0.1, 1.0)
+        default_lr.default_value = 0.5
+        fidelity_lr = vz.double("lr", 0.1, 1.0)
+        fidelity_lr.fidelity_config = object()
+
+        for label, param, error in (
+            ("child_params", parent, "flat search spaces"),
+            ("custom_type", vz.ParameterConfig("blob", vz.ParameterType.CUSTOM), "CUSTOM"),
+            (
+                "uniform_discrete",
+                vz.discrete("p", [1.0, 2.0], vz.ScaleType.UNIFORM_DISCRETE),
+                "UNIFORM_DISCRETE",
+            ),
+            ("scaled_categorical", scaled_cat, "must not set scale_type"),
+            ("default_value", default_lr, "default_value"),
+            ("fidelity_config", fidelity_lr, "fidelity_config"),
+        ):
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(ValueError, error):
+                    xm_cloud.study(_problem(param), max_trial_budget=5, algorithm="RANDOM_SEARCH")
+
+        metric_cases: tuple[tuple[str, list[Any], str], ...] = (
+            ("zero_metrics", [], "exactly one metric"),
+            ("two_metrics", [vz.objective("a"), vz.objective("b")], "exactly one metric"),
+            (
+                "safety_metric",
+                [
+                    vz.MetricInformation(
+                        "mem", vz.ObjectiveMetricGoal.MINIMIZE, safety_threshold=1.0
+                    )
+                ],
+                "safety metric",
+            ),
+            (
+                "unknown_goal",
+                [types.SimpleNamespace(name="m", type="OBJECTIVE", goal="TARGET")],
+                "unknown goal",
+            ),
+            (
+                "non_str_metric_id",
+                [types.SimpleNamespace(name=123, type="OBJECTIVE", goal="MAXIMIZE")],
+                "metric_id must be a string",
+            ),
+        )
+        for label, metrics, error in metric_cases:
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(ValueError, error):
+                    xm_cloud.study(
+                        _problem(vz.integer("p", 0, 1), metrics=metrics),
+                        max_trial_budget=5,
+                        algorithm="RANDOM_SEARCH",
+                    )
+
+    def test_rejects_unmapped_study_features_and_accepts_unconfigured_defaults(self) -> None:
+        cases: tuple[tuple[str, dict[str, Any], str], ...] = (
+            (
+                "oss_automated_stopping",
+                {
+                    "automated_stopping_config": vz.OssAutomatedStoppingConfig.default_stopping_spec()
+                },
+                "automated_stopping_config",
+            ),
+            (
+                "internal_automated_stopping",
+                {
+                    "automated_stopping_config": vz.InternalAutomatedStoppingConfig(
+                        name="median_automated_stopping_config"
+                    )
+                },
+                "automated_stopping_config",
+            ),
+            (
+                "empty_name_non_empty_proto_stopping",
+                {
+                    "automated_stopping_config": types.SimpleNamespace(
+                        name="", to_proto=lambda: types.SimpleNamespace(ByteSize=lambda: 4)
+                    )
+                },
+                "automated_stopping_config",
+            ),
+            (
+                "study_stopping_trials",
+                {"study_stopping_config": vz.StudyStoppingConfig(max_num_trials=50)},
+                r"study_stopping_config.*max_trial_budget=",
+            ),
+            (
+                "study_stopping_sentinel",
+                {"study_stopping_config": object()},
+                r"study_stopping_config.*max_trial_budget=",
+            ),
+            ("pythia_endpoint", {"pythia_endpoint": "localhost:1234"}, "pythia_endpoint"),
+            (
+                "oss_noise_low",
+                {"observation_noise": vz.ObservationNoise.LOW},
+                "observation_noise LOW",
+            ),
+            ("internal_noise_high_int", {"observation_noise": 3}, "observation_noise HIGH"),
+            ("noise_bool", {"observation_noise": True}, "observation_noise True"),
+            (
+                "best_measurement",
+                {"measurement_selection_type": vz.MeasurementSelectionType.BEST_MEASUREMENT},
+                "measurement_selection_type BEST_MEASUREMENT",
+            ),
+            (
+                "average_measurement_int",
+                {"measurement_selection_type": 3},
+                "measurement_selection_type AVERAGE_MEASUREMENT",
+            ),
+            (
+                "measurement_selection_bool",
+                {"measurement_selection_type": True},
+                "measurement_selection_type True",
+            ),
+            (
+                "measurement_selection_config",
+                {
+                    "measurement_selection_config": vz.MeasurementSelectionConfig(
+                        selection_metric=_ACCURACY
+                    )
+                },
+                "measurement_selection_config",
+            ),
+            (
+                "transfer_learning_priors",
+                {"transfer_learning_config": vz.TransferLearningConfig(prior_study_guids=[123])},
+                "transfer_learning_config",
+            ),
+            (
+                "transfer_learning_sentinel",
+                {"transfer_learning_config": object()},
+                "transfer_learning_config",
+            ),
+        )
+        for label, fields, error in cases:
+            with self.subTest(label=label):
+                cfg = vz.StudyConfig(
+                    vz.SearchSpace([vz.integer("p", 0, 1)]),
+                    [_ACCURACY],
+                    algorithm="RANDOM_SEARCH",
+                    **fields,
+                )
+                with self.assertRaisesRegex(ValueError, error):
+                    xm_cloud.study(cfg, max_trial_budget=5)
+
+        unconfigured_cfg = vz.StudyConfig(
+            vz.SearchSpace([vz.integer("p", 0, 1)]),
+            [_ACCURACY],
+            algorithm="RANDOM_SEARCH",
+            study_stopping_config=vz.StudyStoppingConfig(),
+            measurement_selection_config=vz.MeasurementSelectionConfig(),
+            transfer_learning_config=vz.TransferLearningConfig(auto_generate_priors=False),
+            observation_noise=vz.InternalObservationNoise.AUTOMATIC,
+            measurement_selection_type=vz.MeasurementSelectionType.LAST_MEASUREMENT,
+        )
+        self.assertEqual(
+            xm_cloud.study(unconfigured_cfg, max_trial_budget=5).to_proto().max_trial_budget, 5
+        )
 
 
 if __name__ == "__main__":

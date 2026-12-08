@@ -110,7 +110,10 @@ py_test(
 
 py_test(
     name = "study_test",
-    srcs = ["src/xm_cloud/_study_test.py"],
+    srcs = [
+        "src/xm_cloud/_pyvizier_fakes_test.py",
+        "src/xm_cloud/_study_test.py",
+    ],
     main = "src/xm_cloud/_study_test.py",
     deps = [":xm_cloud_cli"],
 )
