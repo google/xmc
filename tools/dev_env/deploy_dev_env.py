@@ -115,9 +115,7 @@ def _resolve_execution_steps(
     start_idx = STEPS.index(start_from) if start_from else 0
     stop_idx = STEPS.index(stop_after) if stop_after else len(STEPS) - 1
     if start_idx > stop_idx:
-        raise ValueError(
-            f"--start-from '{start_from}' comes after --stop-after '{stop_after}'."
-        )
+        raise ValueError(f"--start-from '{start_from}' comes after --stop-after '{stop_after}'.")
     return STEPS[start_idx : stop_idx + 1]
 
 

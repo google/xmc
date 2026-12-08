@@ -152,7 +152,7 @@ def _sync_user_password(cfg: NightlyPostgresConfig) -> None:
             "-v",
             "ON_ERROR_STOP=1",
         ],
-        input_text=f'ALTER USER "{cfg.user}" WITH PASSWORD \'{escaped_password}\';\n',
+        input_text=f"ALTER USER \"{cfg.user}\" WITH PASSWORD '{escaped_password}';\n",
     )
 
 
