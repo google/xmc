@@ -806,18 +806,21 @@ class CreateArtifactTest(unittest.TestCase):
                 {"url": {"url": "https://x.co", "icon": "old"}, "icon": ""},
                 ap(url=ua(url="https://x.co")),
                 url(url="https://x.co"),
+                None,
             ),
             (
                 "code_empty_url",
                 {"code_source": "x=1", "url": ""},
                 ap(code_source=cs(code_block="x=1")),
                 default_url,
+                ai(code_block="x=1"),
             ),
             (
                 "chart_clear_metrics",
                 {"chart": {"metric_names": ["a"]}, "metric_names": []},
                 ap(chart=ch()),
                 default_url,
+                None,
             ),
             (
                 "code_source_with_sibling_url",
