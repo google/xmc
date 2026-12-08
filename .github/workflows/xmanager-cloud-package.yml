@@ -179,6 +179,7 @@ jobs:
           # -I keeps the source tree off sys.path so the tests import the installed package.
           for test_file in \
             sdks/python/xmanager-cloud/src/xmanager_cloud/*_test.py \
+            sdks/python/xmanager-cloud/src/xmanager_cloud/experiment_state_server/*_test.py \
             sdks/python/xmanager-cloud/src/xm_cloud/*_test.py \
             sdks/python/xmanager-cloud/src/xm_cloud/cli/*_test.py; do
             "${VENV_DIR}/bin/python" -I "${test_file}"

@@ -38,6 +38,7 @@ class TestAttemptResult(unittest.TestCase):
             Phase.KIND_CREATE: 3,
             Phase.IMAGE_LOAD: 3,
             Phase.SPANNER_SETUP: 3,
+            Phase.POSTGRES_SETUP: 3,
             Phase.HELM_DEPLOY: 1,
             Phase.TESTS: 1,
         }

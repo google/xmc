@@ -492,3 +492,15 @@ func TestServeWithClient_ReturnsGetterError(t *testing.T) {
 		}
 	}
 }
+
+func TestStopPromoter_HandlesNilAndActivePromoter(t *testing.T) {
+	stopPromoter(nil)
+
+	client := worker.NewRedisConsumer("127.0.0.1:" + freePort(t))
+	defer client.Close(context.Background())
+	promoter := redisclient.NewDelayedPromoter(client.Client, "test-stream", redisclient.DelayedPromoterConfig{
+		PollInterval: 5 * time.Millisecond,
+	})
+	promoter.Start(context.Background())
+	stopPromoter(promoter)
+}

@@ -244,3 +244,22 @@ func TestFakeHelmManager_ProfileDrifted(t *testing.T) {
 		}
 	}
 }
+
+func TestFakeHelmManager_ChartDrifted(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewFakeHelmManager()
+	ref := helm.ComponentRef{Namespace: "xmc", Name: "ingestion-gateway"}
+	if mgr.ChartDrifted(ctx, ref, "stable-2026a") {
+		t.Error("ChartDrifted() before marking = true, want false")
+	}
+	mgr.ChartDriftedKeys = map[string]bool{ref.String(): true}
+	if !mgr.ChartDrifted(ctx, ref, "stable-2026a") {
+		t.Error("ChartDrifted() when marked = false, want true")
+	}
+	if err := mgr.Ensure1PComponent(ctx, ref, helm.HelmComponentOptions{Ref: ref, Enabled: true, Profile: "stable-2026a"}); err != nil {
+		t.Fatalf("Ensure1PComponent failed: %v", err)
+	}
+	if mgr.ChartDrifted(ctx, ref, "stable-2026a") {
+		t.Error("ChartDrifted() after Ensure1PComponent = true, want false")
+	}
+}

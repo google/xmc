@@ -36,6 +36,8 @@ type FakeHelmManager struct {
 	RepairNeeded map[string]bool
 	// Profiles records the profile of the last Ensure1PComponent call per component key (ref.String()).
 	Profiles map[string]string
+	// ChartDriftedKeys marks component keys (ref.String()) whose embedded chart digest drifted; see ChartDrifted.
+	ChartDriftedKeys map[string]bool
 }
 
 var _ helm.HelmManager = (*FakeHelmManager)(nil)
@@ -75,6 +77,7 @@ func (f *FakeHelmManager) Ensure1PComponent(ctx context.Context, ref helm.Compon
 	}
 	f.Profiles[ref.String()] = opts.Profile
 	delete(f.RepairNeeded, ref.String())
+	delete(f.ChartDriftedKeys, ref.String())
 	return nil
 }
 
@@ -199,6 +202,16 @@ func (f *FakeHelmManager) ProfileDrifted(_ context.Context, ref helm.ComponentRe
 	defer f.mu.Unlock()
 	stored, ok := f.Profiles[ref.String()]
 	return ok && stored != profile
+}
+
+// ChartDrifted reports whether ref is marked in ChartDriftedKeys.
+func (f *FakeHelmManager) ChartDrifted(_ context.Context, ref helm.ComponentRef, _ string) bool {
+	if f == nil {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ChartDriftedKeys[ref.String()]
 }
 
 // NeedsRepair reports whether the component is marked in RepairNeeded and is active at the given actuated generation.

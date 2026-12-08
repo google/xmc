@@ -47,6 +47,7 @@ flowchart LR
 
     subgraph Bus["Redis"]
         Stream[("xmc-study-reconcile-stream<br/>(study-controller-group)")]
+        Delayed[("delayed:xmc-study-reconcile-stream:*<br/>(10s ZSET + dedup, Lua promote)")]
         Lock[("xmc:study-reconcile-lock:{xid}<br/>(70s lease, Lua DEL)")]
         DLQ[("xmc-study-reconcile-dlq-stream")]
     end
@@ -72,6 +73,8 @@ flowchart LR
     ESS -.->|"Async CreateChart / GetChart read-back<br/>(study-{xid}-parallel-coordinates)"| DS
 
     Stream -.->|"XREADGROUP / XAUTOCLAIM"| SC
+    SC -.->|"ZADD 10s (30s fallback)<br/>& 1s Lua promoter -> XADD"| Delayed
+    Delayed -.->|"XADD due tick"| Stream
     SC <-->|"SET NX PX 70s / Lua DEL<br/>& /readyz PING"| Lock
     SC -->|"GetExperiment(experiments/{xid})<br/>(WI GSA Google ID token)"| ESS
     SC -->|"CreateStudy(owners/xmc, study-{xid})<br/>& /readyz Health/Check"| Viz
@@ -109,9 +112,10 @@ Key boundaries in this topology:
 ## 2. Per-Tick Processing & Per-Study Lease Lock
 
 `xmc-study-controller` ([`cmd/study_controller`](../../cmd/study_controller)) shares a single
-`*redis.Client` connection pool across stream consumption (`ConsumerClient`), per-study lease
-locking ([`internal/redislock`](../../internal/redislock)), and `/readyz`. Each delivered stream
-entry follows the decision path below:
+`*redis.Client` connection pool across stream consumption (`ConsumerClient`), delayed tick
+scheduling/promotion (`DelayedPublisherClient`, `DelayedPromoter`), per-study lease locking
+([`internal/redislock`](../../internal/redislock)), and `/readyz`. Each delivered stream entry
+follows the decision path below:
 
 ```mermaid
 flowchart TD
@@ -124,11 +128,12 @@ flowchart TD
     Acq -->|"Redis error"| RetryAcq["outcome=retry_error<br/>Warn + re-enqueue (up to 5 retries -> DLQ)"]
     Acq -->|"Acquired"| Read["ESS GetExperiment(experiments/{xid})<br/>(60s timeout, WI GSA ID token)"]
     Read -->|"NotFound / non-STUDY /<br/>active_state != ACTIVE"| Skip["Log INFO skip<br/>release lease (2s detached)<br/>outcome=reconciled + XACK"]
-    Read -->|"Other ESS error or SIGTERM"| RetryRun["outcome=retry_error<br/>release lease + re-enqueue (up to 5 retries -> DLQ)"]
-    Read -->|"STUDY & ACTIVE"| VizCreate["VizierService.CreateStudy<br/>(owners/xmc, display_name=study-{xid})"]
-    VizCreate -->|"OK (created or existing)"| Ok["Log registered study<br/>release lease (2s detached)<br/>outcome=reconciled + XACK"]
-    VizCreate -->|"ErrInvalidStudyConfig (not cancelled)"| InvStudy["outcome=invalid_study<br/>release lease + move to DLQ + XACK (no retry)"]
-    VizCreate -->|"Transient gRPC error or SIGTERM"| RetryRun
+    Read -->|"Other ESS error or nil exp"| Fallback["release lease (2s detached)<br/>AddDelayedMessage 30s (Postpone 75s on release err)<br/>outcome=retry_error + re-enqueue"]
+    Read -->|"STUDY & ACTIVE"| Sched["AddDelayedMessage(10s, 2s detached ctx)<br/>(first-wins; error -> retry_error)"]
+    Sched -->|"Scheduled or already pending"| VizCreate["VizierService.CreateStudy<br/>(owners/xmc, display_name=study-{xid})"]
+    VizCreate -->|"OK (created or existing)"| Ok["Log registered study<br/>release lease (2s detached)<br/>schedule 10s (Postpone 75s on release err) -> reconciled + XACK"]
+    VizCreate -->|"ErrInvalidStudyConfig (not cancelled)"| InvStudy["release lease -> cancel pending tick (2s detached)<br/>(no re-arm) -> outcome=invalid_study + move to DLQ + XACK"]
+    VizCreate -->|"Transient gRPC error or SIGTERM"| RetryRun["release lease -> schedule 10s (Postpone 75s on release err)<br/>outcome=retry_error + re-enqueue (up to 5 retries -> DLQ)"]
 ```
 
 ### Lease, Timeout, and Shutdown Invariants
@@ -136,10 +141,11 @@ flowchart TD
 | Parameter | Value | Role |
 | :--- | :--- | :--- |
 | Lock key | `xmc:study-reconcile-lock:{xid}` | Isolates locking per study (`int64` XID) so distinct studies reconcile concurrently across workers. |
+| Periodic tick delay | `10s` (`30s` ESS-error fallback; `75s` postpone on lease release failure) | Pre-`CreateStudy` `10s` tick narrows the crash window; all post-reconcile scheduling (`10s` for `ACTIVE` `STUDY`, `30s` for non-`NotFound` ESS error or nil exp, or `PostponeDelayedMessage` with `defaultLeaseTTL + 5s` = `75s` if `releaseLease` fails with a non-`ErrLeaseLost` error) runs after `releaseLease` completes on `context.WithoutCancel(ctx)` + `2s` timeout (deduped by `{xid}` with `delay + 24h` safety TTL), stopping on `NotFound`, non-`STUDY`, or inactive states. Residual window: if both the lease release and the postpone fail during a Redis outage, the tick is retried through the stream and may be ACKed as contended. |
 | Lease TTL | `70s` | Exceeds the `60s` reconcile timeout (`< 2m` `RedisProcessTimeout`) so an active reconcile never outlives its lease without needing a background renewal goroutine. |
 | Reconcile timeout | `60s` | Bounds per-tick execution below `ConsumerClient`'s `2m` process timeout so the handler cancels work and releases the lock before stream timeout handling fires. |
 | Release timeout | `2s` (detached) | Runs `if GET == token then DEL` on `context.WithoutCancel(ctx)` so `SIGTERM` shutdown still frees the lock in Redis rather than leaving a `70s` orphan. |
-| Consumer drain | `10s` (`5s` HTTP first) | Covers the `2s` `XREADGROUP` block or `2s` detached lock release plus `5s` stream settle timeout (`SettleTimeout`) before closing the shared Redis client. |
+| Consumer drain | `10s` (`5s` HTTP first, promoter `Stop`+`Wait` first) | Stops and waits for `DelayedPromoter` before draining `ConsumerClient` (`2s` `XREADGROUP` block or `2s` detached lock release plus `5s` `SettleTimeout`), then closes the shared Redis client. |
 | Abandoned PEL claim | `5m` (`XAUTOCLAIM`) | Reclaims unacknowledged stream entries if a controller pod crashes (`SIGKILL` / OOM) mid-reconcile after its `70s` Redis lease has expired. |
 
 ### Outcomes & Observability
@@ -160,8 +166,13 @@ flowchart TD
   `experiments/{xid}` resource name; routed straight to `xmc-study-reconcile-dlq-stream` without
   acquiring the lock or retrying.
 - **`invalid_study`**: `StudyConfig` failed forward conversion or Vizier returned
-  `InvalidArgument` (while `ctx` is not cancelled); routed straight to
-  `xmc-study-reconcile-dlq-stream` without retrying or logging user payload contents.
+  `InvalidArgument` (while `ctx` is not cancelled); after releasing the lease, `HandleTask`
+  cancels any pending delayed tick for `{xid}` on a detached `2s` context and skips re-arming so
+  the study is routed straight to `xmc-study-reconcile-dlq-stream` without retrying or logging
+  user payload contents. Residual window: if `CreateStudy` takes longer than `10s` before
+  returning `ErrInvalidStudyConfig`, `DelayedPromoter` may have already promoted the pre-armed
+  tick (`cancelled == false`), causing that promoted tick to run once more after lease release
+  (contended skip or one duplicate DLQ).
 
 ---
 

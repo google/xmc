@@ -212,9 +212,9 @@ func TestHandleTask_OutcomesAndLockAcquisition(t *testing.T) {
 			var reconciled bool
 			h, _ := NewHandler(HandlerParams{
 				Locker: locker,
-				Reconcile: func(_ context.Context, xid int64) error {
+				Reconcile: func(_ context.Context, xid int64) (time.Duration, error) {
 					reconciled = xid == 123
-					return tc.recErr
+					return 0, tc.recErr
 				},
 			})
 
@@ -275,13 +275,13 @@ func TestHandleTask_DeadlineAndShutdownTransitions(t *testing.T) {
 			h, _ := NewHandler(HandlerParams{
 				Locker:           &fakeLocker{lease: lease},
 				ReconcileTimeout: tc.reconcileTimeout,
-				Reconcile: func(ctx context.Context, _ int64) error {
+				Reconcile: func(ctx context.Context, _ int64) (time.Duration, error) {
 					close(started)
 					<-ctx.Done()
 					if tc.ignoreCancel {
-						return nil
+						return 0, nil
 					}
-					return ctx.Err()
+					return 0, ctx.Err()
 				},
 			})
 
@@ -307,8 +307,8 @@ func TestHandleTask_CancelledInvalidStudyRetriesWithoutLeakingPayload(t *testing
 	var logs bytes.Buffer
 	h, _ := NewHandler(HandlerParams{
 		Locker: &fakeLocker{lease: &fakeLease{}},
-		Reconcile: func(context.Context, int64) error {
-			return fmt.Errorf("%w: SECRET_PAYLOAD", study.ErrInvalidStudyConfig)
+		Reconcile: func(context.Context, int64) (time.Duration, error) {
+			return 0, fmt.Errorf("%w: SECRET_PAYLOAD", study.ErrInvalidStudyConfig)
 		},
 	})
 	before := snapshotOutcomes()

@@ -14,6 +14,10 @@
 
 import { ComponentHarness, TestElement } from '@angular/cdk/testing';
 
+import { ErrorBannerHarness } from 'app/common/components/error_banner/error_banner_harness';
+
+import { AvailabilitySortColumn } from './resource_availability';
+
 /** Test harness for a single per-accelerator KPI summary card. */
 export class AcceleratorCardHarness extends ComponentHarness {
   static hostSelector = '[data-testid="accelerator-card"]';
@@ -44,6 +48,14 @@ export class AcceleratorCardHarness extends ComponentHarness {
     return this.getTrimmedText(this.totalEl);
   }
 
+  async click(): Promise<void> {
+    await (await this.host()).click();
+  }
+
+  async isSelected(): Promise<boolean> {
+    return (await (await this.host()).getAttribute('aria-pressed')) === 'true';
+  }
+
   private async getTrimmedText(locator: () => Promise<TestElement>): Promise<string> {
     return (await (await locator()).text()).trim();
   }
@@ -60,7 +72,15 @@ export class AvailabilityRowHarness extends ComponentHarness {
     const cellEls = await this.cells();
     return Promise.all(cellEls.map(async (cell) => (await cell.text()).trim()));
   }
+
+  /** Returns the title attribute of each cell in the row. */
+  async getCellTitles(): Promise<Array<string | null>> {
+    const cellEls = await this.cells();
+    return Promise.all(cellEls.map((cell) => cell.getAttribute('title')));
+  }
 }
+
+const CLEAR_FILTER_BTN_SELECTOR = '[data-testid="clear-accelerator-filter-btn"]';
 
 /** Test harness for ResourceAvailabilityComponent. */
 export class ResourceAvailabilityHarness extends ComponentHarness {
@@ -69,7 +89,19 @@ export class ResourceAvailabilityHarness extends ComponentHarness {
   private readonly loadingEl = this.locatorForOptional('[data-testid="availability-loading"]');
   private readonly emptyEl = this.locatorForOptional('[data-testid="availability-empty"]');
   private readonly contentEl = this.locatorForOptional('[data-testid="availability-content"]');
+  private readonly noMatchesEl = this.locatorForOptional('[data-testid="availability-no-matches"]');
+  private readonly errorBanner = this.locatorForOptional(ErrorBannerHarness);
+  private readonly lastUpdatedEl = this.locatorForOptional(
+    '[data-testid="availability-last-updated"]',
+  );
   private readonly refreshBtn = this.locatorFor('[data-testid="availability-refresh-btn"]');
+  private readonly filterInput = this.locatorFor('[data-testid="availability-filter-input"]');
+  private readonly resetFiltersBtn = this.locatorFor(
+    '[data-testid="availability-reset-filters-btn"]',
+  );
+  private readonly optionalClearFilterBtn = this.locatorForOptional(CLEAR_FILTER_BTN_SELECTOR);
+  private readonly clearFilterBtn = this.locatorFor(CLEAR_FILTER_BTN_SELECTOR);
+  private readonly headerCells = this.locatorForAll('thead th');
   private readonly cards = this.locatorForAll(AcceleratorCardHarness);
   private readonly rows = this.locatorForAll(AvailabilityRowHarness);
 
@@ -85,6 +117,26 @@ export class ResourceAvailabilityHarness extends ComponentHarness {
     return (await this.contentEl()) !== null;
   }
 
+  async hasNoMatches(): Promise<boolean> {
+    return (await this.noMatchesEl()) !== null;
+  }
+
+  async getErrorText(): Promise<string | null> {
+    const banner = await this.errorBanner();
+    return banner ? banner.getMessage() : null;
+  }
+
+  async getLastUpdatedText(): Promise<string | null> {
+    return this.getOptionalText(this.lastUpdatedEl);
+  }
+
+  private async getOptionalText(
+    locator: () => Promise<TestElement | null>,
+  ): Promise<string | null> {
+    const el = await locator();
+    return el ? (await el.text()).trim() : null;
+  }
+
   async getAcceleratorCards(): Promise<AcceleratorCardHarness[]> {
     return this.cards();
   }
@@ -97,7 +149,46 @@ export class ResourceAvailabilityHarness extends ComponentHarness {
     await (await this.refreshBtn()).click();
   }
 
+  async clickRetry(): Promise<void> {
+    const banner = await this.errorBanner();
+    if (!banner) {
+      throw new Error('Error banner not found on ResourceAvailabilityComponent');
+    }
+    await banner.clickRetry();
+  }
+
   async isRefreshDisabled(): Promise<boolean> {
     return (await (await this.refreshBtn()).getProperty<boolean>('disabled')) ?? false;
+  }
+
+  async clickSortColumn(column: AvailabilitySortColumn): Promise<void> {
+    const btn = await this.locatorFor(`[data-testid="sort-col-${column}"]`)();
+    await btn.click();
+  }
+
+  async getHeaderAriaSorts(): Promise<Array<string | null>> {
+    const headers = await this.headerCells();
+    return Promise.all(headers.map((header) => header.getAttribute('aria-sort')));
+  }
+
+  async setFilterQuery(value: string): Promise<void> {
+    const input = await this.filterInput();
+    await input.clear();
+    if (value) {
+      await input.sendKeys(value);
+    }
+    await input.dispatchEvent('input');
+  }
+
+  async clickResetFilters(): Promise<void> {
+    await (await this.resetFiltersBtn()).click();
+  }
+
+  async hasClearFilterButton(): Promise<boolean> {
+    return (await this.optionalClearFilterBtn()) !== null;
+  }
+
+  async clickClearFilter(): Promise<void> {
+    await (await this.clearFilterBtn()).click();
   }
 }

@@ -113,7 +113,9 @@ side effects for a `STUDY` (`STANDARD` experiments skip both):
   (`xmc:study-reconcile-lock:{xid}`), acknowledging contended duplicate ticks without reconciling; a
   payload that does not name a valid experiment or a `STUDY` whose `StudyConfig` fails validation
   goes straight to the `xmc-study-reconcile-dlq-stream` dead-letter stream. Each submission enqueues
-  one tick (delivered at least once); periodic ticks are not implemented yet.
+  an initial tick (delivered at least once), and for `ACTIVE` `STUDY` experiments the Study
+  Controller schedules the next reconcile tick `10s` later in Redis (`delayed:xmc-study-reconcile-stream:*`)
+  until the study is cancelled or reaches a terminal state.
 - **Parallel-coordinates chart provisioning (step 10b)**: when a Dashboard Service observer is
   configured (`ess_dashboard_service_addr` non-empty via environment variable or the `ess-config`
   ConfigMap), ESS allocates a child artifact XID and persists a
