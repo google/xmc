@@ -17,6 +17,7 @@ tools/
 ├── benchmark/          # Subagent trajectory benchmarks, telemetry extraction, and diff analysis
 ├── lint/               # Static analyzers, AST syntax walkers, and test determinism linters
 ├── migrations/         # One-time operator migration scripts (e.g. legacy metrics -> Components)
+├── versioning/         # Shared standard-library semantic version parsing
 ├── xmc-diag/           # Cluster diagnostics and health inspection utilities
 └── *.py                # Backward-compatible forwarding wrappers
 ```
@@ -101,6 +102,10 @@ Offline syntax walkers and static validation tooling:
 
 ### 8. [`tools/migrations/components/`](migrations/components/README.md) (One-Time Component Cutover)
 Temporary migration side script (`migrate.py`) for transitioning existing umbrella-managed metrics deployments to the `stable-2026a` Component profile (`prepare`, `handoff [--undo]`, `finalize`). See [`docs/migrations/components.md`](../docs/migrations/components.md).
+
+### 9. `tools/versioning/` (Semantic Version Parsing)
+Standard-library-only semantic version parsing shared across `tools/` subpackages:
+- [`semver.py`](versioning/semver.py): Canonical `parse_semver` helper supporting git ref prefixes (`refs/tags/`), leading `v`, pre-release/build suffixes (`-rc1`, `+build2`), optional partial version zero-padding (`allow_partial=True`), and configurable fallback/error behavior (`default`).
 
 ---
 

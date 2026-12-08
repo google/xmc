@@ -21,6 +21,7 @@ from tools.release.models import (
     FlagTransition,
     VersionRecommendation,
 )
+from tools.versioning.semver import parse_semver
 
 _RELEASE_TAG_PATTERN = re.compile(r"v?\d+\.\d+\.\d+")
 
@@ -34,17 +35,6 @@ def is_semver_tag(tag: str) -> bool:
     if not tag or not isinstance(tag, str):
         return False
     return _RELEASE_TAG_PATTERN.fullmatch(tag.strip()) is not None
-
-
-def parse_semver(tag: str) -> tuple[int, int, int]:
-    """Parses a semantic version string (e.g. 0.5.0 or v1.2.3) into (major, minor, patch)."""
-    if not tag or not isinstance(tag, str):
-        return 0, 0, 0
-    clean = tag.strip().split("/")[-1].removeprefix("v")
-    match = re.match(r"^(\d+)\.(\d+)\.(\d+)", clean)
-    if not match:
-        return 0, 0, 0
-    return int(match.group(1)), int(match.group(2)), int(match.group(3))
 
 
 def format_bumped_version(major: int, minor: int, patch: int, bump: str) -> str:

@@ -71,6 +71,7 @@ py_library(
     imports = ["../.."],
     deps = [
         ":models_lib",
+        "//tools/versioning:semver",
     ],
 )
 

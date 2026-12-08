@@ -88,6 +88,24 @@ class ModulesToCheckTest(InstallSmokeCheckTestCase):
             shipped,
         )
 
+    def test_imports_every_shipped_xmanager_cloud_module(self) -> None:
+        # Derived from src/xmanager_cloud, so a new shipped module cannot be missed.
+        pkg_dir = Path(__file__).resolve().parent / "src" / "xmanager_cloud"
+        shipped: list[str] = []
+        for path in sorted(pkg_dir.rglob("*.py")):
+            if path.stem.endswith("_test") or path.stem.startswith("_"):
+                continue
+            rel = path.relative_to(pkg_dir.parent).with_suffix("")
+            shipped.append(".".join(rel.parts))
+        layout = build_staging.SourceLayout(proto_root=self.root, xdash_dir=self.root)
+        with mock.patch.object(build_staging, "expected_proto_modules", return_value=[]):
+            modules = install_smoke_check.modules_to_check(layout)
+
+        self.assertIn("xmanager_cloud.experiment_state_server.experiment_state_api", shipped)
+        self.assertIn("xmanager_cloud.experiment_state_server.grpc_auth", shipped)
+        for mod in shipped:
+            self.assertIn(mod, modules)
+
 
 class ImportFailuresTest(InstallSmokeCheckTestCase):
     def _import_failures(self, modules: dict[str, object]) -> dict[str, str]:

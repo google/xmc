@@ -30,7 +30,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "xmanager-cloud"
 version = "1.0.0.dev0"
-description = "XManager on Cloud (XMC) gRPC client protos, xdash dashboard SDK, xm_cloud snapshot utilities, and xmc CLI"
+description = "XManager on Cloud (XMC) gRPC client, protos, xdash dashboard SDK, xm_cloud snapshot utilities, and xmc CLI"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
@@ -51,7 +51,8 @@ classifiers = [
 #   way that conflicts with modules compiled against
 #   google/longrunning/operations.proto (see deploy/cli/install_xmanager.py).
 #   1.63.1 is the first release that allows protobuf 5.x.
-# - google-auth and requests: used by the bundled xdash authentication helpers.
+# - google-auth and requests: used by xmanager_cloud.experiment_state_server.grpc_auth
+#   and the bundled xdash authentication helpers.
 # - GitPython and psutil: used by xm_cloud.snapshot_code to snapshot git repo
 #   state and resolve the invoking user command.
 dependencies = [
@@ -74,4 +75,4 @@ xmc = "xm_cloud.cli.main:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
-packages = ["xm_cloud", "xm_cloud.cli", "xmanager_cloud"]
+packages = ["xm_cloud", "xm_cloud.cli", "xmanager_cloud", "xmanager_cloud.experiment_state_server"]
