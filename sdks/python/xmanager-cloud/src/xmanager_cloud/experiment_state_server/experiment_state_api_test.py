@@ -187,6 +187,7 @@ class ExperimentStateGRpcApiTest(unittest.TestCase):
         )
 
     def test_reexports_auth_primitives_from_grpc_auth(self) -> None:
+        self.assertIs(experiment_state_api.get_current_user_email, grpc_auth.get_current_user_email)
         self.assertIs(experiment_state_api.AuthMetadataPlugin, grpc_auth.AuthMetadataPlugin)
         self.assertIs(
             experiment_state_api.AuditMetadataInterceptor, grpc_auth.AuditMetadataInterceptor
