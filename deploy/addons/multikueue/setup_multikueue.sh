@@ -60,10 +60,17 @@ for attempt in {1..15}; do
   [[ "${attempt}" -lt 15 ]] && sleep 2 || exit 1
 done
 echo "--> 3b. Pruning finished JobSets older than ${JOBSET_RETENTION_DAYS} days in multikueue-cpu-queue..."
-expired_jobsets="$(worker_kubectl get jobsets.jobset.x-k8s.io -n multikueue-cpu-queue -o json | python3 "${CONFIGURE_HELPER}" expired-jobsets --max-age-days "${JOBSET_RETENTION_DAYS}")"
-if [[ -n "${expired_jobsets}" ]]; then
-  readarray -t expired_jobset_names <<< "${expired_jobsets}"
-  worker_kubectl delete jobset.jobset.x-k8s.io -n multikueue-cpu-queue --ignore-not-found "${expired_jobset_names[@]}"
+if worker_kubectl get namespace multikueue-cpu-queue &>/dev/null; then
+  expired_jobsets="$(worker_kubectl get jobsets.jobset.x-k8s.io -n multikueue-cpu-queue -o json | python3 "${CONFIGURE_HELPER}" expired-jobsets --max-age-days "${JOBSET_RETENTION_DAYS}")"
+  if [[ -n "${expired_jobsets}" ]]; then
+    expired_jobset_names=()
+    while IFS= read -r line; do
+      [[ -n "${line}" ]] && expired_jobset_names+=("${line}")
+    done <<< "${expired_jobsets}"
+    if [[ ${#expired_jobset_names[@]} -gt 0 ]]; then
+      worker_kubectl delete jobset.jobset.x-k8s.io -n multikueue-cpu-queue --ignore-not-found "${expired_jobset_names[@]}"
+    fi
+  fi
 fi
 echo "--> 4. Syncing worker kubeconfig Secret into management cluster..."
 worker_kubeconfig="$(kubectl exec -n kueue-system multikueue-worker-0 -- cat "${K3S_KUBECONFIG}" | sed 's|https://127.0.0.1:6443|https://multikueue-worker.kueue-system.svc:6443|g')"

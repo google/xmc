@@ -44,12 +44,20 @@ def disable_jobset_leader_election(
       A tuple of `(updated_deployment, changed)`.
     """
     updated = copy.deepcopy(deployment)
-    containers = updated.get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])
+    spec = updated.get("spec") or {}
+    template = spec.get("template") or {}
+    template_spec = template.get("spec") or {}
+    containers = template_spec.get("containers") or []
     if not containers:
         raise ValueError("Deployment has no containers in spec.template.spec.containers")
 
-    target = next((c for c in containers if c.get("name") == "manager"), containers[0])
-    original_args = list(target.get("args", []))
+    target = next(
+        (c for c in containers if isinstance(c, dict) and c.get("name") == "manager"),
+        containers[0],
+    )
+    if not isinstance(target, dict):
+        raise ValueError("Deployment container entry must be a JSON object")
+    original_args = list(target.get("args") or [])
     new_args = [
         arg
         for arg in original_args
@@ -127,8 +135,10 @@ def disable_kueue_configmap_leader_election(
       A tuple of `(updated_configmap, changed)`.
     """
     updated = copy.deepcopy(configmap)
-    data = updated.setdefault("data", {})
-    raw_yaml = data.get("controller_manager_config.yaml", "")
+    if updated.get("data") is None:
+        updated["data"] = {}
+    data = updated["data"]
+    raw_yaml = data.get("controller_manager_config.yaml") or ""
     updated_yaml, changed = disable_kueue_yaml_leader_election(raw_yaml)
     if not changed:
         return updated, False
@@ -136,8 +146,8 @@ def disable_kueue_configmap_leader_election(
     return updated, True
 
 
-def _parse_k8s_timestamp(raw: str | None) -> datetime | None:
-    if not raw:
+def _parse_k8s_timestamp(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw:
         return None
     normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
     try:
@@ -169,16 +179,22 @@ def select_expired_finished_jobsets(
     cutoff = reference_now - timedelta(days=max_age_days)
     expired: list[str] = []
 
-    for item in jobset_list.get("items", []):
-        name = item.get("metadata", {}).get("name")
+    for item in jobset_list.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        metadata = item.get("metadata") or {}
+        name = metadata.get("name")
         if not name:
             continue
-        conditions = item.get("status", {}).get("conditions", [])
+        status = item.get("status") or {}
+        conditions = status.get("conditions") or []
         finished_cond = next(
             (
                 cond
                 for cond in conditions
-                if cond.get("type") in _FINISHED_JOBSET_CONDITIONS and cond.get("status") == "True"
+                if isinstance(cond, dict)
+                and cond.get("type") in _FINISHED_JOBSET_CONDITIONS
+                and cond.get("status") == "True"
             ),
             None,
         )
@@ -187,7 +203,7 @@ def select_expired_finished_jobsets(
 
         timestamp = _parse_k8s_timestamp(
             finished_cond.get("lastTransitionTime")
-        ) or _parse_k8s_timestamp(item.get("metadata", {}).get("creationTimestamp"))
+        ) or _parse_k8s_timestamp(metadata.get("creationTimestamp"))
         if timestamp is not None and timestamp < cutoff:
             expired.append(name)
 

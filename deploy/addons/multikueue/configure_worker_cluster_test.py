@@ -60,6 +60,17 @@ class DisableJobsetLeaderElectionTest(unittest.TestCase):
         _, changed = configure_worker_cluster.disable_jobset_leader_election(deployment)
         self.assertFalse(changed)
 
+    def test_handles_null_args(self) -> None:
+        deployment = {
+            "spec": {"template": {"spec": {"containers": [{"name": "manager", "args": None}]}}}
+        }
+        updated, changed = configure_worker_cluster.disable_jobset_leader_election(deployment)
+        self.assertTrue(changed)
+        self.assertEqual(
+            updated["spec"]["template"]["spec"]["containers"][0]["args"],
+            ["--leader-elect=false"],
+        )
+
 
 class DisableKueueLeaderElectionTest(unittest.TestCase):
     def test_updates_leader_elect_true_to_false(self) -> None:
@@ -102,6 +113,15 @@ class DisableKueueLeaderElectionTest(unittest.TestCase):
         self.assertEqual(
             updated["data"]["controller_manager_config.yaml"],
             "kind: Configuration\nleaderElection:\n  leaderElect: false\n",
+        )
+
+    def test_handles_null_data(self) -> None:
+        cm = {"data": None}
+        updated, changed = configure_worker_cluster.disable_kueue_configmap_leader_election(cm)
+        self.assertTrue(changed)
+        self.assertEqual(
+            updated["data"]["controller_manager_config.yaml"],
+            "leaderElection:\n  leaderElect: false\n",
         )
 
 
@@ -173,6 +193,33 @@ class SelectExpiredFinishedJobsetsTest(unittest.TestCase):
             jobsets, max_age_days=7, now=now
         )
         self.assertEqual(expired, ["old-completed", "old-failed"])
+
+    def test_handles_null_fields_and_non_string_timestamps(self) -> None:
+        now = datetime(2026, 12, 7, 15, 0, 0, tzinfo=UTC)
+        jobsets = {
+            "items": [
+                None,
+                {"metadata": None, "status": None},
+                {
+                    "metadata": {"name": "bad-ts", "creationTimestamp": 12345},
+                    "status": {
+                        "conditions": [
+                            {
+                                "type": "Completed",
+                                "status": "True",
+                                "lastTransitionTime": 99999,
+                            }
+                        ]
+                    },
+                },
+            ]
+        }
+        self.assertEqual(
+            configure_worker_cluster.select_expired_finished_jobsets(
+                jobsets, max_age_days=7, now=now
+            ),
+            [],
+        )
 
 
 if __name__ == "__main__":
