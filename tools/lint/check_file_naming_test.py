@@ -379,6 +379,10 @@ class CheckFileNamingEndToEndTest(unittest.TestCase):
             "import unittest\n",
         )
         self._write_and_stage(
+            "sdks/python/xmanager-cloud/src/xm_cloud/dashboard_test.py",
+            "import unittest\n",
+        )
+        self._write_and_stage(
             "sdks/python/xmanager-cloud/src/xm_cloud/snapshot_code_test.py",
             "import unittest\n",
         )

@@ -78,6 +78,7 @@ class ModulesToCheckTest(InstallSmokeCheckTestCase):
         with mock.patch.object(build_staging, "expected_proto_modules", return_value=[]):
             modules = install_smoke_check.modules_to_check(layout)
 
+        self.assertIn("xm_cloud.dashboard", shipped)
         self.assertIn("xm_cloud.snapshot_code", shipped)
         self.assertEqual(
             sorted(

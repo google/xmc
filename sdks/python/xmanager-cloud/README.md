@@ -3,9 +3,9 @@
 > [!IMPORTANT]
 > This package is under construction and is **not published to PyPI yet**. Today it ships the
 > XMC gRPC client protos, the `experiment_state_server` gRPC client & auth layer, the bundled
-> `xdash` SDK, `xm_cloud.snapshot_code`, and the `xmc login` / `xmc logout` commands.
-> The `xm_cloud` launcher, the remaining `xmc` commands, and the `xmanager` dependency arrive in
-> later changes. Until then, set up launch environments with
+> `xdash` SDK, `xm_cloud.dashboard`, `xm_cloud.snapshot_code`, and the `xmc login` / `xmc logout`
+> commands. The `xm_cloud` launcher, the remaining `xmc` commands, and the `xmanager` dependency
+> arrive in later changes. Until then, set up launch environments with
 > [`deploy/cli/install_xmanager.py`](../../../deploy/cli/install_xmanager.py) as described in
 > [CLI Setup](../../../deploy/cli/README.md).
 
@@ -14,7 +14,7 @@
 | Top-level module | Source | Contents |
 | :--- | :--- | :--- |
 | `xmanager_cloud` | [`src/xmanager_cloud/`](src/xmanager_cloud/) plus protos compiled at build time | `experiment_state_server.experiment_state_api` gRPC client & auth, plus `experiment_state_server.proto`, `xid_service.proto`, and `dashboard_service.proto` generated `*_pb2` / `*_pb2_grpc` modules |
-| `xm_cloud` | [`src/xm_cloud/`](src/xm_cloud/) | Code/launch-script snapshotting (`xm_cloud.snapshot_code`) and the `xmc` console script ([Command-line interface](#command-line-interface)) |
+| `xm_cloud` | [`src/xm_cloud/`](src/xm_cloud/) | Dashboard wrappers (`xm_cloud.dashboard`: `Plot`, `Chart`, `Dashboard`), code/launch-script snapshotting (`xm_cloud.snapshot_code`), and the `xmc` console script ([Command-line interface](#command-line-interface)) |
 | `xdash` | [`sdks/python/xdash/`](../xdash/), copied at build time | Dashboard SDK and the `xdash` console script ([README](../xdash/README.md)) |
 
 The generated modules keep the import paths that `install_xmanager.py` and the examples use
@@ -91,5 +91,5 @@ Environments without `xmanager` are unaffected.
   wheel and sdist, installs each into clean virtualenvs on Python 3.11–3.14 against the
   protobuf floor (`5.29.6`) and the latest `<7` release, then runs
   [`install_smoke_check.py`](install_smoke_check.py), `xmc --help`, and the `xmanager_cloud`,
-  `xm_cloud`, and `xm_cloud.cli` unit tests against the installed package. The sdist is not installed on Python
-  3.14 (see [Building](#building)).
+  `xm_cloud`, and `xm_cloud.cli` unit tests against the installed package. The sdist is not
+  installed on Python 3.14 (see [Building](#building)).

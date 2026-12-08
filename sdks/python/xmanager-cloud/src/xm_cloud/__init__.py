@@ -12,4 +12,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""XManager on Cloud (XMC) client package (code snapshotting and the `xmc` CLI)."""
+"""XManager on Cloud (XMC) client package (`xm_cloud.dashboard`, `xm_cloud.snapshot_code`, and the `xmc` CLI)."""
