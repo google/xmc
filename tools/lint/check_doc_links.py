@@ -42,9 +42,8 @@ if str(_REPO_ROOT) not in sys.path:
 from tools.common.tool_utils import HandledError, run_tool  # noqa: E402
 from tools.lint.check_agent_doc_paths import (  # noqa: E402
     INLINE_CODE_RE,
-    closes_fence,
+    iter_unfenced_lines,
     list_tracked_files,
-    opens_fence,
     tracked_paths,
 )
 
@@ -83,16 +82,7 @@ def is_checked_doc(path: str) -> bool:
 
 def iter_prose_lines(text: str) -> Iterator[tuple[int, str]]:
     """Yield (1-based line number, line without inline code) outside fenced blocks."""
-    opening = ""
-    for lineno, line in enumerate(text.splitlines(), start=1):
-        if opening:
-            if closes_fence(line, opening):
-                opening = ""
-            continue
-        opened = opens_fence(line)
-        if opened:
-            opening = opened
-            continue
+    for lineno, line in iter_unfenced_lines(text):
         yield lineno, INLINE_CODE_RE.sub("", line)
 
 
@@ -139,9 +129,21 @@ def extract_link_targets(prose: str) -> list[str]:
     return targets
 
 
+def _strip_html_outside_code(heading: str) -> str:
+    """Strip HTML tags from heading segments outside inline code spans."""
+    parts: list[str] = []
+    pos = 0
+    for match in INLINE_CODE_RE.finditer(heading):
+        parts.append(_HTML_TAG_RE.sub("", heading[pos : match.start()]))
+        parts.append(match.group(0))
+        pos = match.end()
+    parts.append(_HTML_TAG_RE.sub("", heading[pos:]))
+    return "".join(parts)
+
+
 def _strip_heading_markdown(heading: str) -> str:
     """Strip inline Markdown link/code/HTML wrappers while keeping visible text."""
-    text = _HTML_TAG_RE.sub("", heading)
+    text = _strip_html_outside_code(heading)
     text = _MD_INLINE_LINK_RE.sub(r"\1", text)
     text = _MD_REF_LINK_RE.sub(r"\1", text)
     return INLINE_CODE_RE.sub(lambda match: match.group(2), text)
@@ -163,16 +165,7 @@ def extract_markdown_anchors(text: str) -> frozenset[str]:
     """Extract GFM heading slugs and explicit HTML anchors outside fenced blocks."""
     anchors: set[str] = set()
     counts: dict[str, int] = {}
-    opening = ""
-    for line in text.splitlines():
-        if opening:
-            if closes_fence(line, opening):
-                opening = ""
-            continue
-        opened = opens_fence(line)
-        if opened:
-            opening = opened
-            continue
+    for _, line in iter_unfenced_lines(text):
         for match in _HTML_ANCHOR_RE.finditer(INLINE_CODE_RE.sub("", line)):
             anchor = match.group(1) or match.group(2) or match.group(3)
             if anchor:
@@ -194,17 +187,65 @@ def extract_markdown_anchors(text: str) -> frozenset[str]:
     return frozenset(anchors)
 
 
-def extract_link_fragment(raw_target: str) -> str | None:
-    """Return the URL-decoded `#fragment` for a non-external link, or None."""
+@dataclasses.dataclass(frozen=True)
+class _ParsedTarget:
+    """Classified and split Markdown link target."""
+
+    kind: str
+    path_part: str = ""
+    fragment: str | None = None
+    is_same_doc: bool = False
+    has_query: bool = False
+
+
+def _parse_target(raw_target: str) -> _ParsedTarget:
+    """Strip angle brackets, classify target scheme, and split path/query/fragment."""
     stripped = raw_target.strip("<>")
-    if not stripped or stripped.startswith("//"):
+    if not stripped:
+        return _ParsedTarget(kind="empty")
+    if stripped.lower().startswith("file://"):
+        return _ParsedTarget(kind="forbidden_url", path_part=stripped.rstrip(".,;:"))
+    if stripped.startswith("//") or _SCHEME_RE.match(stripped):
+        return _ParsedTarget(kind="external")
+    base, has_hash, raw_frag = stripped.partition("#")
+    fragment = (unquote(raw_frag) or None) if has_hash else None
+    if not base:
+        return _ParsedTarget(kind="repo", fragment=fragment, is_same_doc=True)
+    raw_path, has_query, _ = base.partition("?")
+    return _ParsedTarget(
+        kind="repo",
+        path_part=unquote(raw_path),
+        fragment=fragment,
+        has_query=bool(has_query),
+    )
+
+
+def extract_link_fragment(raw_target: str) -> str | None:
+    """Return the URL-decoded `#fragment` for a non-external link without query, or None."""
+    parsed = _parse_target(raw_target)
+    if parsed.kind != "repo" or parsed.has_query:
         return None
-    if _SCHEME_RE.match(stripped) and not stripped.lower().startswith("file://"):
-        return None
-    if "#" not in stripped:
-        return None
-    fragment = unquote(stripped.split("#", 1)[1])
-    return fragment or None
+    return parsed.fragment
+
+
+def _resolve_parsed_target(doc: str, parsed: _ParsedTarget) -> tuple[str, str | None]:
+    """Resolve a pre-classified Markdown link target relative to doc."""
+    if parsed.kind in ("empty", "external") or parsed.is_same_doc:
+        return "", None
+    if parsed.kind == "forbidden_url":
+        return parsed.path_part, "forbidden_url"
+    if not parsed.path_part:
+        return "", None
+    if parsed.path_part.startswith("/"):
+        joined = posixpath.normpath(parsed.path_part.lstrip("/"))
+    else:
+        doc_dir = posixpath.dirname(doc)
+        joined = posixpath.normpath(
+            posixpath.join(doc_dir, parsed.path_part) if doc_dir else parsed.path_part
+        )
+    if joined == ".." or joined.startswith("../"):
+        return joined, "escapes_repo"
+    return ("" if joined == "." else joined), None
 
 
 def resolve_repo_target(doc: str, raw_target: str) -> tuple[str, str | None]:
@@ -214,45 +255,28 @@ def resolve_repo_target(doc: str, raw_target: str) -> tuple[str, str | None]:
         Tuple of (resolved_repo_path, error_kind) where error_kind is None if
         the link is external, anchor-only, or resolves cleanly within the repo.
     """
-    stripped = raw_target.strip("<>")
-    if not stripped or stripped.startswith("#"):
-        return "", None
-    if stripped.lower().startswith("file://"):
-        return stripped.rstrip(".,;:"), "forbidden_url"
-    if stripped.startswith("//") or _SCHEME_RE.match(stripped):
-        return "", None
-    path_part = unquote(stripped.split("#", 1)[0].split("?", 1)[0])
-    if not path_part:
-        return "", None
-    if path_part.startswith("/"):
-        joined = posixpath.normpath(path_part.lstrip("/"))
-    else:
-        doc_dir = posixpath.dirname(doc)
-        joined = posixpath.normpath(posixpath.join(doc_dir, path_part) if doc_dir else path_part)
-    if joined == ".." or joined.startswith("../"):
-        return joined, "escapes_repo"
-    return ("" if joined == "." else joined), None
+    return _resolve_parsed_target(doc, _parse_target(raw_target))
 
 
 def _check_target_fragment(
     doc: str,
     lineno: int,
-    raw_target: str,
+    parsed: _ParsedTarget,
     resolved: str,
     existing: frozenset[str],
     anchor_lookup: Callable[[str], frozenset[str]],
 ) -> DocViolation | None:
     """Validate `#fragment` on a repository Markdown link target."""
-    fragment = extract_link_fragment(raw_target)
-    if fragment is None:
+    if parsed.has_query or parsed.fragment is None:
         return None
-    stripped = raw_target.strip("<>")
-    target_doc = doc if stripped.startswith("#") else resolved
+    target_doc = doc if parsed.is_same_doc else resolved
     if not target_doc or not target_doc.endswith(".md") or target_doc not in existing:
         return None
-    if fragment in anchor_lookup(target_doc):
+    if parsed.fragment in anchor_lookup(target_doc):
         return None
-    violation_target = f"#{fragment}" if stripped.startswith("#") else f"{target_doc}#{fragment}"
+    violation_target = (
+        f"#{parsed.fragment}" if parsed.is_same_doc else f"{target_doc}#{parsed.fragment}"
+    )
     return DocViolation(doc=doc, line=lineno, kind="missing_anchor", target=violation_target)
 
 
@@ -266,7 +290,8 @@ def find_line_violations(
     """Collect broken-link, missing-anchor, and forbidden-URL violations from one line."""
     violations: list[DocViolation] = []
     for raw_target in extract_link_targets(prose):
-        resolved, err_kind = resolve_repo_target(doc, raw_target)
+        parsed = _parse_target(raw_target)
+        resolved, err_kind = _resolve_parsed_target(doc, parsed)
         if err_kind is not None:
             violations.append(DocViolation(doc=doc, line=lineno, kind=err_kind, target=resolved))
         elif resolved and resolved not in existing:
@@ -275,7 +300,7 @@ def find_line_violations(
             )
         elif anchor_lookup is not None:
             anchor_violation = _check_target_fragment(
-                doc, lineno, raw_target, resolved, existing, anchor_lookup
+                doc, lineno, parsed, resolved, existing, anchor_lookup
             )
             if anchor_violation is not None:
                 violations.append(anchor_violation)

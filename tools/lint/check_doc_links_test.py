@@ -196,6 +196,36 @@ class FindLineViolationsTest(unittest.TestCase):
 
 
 class ExtractMarkdownAnchorsTest(unittest.TestCase):
+    def test_slugify_gfm_heading_table(self) -> None:
+        cases = [
+            ("`--flag=<value>`", "--flagvalue"),
+            ("`Map<K, V>` usage", "mapk-v-usage"),
+            ("Foo <sup>1</sup>", "foo-1"),
+            ("`foo_bar`: Step 1! (v2.0)", "foo_bar-step-1-v20"),
+            ("📦 Installation", "-installation"),
+            ("Ümlaut & 日本語 Guide", "ümlaut--日本語-guide"),
+            ("[Link `code`](other.md)", "link-code"),
+        ]
+        for heading, expected in cases:
+            with self.subTest(heading=heading):
+                self.assertEqual(cli.slugify_gfm_heading(heading), expected)
+
+    def test_extract_link_fragment_table(self) -> None:
+        cases = [
+            ("https://example.com#sec", None),
+            ("//example.com/a#sec", None),
+            ("mailto:x@example.com#sec", None),
+            ("file:///tmp/x.md#sec", None),
+            ("foo.md#", None),
+            ("foo.md", None),
+            ("guide.md?plain=1#L10", None),
+            ("#section", "section"),
+            ("<target.md#%C3%BCmlaut-section>", "ümlaut-section"),
+        ]
+        for raw_target, expected in cases:
+            with self.subTest(raw_target=raw_target):
+                self.assertEqual(cli.extract_link_fragment(raw_target), expected)
+
     def test_empty_file_has_no_anchors(self) -> None:
         self.assertEqual(cli.extract_markdown_anchors(""), frozenset())
 
@@ -263,6 +293,31 @@ class ExtractMarkdownAnchorsTest(unittest.TestCase):
 
 
 class AnchorValidationTest(unittest.TestCase):
+    def test_find_line_violations_with_anchor_lookup(self) -> None:
+        anchors = {
+            "docs/a.md": frozenset({"intro"}),
+            "docs/developer.md": frozenset({"setup"}),
+        }
+        line = (
+            "See [ok-same](#intro), [ok-cross](developer.md#setup), "
+            "[query](developer.md?plain=1#L10), "
+            "[bad-same](#missing), and [bad-cross](developer.md#nope)."
+        )
+        found = cli.find_line_violations(
+            "docs/a.md",
+            4,
+            line,
+            _EXISTING | {"docs/a.md"},
+            lambda doc: anchors.get(doc, frozenset()),
+        )
+        self.assertEqual(
+            [(v.line, v.kind, v.target) for v in found],
+            [
+                (4, "missing_anchor", "#missing"),
+                (4, "missing_anchor", "docs/developer.md#nope"),
+            ],
+        )
+
     def test_validates_same_file_cross_file_encoded_and_non_md_fragments(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
