@@ -355,6 +355,7 @@ py_library(
         ":blueprint_compiler_lib",
         ":upgrade_dev_env_lib",
         "//tools/common:tool_utils",
+        "//tools/versioning:semver",
     ],
 )
 
