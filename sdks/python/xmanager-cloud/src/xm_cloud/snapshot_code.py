@@ -281,7 +281,7 @@ def push_repo_state(experiment_id: int, repo_path: str | None = None) -> RepoSta
             _LOGGER.warning(
                 "Failed to push repo state for experiment %d: git push failed (exit %s).",
                 experiment_id,
-                err.status,
+                getattr(err, "status", type(err).__name__),
             )
             return RepoStateSnapshot(commit_hash=commit_hash, repo_root=repo_root)
         commit_url = _get_commit_url(repo, commit_hash)

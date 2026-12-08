@@ -138,6 +138,8 @@ _NON_BAZEL_PY_TEST_DIRS = (
     # Packaging install-smoke tests run against built wheels/sdists outside Bazel.
     "test/packaging/",
     "sdks/python/xmanager-cloud/src/xmanager_cloud/",
+    # Wheel/sdist-only tests requiring GitPython/psutil not packaged in Bazel.
+    "sdks/python/xmanager-cloud/src/xm_cloud/snapshot_code_test.py",
 )
 _NIGHTLY_EXAMPLES_BUILD = "tools/nightly_tests/examples_verification/BUILD.bazel"
 
