@@ -69,11 +69,18 @@ jobs:
     uses: ./.github/workflows/nightly-examples-e2e.yml
     with:
       queue_name: ${{ inputs.queue_name || 'cpu-queue' }}
-      timeout_minutes: ${{ inputs.timeout_minutes || 30 }}
+      timeout_minutes: ${{ fromJSON(format('{0}', inputs.timeout_minutes || 30)) }}
       examples_filter: ${{ inputs.examples_filter || '' }}
-      skip_verification: ${{ inputs.skip_verification || false }}
+      skip_verification: ${{ inputs.skip_verification == true || inputs.skip_verification == 'true' }}
       xmanager_version: ${{ inputs.xmanager_version || '' }}
       environment: 'xmc-nightly-pg'
       deployment_name: 'xmc-nightly-pg'
       github_environment: 'xmc-nightly-pg'
       alert_profile: 'examples-e2e-postgres'
+    secrets:
+      GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      GCP_REGION: ${{ secrets.GCP_REGION }}
+      GCP_DOMAIN_NAME: ${{ secrets.GCP_DOMAIN_NAME }}
+      GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      GCP_IAP_CLIENT_ID: ${{ secrets.GCP_IAP_CLIENT_ID }}
