@@ -205,6 +205,10 @@ class ExtractMarkdownAnchorsTest(unittest.TestCase):
             ("📦 Installation", "-installation"),
             ("Ümlaut & 日本語 Guide", "ümlaut--日本語-guide"),
             ("[Link `code`](other.md)", "link-code"),
+            ("_important_ note and `snake_case`", "important-note-and-snake_case"),
+            ("![logo](x.png) XMC", "-xmc"),
+            ("हिन्दी", "हिन्दी"),
+            ("A &amp; B", "a--b"),
         ]
         for heading, expected in cases:
             with self.subTest(heading=heading):

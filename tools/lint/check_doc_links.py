@@ -13,11 +13,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Lint verifying relative links and OSS URL hygiene in repository Markdown docs.
+"""Lint verifying relative links, `#anchor` fragments, and OSS URL hygiene in Markdown docs.
 
 Scans tracked `*.md` files outside `.agents/` (which `check_agent_doc_paths.py`
 checks separately) and fails when:
 - A relative Markdown link target does not exist in the git index or escapes the repo.
+- A `#anchor` fragment on a repository `.md` target (including same-file `#anchor`
+  links, excluding links with `?query` strings) does not match any GFM heading slug
+  or explicit HTML `<a name="...">` / `id="..."` anchor.
 - A non-code Markdown line contains a `file://` URI, `corp.google.com` host, or
   `http(s)://go/...` / `//go/...` corporate shortlink.
 """
@@ -26,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import html
 import posixpath
 import re
 import sys
@@ -56,8 +60,10 @@ _FORBIDDEN_URL_RE = re.compile(
 )
 _HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
 _TRAILING_HASHES_RE = re.compile(r"[ \t]+#+$")
-_MD_INLINE_LINK_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_MD_INLINE_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _MD_REF_LINK_RE = re.compile(r"!?\[([^\]]+)\]\[[^\]]*\]")
+_MD_EMPHASIS_UNDERSCORE_RE = re.compile(r"(?<!\w)_([^_]+?)_(?!\w)")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _HTML_ANCHOR_RE = re.compile(
     r"""<[^>]*\s(?:id|name)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'=<>`]+))""",
@@ -130,20 +136,23 @@ def extract_link_targets(prose: str) -> list[str]:
 
 
 def _strip_html_outside_code(heading: str) -> str:
-    """Strip HTML tags from heading segments outside inline code spans."""
+    """Strip HTML tags and unescape entities outside inline code spans."""
     parts: list[str] = []
     pos = 0
     for match in INLINE_CODE_RE.finditer(heading):
-        parts.append(_HTML_TAG_RE.sub("", heading[pos : match.start()]))
+        segment = html.unescape(_HTML_TAG_RE.sub("", heading[pos : match.start()]))
+        parts.append(_MD_EMPHASIS_UNDERSCORE_RE.sub(r"\1", segment))
         parts.append(match.group(0))
         pos = match.end()
-    parts.append(_HTML_TAG_RE.sub("", heading[pos:]))
+    tail = html.unescape(_HTML_TAG_RE.sub("", heading[pos:]))
+    parts.append(_MD_EMPHASIS_UNDERSCORE_RE.sub(r"\1", tail))
     return "".join(parts)
 
 
 def _strip_heading_markdown(heading: str) -> str:
     """Strip inline Markdown link/code/HTML wrappers while keeping visible text."""
     text = _strip_html_outside_code(heading)
+    text = _MD_IMAGE_RE.sub("", text)
     text = _MD_INLINE_LINK_RE.sub(r"\1", text)
     text = _MD_REF_LINK_RE.sub(r"\1", text)
     return INLINE_CODE_RE.sub(lambda match: match.group(2), text)
@@ -151,12 +160,14 @@ def _strip_heading_markdown(heading: str) -> str:
 
 def slugify_gfm_heading(heading: str) -> str:
     """Compute a GitHub-flavored Markdown anchor slug for a heading line."""
-    normalized = unicodedata.normalize("NFC", _strip_heading_markdown(heading)).strip().lower()
+    normalized = unicodedata.normalize("NFC", _strip_heading_markdown(heading.strip())).lower()
     out: list[str] = []
     for ch in normalized:
         if ch == " ":
             out.append("-")
-        elif ch in ("-", "_") or unicodedata.category(ch)[0] in ("L", "N"):
+        elif ch in ("-", "_") or (
+            ch != "\ufe0f" and unicodedata.category(ch)[0] in ("L", "N", "M")
+        ):
             out.append(ch)
     return "".join(out)
 
@@ -345,9 +356,10 @@ def check_doc_links(args: argparse.Namespace) -> dict[str, Any]:
     violations = scan_docs(repo_root, docs, tracked_paths(files))
     if violations:
         raise HandledError(
-            f"Found {len(violations)} broken Markdown link(s) or internal URL(s).",
-            "Fix broken relative Markdown links against tracked files/directories and remove "
-            "local file:// or corporate URLs.",
+            f"Found {len(violations)} broken Markdown link(s), missing anchor(s), or internal URL(s).",
+            "Fix broken relative Markdown links against tracked files/directories, update or add "
+            "matching heading/HTML anchors for `#anchor` fragments, and remove local file:// or "
+            "corporate URLs.",
             details={"violations": [dataclasses.asdict(v) for v in violations]},
         )
     return {"docs_scanned": len(docs), "violations": 0}
