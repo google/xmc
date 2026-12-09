@@ -32,6 +32,8 @@ The `xmc` console script works without `xmanager` (`login` and `logout` use only
 | `xmc stop <experiment_id> [--timeout SECONDS]` | Stops all work units of an XMC experiment via `BatchStopWorkUnits` |
 | `xmc restart <experiment_id> [--timeout SECONDS]` | Restarts all work units of an XMC experiment via `BatchRestartWorkUnits` |
 
+`stop` and `restart` connect to `XMANAGER_ENDPOINT` and authenticate with `XMC_AUTH_TOKEN`, a cached `xmc login` token for that deployment, or IAP (`IAP_CLIENT_ID` + `XMC_CLIENT_SA`; see [Authentication & Experiment Access](../../../docs/authentication.md)).
+
 `login` and `logout` find the deployment from `XMANAGER_ENDPOINT`, `XMC_API_URL`, `XMANAGER_UI_URL`, or
 `XMC_DOMAIN`, and use the credentials file `$XMC_CREDENTIALS_FILE` or
 `$XDG_CONFIG_HOME/xmc/credentials.json` (default `~/.config/xmc/credentials.json`), the same
