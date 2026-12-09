@@ -739,6 +739,14 @@ func TestEnqueueFailureCompensation_CallerCancelled(t *testing.T) {
 					cancel()
 					return errors.New("task enqueue failed")
 				},
+				EnqueueBatchFunc: func(_ context.Context, tasks []tq.WorkUnitTask) []error {
+					cancel()
+					errs := make([]error, len(tasks))
+					for i := range errs {
+						errs[i] = errors.New("task enqueue failed")
+					}
+					return errs
+				},
 			}
 			server := newTestServer(t,
 				withConfig(&config.Config{DefaultExecutionEnvironment: "gke"}),

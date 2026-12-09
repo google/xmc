@@ -31,7 +31,6 @@ import (
 	"xmanager_cloud/internal/validator"
 
 	msgpb "xmanager_cloud/api/protos/experiment"
-	actuatortaskpb "xmanager_cloud/api/protos/task_queue"
 	xidmsgpb "xmanager_cloud/api/protos/xid"
 )
 
@@ -91,6 +90,9 @@ func TestBatchStopWorkUnits_HappyPath(t *testing.T) {
 		t.Errorf("BatchStopWorkUnits() operation metadata original requester got %q, want %q", gotMetadata.GetOriginalRequester(), "test@example.com")
 	}
 
+	if taskQueueClient.EnqueueBatchCalls != 1 {
+		t.Errorf("BatchStopWorkUnits() EnqueueBatchCalls = %d, want 1", taskQueueClient.EnqueueBatchCalls)
+	}
 	if len(taskQueueClient.EnqueuedTasks) != 2 {
 		t.Fatalf("BatchStopWorkUnits() did not enqueue exactly two tasks, got %d", len(taskQueueClient.EnqueuedTasks))
 	}
@@ -178,6 +180,9 @@ func TestBatchStopWorkUnits_Filter(t *testing.T) {
 		t.Fatalf("BatchStopWorkUnits() returned an unexpected error: %v", err)
 	}
 
+	if taskQueueClient.EnqueueBatchCalls != 1 {
+		t.Errorf("BatchStopWorkUnits() EnqueueBatchCalls = %d, want 1", taskQueueClient.EnqueueBatchCalls)
+	}
 	if len(taskQueueClient.EnqueuedTasks) != 2 {
 		t.Fatalf("BatchStopWorkUnits() did not enqueue exactly two tasks, got %d", len(taskQueueClient.EnqueuedTasks))
 	}
@@ -344,7 +349,7 @@ func TestBatchStopWorkUnits_TaskEnqueueFails(t *testing.T) {
 		Experiment:        &msgpb.Experiment{Name: "experiments/123"},
 	}
 	taskQueueClient := &tq.FakeClient{
-		EnqueueErr: fmt.Errorf("task enqueue failed"),
+		EnqueueBatchErrs: []error{fmt.Errorf("task enqueue failed")},
 	}
 
 	server := newTestServer(t,
@@ -357,6 +362,9 @@ func TestBatchStopWorkUnits_TaskEnqueueFails(t *testing.T) {
 	_, err := server.BatchStopWorkUnits(ctx, req)
 	if !errors.Is(err, grpcerr.ErrInternal) {
 		t.Errorf("BatchStopWorkUnits() got error %v, want %v", err, grpcerr.ErrInternal)
+	}
+	if taskQueueClient.EnqueueBatchCalls != 1 {
+		t.Errorf("BatchStopWorkUnits() EnqueueBatchCalls = %d, want 1", taskQueueClient.EnqueueBatchCalls)
 	}
 	if got := len(taskQueueClient.EnqueuedTasks); got != 1 {
 		t.Fatalf("BatchStopWorkUnits() attempted %d enqueues, want 1", got)
@@ -397,22 +405,18 @@ func TestBatchStopWorkUnits_PartialFailure(t *testing.T) {
 	_ = mustCreateWorkUnit(ctx, t, server, createdExp.GetName(), workUnitID2, workUnit2)
 	taskQueueClient.EnqueuedTasks = nil // Clear state from CreateWorkUnit
 
-	// Fail on second call to EnqueueWorkUnitTask.
-	i := 0
-	taskQueueClient.EnqueueFunc = func(ctx context.Context, target string, workUnit *msgpb.WorkUnit, action *actuatortaskpb.Action, operationName string) error {
-		i++
-		if i == 2 {
-			return fmt.Errorf("task enqueue failed on second call")
-		}
-		return nil
-	}
+	// Fail on second task in the batch.
+	taskQueueClient.EnqueueBatchErrs = []error{nil, fmt.Errorf("task enqueue failed on second task")}
 
 	_, err := server.BatchStopWorkUnits(ctx, &msgpb.BatchStopWorkUnitsRequest{Parent: createdExp.GetName()})
 	if err == nil {
 		t.Fatalf("BatchStopWorkUnits() with partial failure should return an error, but returned nil")
 	}
 
-	// It should have tried to enqueue 2 tasks.
+	// It should have tried to enqueue 2 tasks in a single batch call.
+	if taskQueueClient.EnqueueBatchCalls != 1 {
+		t.Errorf("BatchStopWorkUnits() EnqueueBatchCalls = %d, want 1", taskQueueClient.EnqueueBatchCalls)
+	}
 	if len(taskQueueClient.EnqueuedTasks) != 2 {
 		t.Fatalf("BatchStopWorkUnits() should have attempted to enqueue 2 tasks, got %d", len(taskQueueClient.EnqueuedTasks))
 	}
@@ -477,6 +481,9 @@ func TestBatchStopWorkUnits_FilterReturnsNoWorkUnits(t *testing.T) {
 		t.Errorf("BatchStopWorkUnits() returned an operation with done=false")
 	}
 
+	if taskQueueClient.EnqueueBatchCalls != 0 {
+		t.Errorf("BatchStopWorkUnits() EnqueueBatchCalls = %d, want 0", taskQueueClient.EnqueueBatchCalls)
+	}
 	if len(taskQueueClient.EnqueuedTasks) != 0 {
 		t.Fatalf("BatchStopWorkUnits() enqueued %d tasks, want 0", len(taskQueueClient.EnqueuedTasks))
 	}
@@ -719,6 +726,13 @@ func TestBatchStopWorkUnits_StateFiltering(t *testing.T) {
 				t.Errorf("BatchStopWorkUnits() returned op.GetName()=%q, wantEmptyOpName=%v", op.GetName(), tc.wantEmptyOpName)
 			}
 
+			wantBatchCalls := 0
+			if len(tc.wantEnqueuedWIDs) > 0 {
+				wantBatchCalls = 1
+			}
+			if taskQueueClient.EnqueueBatchCalls != wantBatchCalls {
+				t.Errorf("BatchStopWorkUnits() EnqueueBatchCalls = %d, want %d", taskQueueClient.EnqueueBatchCalls, wantBatchCalls)
+			}
 			if len(taskQueueClient.EnqueuedTasks) != len(tc.wantEnqueuedWIDs) {
 				t.Fatalf("BatchStopWorkUnits() enqueued %d tasks, want %d", len(taskQueueClient.EnqueuedTasks), len(tc.wantEnqueuedWIDs))
 			}

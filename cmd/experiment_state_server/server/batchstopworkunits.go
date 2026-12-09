@@ -76,21 +76,45 @@ func (h *WorkUnitHandler) BatchStopWorkUnits(ctx context.Context, req *msgpb.Bat
 		return &lropb.Operation{Done: true}, nil
 	}
 
-	// 5. Enqueue the stop requests for the work units and collect any errors.
+	// 5. Prepare stop operations and enqueue all stop tasks in one batch.
 	var multiErr error
-	var successfulOperations []*lropb.Operation
-	var execUpdates []*storage.WorkUnitExecutionUpdate
+	prepared := make([]preparedWorkUnitStop, 0, len(workUnits))
 	for _, workUnit := range workUnits {
-		ctx := logging.WithWorkUnitName(ctx, workUnit.GetName())
-
-		res, err := h.enqueueWorkUnitStop(ctx, workUnit, email)
+		wuCtx := logging.WithWorkUnitName(ctx, workUnit.GetName())
+		item, err := h.prepareWorkUnitStop(wuCtx, workUnit, email)
 		if err != nil {
 			multiErr = errors.Join(multiErr, err)
 			continue
 		}
+		prepared = append(prepared, item)
+	}
 
-		successfulOperations = append(successfulOperations, res.Operation)
-		execUpdates = append(execUpdates, res.ExecutionUpdate)
+	var successfulOperations []*lropb.Operation
+	var execUpdates []*storage.WorkUnitExecutionUpdate
+	if len(prepared) > 0 {
+		tasks := make([]client.WorkUnitTask, len(prepared))
+		for i, item := range prepared {
+			tasks[i] = client.WorkUnitTask{
+				Target:        item.workUnit.GetCurrentWorkUnitExecution().GetName(),
+				WorkUnit:      item.workUnit,
+				Action:        client.DeleteAction(),
+				OperationName: item.operation.GetName(),
+			}
+		}
+		logging.Info(ctx, "Adding stop requests for work units to the queue", "count", len(tasks))
+		results := h.actuator.EnqueueWorkUnitTasks(ctx, tasks)
+
+		for i, item := range prepared {
+			wuCtx := logging.WithWorkUnitName(ctx, item.workUnit.GetName())
+			if err := enqueueResult(results, i); err != nil {
+				h.stopOperationOnError(wuCtx, item.operation, err)
+				multiErr = errors.Join(multiErr, h.handleEnqueueActionError(wuCtx, "stop", item.workUnit, item.xid, item.wid, msgpb.StructuredMessage_ERROR, err))
+				continue
+			}
+			logging.Info(wuCtx, "Added stop request for work unit to the queue", "operation", item.operation.GetName())
+			successfulOperations = append(successfulOperations, item.operation)
+			execUpdates = append(execUpdates, buildStopExecutionUpdate(item.workUnit, item.wid, item.eid, email))
+		}
 	}
 
 	// 6. Update the work unit execution statuses to STOPPING for all work units that were
@@ -152,16 +176,24 @@ func isWorkUnitStoppable(workUnit *msgpb.WorkUnit) bool {
 	return !slices.Contains(stopSkippedStates, currentState)
 }
 
-// enqueueWorkUnitStop handles the stopping process for a single work unit.
-func (h *WorkUnitHandler) enqueueWorkUnitStop(ctx context.Context, workUnit *msgpb.WorkUnit, email string) (WorkUnitStopEnqueueResult, error) {
+// preparedWorkUnitStop holds a validated work unit and its STOP operation ready to be enqueued.
+type preparedWorkUnitStop struct {
+	workUnit  *msgpb.WorkUnit
+	xid       int64
+	wid       int64
+	eid       int64
+	operation *lropb.Operation
+}
+
+// prepareWorkUnitStop validates a work unit's current execution name and creates its STOP operation.
+func (h *WorkUnitHandler) prepareWorkUnitStop(ctx context.Context, workUnit *msgpb.WorkUnit, email string) (preparedWorkUnitStop, error) {
 	xid, wid, eid, err := validator.ValidateWorkUnitExecutionName(workUnit.GetCurrentWorkUnitExecution().GetName())
 	if err != nil {
 		logging.Warn(ctx, "Failed to validate work unit name", "name", workUnit.GetName(), "error", err)
-		return WorkUnitStopEnqueueResult{}, fmt.Errorf("failed to validate work unit name: %w (%v)", grpcerr.ErrInvalidArgument, err)
+		return preparedWorkUnitStop{}, fmt.Errorf("failed to validate work unit name: %w (%v)", grpcerr.ErrInvalidArgument, err)
 	}
 	ctx = logging.WithWorkUnitName(ctx, workUnit.GetName())
 
-	// 1. Create a long-running operation for the work unit stopping.
 	metadata := &msgpb.OperationMetadata{
 		Target:            workUnit.GetName(),
 		ActionType:        msgpb.OperationMetadata_STOP,
@@ -170,27 +202,27 @@ func (h *WorkUnitHandler) enqueueWorkUnitStop(ctx context.Context, workUnit *msg
 	operation, err := h.storage.AddWorkUnitOperation(ctx, xid, wid, metadata)
 	if err != nil {
 		logging.Error(ctx, "Failed to add work unit operation", "error", err)
-		return WorkUnitStopEnqueueResult{}, fmt.Errorf("failed to add work unit operation: %w (%v)", grpcerr.ErrInternal, err)
+		return preparedWorkUnitStop{}, fmt.Errorf("failed to add work unit operation: %w (%v)", grpcerr.ErrInternal, err)
 	}
 
-	// 1.1. Ensure that the operation is marked as done if an error is returned from now on.
-	defer func() {
-		h.stopOperationOnError(ctx, operation, err)
-	}()
+	return preparedWorkUnitStop{
+		workUnit:  workUnit,
+		xid:       xid,
+		wid:       wid,
+		eid:       eid,
+		operation: operation,
+	}, nil
+}
 
-	// 2. Enqueue the work unit for stopping.
-	logging.Info(ctx, "Add stop request for work unit to the queue")
-	if err = h.actuator.EnqueueWorkUnitTask(ctx, workUnit.GetCurrentWorkUnitExecution().GetName(), workUnit, client.DeleteAction(), operation.GetName()); err != nil {
-		return WorkUnitStopEnqueueResult{}, h.handleEnqueueActionError(ctx, "stop", workUnit, xid, wid, msgpb.StructuredMessage_ERROR, err)
-	}
-
-	// 3. Update the work unit's status to STOPPING (or directly to STOPPED if transitioning from SCHEDULING_PAUSED,
-	// since no JobSet exists on GKE to emit a deletion watch event for the reconciler).
+// buildStopExecutionUpdate constructs the execution status update for a work unit whose stop task
+// has been enqueued: STOPPING normally, or directly STOPPED when transitioning from
+// SCHEDULING_PAUSED (where no JobSet exists on GKE to emit a deletion watch event).
+func buildStopExecutionUpdate(workUnit *msgpb.WorkUnit, wid, eid int64, email string) *storage.WorkUnitExecutionUpdate {
 	targetState := msgpb.WorkUnitStatus_STOPPING
 	if workUnit.GetCurrentWorkUnitExecution().GetStatus().GetState() == msgpb.WorkUnitStatus_SCHEDULING_PAUSED {
 		targetState = msgpb.WorkUnitStatus_STOPPED
 	}
-	execUpdate := &storage.WorkUnitExecutionUpdate{
+	return &storage.WorkUnitExecutionUpdate{
 		WID: wid,
 		EID: eid,
 		WorkUnitExecution: &msgpb.WorkUnitExecution{
@@ -206,11 +238,32 @@ func (h *WorkUnitHandler) enqueueWorkUnitStop(ctx context.Context, workUnit *msg
 		},
 		UpdateMask: &fmpb.FieldMask{Paths: []string{"status.state"}},
 	}
+}
 
-	// 4. Return the successful response.
-	logging.Info(ctx, "Added stop request for work unit to the queue", "operation", operation.GetName())
+// enqueueWorkUnitStop handles the stopping process for a single work unit.
+func (h *WorkUnitHandler) enqueueWorkUnitStop(ctx context.Context, workUnit *msgpb.WorkUnit, email string) (WorkUnitStopEnqueueResult, error) {
+	item, err := h.prepareWorkUnitStop(ctx, workUnit, email)
+	if err != nil {
+		return WorkUnitStopEnqueueResult{}, err
+	}
+	ctx = logging.WithWorkUnitName(ctx, workUnit.GetName())
+
+	// Ensure that the operation is marked as done if an error is returned from now on.
+	defer func() {
+		h.stopOperationOnError(ctx, item.operation, err)
+	}()
+
+	// Enqueue the work unit for stopping.
+	logging.Info(ctx, "Add stop request for work unit to the queue")
+	if err = h.actuator.EnqueueWorkUnitTask(ctx, workUnit.GetCurrentWorkUnitExecution().GetName(), workUnit, client.DeleteAction(), item.operation.GetName()); err != nil {
+		return WorkUnitStopEnqueueResult{}, h.handleEnqueueActionError(ctx, "stop", workUnit, item.xid, item.wid, msgpb.StructuredMessage_ERROR, err)
+	}
+
+	execUpdate := buildStopExecutionUpdate(workUnit, item.wid, item.eid, email)
+
+	logging.Info(ctx, "Added stop request for work unit to the queue", "operation", item.operation.GetName())
 	return WorkUnitStopEnqueueResult{
-		Operation:       operation,
+		Operation:       item.operation,
 		ExecutionUpdate: execUpdate,
 	}, nil
 }

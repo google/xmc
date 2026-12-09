@@ -24,7 +24,6 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 	msgpb "xmanager_cloud/api/protos/experiment"
-	actuatortaskpb "xmanager_cloud/api/protos/task_queue"
 	xidmsgpb "xmanager_cloud/api/protos/xid"
 	"xmanager_cloud/internal/auth"
 	"xmanager_cloud/internal/grpcerr"
@@ -90,6 +89,9 @@ func TestBatchRestartWorkUnits_HappyPath(t *testing.T) {
 		t.Errorf("BatchRestartWorkUnits() operation metadata original requester got %q, want %q", gotMetadata.GetOriginalRequester(), "test@example.com")
 	}
 
+	if taskQueueClient.EnqueueBatchCalls != 1 {
+		t.Errorf("BatchRestartWorkUnits() EnqueueBatchCalls = %d, want 1", taskQueueClient.EnqueueBatchCalls)
+	}
 	if len(taskQueueClient.EnqueuedTasks) != 2 {
 		t.Fatalf("BatchRestartWorkUnits() did not enqueue exactly two tasks, got %d", len(taskQueueClient.EnqueuedTasks))
 	}
@@ -209,6 +211,9 @@ func TestBatchRestartWorkUnits_FilterReturnsNoWorkUnits(t *testing.T) {
 		t.Errorf("BatchRestartWorkUnits() returned an operation with done=false")
 	}
 
+	if taskQueueClient.EnqueueBatchCalls != 0 {
+		t.Errorf("BatchRestartWorkUnits() EnqueueBatchCalls = %d, want 0", taskQueueClient.EnqueueBatchCalls)
+	}
 	if len(taskQueueClient.EnqueuedTasks) != 0 {
 		t.Fatalf("BatchRestartWorkUnits() enqueued %d tasks, want 0", len(taskQueueClient.EnqueuedTasks))
 	}
@@ -249,6 +254,9 @@ func TestBatchRestartWorkUnits_Filter(t *testing.T) {
 		t.Fatalf("BatchRestartWorkUnits() returned an unexpected error: %v", err)
 	}
 
+	if taskQueueClient.EnqueueBatchCalls != 1 {
+		t.Errorf("BatchRestartWorkUnits() EnqueueBatchCalls = %d, want 1", taskQueueClient.EnqueueBatchCalls)
+	}
 	if len(taskQueueClient.EnqueuedTasks) != 2 {
 		t.Fatalf("BatchRestartWorkUnits() did not enqueue exactly two tasks, got %d", len(taskQueueClient.EnqueuedTasks))
 	}
@@ -423,7 +431,7 @@ func TestBatchRestartWorkUnits_TaskEnqueueFails(t *testing.T) {
 		Experiment:        &msgpb.Experiment{Name: "experiments/123"},
 	}
 	taskQueueClient := &tq.FakeClient{
-		EnqueueErr: fmt.Errorf("task enqueue failed"),
+		EnqueueBatchErrs: []error{fmt.Errorf("task enqueue failed")},
 	}
 
 	server := newTestServer(t,
@@ -434,6 +442,9 @@ func TestBatchRestartWorkUnits_TaskEnqueueFails(t *testing.T) {
 	_, err := server.BatchRestartWorkUnits(ctx, goodReq)
 	if !errors.Is(err, grpcerr.ErrInternal) {
 		t.Errorf("BatchRestartWorkUnits() returned error %v, want %v", err, grpcerr.ErrInternal)
+	}
+	if taskQueueClient.EnqueueBatchCalls != 1 {
+		t.Errorf("BatchRestartWorkUnits() EnqueueBatchCalls = %d, want 1", taskQueueClient.EnqueueBatchCalls)
 	}
 	if got := len(taskQueueClient.EnqueuedTasks); got != 1 {
 		t.Fatalf("BatchRestartWorkUnits() attempted %d enqueues, want 1", got)
@@ -474,22 +485,18 @@ func TestBatchRestartWorkUnits_PartialFailure(t *testing.T) {
 	_ = mustCreateWorkUnit(ctx, t, server, createdExp.GetName(), workUnitID2, workUnit2)
 	taskQueueClient.EnqueuedTasks = nil // Clear state from CreateWorkUnit
 
-	// Fail on second call to EnqueueWorkUnitTask.
-	i := 0
-	taskQueueClient.EnqueueFunc = func(ctx context.Context, target string, workUnit *msgpb.WorkUnit, action *actuatortaskpb.Action, operationName string) error {
-		i++
-		if i == 2 {
-			return fmt.Errorf("task enqueue failed on second call")
-		}
-		return nil
-	}
+	// Fail on second task in the batch.
+	taskQueueClient.EnqueueBatchErrs = []error{nil, fmt.Errorf("task enqueue failed on second task")}
 
 	_, err := server.BatchRestartWorkUnits(ctx, &msgpb.BatchRestartWorkUnitsRequest{Parent: createdExp.GetName()})
 	if err == nil {
 		t.Fatalf("BatchRestartWorkUnits() with partial failure should return an error, but returned nil")
 	}
 
-	// It should have tried to enqueue 2 tasks.
+	// It should have tried to enqueue 2 tasks in a single batch call.
+	if taskQueueClient.EnqueueBatchCalls != 1 {
+		t.Errorf("BatchRestartWorkUnits() EnqueueBatchCalls = %d, want 1", taskQueueClient.EnqueueBatchCalls)
+	}
 	if len(taskQueueClient.EnqueuedTasks) != 2 {
 		t.Fatalf("BatchRestartWorkUnits() should have attempted to enqueue 2 tasks, got %d", len(taskQueueClient.EnqueuedTasks))
 	}
@@ -530,10 +537,14 @@ func TestBatchRestartWorkUnits_NoCurrentExecutionFails(t *testing.T) {
 	mockXid := &mockXidClient{
 		checkUserAuthorizationResp: &xidmsgpb.CheckUserAuthorizationResponse{Authorized: proto.Bool(true)},
 	}
-	server := newTestServer(t, withStorage(mockStorage), withXidClient(mockXid))
+	taskQueueClient := &tq.FakeClient{}
+	server := newTestServer(t, withStorage(mockStorage), withXidClient(mockXid), withWorkUnitActuator(taskQueueClient))
 
 	_, err := server.BatchRestartWorkUnits(ctx, &msgpb.BatchRestartWorkUnitsRequest{Parent: "experiments/1"})
 	if err == nil {
 		t.Fatal("BatchRestartWorkUnits() with work unit having no current execution want error, got nil")
+	}
+	if taskQueueClient.EnqueueBatchCalls != 0 {
+		t.Errorf("BatchRestartWorkUnits() EnqueueBatchCalls = %d, want 0", taskQueueClient.EnqueueBatchCalls)
 	}
 }
