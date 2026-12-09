@@ -14,29 +14,145 @@
 
 """Unit tests for build_oci tool."""
 
+import argparse
+import io
 import json
+import os
+import tarfile
+import tempfile
 import unittest
-from unittest.mock import MagicMock, mock_open, patch
+from pathlib import Path
+from unittest.mock import patch
 
 from tools.common.build_oci import (
+    EXEC_PERMISSION,
+    FILE_PERMISSION,
     build_oci,
     detect_elf_architecture,
+    main,
+    resolve_ca_bundle_path,
 )
 from tools.common.tool_utils import HandledError
+
+_EM_X86_64 = 62
+_EM_AARCH64 = 183
+_CA_CERT_ARCNAME = "etc/ssl/certs/ca-certificates.crt"
+_SAMPLE_CA_PEM = (
+    b"-----BEGIN CERTIFICATE-----\n"
+    b"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtestrootcabundle\n"
+    b"-----END CERTIFICATE-----\n"
+)
 
 
 class TestBuildOci(unittest.TestCase):
     """Test cases for build_oci functions."""
 
-    @patch("os.path.exists")
-    def test_build_oci_binary_not_found(self, mock_exists):
+    def setUp(self):
+        super().setUp()
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.root = Path(self._tmpdir.name)
+
+    def _write_elf_binary(self, name: str, machine: int, payload: bytes = b"binary-body") -> Path:
+        header = bytearray(64)
+        header[0:4] = b"\x7fELF"
+        header[5] = 1  # Little endian
+        header[18] = machine
+        path = self.root / name
+        path.write_bytes(bytes(header) + payload)
+        return path
+
+    def _write_file(self, rel_path: str, content: bytes) -> Path:
+        path = self.root / rel_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return path
+
+    def _make_args(
+        self,
+        binary_path: Path | str,
+        output_tar: Path | str | None = None,
+        binary_name: str = "test-service",
+        image_tag: str = "test-service:latest",
+        ca_bundle: str | None = None,
+    ) -> argparse.Namespace:
+        target_tar = output_tar if output_tar is not None else self.root / "out.tar"
+        return argparse.Namespace(
+            binary_path=str(binary_path),
+            binary_name=binary_name,
+            image_tag=image_tag,
+            output_tar=str(target_tar),
+            ca_bundle=ca_bundle,
+        )
+
+    def _read_oci_tarball(
+        self, output_tar: Path
+    ) -> tuple[
+        list[dict[str, object]], dict[str, object], dict[str, tuple[tarfile.TarInfo, bytes]]
+    ]:
+        with tarfile.open(output_tar, "r") as outer:
+            manifest_file = outer.extractfile("manifest.json")
+            self.assertIsNotNone(manifest_file)
+            assert manifest_file is not None
+            manifest = json.loads(manifest_file.read().decode("utf-8"))
+
+            config_name = manifest[0]["Config"]
+            config_file = outer.extractfile(config_name)
+            self.assertIsNotNone(config_file)
+            assert config_file is not None
+            config = json.loads(config_file.read().decode("utf-8"))
+
+            layer_file = outer.extractfile("layer.tar")
+            self.assertIsNotNone(layer_file)
+            assert layer_file is not None
+            layer_bytes = layer_file.read()
+
+        layer_entries: dict[str, tuple[tarfile.TarInfo, bytes]] = {}
+        with tarfile.open(fileobj=io.BytesIO(layer_bytes), mode="r") as layer:
+            for member in layer.getmembers():
+                extracted = layer.extractfile(member)
+                data = extracted.read() if extracted is not None else b""
+                layer_entries[member.name] = (member, data)
+
+        return manifest, config, layer_entries
+
+    def _assert_regular_root_file(
+        self,
+        entries: dict[str, tuple[tarfile.TarInfo, bytes]],
+        arcname: str,
+        expected_mode: int,
+        expected_bytes: bytes,
+    ) -> None:
+        self.assertIn(arcname, entries)
+        member, content = entries[arcname]
+        self.assertTrue(member.isreg(), f"{arcname} must be archived as a regular file")
+        self.assertFalse(member.issym(), f"{arcname} must not be archived as a symlink")
+        self.assertEqual(member.linkname, "")
+        self.assertEqual(member.mode, expected_mode)
+        self.assertEqual(member.uid, 0)
+        self.assertEqual(member.gid, 0)
+        self.assertEqual(member.uname, "root")
+        self.assertEqual(member.gname, "root")
+        self.assertEqual(content, expected_bytes)
+
+    def test_detect_elf_architecture_amd64(self):
+        """Test detect_elf_architecture returns amd64 for x86_64 ELF binary."""
+        binary = self._write_elf_binary("amd64_bin", _EM_X86_64)
+        self.assertEqual(detect_elf_architecture(str(binary)), "amd64")
+
+    def test_detect_elf_architecture_arm64(self):
+        """Test detect_elf_architecture returns arm64 for aarch64 ELF binary."""
+        binary = self._write_elf_binary("arm64_bin", _EM_AARCH64)
+        self.assertEqual(detect_elf_architecture(str(binary)), "arm64")
+
+    def test_detect_elf_architecture_non_elf(self):
+        """Test detect_elf_architecture returns None for non-ELF binary."""
+        non_elf = self._write_file("not_elf", b"NOT_AN_ELF_FILE_FOR_SURE")
+        self.assertIsNone(detect_elf_architecture(str(non_elf)))
+
+    def test_build_oci_binary_not_found(self):
         """Test build_oci raises HandledError when binary path does not exist."""
-        mock_exists.return_value = False
-        args = MagicMock()
-        args.binary_path = "/path/to/missing_binary"
-        args.binary_name = "test-service"
-        args.image_tag = "test-service:latest"
-        args.output_tar = "out.tar"
+        args = self._make_args(self.root / "missing_binary")
 
         with self.assertRaises(HandledError) as ctx:
             build_oci(args)
@@ -44,231 +160,235 @@ class TestBuildOci(unittest.TestCase):
         self.assertIn("Binary path not found", ctx.exception.message)
         self.assertIn("Ensure that the binary is built", ctx.exception.instruction)
 
-    @patch("builtins.open", new_callable=mock_open)
-    def test_detect_elf_architecture_amd64(self, mock_builtin_open):
-        """Test detect_elf_architecture returns amd64 for x86_64 ELF binary."""
-        elf_header_amd64 = bytearray(64)
-        elf_header_amd64[0:4] = b"\x7fELF"
-        elf_header_amd64[5] = 1  # Little endian
-        elf_header_amd64[18] = 62  # EM_X86_64
-
-        mock_builtin_open.return_value.read.return_value = bytes(elf_header_amd64)
-
-        arch = detect_elf_architecture("/path/to/binary")
-        self.assertEqual(arch, "amd64")
-
-    @patch("builtins.open", new_callable=mock_open)
-    def test_detect_elf_architecture_arm64(self, mock_builtin_open):
-        """Test detect_elf_architecture returns arm64 for aarch64 ELF binary."""
-        elf_header_arm64 = bytearray(64)
-        elf_header_arm64[0:4] = b"\x7fELF"
-        elf_header_arm64[5] = 1  # Little endian
-        elf_header_arm64[18] = 183  # EM_AARCH64
-
-        mock_builtin_open.return_value.read.return_value = bytes(elf_header_arm64)
-
-        arch = detect_elf_architecture("/path/to/binary")
-        self.assertEqual(arch, "arm64")
-
-    @patch("builtins.open", new_callable=mock_open)
-    def test_detect_elf_architecture_non_elf(self, mock_builtin_open):
-        """Test detect_elf_architecture returns None for non-ELF binary."""
-        mock_builtin_open.return_value.read.return_value = b"NOT_AN_ELF_FILE_FOR_SURE"
-
-        arch = detect_elf_architecture("/path/to/binary")
-        self.assertIsNone(arch)
-
-    @patch("os.path.exists")
-    @patch("os.path.realpath")
-    @patch("tarfile.open")
-    @patch("builtins.open", new_callable=mock_open)
-    @patch("hashlib.sha256")
-    @patch("os.rename")
-    @patch("tempfile.TemporaryDirectory")
-    def test_build_oci_success_amd64(
-        self,
-        mock_tempdir_class,
-        mock_rename,
-        mock_sha,
-        mock_builtin_open,
-        mock_tarfile_open,
-        mock_realpath,
-        mock_exists,
-    ):
-        """Test successful build_oci run for amd64 architecture."""
-        mock_tempdir = MagicMock()
-        mock_tempdir.__enter__.return_value = "/tmp/mock-dir"
-        mock_tempdir_class.return_value = mock_tempdir
-
-        elf_header = bytearray(64)
-        elf_header[0:4] = b"\x7fELF"
-        elf_header[5] = 1  # Little endian
-        elf_header[18] = 62  # EM_X86_64
-
-        def exists_side_effect(path):
-            return path in ("/path/to/binary", "/etc/ssl/certs/ca-certificates.crt")
-
-        mock_exists.side_effect = exists_side_effect
-        mock_realpath.return_value = "/path/to/binary"
-
-        written_config = []
-
-        def custom_open(path, mode="r", *args, **kwargs):
-            if path == "/path/to/binary":
-                return mock_open(read_data=bytes(elf_header))()
-            if "config.json" in path and "w" in mode:
-                f = MagicMock()
-                f.__enter__.return_value = f
-
-                def write_side_effect(data):
-                    written_config.append(data)
-
-                f.write.side_effect = write_side_effect
-                return f
-            return mock_open(read_data=b"mock_data")()
-
-        mock_builtin_open.side_effect = custom_open
-
-        mock_sha_obj = MagicMock()
-        mock_sha_obj.hexdigest.side_effect = ["layersha", "configsha"]
-        mock_sha.return_value = mock_sha_obj
-
-        mock_tar = MagicMock()
-        mock_tarfile_open.return_value.__enter__.return_value = mock_tar
-
-        mock_info_bin = MagicMock()
-        mock_info_bin.mode = 0
-        mock_info_ca = MagicMock()
-        mock_info_ca.mode = 0
-
-        def gettarinfo_side_effect(name, arcname=None):
-            if name == "/path/to/binary":
-                return mock_info_bin
-            if name == "/etc/ssl/certs/ca-certificates.crt":
-                return mock_info_ca
-            return MagicMock()
-
-        mock_tar.gettarinfo.side_effect = gettarinfo_side_effect
-
-        args = MagicMock()
-        args.binary_path = "/path/to/binary"
-        args.binary_name = "test-service"
-        args.image_tag = "test-service:latest"
-        args.output_tar = "out.tar"
-
-        res = build_oci(args)
-
-        self.assertEqual(res["output_tar"], "out.tar")
-        self.assertEqual(res["image_tag"], "test-service:latest")
-        self.assertEqual(res["layer_sha256"], "layersha")
-        self.assertEqual(res["config_sha256"], "configsha")
-
-        parsed_config = json.loads("".join(written_config))
-        self.assertEqual(parsed_config["architecture"], "amd64")
-
-        mock_rename.assert_called_once_with(
-            "/tmp/mock-dir/config.json", "/tmp/mock-dir/configsha.json"
-        )
-
-    @patch("os.path.exists")
-    @patch("os.path.realpath")
-    @patch("tarfile.open")
-    @patch("builtins.open", new_callable=mock_open)
-    @patch("hashlib.sha256")
-    @patch("os.rename")
-    @patch("tempfile.TemporaryDirectory")
-    def test_build_oci_success_arm64(
-        self,
-        mock_tempdir_class,
-        mock_rename,
-        mock_sha,
-        mock_builtin_open,
-        mock_tarfile_open,
-        mock_realpath,
-        mock_exists,
-    ):
-        """Test successful build_oci run for arm64 architecture."""
-        mock_tempdir = MagicMock()
-        mock_tempdir.__enter__.return_value = "/tmp/mock-dir"
-        mock_tempdir_class.return_value = mock_tempdir
-
-        elf_header = bytearray(64)
-        elf_header[0:4] = b"\x7fELF"
-        elf_header[5] = 1  # Little endian
-        elf_header[18] = 183  # EM_AARCH64
-
-        def exists_side_effect(path):
-            return path in ("/path/to/binary", "/etc/ssl/certs/ca-certificates.crt")
-
-        mock_exists.side_effect = exists_side_effect
-        mock_realpath.return_value = "/path/to/binary"
-
-        written_config = []
-
-        def custom_open(path, mode="r", *args, **kwargs):
-            if path == "/path/to/binary":
-                return mock_open(read_data=bytes(elf_header))()
-            if "config.json" in path and "w" in mode:
-                f = MagicMock()
-                f.__enter__.return_value = f
-
-                def write_side_effect(data):
-                    written_config.append(data)
-
-                f.write.side_effect = write_side_effect
-                return f
-            return mock_open(read_data=b"mock_data")()
-
-        mock_builtin_open.side_effect = custom_open
-
-        mock_sha_obj = MagicMock()
-        mock_sha_obj.hexdigest.side_effect = ["layersha", "configsha"]
-        mock_sha.return_value = mock_sha_obj
-
-        mock_tar = MagicMock()
-        mock_tarfile_open.return_value.__enter__.return_value = mock_tar
-
-        mock_info_bin = MagicMock()
-        mock_info_bin.mode = 0
-        mock_info_ca = MagicMock()
-        mock_info_ca.mode = 0
-
-        mock_tar.gettarinfo.side_effect = lambda name, arcname=None: (
-            mock_info_bin if name == "/path/to/binary" else mock_info_ca
-        )
-
-        args = MagicMock()
-        args.binary_path = "/path/to/binary"
-        args.binary_name = "test-service"
-        args.image_tag = "test-service:latest"
-        args.output_tar = "out.tar"
-
-        build_oci(args)
-
-        parsed_config = json.loads("".join(written_config))
-        self.assertEqual(parsed_config["architecture"], "arm64")
-
-    @patch("os.path.exists")
-    @patch("os.path.realpath")
-    @patch("builtins.open", new_callable=mock_open)
-    def test_build_oci_failure_non_elf(self, mock_builtin_open, mock_realpath, mock_exists):
+    def test_build_oci_failure_non_elf(self):
         """Test build_oci failure when binary is not a valid ELF file."""
-        mock_exists.return_value = True
-        mock_realpath.return_value = "/path/to/binary"
-
-        mock_builtin_open.return_value.read.return_value = b"NOT_AN_ELF_FILE"
-
-        args = MagicMock()
-        args.binary_path = "/path/to/binary"
-        args.binary_name = "test-service"
-        args.image_tag = "test-service:latest"
-        args.output_tar = "out.tar"
+        non_elf = self._write_file("not_elf", b"NOT_AN_ELF_FILE")
+        args = self._make_args(non_elf)
 
         with self.assertRaises(HandledError) as ctx:
             build_oci(args)
 
         self.assertIn("is not a valid Linux ELF file", ctx.exception.message)
         self.assertIn("ensure the binary is cross-compiled", ctx.exception.instruction)
+
+    def test_build_oci_success_amd64_regular_ca_bundle(self):
+        """Test successful amd64 build packages binary and regular CA bundle."""
+        binary = self._write_elf_binary("svc_amd64", _EM_X86_64)
+        ca_bundle = self._write_file("host/ca-certificates.crt", _SAMPLE_CA_PEM)
+        output_tar = self.root / "amd64.tar"
+        args = self._make_args(binary, output_tar=output_tar)
+
+        with patch("tools.common.build_oci._DEFAULT_CA_BUNDLE_PATHS", (str(ca_bundle),)):
+            res = build_oci(args)
+
+        self.assertEqual(res["output_tar"], str(output_tar))
+        self.assertEqual(res["image_tag"], "test-service:latest")
+
+        manifest, config, layer_entries = self._read_oci_tarball(output_tar)
+        self.assertEqual(manifest[0]["Config"], f"{res['config_sha256']}.json")
+        self.assertEqual(manifest[0]["RepoTags"], ["test-service:latest"])
+        self.assertEqual(manifest[0]["Layers"], ["layer.tar"])
+        self.assertEqual(config["architecture"], "amd64")
+        self.assertEqual(config["os"], "linux")
+        self.assertEqual(
+            config["config"],
+            {
+                "Entrypoint": ["/app/test-service"],
+                "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],
+            },
+        )
+        self.assertEqual(
+            config["rootfs"],
+            {"type": "layers", "diff_ids": [f"sha256:{res['layer_sha256']}"]},
+        )
+
+        self._assert_regular_root_file(
+            layer_entries, "app/test-service", EXEC_PERMISSION, binary.read_bytes()
+        )
+        self._assert_regular_root_file(
+            layer_entries, _CA_CERT_ARCNAME, FILE_PERMISSION, _SAMPLE_CA_PEM
+        )
+
+    def test_build_oci_success_arm64(self):
+        """Test successful arm64 build records arm64 architecture and packages CA bundle."""
+        binary = self._write_elf_binary("svc_arm64", _EM_AARCH64)
+        ca_bundle = self._write_file("host/ca-certificates.crt", _SAMPLE_CA_PEM)
+        output_tar = self.root / "arm64.tar"
+        args = self._make_args(binary, output_tar=output_tar)
+
+        with patch("tools.common.build_oci._DEFAULT_CA_BUNDLE_PATHS", (str(ca_bundle),)):
+            build_oci(args)
+
+        _, config, layer_entries = self._read_oci_tarball(output_tar)
+        self.assertEqual(config["architecture"], "arm64")
+        self._assert_regular_root_file(
+            layer_entries, _CA_CERT_ARCNAME, FILE_PERMISSION, _SAMPLE_CA_PEM
+        )
+
+    def test_build_oci_dereferences_symlinked_ca_bundle(self):
+        """Test symlinked host CA bundle is dereferenced into a regular file in layer.tar."""
+        binary = self._write_elf_binary("svc", _EM_X86_64)
+        self._write_file("pki/real-ca-bundle.pem", _SAMPLE_CA_PEM)
+        intermediate_link = self.root / "pki" / "intermediate.pem"
+        os.symlink("real-ca-bundle.pem", intermediate_link)
+        top_link = self.root / "ca-bundle.crt"
+        os.symlink(intermediate_link, top_link)
+
+        output_tar = self.root / "symlink_ca.tar"
+        args = self._make_args(binary, output_tar=output_tar)
+
+        with patch("tools.common.build_oci._DEFAULT_CA_BUNDLE_PATHS", (str(top_link),)):
+            build_oci(args)
+
+        _, _, layer_entries = self._read_oci_tarball(output_tar)
+        self._assert_regular_root_file(
+            layer_entries, _CA_CERT_ARCNAME, FILE_PERMISSION, _SAMPLE_CA_PEM
+        )
+
+    def test_build_oci_autodiscovery_skips_invalid_candidates(self):
+        """Test auto-discovery skips missing, empty, directory, and dangling symlink paths."""
+        binary = self._write_elf_binary("svc", _EM_X86_64)
+        missing = self.root / "does-not-exist.crt"
+        empty = self._write_file("empty.crt", b"")
+        directory = self.root / "cert_dir"
+        directory.mkdir()
+        dangling = self.root / "dangling.crt"
+        os.symlink(self.root / "nonexistent-target.pem", dangling)
+
+        real_ca = self._write_file("fallback/real.pem", _SAMPLE_CA_PEM)
+        valid_link = self.root / "fallback-link.pem"
+        os.symlink(real_ca, valid_link)
+
+        output_tar = self.root / "fallback.tar"
+        args = self._make_args(binary, output_tar=output_tar)
+        candidates = (
+            str(missing),
+            str(empty),
+            str(directory),
+            str(dangling),
+            str(valid_link),
+        )
+
+        with patch("tools.common.build_oci._DEFAULT_CA_BUNDLE_PATHS", candidates):
+            build_oci(args)
+
+        _, _, layer_entries = self._read_oci_tarball(output_tar)
+        self._assert_regular_root_file(
+            layer_entries, _CA_CERT_ARCNAME, FILE_PERMISSION, _SAMPLE_CA_PEM
+        )
+
+    def test_build_oci_fails_when_no_ca_bundle_found(self):
+        """Test build_oci raises HandledError when no host CA bundle exists."""
+        binary = self._write_elf_binary("svc", _EM_X86_64)
+        missing_a = str(self.root / "missing_a.crt")
+        missing_b = str(self.root / "missing_b.crt")
+        args = self._make_args(binary)
+
+        with (
+            patch("tools.common.build_oci._DEFAULT_CA_BUNDLE_PATHS", (missing_a, missing_b)),
+            self.assertRaises(HandledError) as ctx,
+        ):
+            build_oci(args)
+
+        self.assertIn("No valid non-empty root CA bundle found", ctx.exception.message)
+        self.assertIn(missing_a, ctx.exception.message)
+        self.assertIn("--ca-bundle", ctx.exception.instruction)
+
+    def test_build_oci_fails_when_only_empty_or_dangling_ca_bundles_exist(self):
+        """Test build_oci raises HandledError when candidates are empty or dangling symlinks."""
+        binary = self._write_elf_binary("svc", _EM_X86_64)
+        empty = self._write_file("empty.crt", b"")
+        dangling = self.root / "dangling.crt"
+        os.symlink(self.root / "gone.pem", dangling)
+        args = self._make_args(binary)
+
+        with (
+            patch("tools.common.build_oci._DEFAULT_CA_BUNDLE_PATHS", (str(empty), str(dangling))),
+            self.assertRaises(HandledError) as ctx,
+        ):
+            build_oci(args)
+
+        self.assertIn("No valid non-empty root CA bundle found", ctx.exception.message)
+
+    def test_build_oci_explicit_ca_bundle_regular_and_symlink(self):
+        """Test explicit --ca-bundle packages both regular and symlinked bundles."""
+        binary = self._write_elf_binary("svc", _EM_X86_64)
+        custom_pem = b"-----BEGIN CERTIFICATE-----\nCUSTOM-CA\n-----END CERTIFICATE-----\n"
+        regular_ca = self._write_file("custom/ca.pem", custom_pem)
+        symlink_ca = self.root / "custom-link.pem"
+        os.symlink(regular_ca, symlink_ca)
+
+        for label, ca_path in (("regular", regular_ca), ("symlink", symlink_ca)):
+            with self.subTest(ca_kind=label):
+                output_tar = self.root / f"explicit_{label}.tar"
+                args = self._make_args(binary, output_tar=output_tar, ca_bundle=str(ca_path))
+                with patch("tools.common.build_oci._DEFAULT_CA_BUNDLE_PATHS", ()):
+                    build_oci(args)
+
+                _, _, layer_entries = self._read_oci_tarball(output_tar)
+                self._assert_regular_root_file(
+                    layer_entries, _CA_CERT_ARCNAME, FILE_PERMISSION, custom_pem
+                )
+
+    def test_build_oci_explicit_ca_bundle_invalid_fails_without_fallback(self):
+        """Test invalid explicit --ca-bundle fails instead of falling back to host paths."""
+        binary = self._write_elf_binary("svc", _EM_X86_64)
+        valid_host_ca = self._write_file("host/valid.crt", _SAMPLE_CA_PEM)
+        empty = self._write_file("empty.pem", b"")
+        directory = self.root / "ca_dir"
+        directory.mkdir()
+        dangling = self.root / "dangling.pem"
+        os.symlink(self.root / "missing-target.pem", dangling)
+
+        invalid_cases = (
+            ("missing", str(self.root / "does-not-exist.pem")),
+            ("empty", str(empty)),
+            ("directory", str(directory)),
+            ("dangling_symlink", str(dangling)),
+        )
+        for label, bad_path in invalid_cases:
+            with self.subTest(case=label):
+                args = self._make_args(binary, ca_bundle=bad_path)
+                with (
+                    patch("tools.common.build_oci._DEFAULT_CA_BUNDLE_PATHS", (str(valid_host_ca),)),
+                    self.assertRaises(HandledError) as ctx,
+                ):
+                    build_oci(args)
+
+                self.assertIn(
+                    "Root CA bundle path is missing, empty, or not a regular file",
+                    ctx.exception.message,
+                )
+                self.assertIn("--ca-bundle", ctx.exception.instruction)
+
+    def test_resolve_ca_bundle_path_handles_os_error(self):
+        """Test resolve_ca_bundle_path treats OSError during stat/size check as invalid."""
+        ca_file = self._write_file("unreadable.crt", _SAMPLE_CA_PEM)
+
+        with (
+            patch("os.path.getsize", side_effect=OSError("permission denied")),
+            self.assertRaises(HandledError),
+        ):
+            resolve_ca_bundle_path(search_paths=(str(ca_file),))
+
+    def test_main_parses_ca_bundle_flag(self):
+        """Test main CLI parser wires optional --ca-bundle into build_oci."""
+        captured: dict[str, object] = {}
+
+        def fake_run_tool(parser, handler):
+            parsed = parser.parse_args(
+                ["bin_path", "svc", "svc:latest", "out.tar", "--ca-bundle", "/tmp/custom.pem"]
+            )
+            captured["args"] = parsed
+            captured["handler"] = handler
+
+        with patch("tools.common.build_oci.run_tool", side_effect=fake_run_tool):
+            main()
+
+        self.assertIs(captured["handler"], build_oci)
+        parsed_args = captured["args"]
+        assert isinstance(parsed_args, argparse.Namespace)
+        self.assertEqual(parsed_args.ca_bundle, "/tmp/custom.pem")
 
 
 if __name__ == "__main__":
