@@ -105,7 +105,7 @@ def _finite_float(name: str, val: Any) -> float:
 
 def _check_parameter_features(cfg: Any) -> str:
     name = _check_parameter_id(cfg.name)
-    if cfg.child_parameter_configs:
+    if getattr(cfg, "child_parameter_configs", None):
         raise ValueError(
             f"Parameter {name!r} has child parameters; only flat search spaces are supported."
         )

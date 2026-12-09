@@ -687,6 +687,15 @@ class StudyPyVizierTest(unittest.TestCase):
         ).to_proto()
         self.assertEqual(proto.parameters[0].categorical_value_spec.values, ["adam", "sgd"])
 
+    def test_duck_typed_parameter_without_optional_feature_attrs(self) -> None:
+        param = types.SimpleNamespace(name="lr", type="DOUBLE", scale_type=None, bounds=(0.01, 0.1))
+        proto = xm_cloud.study(
+            _problem(param), max_trial_budget=5, algorithm="RANDOM_SEARCH"
+        ).to_proto()
+        self.assertEqual(proto.parameters[0].parameter_id, "lr")
+        self.assertEqual(proto.parameters[0].double_value_spec.min_value, 0.01)
+        self.assertEqual(proto.parameters[0].double_value_spec.max_value, 0.1)
+
 
 class StudyRealProtoTest(unittest.TestCase):
     """Exercises real compiled study_pb2 when running against an installed wheel."""
