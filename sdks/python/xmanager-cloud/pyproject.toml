@@ -29,7 +29,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xmanager-cloud"
-version = "1.0.0.dev0"
+dynamic = ["version"]
 description = "XManager on Cloud (XMC) gRPC client, protos, xdash dashboard SDK, xm_cloud.dashboard, xm_cloud.snapshot_code, xm_cloud.study, and xmc CLI"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -83,3 +83,6 @@ xmc = "xm_cloud.cli.main:main"
 [tool.setuptools]
 package-dir = { "" = "src" }
 packages = ["xm_cloud", "xm_cloud.cli", "xmanager_cloud", "xmanager_cloud.experiment_state_server"]
+
+[tool.setuptools.dynamic]
+version = { attr = "xmanager_cloud._version.__version__" }

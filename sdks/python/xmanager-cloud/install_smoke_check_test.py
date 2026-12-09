@@ -100,8 +100,8 @@ class ModulesToCheckTest(InstallSmokeCheckTestCase):
                 "xmanager_cloud.experiment_state_server.experiment_state_api",
                 "xmanager_cloud.experiment_state_server.grpc_auth",
             ),
-            # _version_guard is private and imported transitively by xmanager_cloud.__init__.
-            excluded=frozenset({"xmanager_cloud._version_guard"}),
+            # _version and _version_guard are private and imported transitively by xmanager_cloud.__init__.
+            excluded=frozenset({"xmanager_cloud._version", "xmanager_cloud._version_guard"}),
         )
 
 
