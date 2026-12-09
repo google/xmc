@@ -435,6 +435,25 @@ class DbConfigChartTest(unittest.TestCase):
                     postgres_secret_checksum(rotated_manifest),
                 )
 
+    def test_workloads_omit_postgres_secret_checksum_for_spanner_and_existing_secret(self) -> None:
+        """checksum/postgres-secret is omitted on Spanner and existingSecret deployments."""
+        scenarios = (
+            ("spanner", ENABLE_OPTIONAL_DEPLOYMENTS),
+            (
+                "postgres-existing-secret",
+                {
+                    **ENABLE_OPTIONAL_DEPLOYMENTS,
+                    **POSTGRES_REQUIRED_VALUES,
+                    "database.postgres.existingSecret": "byo-pg-secret",
+                },
+            ),
+        )
+        for label, values in scenarios:
+            for template in CHECKSUM_DEPLOYMENTS:
+                with self.subTest(scenario=label, template=template):
+                    manifest = render_template(template, values)
+                    self.assertNotIn("checksum/postgres-secret", manifest)
+
     def test_postgres_max_conns_omitted_when_zero_or_unset(self) -> None:
         """POSTGRES_MAX_CONNS is omitted from db-config when maxConns is unset, 0, empty, or null."""
         for extra in (

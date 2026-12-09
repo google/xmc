@@ -402,6 +402,17 @@ from the chart-managed postgres-secret Secret rendered by templates/postgres-sec
 {{- end -}}
 
 {{/*
+Pod template checksum annotation for the chart-managed PostgreSQL password Secret.
+Emitted only when database.backend is "postgres" and database.postgres.existingSecret is empty, so
+Spanner and externally managed Secret deployments do not carry an unused annotation.
+*/}}
+{{- define "xmanager-cloud.postgresSecretChecksumAnnotation" -}}
+{{- if and (eq (include "xmanager-cloud.dbBackend" .) "postgres") (eq (include "xmanager-cloud.postgresExistingSecret" .) "") -}}
+checksum/postgres-secret: {{ include (print $.Template.BasePath "/postgres-secret.yaml") . | sha256sum }}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Common GCP Secrets Volume definition.
 */}}
 {{- define "xmanager-cloud.gcpSecretsVolume" -}}
