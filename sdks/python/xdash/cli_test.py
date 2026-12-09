@@ -153,6 +153,22 @@ class CliTest(unittest.TestCase):
         self.assertIsNone(kwargs["dashboard_id"])
         self.assertIn("dashboards/server-uuid", out)
 
+    def test_invalid_dashboard_id_rejected_before_creating_charts(self) -> None:
+        commands = (
+            ["create-preset"],
+            ["create-dashboard", "--title", "Dash 1", "--xids", "234911122"],
+        )
+        for cmd in commands:
+            for bad_id in ("", "   ", "dashboards/d1", "a/b"):
+                with self.subTest(cmd=cmd[0], dashboard_id=bad_id):
+                    self.mock_client.create_charts.reset_mock()
+                    self.mock_client.create_dashboard.reset_mock()
+                    ret, _, err = self._run([*cmd, "--dashboard-id", bad_id])
+                    self.assertEqual(ret, 1)
+                    self.assertIn("Error:", err)
+                    self.mock_client.create_charts.assert_not_called()
+                    self.mock_client.create_dashboard.assert_not_called()
+
     def test_create_chart(self) -> None:
         self.mock_client.create_chart.return_value = messages_pb2.Chart(
             name="experiments/1001/workUnits/1/charts/c1", title="Chart 1"

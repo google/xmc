@@ -31,7 +31,9 @@ from xdash import (
     ChartBuilder,
     DashboardBuilder,
     DashboardClient,
+    XDashConnectionError,
     XDashError,
+    XDashRPCError,
     chart_id_from_name,
     scatter_plot,
     summary_kpi_plot,
@@ -176,6 +178,16 @@ def create_example_dashboard(
     sys.stdout.write(f"   http://localhost:8080/dashboards/{created_id}\n\n")
 
 
+def _is_connection_unavailable(err: XDashError) -> bool:
+    """Reports whether an XDashError indicates the Dashboard service is unreachable."""
+    if isinstance(err, XDashConnectionError):
+        return True
+    if isinstance(err, XDashRPCError):
+        code_name = getattr(err.code, "name", err.code)
+        return code_name == "UNAVAILABLE"
+    return False
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Parses command-line arguments and runs the dashboard creation example."""
     parser = argparse.ArgumentParser(
@@ -224,12 +236,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 create_experiments=args.create_experiments,
             )
     except XDashError as err:
-        sys.stderr.write(f"⚠️  xdash connection notice: {err}\n")
-        # In CI environments where Dashboard gRPC service is optional/not exposed,
-        # print the dashboard identifier to allow downstream runner tracking.
-        fallback_id = args.dashboard_id or DEFAULT_DASHBOARD_ID
-        print(f"dashboards/{fallback_id}")
-        return 0
+        if _is_connection_unavailable(err):
+            sys.stderr.write(f"⚠️  xdash connection notice: {err}\n")
+            # In CI environments where Dashboard gRPC service is optional/not exposed,
+            # print the dashboard identifier to allow downstream runner tracking.
+            fallback_id = args.dashboard_id or DEFAULT_DASHBOARD_ID
+            print(f"dashboards/{fallback_id}")
+            return 0
+        sys.stderr.write(f"❌ xdash error: {err}\n")
+        return 1
 
     return 0
 
