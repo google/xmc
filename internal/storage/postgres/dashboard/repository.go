@@ -93,22 +93,32 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 
 // CreateDashboard creates a new dashboard and its associated charts in a single transaction.
 func (r *Repository) CreateDashboard(ctx context.Context, dashboard *dpb.Dashboard, charts []*dpb.Chart) error {
-	if _, _, err := postgresdata.DashboardProtoToRow(dashboard, time.Time{}); err != nil {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	dashRow, dashChartRows, err := postgresdata.DashboardProtoToRow(dashboard, now)
+	if err != nil {
 		return err
 	}
+	preparedCharts := make([]preparedChart, 0, len(charts))
 	for _, chart := range charts {
-		if _, _, err := postgresdata.ChartProtoToRow(chart, time.Time{}); err != nil {
+		chartRow, plotRows, err := postgresdata.ChartProtoToRow(chart, now)
+		if err != nil {
 			return err
 		}
+		preparedCharts = append(preparedCharts, preparedChart{row: chartRow, plotRows: plotRows})
 	}
 	return pgdb.RunInTx(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		now := time.Now().UTC().Truncate(time.Microsecond)
-		for _, chart := range charts {
-			if err := insertChartInTx(ctx, tx, chart, now); err != nil {
-				return err
-			}
+		batch := &pgx.Batch{}
+		for _, c := range preparedCharts {
+			queueChartInsert(batch, c.row, c.plotRows)
 		}
-		return insertDashboardInTx(ctx, tx, dashboard, now)
+		chartStmts := batch.Len()
+		queueDashboardInsert(batch, dashRow, dashChartRows)
+		return execBatch(ctx, tx, batch, func(i int) string {
+			if i < chartStmts {
+				return chartEntityName
+			}
+			return dashboardEntityName
+		})
 	})
 }
 
@@ -191,11 +201,15 @@ func (r *Repository) DeleteDashboard(ctx context.Context, dashboardID string) er
 // CreateChart creates a new chart and its plot specifications in a single transaction. It never
 // overwrites an existing chart: a duplicate chart ID returns ErrAlreadyExists and writes nothing.
 func (r *Repository) CreateChart(ctx context.Context, chart *dpb.Chart) error {
-	if _, _, err := postgresdata.ChartProtoToRow(chart, time.Time{}); err != nil {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	row, plotRows, err := postgresdata.ChartProtoToRow(chart, now)
+	if err != nil {
 		return err
 	}
 	return pgdb.RunInTx(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return insertChartInTx(ctx, tx, chart, time.Now().UTC().Truncate(time.Microsecond))
+		batch := &pgx.Batch{}
+		queueChartInsert(batch, row, plotRows)
+		return execEntityBatch(ctx, tx, batch, chartEntityName)
 	})
 }
 
@@ -270,24 +284,27 @@ func (r *Repository) DeleteChart(ctx context.Context, chartID string) error {
 		if _, err := pgdb.QueryRow[postgresdata.ChartRow](ctx, tx, lockChartForUpdateSQL.String(), chartEntityName, chartID); err != nil {
 			return err
 		}
+		batch := &pgx.Batch{}
 		for _, sql := range []safesql.TrustedSQLString{deleteArtifactChartsByChartSQL, deleteDashboardChartsByChartSQL, deleteChartSQL} {
-			if _, err := tx.Exec(ctx, sql.String(), chartID); err != nil {
-				return pgdb.TranslateError(err, chartEntityName)
-			}
+			batch.Queue(sql.String(), chartID)
 		}
-		return nil
+		return execEntityBatch(ctx, tx, batch, chartEntityName)
 	})
 }
 
-func insertDashboardInTx(ctx context.Context, tx pgx.Tx, dashboard *dpb.Dashboard, now time.Time) error {
-	row, chartRows, err := postgresdata.DashboardProtoToRow(dashboard, now)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, insertDashboardSQL.String(), row.GetInsertArgs()); err != nil {
-		return pgdb.TranslateError(err, dashboardEntityName)
-	}
-	return insertChildRowsInTx(ctx, tx, insertDashboardChartSQL, dashboardEntityName, chartRows)
+type preparedChart struct {
+	row      postgresdata.ChartRow
+	plotRows []postgresdata.ChartPlotRow
+}
+
+func queueDashboardInsert(batch *pgx.Batch, row postgresdata.DashboardRow, chartRows []postgresdata.DashboardChartRow) {
+	batch.Queue(insertDashboardSQL.String(), row.GetInsertArgs())
+	queueChildRows(batch, insertDashboardChartSQL, chartRows)
+}
+
+func queueChartInsert(batch *pgx.Batch, row postgresdata.ChartRow, plotRows []postgresdata.ChartPlotRow) {
+	batch.Queue(insertChartSQL.String(), row.GetInsertArgs())
+	queueChildRows(batch, insertChartPlotSQL, plotRows)
 }
 
 func lockAndFetchDashboard(ctx context.Context, tx pgx.Tx, dashID string) (*dpb.Dashboard, time.Time, error) {
@@ -309,27 +326,13 @@ func applyDashboardUpdate(ctx context.Context, tx pgx.Tx, merged *dpb.Dashboard,
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, updateDashboardSQL.String(), row.GetUpdateArgs()); err != nil {
-		return pgdb.TranslateError(err, dashboardEntityName)
+	batch := &pgx.Batch{}
+	batch.Queue(updateDashboardSQL.String(), row.GetUpdateArgs())
+	if updateChartIDs {
+		batch.Queue(deleteDashboardChartsByDashSQL.String(), row.DashboardID)
+		queueChildRows(batch, insertDashboardChartSQL, chartRows)
 	}
-	if !updateChartIDs {
-		return nil
-	}
-	if _, err := tx.Exec(ctx, deleteDashboardChartsByDashSQL.String(), row.DashboardID); err != nil {
-		return pgdb.TranslateError(err, dashboardEntityName)
-	}
-	return insertChildRowsInTx(ctx, tx, insertDashboardChartSQL, dashboardEntityName, chartRows)
-}
-
-func insertChartInTx(ctx context.Context, tx pgx.Tx, chart *dpb.Chart, now time.Time) error {
-	row, plotRows, err := postgresdata.ChartProtoToRow(chart, now)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, insertChartSQL.String(), row.GetInsertArgs()); err != nil {
-		return pgdb.TranslateError(err, chartEntityName)
-	}
-	return insertChildRowsInTx(ctx, tx, insertChartPlotSQL, chartEntityName, plotRows)
+	return execEntityBatch(ctx, tx, batch, dashboardEntityName)
 }
 
 func lockAndFetchChart(ctx context.Context, tx pgx.Tx, chartID string) (*dpb.Chart, time.Time, error) {
@@ -351,20 +354,37 @@ func applyChartUpdate(ctx context.Context, tx pgx.Tx, merged *dpb.Chart, now tim
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, updateChartSQL.String(), row.GetUpdateArgs()); err != nil {
-		return pgdb.TranslateError(err, chartEntityName)
-	}
-	if _, err := tx.Exec(ctx, deleteChartPlotsSQL.String(), row.ChartID); err != nil {
-		return pgdb.TranslateError(err, chartEntityName)
-	}
-	return insertChildRowsInTx(ctx, tx, insertChartPlotSQL, chartEntityName, plotRows)
+	batch := &pgx.Batch{}
+	batch.Queue(updateChartSQL.String(), row.GetUpdateArgs())
+	batch.Queue(deleteChartPlotsSQL.String(), row.ChartID)
+	queueChildRows(batch, insertChartPlotSQL, plotRows)
+	return execEntityBatch(ctx, tx, batch, chartEntityName)
 }
 
-func insertChildRowsInTx[Row interface{ GetInsertArgs() pgx.StrictNamedArgs }](ctx context.Context, tx pgx.Tx, sql safesql.TrustedSQLString, entity string, rows []Row) error {
+func queueChildRows[Row interface{ GetInsertArgs() pgx.StrictNamedArgs }](batch *pgx.Batch, sql safesql.TrustedSQLString, rows []Row) {
 	for _, r := range rows {
-		if _, err := tx.Exec(ctx, sql.String(), r.GetInsertArgs()); err != nil {
-			return pgdb.TranslateError(err, entity)
+		batch.Queue(sql.String(), r.GetInsertArgs())
+	}
+}
+
+func execEntityBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, entity string) error {
+	return execBatch(ctx, tx, batch, func(int) string { return entity })
+}
+
+func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, entityFor func(int) string) error {
+	n := batch.Len()
+	if n == 0 {
+		return nil
+	}
+	br := tx.SendBatch(ctx, batch)
+	defer func() { _ = br.Close() }()
+	for i := range n {
+		if _, err := br.Exec(); err != nil {
+			return pgdb.TranslateError(err, entityFor(i))
 		}
+	}
+	if err := br.Close(); err != nil {
+		return pgdb.TranslateError(err, entityFor(n-1))
 	}
 	return nil
 }

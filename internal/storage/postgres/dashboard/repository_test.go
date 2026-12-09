@@ -232,6 +232,88 @@ func TestCreateDashboard_DuplicateInlineChartIDReturnsAlreadyExists(t *testing.T
 	}
 }
 
+func TestCreateDashboard_MultiChartMultiPlotRollbackOnDuplicateChartID(t *testing.T) {
+	ctx := context.Background()
+	repo, pool := setupDashboardRepository(ctx, t)
+
+	existing := blankChartProto(chartID2, 100, 1)
+	existing.Plots = []*dpb.PlotSpec{
+		{PlotId: "existing-plot-1", Title: "Existing Loss", Type: dpb.PlotType_SCATTER},
+		{PlotId: "existing-plot-2", Title: "Existing Accuracy", Type: dpb.PlotType_BAR},
+	}
+	if err := repo.CreateChart(ctx, existing); err != nil {
+		t.Fatalf("CreateChart(existing) failed: %v", err)
+	}
+	original, err := repo.GetChart(ctx, chartID2)
+	if err != nil {
+		t.Fatalf("GetChart(existing) failed: %v", err)
+	}
+
+	c1 := blankChartProto(chartID1, 100, 1)
+	c1.Plots = []*dpb.PlotSpec{
+		{PlotId: "c1-plot-1", Title: "C1 P1", Type: dpb.PlotType_SCATTER},
+		{PlotId: "c1-plot-2", Title: "C1 P2", Type: dpb.PlotType_BAR},
+	}
+	c2Dup := prototest.Modify(blankChartProto(chartID2, 100, 1), func(c *dpb.Chart) {
+		c.Title = "Duplicate Chart Title"
+		c.Plots = []*dpb.PlotSpec{
+			{PlotId: "dup-plot-1", Title: "Dup P1", Type: dpb.PlotType_HISTOGRAM},
+			{PlotId: "dup-plot-2", Title: "Dup P2", Type: dpb.PlotType_SCATTER},
+		}
+	})
+	c3 := blankChartProto(chartID3, 100, 1)
+	c3.Plots = []*dpb.PlotSpec{
+		{PlotId: "c3-plot-1", Title: "C3 P1", Type: dpb.PlotType_SCATTER},
+		{PlotId: "c3-plot-2", Title: "C3 P2", Type: dpb.PlotType_BAR},
+	}
+
+	dash := blankDashboardProto("dashboards/multi-rollback-dash")
+	dash.ChartIds = []string{chartID1, chartID2, chartID3}
+	err = repo.CreateDashboard(ctx, dash, []*dpb.Chart{c1, c2Dup, c3})
+	if !errors.Is(err, grpcerr.ErrAlreadyExists) || status.Code(err) != codes.AlreadyExists {
+		t.Fatalf("CreateDashboard(multi-chart duplicate) error = %v (code %v), want %v", err, status.Code(err), grpcerr.ErrAlreadyExists)
+	}
+	if !strings.Contains(err.Error(), chartEntityName) {
+		t.Errorf("CreateDashboard(multi-chart duplicate) error = %q, want %q entity context", err.Error(), chartEntityName)
+	}
+
+	if _, err := repo.GetDashboard(ctx, "multi-rollback-dash"); !errors.Is(err, grpcerr.ErrNotFound) {
+		t.Errorf("GetDashboard after rollback = %v, want ErrNotFound", err)
+	}
+	for _, id := range []string{chartID1, chartID3} {
+		if _, err := repo.GetChart(ctx, id); !errors.Is(err, grpcerr.ErrNotFound) {
+			t.Errorf("GetChart(%s) after rollback = %v, want ErrNotFound", id, err)
+		}
+	}
+	var plotCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM ChartPlots WHERE ChartId IN ($1, $2)`, chartID1, chartID3).Scan(&plotCount); err != nil || plotCount != 0 {
+		t.Errorf("ChartPlots count for rolled-back charts = (%d, %v), want (0, nil)", plotCount, err)
+	}
+	got, err := repo.GetChart(ctx, chartID2)
+	if err != nil {
+		t.Fatalf("GetChart(existing after rollback) failed: %v", err)
+	}
+	if diff := cmp.Diff(original, got, protocmp.Transform()); diff != "" {
+		t.Errorf("existing chart modified after rolled-back CreateDashboard (-want +got):\n%s", diff)
+	}
+
+	// Verify dashboard-statement errors in the same batch translate with dashboardEntityName and roll back all inline charts.
+	fkDash := blankDashboardProto("dashboards/multi-fk-rollback-dash")
+	fkDash.ChartIds = []string{chartID1, chartID3, "00000000-0000-0000-0000-000000000000"}
+	fkErr := repo.CreateDashboard(ctx, fkDash, []*dpb.Chart{c1, c3})
+	if !errors.Is(fkErr, grpcerr.ErrFailedPrecondition) || !strings.Contains(fkErr.Error(), dashboardEntityName) {
+		t.Fatalf("CreateDashboard(FK violation) error = %v, want ErrFailedPrecondition with %q entity context", fkErr, dashboardEntityName)
+	}
+	if _, err := repo.GetDashboard(ctx, "multi-fk-rollback-dash"); !errors.Is(err, grpcerr.ErrNotFound) {
+		t.Errorf("GetDashboard after FK rollback = %v, want ErrNotFound", err)
+	}
+	for _, id := range []string{chartID1, chartID3} {
+		if _, err := repo.GetChart(ctx, id); !errors.Is(err, grpcerr.ErrNotFound) {
+			t.Errorf("GetChart(%s) after FK rollback = %v, want ErrNotFound", id, err)
+		}
+	}
+}
+
 func TestCreateChart_DuplicateIDReturnsAlreadyExists(t *testing.T) {
 	workUnitChart := blankChartProto(chartID1, 100, 1)
 	tests := []struct {
