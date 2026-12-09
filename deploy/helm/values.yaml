@@ -332,13 +332,23 @@ database:
     # Set to false to skip the migration Job when managing PostgreSQL DDL out-of-band.
     runMigrations: true
     # host, user, essDatabase and xidDatabase are required when backend is "postgres".
-    # No password in db-config: the password is delivered via the postgres-secret Secret.
+    # No password in db-config: the password is delivered via a Kubernetes Secret.
     host: ""
     port: 5432
     user: ""
-    # Delivered to workloads via the postgres-secret Secret (POSTGRES_PASSWORD).
+    # Delivered to workloads via the chart-managed postgres-secret Secret (POSTGRES_PASSWORD).
+    # Mutually exclusive with existingSecret when backend is "postgres".
     password: ""
+    # Name of a pre-existing Kubernetes Secret in the release namespace holding the PostgreSQL
+    # password. When non-empty, the chart skips rendering postgres-secret.yaml and references
+    # this Secret instead (mutually exclusive with a non-empty password).
+    existingSecret: ""
+    # Key inside existingSecret holding the PostgreSQL password.
+    existingSecretPasswordKey: "postgres-password"
     essDatabase: ""
     xidDatabase: ""
     # libpq sslmode. Plaintext ("disable") must be chosen explicitly.
     sslMode: "verify-full"
+    # Per-pool POSTGRES_MAX_CONNS limit rendered into db-config when > 0.
+    # 0 (default) omits POSTGRES_MAX_CONNS and uses the pgxpool driver default.
+    maxConns: 0

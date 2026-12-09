@@ -79,7 +79,8 @@ class PostgresMigrationsJobChartTest(unittest.TestCase):
         self.assertIn('"--command=up"', job)
         self.assertIn('"--connect_timeout=90s"', job)
         self.assertIn("name: db-config", job)
-        self.assertIn("name: postgres-secret", job)
+        self.assertIn('name: "postgres-secret"', job)
+        self.assertIn('key: "postgres-password"', job)
 
     def test_migrations_job_honors_custom_image_override(self) -> None:
         """Overriding postgres_migrator_custom_image updates both init and main containers."""
@@ -91,6 +92,34 @@ class PostgresMigrationsJobChartTest(unittest.TestCase):
             },
         )
         self.assertEqual(job.count('image: "postgres_migrator_image:v2"'), 2)
+
+    def test_migrations_job_uses_existing_secret_and_custom_key(self) -> None:
+        """Both migration containers wire existingSecret and existingSecretPasswordKey."""
+        job = render_template(
+            POSTGRES_MIGRATIONS_JOB_TEMPLATE,
+            {
+                **POSTGRES_REQUIRED_VALUES,
+                "database.postgres.existingSecret": "byo-pg-secret",
+                "database.postgres.existingSecretPasswordKey": "pg-pass",
+            },
+        )
+        self.assertEqual(job.count('name: "byo-pg-secret"'), 2)
+        self.assertEqual(job.count('key: "pg-pass"'), 2)
+        self.assertNotIn("postgres-secret", job)
+        self.assertNotIn("gcp-secrets-provider", job)
+
+    def test_migrations_job_rejects_existing_secret_with_password(self) -> None:
+        """Migration Job fails rendering when both existingSecret and password are set."""
+        with self.assertRaises(RuntimeError) as raised:
+            render_template(
+                POSTGRES_MIGRATIONS_JOB_TEMPLATE,
+                {
+                    **POSTGRES_REQUIRED_VALUES,
+                    "database.postgres.existingSecret": "byo-pg-secret",
+                    "database.postgres.password": "s3cret",
+                },
+            )
+        self.assertIn("mutually exclusive", str(raised.exception))
 
 
 if __name__ == "__main__":

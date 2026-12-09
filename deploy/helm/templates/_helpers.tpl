@@ -288,17 +288,116 @@ environment.
 {{- end -}}
 
 {{/*
+Trimmed database.postgres.existingSecret value (empty string when unset or whitespace).
+*/}}
+{{- define "xmanager-cloud.postgresExistingSecret" -}}
+{{- $pg := default (dict) (default (dict) .Values.database).postgres -}}
+{{- if and (hasKey $pg "existingSecret") (not (kindIs "invalid" $pg.existingSecret)) -}}
+{{- toString $pg.existingSecret | trim -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Kubernetes Secret name holding the PostgreSQL password: database.postgres.existingSecret when
+non-empty, otherwise the chart-managed "postgres-secret".
+*/}}
+{{- define "xmanager-cloud.postgresSecretName" -}}
+{{- include "xmanager-cloud.postgresExistingSecret" . | default "postgres-secret" -}}
+{{- end -}}
+
+{{/*
+Key within the PostgreSQL password Secret: "postgres-password" for the chart-managed Secret, or
+the trimmed database.postgres.existingSecretPasswordKey when existingSecret is set.
+*/}}
+{{- define "xmanager-cloud.postgresSecretPasswordKey" -}}
+{{- if eq (include "xmanager-cloud.postgresExistingSecret" .) "" -}}
+postgres-password
+{{- else -}}
+{{- $pg := default (dict) (default (dict) .Values.database).postgres -}}
+{{- if and (hasKey $pg "existingSecretPasswordKey") (not (kindIs "invalid" $pg.existingSecretPasswordKey)) -}}
+{{- toString $pg.existingSecretPasswordKey | trim -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Validates PostgreSQL secret configuration when database.backend is "postgres":
+- Rejects setting both database.postgres.existingSecret and a non-empty database.postgres.password.
+- Rejects an empty database.postgres.existingSecretPasswordKey when existingSecret is set.
+*/}}
+{{- define "xmanager-cloud.validatePostgresSecret" -}}
+{{- if eq (include "xmanager-cloud.dbBackend" .) "postgres" -}}
+{{- $existing := include "xmanager-cloud.postgresExistingSecret" . -}}
+{{- if ne $existing "" -}}
+{{- $pg := default (dict) (default (dict) .Values.database).postgres -}}
+{{- $password := "" -}}
+{{- if and (hasKey $pg "password") (not (kindIs "invalid" $pg.password)) -}}
+{{- $password = toString $pg.password -}}
+{{- end -}}
+{{- if ne $password "" -}}
+{{- fail "database.postgres.existingSecret and database.postgres.password are mutually exclusive; unset one of them" -}}
+{{- end -}}
+{{- if eq (include "xmanager-cloud.postgresSecretPasswordKey" .) "" -}}
+{{- fail "database.postgres.existingSecretPasswordKey must be non-empty when database.postgres.existingSecret is set" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Validates database.postgres.maxConns and returns its decimal string when > 0, or "" when unset/0.
+Accepts exact whole integers in [0, 2147483647] (int32 max) as numbers or numeric strings.
+*/}}
+{{- define "xmanager-cloud.postgresMaxConns" -}}
+{{- $pg := default (dict) (default (dict) .Values.database).postgres -}}
+{{- if and (hasKey $pg "maxConns") (not (kindIs "invalid" $pg.maxConns)) -}}
+{{- $raw := $pg.maxConns -}}
+{{- if kindIs "string" $raw -}}
+{{- $s := trim $raw -}}
+{{- if ne $s "" -}}
+{{- if not (regexMatch "^[0-9]+$" $s) -}}
+{{- fail (printf "database.postgres.maxConns must be a non-negative integer (0..2147483647), got %q" $raw) -}}
+{{- end -}}
+{{- $digits := regexReplaceAll "^0+" $s "" -}}
+{{- if ne $digits "" -}}
+{{- if gt (len $digits) 10 -}}
+{{- fail (printf "database.postgres.maxConns must be a non-negative integer (0..2147483647), got %q" $raw) -}}
+{{- end -}}
+{{- $n := int64 $digits -}}
+{{- if gt $n 2147483647 -}}
+{{- fail (printf "database.postgres.maxConns must be a non-negative integer (0..2147483647), got %q" $raw) -}}
+{{- end -}}
+{{- printf "%d" $n -}}
+{{- end -}}
+{{- end -}}
+{{- else if or (kindIs "int" $raw) (kindIs "int64" $raw) (kindIs "uint64" $raw) (kindIs "float64" $raw) -}}
+{{- $f := float64 $raw -}}
+{{- $n := int64 $raw -}}
+{{- if or (ne $f (float64 $n)) (lt $n 0) (gt $n 2147483647) -}}
+{{- fail (printf "database.postgres.maxConns must be a non-negative integer (0..2147483647), got %v" $raw) -}}
+{{- end -}}
+{{- if gt $n 0 -}}
+{{- printf "%d" $n -}}
+{{- end -}}
+{{- else -}}
+{{- fail (printf "database.postgres.maxConns must be a non-negative integer (0..2147483647), got %v" $raw) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 PostgreSQL password environment variable for XMC services when database.backend is "postgres".
-Consumed by internal/storage/dbconfig.Load from the postgres-secret Secret rendered by
-templates/postgres-secret.yaml out of a Helm value.
+Consumed by internal/storage/dbconfig.Load from database.postgres.existingSecret when set, or
+from the chart-managed postgres-secret Secret rendered by templates/postgres-secret.yaml.
 */}}
 {{- define "xmanager-cloud.postgresEnv" -}}
 {{- if eq (include "xmanager-cloud.dbBackend" .) "postgres" -}}
+{{- include "xmanager-cloud.validatePostgresSecret" . -}}
 - name: POSTGRES_PASSWORD
   valueFrom:
     secretKeyRef:
-      name: postgres-secret
-      key: postgres-password
+      name: {{ include "xmanager-cloud.postgresSecretName" . | quote }}
+      key: {{ include "xmanager-cloud.postgresSecretPasswordKey" . | quote }}
 {{- end -}}
 {{- end -}}
 

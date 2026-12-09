@@ -63,9 +63,12 @@ vars:
   postgres_port: 5432
   postgres_user: ""
   postgres_password: ""
+  postgres_existing_secret: ""
+  postgres_existing_secret_password_key: "postgres-password"
   postgres_ess_database: ""
   postgres_xid_database: ""
   postgres_ssl_mode: ""
+  postgres_max_conns: 0
   run_postgres_migrations: true
   # Enable Google Cloud Managed ML Diagnostics (Hypercompute Cluster ML Runs & GKE Connection Operator)
   # Requires GKE cluster version 1.35.0-gke.3065000 or later.
@@ -592,12 +595,21 @@ deployment_groups:
       - name: database.postgres.password
         value: $(vars.postgres_password)
         type: string
+      - name: database.postgres.existingSecret
+        value: $(vars.postgres_existing_secret)
+        type: string
+      - name: database.postgres.existingSecretPasswordKey
+        value: $(vars.postgres_existing_secret_password_key)
+        type: string
       - name: database.postgres.essDatabase
         value: $(vars.postgres_ess_database)
       - name: database.postgres.xidDatabase
         value: $(vars.postgres_xid_database)
       - name: database.postgres.sslMode
         value: $(vars.postgres_ssl_mode)
+      - name: database.postgres.maxConns
+        value: $(vars.postgres_max_conns)
+        type: auto
       - name: database.postgres.runMigrations
         value: $(vars.run_postgres_migrations)
         type: auto

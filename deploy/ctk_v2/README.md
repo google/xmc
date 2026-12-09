@@ -96,9 +96,11 @@ Enabling `Component/clickhouse` also makes ClickHouse a readiness dependency of 
 *   **`postgres`**: Spanner, its schema appliers, and the `spanner.googleapis.com` API are skipped. Point the workloads at your PostgreSQL instance with:
     *   **`postgres_host`**: PostgreSQL hostname reachable from the cluster.
     *   **`postgres_port`**: PostgreSQL port (default: `5432`).
-    *   **`postgres_user`** / **`postgres_password`**: Credentials used by the workloads.
+    *   **`postgres_user`** / **`postgres_password`**: Credentials used by the workloads when using the chart-managed `postgres-secret` Secret. Rotating `postgres_password` updates the `checksum/postgres-secret` pod annotation on all 8 DB-backed Deployments, triggering a rolling restart.
+    *   **`postgres_existing_secret`** / **`postgres_existing_secret_password_key`**: Name of a pre-existing Kubernetes Secret in the release namespace (and key inside it, default: `postgres-password`) holding the PostgreSQL password for externally managed credentials (e.g., ESO, Vault, Sealed Secrets, or `kubectl create secret`). When set, the chart skips rendering `postgres-secret` and `postgres_password` must remain empty. Out-of-band in-place rotations of an `existingSecret` require an operator rollout (`kubectl rollout restart`) or a controller such as Reloader.
     *   **`postgres_ess_database`** / **`postgres_xid_database`**: Databases for the Experiment State Server and XID service.
     *   **`postgres_ssl_mode`**: libpq `sslmode`. Empty uses the chart default (`verify-full`).
+    *   **`postgres_max_conns`**: Per-pool `POSTGRES_MAX_CONNS` limit rendered into `db-config` (`0`, default, uses the `pgxpool` default of `max(4, runtime.NumCPU())`). Because default HPAs (`ess` 3–10, `xid` 3–10) plus 6 single-replica services (`health-service` opens 2 pools) run 13–27 pools total, set a positive limit (e.g., `5`) to stay within managed PostgreSQL `max_connections`.
     *   **`run_postgres_migrations`**: Runs a Kubernetes `batch/v1` `Job` to apply PostgreSQL schema migrations (`xid` and `ess`) during Helm installs and upgrades (default: `true`).
 
 > **Note:** The `tools/dev_env` deploy and upgrade tooling skips Spanner schema migrations when `database_backend` is `postgres` (overridable via the `DB_BACKEND` environment variable); PostgreSQL schema migrations run in-cluster via the Helm migration `Job` when `run_postgres_migrations` is `true`.

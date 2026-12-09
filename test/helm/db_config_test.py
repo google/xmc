@@ -72,12 +72,22 @@ POSTGRES_REQUIRED_VALUES: dict[str, str] = {
 }
 
 
+def _annotation_checksum(manifest: str, annotation_key: str) -> str:
+    """Returns a pod template checksum annotation value from a rendered Deployment."""
+    match = re.search(rf"^\s*{re.escape(annotation_key)}: (\S+)$", manifest, re.MULTILINE)
+    if match is None:
+        raise AssertionError(f"{annotation_key} not found in the rendered manifest")
+    return match.group(1)
+
+
 def db_config_checksum(manifest: str) -> str:
     """Returns the checksum/db-config pod annotation of a rendered Deployment."""
-    match = re.search(r"^\s*checksum/db-config: (\S+)$", manifest, re.MULTILINE)
-    if match is None:
-        raise AssertionError("checksum/db-config not found in the rendered manifest")
-    return match.group(1)
+    return _annotation_checksum(manifest, "checksum/db-config")
+
+
+def postgres_secret_checksum(manifest: str) -> str:
+    """Returns the checksum/postgres-secret pod annotation of a rendered Deployment."""
+    return _annotation_checksum(manifest, "checksum/postgres-secret")
 
 
 class DbConfigChartTest(unittest.TestCase):
@@ -304,8 +314,8 @@ class DbConfigChartTest(unittest.TestCase):
                     "- name: POSTGRES_PASSWORD\n"
                     "          valueFrom:\n"
                     "            secretKeyRef:\n"
-                    "              name: postgres-secret\n"
-                    "              key: postgres-password",
+                    '              name: "postgres-secret"\n'
+                    '              key: "postgres-password"',
                     manifest,
                 )
 
@@ -335,6 +345,131 @@ class DbConfigChartTest(unittest.TestCase):
         )
         self.assertNotIn("kind: Secret", manifest)
         self.assertNotIn("s3cret", manifest)
+
+    def test_existing_secret_omits_postgres_secret_and_wires_workloads(self) -> None:
+        """existingSecret skips postgres-secret.yaml and wires custom Secret name/key into workloads."""
+        default_key_values = {
+            **ENABLE_OPTIONAL_DEPLOYMENTS,
+            **POSTGRES_REQUIRED_VALUES,
+            "database.postgres.existingSecret": "byo-pg-secret",
+        }
+        secret_manifest = render_template(POSTGRES_SECRET_TEMPLATE, default_key_values)
+        self.assertNotIn("kind: Secret", secret_manifest)
+        self.assertNotIn("name: postgres-secret", render_chart(default_key_values))
+        self.assertIn(
+            '              name: "byo-pg-secret"\n              key: "postgres-password"',
+            render_template(WORKLOAD_DEPLOYMENTS[0], default_key_values),
+        )
+
+        custom_key_values = {
+            **default_key_values,
+            "database.postgres.existingSecretPasswordKey": "db_pass",
+        }
+        for template in WORKLOAD_DEPLOYMENTS:
+            with self.subTest(template=template):
+                manifest = render_template(template, custom_key_values)
+                self.assertIn(
+                    "- name: POSTGRES_PASSWORD\n"
+                    "          valueFrom:\n"
+                    "            secretKeyRef:\n"
+                    '              name: "byo-pg-secret"\n'
+                    '              key: "db_pass"',
+                    manifest,
+                )
+
+    def test_existing_secret_and_password_are_mutually_exclusive(self) -> None:
+        """Setting both existingSecret and password fails for postgres but is ignored for spanner."""
+        for password in ("s3cret", "   "):
+            with self.subTest(password=password):
+                values = {
+                    **POSTGRES_REQUIRED_VALUES,
+                    "database.postgres.existingSecret": "byo-pg-secret",
+                    "database.postgres.password": password,
+                }
+                for template in (POSTGRES_SECRET_TEMPLATE, WORKLOAD_DEPLOYMENTS[0]):
+                    with self.assertRaises(RuntimeError) as raised:
+                        render_template(template, values)
+                    self.assertIn("mutually exclusive", str(raised.exception))
+
+        spanner_manifest = render_template(
+            POSTGRES_SECRET_TEMPLATE,
+            {
+                "database.postgres.existingSecret": "byo-pg-secret",
+                "database.postgres.password": "s3cret",
+            },
+        )
+        self.assertNotIn("kind: Secret", spanner_manifest)
+
+    def test_existing_secret_rejects_empty_password_key(self) -> None:
+        """existingSecret fails rendering when existingSecretPasswordKey is empty or null."""
+        for bad_key in ("", "   ", "null"):
+            with self.subTest(existingSecretPasswordKey=bad_key):
+                values = {
+                    **POSTGRES_REQUIRED_VALUES,
+                    "database.postgres.existingSecret": "byo-pg-secret",
+                    "database.postgres.existingSecretPasswordKey": bad_key,
+                }
+                with self.assertRaises(RuntimeError) as raised:
+                    render_template(POSTGRES_SECRET_TEMPLATE, values)
+                self.assertIn("existingSecretPasswordKey must be non-empty", str(raised.exception))
+
+    def test_workloads_restart_when_postgres_password_changes(self) -> None:
+        """Rotating database.postgres.password updates checksum/postgres-secret on all 8 Deployments."""
+        first_values = {
+            **ENABLE_OPTIONAL_DEPLOYMENTS,
+            **POSTGRES_REQUIRED_VALUES,
+            "database.postgres.password": "pw-initial",
+        }
+        rotated_values = {
+            **first_values,
+            "database.postgres.password": "pw-rotated",
+        }
+        for template in CHECKSUM_DEPLOYMENTS:
+            with self.subTest(template=template):
+                first_manifest = render_template(template, first_values)
+                rotated_manifest = render_template(template, rotated_values)
+                self.assertNotIn("pw-initial", first_manifest)
+                self.assertNotIn("pw-rotated", rotated_manifest)
+                self.assertNotEqual(
+                    postgres_secret_checksum(first_manifest),
+                    postgres_secret_checksum(rotated_manifest),
+                )
+
+    def test_postgres_max_conns_omitted_when_zero_or_unset(self) -> None:
+        """POSTGRES_MAX_CONNS is omitted from db-config when maxConns is unset, 0, empty, or null."""
+        for extra in (
+            {},
+            {"database.postgres.maxConns": "0"},
+            {"database.postgres.maxConns": " 0 "},
+            {"database.postgres.maxConns": ""},
+            {"database.postgres.maxConns": "null"},
+        ):
+            with self.subTest(extra=extra):
+                manifest = render_template(
+                    DB_CONFIG_TEMPLATE, {**POSTGRES_REQUIRED_VALUES, **extra}
+                )
+                self.assertNotIn("POSTGRES_MAX_CONNS", manifest)
+
+    def test_postgres_max_conns_renders_positive_integer(self) -> None:
+        """Positive database.postgres.maxConns renders POSTGRES_MAX_CONNS without scientific notation."""
+        for raw, expected in (("12", "12"), (" 15 ", "15"), ("2147483647", "2147483647")):
+            with self.subTest(maxConns=raw):
+                manifest = render_template(
+                    DB_CONFIG_TEMPLATE,
+                    {**POSTGRES_REQUIRED_VALUES, "database.postgres.maxConns": raw},
+                )
+                self.assertIn(f'POSTGRES_MAX_CONNS: "{expected}"', manifest)
+
+    def test_postgres_max_conns_rejects_invalid_values(self) -> None:
+        """Negative, fractional, non-numeric, boolean, and > int32 maxConns values fail rendering."""
+        for bad in ("-1", "-100", "10.5", " 10.5 ", "abc", "true", "2147483648", " 999999999999 "):
+            with self.subTest(maxConns=bad):
+                with self.assertRaises(RuntimeError) as raised:
+                    render_template(
+                        DB_CONFIG_TEMPLATE,
+                        {**POSTGRES_REQUIRED_VALUES, "database.postgres.maxConns": bad},
+                    )
+                self.assertIn("database.postgres.maxConns must be", str(raised.exception))
 
 
 if __name__ == "__main__":

@@ -27,6 +27,7 @@ spec:
     metadata:
       annotations:
         checksum/db-config: {{ include (print $.Template.BasePath "/db-config.yaml") . | sha256sum }}
+        checksum/postgres-secret: {{ include (print $.Template.BasePath "/postgres-secret.yaml") . | sha256sum }}
       labels:
         app: log-monitor
     spec:
