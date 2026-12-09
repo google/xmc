@@ -17,6 +17,7 @@ package storagetest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -92,20 +93,26 @@ func duplicateChart(base *dpb.Chart, chartID string, xid, wid int64) *dpb.Chart 
 // the stored dashboard (Owner, Title, Description, ChartIds, ChartLayout) is left unchanged.
 func AssertDuplicateDashboardRejected(ctx context.Context, t *testing.T, store storage.DashboardStore, base *dpb.Dashboard, inlineChart *dpb.Chart) {
 	t.Helper()
+	if err := verifyDuplicateDashboardRejected(ctx, store, base, inlineChart); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func verifyDuplicateDashboardRejected(ctx context.Context, store storage.DashboardStore, base *dpb.Dashboard, inlineChart *dpb.Chart) error {
 	dashID, err := validator.ValidateDashboardName(base.GetName())
 	if err != nil {
-		t.Fatalf("ValidateDashboardName(%q) failed: %v", base.GetName(), err)
+		return fmt.Errorf("ValidateDashboardName(%q) failed: %w", base.GetName(), err)
 	}
 	_, _, inlineChartID, err := validator.ValidateChartName(inlineChart.GetName())
 	if err != nil {
-		t.Fatalf("ValidateChartName(%q) failed: %v", inlineChart.GetName(), err)
+		return fmt.Errorf("ValidateChartName(%q) failed: %w", inlineChart.GetName(), err)
 	}
 	if err := store.CreateDashboard(ctx, base, nil); err != nil {
-		t.Fatalf("CreateDashboard(original) failed: %v", err)
+		return fmt.Errorf("CreateDashboard(original) failed: %w", err)
 	}
 	want, err := store.GetDashboard(ctx, dashID)
 	if err != nil {
-		t.Fatalf("GetDashboard(original) failed: %v", err)
+		return fmt.Errorf("GetDashboard(original) failed: %w", err)
 	}
 
 	otherOwner := "attacker@example.com"
@@ -125,13 +132,12 @@ func AssertDuplicateDashboardRejected(ctx context.Context, t *testing.T, store s
 			},
 		}
 	})
-	if err := store.CreateDashboard(ctx, crossOwnerDup, []*dpb.Chart{inlineChart}); !errors.Is(err, grpcerr.ErrAlreadyExists) || status.Code(err) != codes.AlreadyExists {
-		t.Fatalf("CreateDashboard(cross-owner duplicate) error = %v (code %v), want %v", err, status.Code(err), grpcerr.ErrAlreadyExists)
+	if err := attemptDuplicateDashboard(ctx, store, crossOwnerDup, []*dpb.Chart{inlineChart}, dashID, want, "cross-owner duplicate"); err != nil {
+		return err
 	}
 	if _, err := store.GetChart(ctx, inlineChartID); !errors.Is(err, grpcerr.ErrNotFound) {
-		t.Errorf("GetChart(%q) after rejected duplicate CreateDashboard error = %v, want %v", inlineChartID, err, grpcerr.ErrNotFound)
+		return fmt.Errorf("GetChart(%q) after rejected duplicate CreateDashboard error = %v, want %v", inlineChartID, err, grpcerr.ErrNotFound)
 	}
-	assertDashboardUnchanged(ctx, t, store, dashID, want, "cross-owner duplicate")
 
 	sameOwnerDup := prototest.Modify(base, func(d *dpb.Dashboard) {
 		d.Title = "Same-Owner Retry Title"
@@ -139,19 +145,19 @@ func AssertDuplicateDashboardRejected(ctx context.Context, t *testing.T, store s
 		d.ChartIds = nil
 		d.ChartLayout = &dpb.LayoutSpec{Type: dpb.LayoutSpec_GRID, Columns: 3}
 	})
-	if err := store.CreateDashboard(ctx, sameOwnerDup, nil); !errors.Is(err, grpcerr.ErrAlreadyExists) || status.Code(err) != codes.AlreadyExists {
-		t.Fatalf("CreateDashboard(same-owner duplicate) error = %v (code %v), want %v", err, status.Code(err), grpcerr.ErrAlreadyExists)
-	}
-	assertDashboardUnchanged(ctx, t, store, dashID, want, "same-owner duplicate")
+	return attemptDuplicateDashboard(ctx, store, sameOwnerDup, nil, dashID, want, "same-owner duplicate")
 }
 
-func assertDashboardUnchanged(ctx context.Context, t *testing.T, store storage.DashboardStore, dashID string, want *dpb.Dashboard, label string) {
-	t.Helper()
+func attemptDuplicateDashboard(ctx context.Context, store storage.DashboardStore, dup *dpb.Dashboard, inline []*dpb.Chart, dashID string, want *dpb.Dashboard, label string) error {
+	if err := store.CreateDashboard(ctx, dup, inline); !errors.Is(err, grpcerr.ErrAlreadyExists) || status.Code(err) != codes.AlreadyExists {
+		return fmt.Errorf("CreateDashboard(%s) error = %v (code %v), want %v", label, err, status.Code(err), grpcerr.ErrAlreadyExists)
+	}
 	got, err := store.GetDashboard(ctx, dashID)
 	if err != nil {
-		t.Fatalf("GetDashboard(after %s) failed: %v", label, err)
+		return fmt.Errorf("GetDashboard(after %s) failed: %w", label, err)
 	}
 	if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
-		t.Errorf("dashboard changed after rejected %s CreateDashboard (-want +got):\n%s", label, diff)
+		return fmt.Errorf("dashboard changed after rejected %s CreateDashboard (-want +got):\n%s", label, diff)
 	}
+	return nil
 }
