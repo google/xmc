@@ -66,6 +66,13 @@ dependencies = [
     "requests>=2.32.0",
 ]
 
+[project.optional-dependencies]
+# Installs google-vizier, used to build OSS Vizier study definitions that
+# xm_cloud.study converts.
+vizier = [
+    "google-vizier>=0.1.24",
+]
+
 [project.urls]
 Homepage = "https://github.com/google/xmc"
 
