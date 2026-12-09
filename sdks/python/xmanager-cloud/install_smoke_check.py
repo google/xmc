@@ -60,10 +60,13 @@ _SDK_MODULES = (
     "xm_cloud.cli",
     "xm_cloud.cli.arg_parsing",
     "xm_cloud.cli.credentials",
+    "xm_cloud.cli.experiment_client",
     "xm_cloud.cli.login_command",
     "xm_cloud.cli.logout_command",
     "xm_cloud.cli.loopback_callback",
     "xm_cloud.cli.main",
+    "xm_cloud.cli.restart_command",
+    "xm_cloud.cli.stop_command",
     "xm_cloud.cli.terminal_text",
 )
 _CONSOLE_SCRIPTS = ("xdash", "xmc")

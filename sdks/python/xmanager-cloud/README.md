@@ -4,9 +4,9 @@
 > This package is under construction and is **not published to PyPI yet**. Today it ships the
 > XMC gRPC client protos, the `experiment_state_server` gRPC client & auth layer, the
 > `xm_cloud.artifact` CRUD helpers, the bundled `xdash` SDK, `xm_cloud.dashboard`,
-> `xm_cloud.snapshot_code`, and the `xmc login` / `xmc logout` commands. The `xm_cloud` launcher,
-> the remaining `xmc` commands, and the `xmanager` dependency arrive in later changes. Until then,
-> set up launch environments with
+> `xm_cloud.snapshot_code`, and the `xmc` CLI (`login`, `logout`, `stop`, `restart`). The
+> `xm_cloud` launcher, `xmc list`/`launch`, and the `xmanager` dependency arrive in later changes.
+> Until then, set up launch environments with
 > [`deploy/cli/install_xmanager.py`](../../../deploy/cli/install_xmanager.py) as described in
 > [CLI Setup](../../../deploy/cli/README.md).
 
@@ -23,14 +23,18 @@ today, for example `xmanager_cloud.experiment_state_server.proto.api_pb2`.
 
 ## Command-line interface
 
-The `xmc` console script needs only the standard library, so it works without `xmanager`:
+The `xmc` console script works without `xmanager` (`login` and `logout` use only the standard library; `stop` and `restart` lazily load the bundled `experiment_state_server` gRPC client):
 
 | Command | Purpose |
 | :--- | :--- |
 | `xmc login [--no-browser] [--timeout SECONDS] [--status \| --print-token]` | Signs in to an XMC deployment (XMC `>= 0.16.0`) with a browser-based PKCE flow and caches the token |
 | `xmc logout [--all]` | Removes the cached token for the current deployment, or for every deployment with `--all` |
+| `xmc stop <experiment_id> [--timeout SECONDS]` | Stops all work units of an XMC experiment via `BatchStopWorkUnits` |
+| `xmc restart <experiment_id> [--timeout SECONDS]` | Restarts all work units of an XMC experiment via `BatchRestartWorkUnits` |
 
-Both commands find the deployment from `XMANAGER_ENDPOINT`, `XMC_API_URL`, `XMANAGER_UI_URL`, or
+`stop` and `restart` connect to `XMANAGER_ENDPOINT` and authenticate with `XMC_AUTH_TOKEN`, a cached `xmc login` token for that deployment, or IAP (`IAP_CLIENT_ID` + `XMC_CLIENT_SA`; see [Authentication & Experiment Access](../../../docs/authentication.md)).
+
+`login` and `logout` find the deployment from `XMANAGER_ENDPOINT`, `XMC_API_URL`, `XMANAGER_UI_URL`, or
 `XMC_DOMAIN`, and use the credentials file `$XMC_CREDENTIALS_FILE` or
 `$XDG_CONFIG_HOME/xmc/credentials.json` (default `~/.config/xmc/credentials.json`), the same
 file that `xmanager login` writes. Tokens are keyed by deployment origin, normalized the way
