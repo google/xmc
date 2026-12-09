@@ -16,6 +16,9 @@
 <div class="availability-container">
   <div class="availability-header">
     <h2 class="availability-title">Accelerator Quota &amp; Availability</h2>
+    @if (lastUpdatedText(); as updatedText) {
+      <span class="last-updated" data-testid="availability-last-updated">{{ updatedText }}</span>
+    }
     <button
       mat-stroked-button
       type="button"
@@ -28,15 +31,19 @@
     </button>
   </div>
 
-  @if (loading()) {
+  @if (errorMessage(); as error) {
+    <xmc-error-banner [message]="error" (retry)="loadAvailability()" />
+  }
+
+  @if (loading() && rows().length === 0) {
     <div class="state-message" data-testid="availability-loading">
       Loading accelerator quota and availability...
     </div>
-  } @else if (rows().length === 0) {
+  } @else if (rows().length === 0 && !errorMessage()) {
     <div class="state-message" data-testid="availability-empty">
       No accelerator resources found across ClusterQueues.
     </div>
-  } @else {
+  } @else if (rows().length > 0) {
     <div class="availability-content" data-testid="availability-content">
       <div class="accelerator-cards-grid" data-testid="availability-kpi-cards">
         @for (card of acceleratorCards(); track card.resourceType) {
@@ -55,7 +62,7 @@
                 data-testid="kpi-free"
                 [class.kpi-free-badge-empty]="card.freeCapacity === 0"
                 [title]="card.freeCapacity + ' Free Nominal'"
-                >{{ formatCompact(card.freeCapacity) }} Free</span
+                >{{ card.freeCapacity | compactNumber }} Free</span
               >
             </span>
             <span class="kpi-hero">
@@ -63,13 +70,13 @@
                 class="kpi-hero-primary"
                 data-testid="kpi-allocated"
                 [title]="card.allocated + ' Allocated'"
-                >{{ formatCompact(card.allocated) }} Allocated</span
+                >{{ card.allocated | compactNumber }} Allocated</span
               >
               <span
                 class="kpi-hero-secondary"
                 data-testid="kpi-total"
                 [title]="card.totalCapacity + ' Total Nominal'"
-                >/ {{ formatCompact(card.totalCapacity) }} Nominal</span
+                >/ {{ card.totalCapacity | compactNumber }} Nominal</span
               >
             </span>
             <span class="kpi-subtitle" data-testid="kpi-subtitle">
@@ -98,21 +105,49 @@
         </div>
       }
 
+      <div class="table-toolbar" data-testid="availability-toolbar">
+        <div class="filter-search">
+          <mat-icon class="filter-search-icon" aria-hidden="true">search</mat-icon>
+          <input
+            #filterInput
+            class="filter-input"
+            type="search"
+            placeholder="Filter by accelerator or queue..."
+            aria-label="Filter by accelerator or queue"
+            data-testid="availability-filter-input"
+            [value]="filterQuery()"
+            (input)="filterQuery.set(filterInput.value)"
+          />
+        </div>
+      </div>
+
       <div class="table-wrapper">
         <table class="availability-table" data-testid="availability-table">
           <thead>
             <tr>
-              <th>Accelerator Type</th>
-              <th>Queue</th>
-              <th class="num-col">Allocated</th>
-              <th class="num-col">Free Nominal Quota</th>
-              <th class="num-col">Total Nominal Quota</th>
-              <th class="num-col">Headroom w/ Cohort Borrowing</th>
+              @for (col of columnHeaders(); track col.key) {
+                <th [class.num-col]="col.numeric" [attr.aria-sort]="col.ariaSort">
+                  <button
+                    class="sort-header-btn"
+                    type="button"
+                    [attr.data-testid]="'sort-col-' + col.key"
+                    (click)="toggleSort(col.key)"
+                  >
+                    <span>{{ col.label }}</span>
+                    <mat-icon
+                      class="sort-icon"
+                      aria-hidden="true"
+                      [class.sort-icon-active]="col.isActive"
+                      >{{ col.sortIcon }}</mat-icon
+                    >
+                  </button>
+                </th>
+              }
             </tr>
           </thead>
           <tbody>
             @for (
-              row of visibleRows();
+              row of displayedRows();
               track row.resourceType + '|' + row.queueName + '|' + $index
             ) {
               <tr data-testid="availability-row">
@@ -120,10 +155,34 @@
                 <td>
                   <span class="pill pill-queue">{{ row.queueName }}</span>
                 </td>
-                <td class="num-col">{{ row.allocated }}</td>
-                <td class="num-col free-cell">{{ row.freeCapacity }}</td>
-                <td class="num-col">{{ row.totalCapacity }}</td>
-                <td class="num-col">{{ row.freeCapacityWithBorrowing }}</td>
+                <td class="num-col" [attr.title]="row.allocated | number">
+                  {{ row.allocated | compactNumber }}
+                </td>
+                <td class="num-col free-cell" [attr.title]="row.freeCapacity | number">
+                  {{ row.freeCapacity | compactNumber }}
+                </td>
+                <td class="num-col" [attr.title]="row.totalCapacity | number">
+                  {{ row.totalCapacity | compactNumber }}
+                </td>
+                <td class="num-col" [attr.title]="row.freeCapacityWithBorrowing | number">
+                  {{ row.freeCapacityWithBorrowing | compactNumber }}
+                </td>
+              </tr>
+            } @empty {
+              <tr>
+                <td [attr.colspan]="columnHeaders().length">
+                  <div class="state-message filtered-empty" data-testid="availability-no-matches">
+                    <span>No queues match the current filters.</span>
+                    <button
+                      mat-stroked-button
+                      type="button"
+                      data-testid="availability-reset-filters-btn"
+                      (click)="resetFilters()"
+                    >
+                      Reset filters
+                    </button>
+                  </div>
+                </td>
               </tr>
             }
           </tbody>

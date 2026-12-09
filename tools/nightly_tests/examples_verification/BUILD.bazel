@@ -85,6 +85,7 @@ py_binary(
     srcs = ["admin_panel_ui_test.py"],
     imports = ["../../.."],
     deps = [
+        "//tools/nightly_tests/verification:admin_panel_health",
         "//tools/nightly_tests/verification:ess_session",
         "//tools/nightly_tests/verification:ui_entities_validator_lib",
         "//tools/nightly_tests/verification:verification_report",
