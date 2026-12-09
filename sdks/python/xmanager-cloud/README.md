@@ -4,7 +4,7 @@
 > This package is under construction and is **not published to PyPI yet**. Today it ships the
 > XMC gRPC client protos, the `experiment_state_server` gRPC client & auth layer, the
 > `xm_cloud.artifact` CRUD helpers, the bundled `xdash` SDK, `xm_cloud.dashboard`,
-> `xm_cloud.snapshot_code`, and the `xmc` CLI (`login`, `logout`, `list`, `stop`, `restart`). The
+> `xm_cloud.snapshot_code`, `xm_cloud.study`, and the `xmc` CLI (`login`, `logout`, `list`, `stop`, `restart`). The
 > `xm_cloud` launcher, `xmc launch`, and the `xmanager` dependency arrive in later changes. Until
 > then, set up launch environments with
 > [`deploy/cli/install_xmanager.py`](../../../deploy/cli/install_xmanager.py) as described in
@@ -15,7 +15,7 @@
 | Top-level module | Source | Contents |
 | :--- | :--- | :--- |
 | `xmanager_cloud` | [`src/xmanager_cloud/`](src/xmanager_cloud/) plus protos compiled at build time | `experiment_state_server.experiment_state_api` gRPC client & auth, plus `experiment_state_server.proto`, `xid_service.proto`, and `dashboard_service.proto` generated `*_pb2` / `*_pb2_grpc` modules |
-| `xm_cloud` | [`src/xm_cloud/`](src/xm_cloud/) | `xm_cloud.artifact` CRUD helpers, dashboard wrappers (`xm_cloud.dashboard`: `Plot`, `Chart`, `Dashboard`), code/launch-script snapshotting (`xm_cloud.snapshot_code`), and the `xmc` console script ([Command-line interface](#command-line-interface)) |
+| `xm_cloud` | [`src/xm_cloud/`](src/xm_cloud/) | `xm_cloud.artifact` CRUD helpers, dashboard wrappers (`xm_cloud.dashboard`: `Plot`, `Chart`, `Dashboard`), code/launch-script snapshotting (`xm_cloud.snapshot_code`), HPO study wrapper (`xm_cloud.study` / `xm_cloud.Study`), and the `xmc` console script ([Command-line interface](#command-line-interface)) |
 | `xdash` | [`sdks/python/xdash/`](../xdash/), copied at build time | Dashboard SDK and the `xdash` console script ([README](../xdash/README.md)) |
 
 The generated modules keep the import paths that `install_xmanager.py` and the examples use
@@ -92,7 +92,7 @@ Environments without `xmanager` are unaffected.
 ## Testing
 
 - `bazel test //sdks/python/xmanager-cloud/...` covers the build staging, smoke-check
-  tooling, and `xm_cloud.cli` unit tests.
+  tooling, `xm_cloud._study`, and `xm_cloud.cli` unit tests.
 - [`xmanager-cloud-package.yml`](../../../.github/workflows/xmanager-cloud-package.yml) builds the
   wheel and sdist, installs each into clean virtualenvs on Python 3.11–3.14 against the
   protobuf floor (`5.29.6`) and the latest `<7` release, then runs
