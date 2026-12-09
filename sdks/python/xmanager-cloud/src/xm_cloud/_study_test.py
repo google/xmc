@@ -696,6 +696,26 @@ class StudyPyVizierTest(unittest.TestCase):
         self.assertEqual(proto.parameters[0].double_value_spec.min_value, 0.01)
         self.assertEqual(proto.parameters[0].double_value_spec.max_value, 0.1)
 
+    def test_rejects_int_enum_observation_noise_by_name(self) -> None:
+        class _ProtoObservationNoise(enum.IntEnum):
+            OBSERVATION_NOISE_UNSPECIFIED = 0
+            LOW = 1
+            HIGH = 2
+
+        for member, expected in (
+            (_ProtoObservationNoise.LOW, "observation_noise LOW"),
+            (_ProtoObservationNoise.HIGH, "observation_noise HIGH"),
+        ):
+            with self.subTest(member=member):
+                cfg = vz.StudyConfig(
+                    vz.SearchSpace([vz.integer("p", 0, 1)]),
+                    [_ACCURACY],
+                    algorithm="RANDOM_SEARCH",
+                    observation_noise=member,
+                )
+                with self.assertRaisesRegex(ValueError, expected):
+                    xm_cloud.study(cfg, max_trial_budget=5)
+
 
 class StudyRealProtoTest(unittest.TestCase):
     """Exercises real compiled study_pb2 when running against an installed wheel."""

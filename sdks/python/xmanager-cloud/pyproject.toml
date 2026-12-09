@@ -70,7 +70,7 @@ dependencies = [
 # Installs google-vizier, used to build OSS Vizier study definitions that
 # xm_cloud.study converts.
 vizier = [
-    "google-vizier",
+    "google-vizier>=0.1.24",
 ]
 
 [project.urls]

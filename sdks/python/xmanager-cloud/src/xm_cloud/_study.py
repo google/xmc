@@ -195,15 +195,14 @@ def _is_configured(cfg: Any) -> bool:
 
 
 def _check_enum(val: Any, field: str, ok: tuple[str, ...], ints: dict[int, str]) -> None:
-    if val is None or _name(val) in ok:
+    name = _name(val)
+    if name is None or name in ok:
         return
-    if not isinstance(val, bool) and isinstance(val, int):
-        if val in (0, 1):
+    if not isinstance(name, bool) and isinstance(name, int):
+        if name in (0, 1):
             return
-        val = ints.get(val, val)
-    else:
-        val = _name(val)
-    raise ValueError(f"Unsupported {field} {val}.")
+        name = ints.get(name, name)
+    raise ValueError(f"Unsupported {field} {name}.")
 
 
 def _is_configured_automated_stopping(cfg: Any) -> bool:
