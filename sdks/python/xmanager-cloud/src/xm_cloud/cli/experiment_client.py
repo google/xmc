@@ -139,12 +139,15 @@ def format_cli_error(exc: BaseException) -> str:
     code_fn = getattr(exc, "code", None)
     details_fn = getattr(exc, "details", None)
     if callable(code_fn) and callable(details_fn):
-        code_obj = code_fn()
-        code_name = getattr(code_obj, "name", str(code_obj))
-        details = details_fn()
-        if details:
-            return _sanitize_single_line(f"{code_name}: {details}")
-        return _sanitize_single_line(str(code_name))
+        try:
+            code_obj = code_fn()
+            code_name = getattr(code_obj, "name", str(code_obj))
+            details = details_fn()
+            if details:
+                return _sanitize_single_line(f"{code_name}: {details}")
+            return _sanitize_single_line(str(code_name))
+        except Exception:
+            return _sanitize_single_line(str(exc) or type(exc).__name__)
     return _sanitize_single_line(str(exc) or type(exc).__name__)
 
 

@@ -119,6 +119,30 @@ class ExperimentClientTest(unittest.TestCase):
         )
         self.assertEqual(experiment_client.format_cli_error(ValueError()), "ValueError")
 
+    def test_format_cli_error_falls_back_when_code_or_details_raises(self) -> None:
+        class _BrokenCodeError(Exception):
+            def code(self, required_arg: str) -> object:
+                return required_arg
+
+            def details(self) -> str:
+                return "unused"
+
+        class _BrokenDetailsError(Exception):
+            def code(self) -> object:
+                return types.SimpleNamespace(name="INTERNAL")
+
+            def details(self) -> str:
+                raise RuntimeError("broken details")
+
+        self.assertEqual(
+            experiment_client.format_cli_error(_BrokenCodeError("fallback\nmsg")),
+            "fallback\\nmsg",
+        )
+        self.assertEqual(
+            experiment_client.format_cli_error(_BrokenDetailsError()),
+            "_BrokenDetailsError",
+        )
+
     def test_run_batch_work_unit_action_flushes_progress_and_catches_expected_errors(self) -> None:
         out, err = io.StringIO(), io.StringIO()
         api = mock.Mock()
