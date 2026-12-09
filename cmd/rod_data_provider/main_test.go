@@ -198,28 +198,28 @@ func TestBuildHTTPServerProbes(t *testing.T) {
 			if tt.wantNoLeakText != "" && strings.Contains(rec.Body.String(), tt.wantNoLeakText) {
 				t.Errorf("%s body %q leaked sensitive detail %q", tt.path, rec.Body.String(), tt.wantNoLeakText)
 			}
-			if fakeDB != nil {
-				if fakeDB.called != tt.wantDBCalled {
-					t.Errorf("dbHealth.CheckReady called = %v, want %v", fakeDB.called, tt.wantDBCalled)
-				}
-				if fakeDB.called {
-					deadline, ok := fakeDB.gotCtx.Deadline()
-					if !ok {
-						t.Error("dbHealth.CheckReady context has no deadline, want readinessTimeout bound")
-					} else if remaining := deadline.Sub(before); remaining <= 0 || remaining > readinessTimeout+time.Second {
-						t.Errorf("dbHealth.CheckReady deadline offset = %v, want within (0, %v]", remaining, readinessTimeout)
-					}
-				}
+			if fakeDB != nil && fakeDB.called != tt.wantDBCalled {
+				t.Errorf("dbHealth.CheckReady called = %v, want %v", fakeDB.called, tt.wantDBCalled)
+			}
+			if fakeDB != nil && fakeDB.called {
+				assertReadinessDeadline(t, "dbHealth.CheckReady", fakeDB.gotCtx, before)
 			}
 			if fc != nil && tt.path == "/readyz" {
-				deadline, ok := fc.gotCtx.Deadline()
-				if !ok {
-					t.Error("WaitForCacheSync context has no deadline, want readinessTimeout bound")
-				} else if remaining := deadline.Sub(before); remaining <= 0 || remaining > readinessTimeout+time.Second {
-					t.Errorf("WaitForCacheSync deadline offset = %v, want within (0, %v]", remaining, readinessTimeout)
-				}
+				assertReadinessDeadline(t, "WaitForCacheSync", fc.gotCtx, before)
 			}
 		})
+	}
+}
+
+func assertReadinessDeadline(t *testing.T, checkName string, ctx context.Context, before time.Time) {
+	t.Helper()
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		t.Errorf("%s context has no deadline, want readinessTimeout bound", checkName)
+		return
+	}
+	if remaining := deadline.Sub(before); remaining <= 0 || remaining > readinessTimeout+time.Second {
+		t.Errorf("%s deadline offset = %v, want within (0, %v]", checkName, remaining, readinessTimeout)
 	}
 }
 
