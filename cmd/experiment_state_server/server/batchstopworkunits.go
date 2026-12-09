@@ -77,45 +77,7 @@ func (h *WorkUnitHandler) BatchStopWorkUnits(ctx context.Context, req *msgpb.Bat
 	}
 
 	// 5. Prepare stop operations and enqueue all stop tasks in one batch.
-	var multiErr error
-	prepared := make([]preparedWorkUnitStop, 0, len(workUnits))
-	for _, workUnit := range workUnits {
-		wuCtx := logging.WithWorkUnitName(ctx, workUnit.GetName())
-		item, err := h.prepareWorkUnitStop(wuCtx, workUnit, email)
-		if err != nil {
-			multiErr = errors.Join(multiErr, err)
-			continue
-		}
-		prepared = append(prepared, item)
-	}
-
-	var successfulOperations []*lropb.Operation
-	var execUpdates []*storage.WorkUnitExecutionUpdate
-	if len(prepared) > 0 {
-		tasks := make([]client.WorkUnitTask, len(prepared))
-		for i, item := range prepared {
-			tasks[i] = client.WorkUnitTask{
-				Target:        item.workUnit.GetCurrentWorkUnitExecution().GetName(),
-				WorkUnit:      item.workUnit,
-				Action:        client.DeleteAction(),
-				OperationName: item.operation.GetName(),
-			}
-		}
-		logging.Info(ctx, "Adding stop requests for work units to the queue", "count", len(tasks))
-		results := h.actuator.EnqueueWorkUnitTasks(ctx, tasks)
-
-		for i, item := range prepared {
-			wuCtx := logging.WithWorkUnitName(ctx, item.workUnit.GetName())
-			if err := enqueueResult(results, i); err != nil {
-				h.stopOperationOnError(wuCtx, item.operation, err)
-				multiErr = errors.Join(multiErr, h.handleEnqueueActionError(wuCtx, "stop", item.workUnit, item.xid, item.wid, msgpb.StructuredMessage_ERROR, err))
-				continue
-			}
-			logging.Info(wuCtx, "Added stop request for work unit to the queue", "operation", item.operation.GetName())
-			successfulOperations = append(successfulOperations, item.operation)
-			execUpdates = append(execUpdates, buildStopExecutionUpdate(item.workUnit, item.wid, item.eid, email))
-		}
-	}
+	successfulOperations, execUpdates, multiErr := h.enqueueWorkUnitStops(ctx, workUnits, email)
 
 	// 6. Update the work unit execution statuses to STOPPING for all work units that were
 	// successfully processed.
@@ -183,6 +145,52 @@ type preparedWorkUnitStop struct {
 	wid       int64
 	eid       int64
 	operation *lropb.Operation
+}
+
+// enqueueWorkUnitStops prepares STOP operations for each work unit, enqueues all tasks in a single
+// pipelined batch call, and returns the successful operations, execution updates, and any joined errors.
+func (h *WorkUnitHandler) enqueueWorkUnitStops(ctx context.Context, workUnits []*msgpb.WorkUnit, email string) ([]*lropb.Operation, []*storage.WorkUnitExecutionUpdate, error) {
+	var multiErr error
+	prepared := make([]preparedWorkUnitStop, 0, len(workUnits))
+	for _, workUnit := range workUnits {
+		wuCtx := logging.WithWorkUnitName(ctx, workUnit.GetName())
+		item, err := h.prepareWorkUnitStop(wuCtx, workUnit, email)
+		if err != nil {
+			multiErr = errors.Join(multiErr, err)
+			continue
+		}
+		prepared = append(prepared, item)
+	}
+	if len(prepared) == 0 {
+		return nil, nil, multiErr
+	}
+
+	tasks := make([]client.WorkUnitTask, len(prepared))
+	for i, item := range prepared {
+		tasks[i] = client.WorkUnitTask{
+			Target:        item.workUnit.GetCurrentWorkUnitExecution().GetName(),
+			WorkUnit:      item.workUnit,
+			Action:        client.DeleteAction(),
+			OperationName: item.operation.GetName(),
+		}
+	}
+	logging.Info(ctx, "Adding stop requests for work units to the queue", "count", len(tasks))
+	results := h.actuator.EnqueueWorkUnitTasks(ctx, tasks)
+
+	var successfulOperations []*lropb.Operation
+	var execUpdates []*storage.WorkUnitExecutionUpdate
+	for i, item := range prepared {
+		wuCtx := logging.WithWorkUnitName(ctx, item.workUnit.GetName())
+		if err := enqueueResult(results, i); err != nil {
+			h.stopOperationOnError(wuCtx, item.operation, err)
+			multiErr = errors.Join(multiErr, h.handleEnqueueActionError(wuCtx, "stop", item.workUnit, item.xid, item.wid, msgpb.StructuredMessage_ERROR, err))
+			continue
+		}
+		logging.Info(wuCtx, "Added stop request for work unit to the queue", "operation", item.operation.GetName())
+		successfulOperations = append(successfulOperations, item.operation)
+		execUpdates = append(execUpdates, buildStopExecutionUpdate(item.workUnit, item.wid, item.eid, email))
+	}
+	return successfulOperations, execUpdates, multiErr
 }
 
 // prepareWorkUnitStop validates a work unit's current execution name and creates its STOP operation.

@@ -84,48 +84,8 @@ func (h *WorkUnitHandler) BatchRestartWorkUnits(ctx context.Context, req *msgpb.
 	}
 
 	// 8. Prepare restart operations for each work unit and enqueue all restart tasks in one batch.
-	prepared := make([]preparedWorkUnitRestart, 0, len(workUnits))
-	for _, workUnit := range workUnits {
-		item, err := h.prepareWorkUnitRestartItem(ctx, workUnit, restartedExecutions, email, xid)
-		if err != nil {
-			multiErr = errors.Join(multiErr, err)
-			continue
-		}
-		prepared = append(prepared, item)
-	}
-
-	var successfulOperations []*lropb.Operation
-	if len(prepared) > 0 {
-		priority := experiment.GetPriority()
-		tasks := make([]client.WorkUnitTask, len(prepared))
-		for i, item := range prepared {
-			tasks[i] = client.WorkUnitTask{
-				Target:        item.oldExecutionName,
-				WorkUnit:      item.workUnit,
-				Action:        client.RestartAction(priority, email),
-				OperationName: item.operation.GetName(),
-			}
-		}
-		logging.Info(ctx, "Adding restart requests for work units to the queue", "count", len(tasks))
-		results := h.actuator.EnqueueWorkUnitTasks(ctx, tasks)
-
-		for i, item := range prepared {
-			wuCtx := logging.WithWorkUnitName(ctx, item.workUnit.GetName())
-			if err := enqueueResult(results, i); err != nil {
-				logging.Error(wuCtx, "Failed to enqueue restart request for work unit", "error", err)
-				h.stopOperationOnError(wuCtx, item.operation, err)
-				enqueueErr := fmt.Errorf("failed to enqueue restart request for work unit %s: %w: %w", item.workUnit.GetName(), grpcerr.ErrInternal, err)
-				if valErr := h.recordRestartFailureStatus(wuCtx, xid, item.wid, item.workUnit); valErr != nil {
-					multiErr = errors.Join(multiErr, valErr)
-					continue
-				}
-				multiErr = errors.Join(multiErr, enqueueErr)
-				continue
-			}
-			logging.Info(wuCtx, "Added restart request for work unit to the queue", "operation", item.operation.GetName())
-			successfulOperations = append(successfulOperations, item.operation)
-		}
-	}
+	successfulOperations, enqueueErr := h.enqueueWorkUnitRestarts(ctx, workUnits, restartedExecutions, email, experiment.GetPriority(), xid)
+	multiErr = errors.Join(multiErr, enqueueErr)
 
 	// 9. If there were any errors, return them.
 	if multiErr != nil {
@@ -149,6 +109,55 @@ type preparedWorkUnitRestart struct {
 	wid              int64
 	oldExecutionName string
 	operation        *lropb.Operation
+}
+
+// enqueueWorkUnitRestarts prepares RESTART operations for each work unit, enqueues all tasks in a
+// single pipelined batch call, and returns the successful operations and any joined errors.
+func (h *WorkUnitHandler) enqueueWorkUnitRestarts(ctx context.Context, workUnits []*msgpb.WorkUnit, restartedExecutions map[int64]*msgpb.WorkUnitExecution, email string, priority msgpb.Priority, xid int64) ([]*lropb.Operation, error) {
+	var multiErr error
+	prepared := make([]preparedWorkUnitRestart, 0, len(workUnits))
+	for _, workUnit := range workUnits {
+		item, err := h.prepareWorkUnitRestartItem(ctx, workUnit, restartedExecutions, email, xid)
+		if err != nil {
+			multiErr = errors.Join(multiErr, err)
+			continue
+		}
+		prepared = append(prepared, item)
+	}
+	if len(prepared) == 0 {
+		return nil, multiErr
+	}
+
+	tasks := make([]client.WorkUnitTask, len(prepared))
+	for i, item := range prepared {
+		tasks[i] = client.WorkUnitTask{
+			Target:        item.oldExecutionName,
+			WorkUnit:      item.workUnit,
+			Action:        client.RestartAction(priority, email),
+			OperationName: item.operation.GetName(),
+		}
+	}
+	logging.Info(ctx, "Adding restart requests for work units to the queue", "count", len(tasks))
+	results := h.actuator.EnqueueWorkUnitTasks(ctx, tasks)
+
+	var successfulOperations []*lropb.Operation
+	for i, item := range prepared {
+		wuCtx := logging.WithWorkUnitName(ctx, item.workUnit.GetName())
+		if err := enqueueResult(results, i); err != nil {
+			logging.Error(wuCtx, "Failed to enqueue restart request for work unit", "error", err)
+			h.stopOperationOnError(wuCtx, item.operation, err)
+			enqueueErr := fmt.Errorf("failed to enqueue restart request for work unit %s: %w: %w", item.workUnit.GetName(), grpcerr.ErrInternal, err)
+			if valErr := h.recordRestartFailureStatus(wuCtx, xid, item.wid, item.workUnit); valErr != nil {
+				multiErr = errors.Join(multiErr, valErr)
+				continue
+			}
+			multiErr = errors.Join(multiErr, enqueueErr)
+			continue
+		}
+		logging.Info(wuCtx, "Added restart request for work unit to the queue", "operation", item.operation.GetName())
+		successfulOperations = append(successfulOperations, item.operation)
+	}
+	return successfulOperations, multiErr
 }
 
 func (h *WorkUnitHandler) prepareWorkUnitRestartItem(ctx context.Context, workUnit *msgpb.WorkUnit, restartedExecutions map[int64]*msgpb.WorkUnitExecution, email string, xid int64) (preparedWorkUnitRestart, error) {
