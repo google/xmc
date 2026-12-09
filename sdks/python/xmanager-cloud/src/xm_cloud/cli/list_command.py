@@ -156,9 +156,9 @@ def _failed_work_units_count(experiment: Any, failed_state: int) -> int:
     if status is None:
         return 0
     return sum(
-        int(state_count.count)
+        int(getattr(state_count, "count", 0))
         for state_count in getattr(status, "child_state_counts", ())
-        if state_count.state == failed_state
+        if getattr(state_count, "state", None) == failed_state
     )
 
 
@@ -188,7 +188,7 @@ def _format_table(experiments: Sequence[Any], status_pb2: Any) -> str:
                 str(_failed_work_units_count(exp, failed_state)),
             )
         )
-    widths = [max(len(h), *(len(row[i]) for row in rows)) for i, h in enumerate(_HEADERS)]
+    widths = [max([len(h)] + [len(row[i]) for row in rows]) for i, h in enumerate(_HEADERS)]
     lines = [
         "  ".join(h.ljust(widths[i]) for i, h in enumerate(_HEADERS)).rstrip(),
         "  ".join("-" * w for w in widths),

@@ -212,7 +212,13 @@ class ListCommandTest(unittest.TestCase):
                         0,
                         tzinfo=datetime.timezone(datetime.timedelta(hours=-5)),
                     ),
-                    status=types.SimpleNamespace(active_state=0, child_state_counts=[]),
+                    status=types.SimpleNamespace(
+                        active_state=0,
+                        child_state_counts=[
+                            types.SimpleNamespace(state=11),
+                            types.SimpleNamespace(count=5),
+                        ],
+                    ),
                 ),
             ],
             next_page_token="",
@@ -232,6 +238,13 @@ class ListCommandTest(unittest.TestCase):
         self.assertIn("INACTIVE", lines[3])
         self.assertIn("UNKNOWN(77)", lines[4])
         self.assertIn("OverflowDateTime", lines[5])
+
+    def test_format_table_handles_empty_sequence(self) -> None:
+        table = list_command._format_table([], None)
+        lines = table.splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIn("XID", lines[0])
+        self.assertTrue(all(ch in "- " for ch in lines[1]))
 
     def test_rejects_invalid_flags_and_surrogates(self) -> None:
         api = mock.Mock()
