@@ -168,6 +168,28 @@ def packaging_failures() -> dict[str, str]:
     return {"packaged tests": ", ".join(shipped)} if shipped else {}
 
 
+def version_failures() -> dict[str, str]:
+    """Checks that ``xmanager_cloud.__version__`` matches installed metadata.
+
+    Returns:
+        ``{"xmanager_cloud.__version__": reason}`` on mismatch or missing
+        export; empty when it matches ``importlib.metadata.version``.
+    """
+    label = "xmanager_cloud.__version__"
+    try:
+        expected = metadata.version(_DISTRIBUTION)
+    except metadata.PackageNotFoundError:
+        return {label: f"{_DISTRIBUTION} is not installed"}
+    try:
+        module = importlib.import_module("xmanager_cloud")
+    except Exception as err:
+        return {label: f"{type(err).__name__}: {err}"}
+    actual = getattr(module, "__version__", None)
+    if actual != expected:
+        return {label: f"expected {expected!r}, got {actual!r}"}
+    return {}
+
+
 def main() -> int:
     """Runs the smoke check and prints a JSON summary.
 
@@ -185,6 +207,7 @@ def main() -> int:
         **import_failures(modules, installed_root),
         **environment_failures(),
         **packaging_failures(),
+        **version_failures(),
     }
     summary = {"status": "failure" if failures else "success", "checked": len(modules)}
     print(json.dumps({**summary, "failures": failures}, indent=2))

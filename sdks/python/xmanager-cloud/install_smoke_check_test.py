@@ -270,12 +270,47 @@ class PackagingFailuresTest(InstallSmokeCheckTestCase):
         self.assertEqual(failures, {"packaged tests": "xmanager-cloud is not installed"})
 
 
+class VersionFailuresTest(InstallSmokeCheckTestCase):
+    def test_matching_version_passes(self) -> None:
+        fake_mod = types.SimpleNamespace(__version__="1.2.3rc1")
+        with (
+            mock.patch.object(install_smoke_check.metadata, "version", return_value="1.2.3rc1"),
+            mock.patch.object(
+                install_smoke_check.importlib, "import_module", return_value=fake_mod
+            ),
+        ):
+            self.assertEqual(install_smoke_check.version_failures(), {})
+
+    def test_mismatched_version_fails(self) -> None:
+        fake_mod = types.SimpleNamespace(__version__="1.0.0.dev0")
+        with (
+            mock.patch.object(install_smoke_check.metadata, "version", return_value="1.2.3rc1"),
+            mock.patch.object(
+                install_smoke_check.importlib, "import_module", return_value=fake_mod
+            ),
+        ):
+            self.assertEqual(
+                install_smoke_check.version_failures(),
+                {"xmanager_cloud.__version__": "expected '1.2.3rc1', got '1.0.0.dev0'"},
+            )
+
+    def test_missing_distribution_fails(self) -> None:
+        with mock.patch.object(
+            install_smoke_check.metadata, "version", side_effect=metadata.PackageNotFoundError
+        ):
+            self.assertEqual(
+                install_smoke_check.version_failures(),
+                {"xmanager_cloud.__version__": "xmanager-cloud is not installed"},
+            )
+
+
 class MainTest(InstallSmokeCheckTestCase):
     def _main(
         self,
         import_failures: dict[str, str],
         env_failures: dict[str, str] | None = None,
         packaging_failures: dict[str, str] | None = None,
+        version_failures: dict[str, str] | None = None,
     ) -> tuple[int, dict[str, object]]:
         with (
             mock.patch.object(build_staging, "resolve_source_layout"),
@@ -286,6 +321,9 @@ class MainTest(InstallSmokeCheckTestCase):
             ),
             mock.patch.object(
                 install_smoke_check, "packaging_failures", return_value=packaging_failures or {}
+            ),
+            mock.patch.object(
+                install_smoke_check, "version_failures", return_value=version_failures or {}
             ),
             mock.patch("builtins.print") as printed,
         ):
