@@ -23,35 +23,12 @@ repair a dependency and only throws away a warm process.
 
 import unittest
 
-from chart_test_lib import render_template, require_helm
+from chart_test_lib import probe_settings, render_template, require_helm
 
 DASHBOARD_DEPLOYMENT = "templates/dashboard-service/deployment.yaml"
 
 # Mirrors readinessTimeout in cmd/dashboard_service/main.go, in seconds.
 READINESS_TIMEOUT_SECONDS = 5
-
-
-def probe_settings(manifest: str, probe_name: str) -> dict[str, str]:
-    """Returns the settings under one probe block of a rendered deployment.
-
-    Nested keys are flattened, so httpGet.path arrives as "path". The manifests are small and
-    uniformly indented, which makes reading the block line by line cheaper than teaching the CI
-    runner about a YAML parser it needs for nothing else.
-    """
-    lines = manifest.splitlines()
-    starts = [i for i, line in enumerate(lines) if line.strip() == f"{probe_name}:"]
-    if not starts:
-        raise AssertionError(f"{probe_name} is missing from the rendered deployment")
-
-    settings: dict[str, str] = {}
-    indent = len(lines[starts[0]]) - len(lines[starts[0]].lstrip())
-    for line in lines[starts[0] + 1 :]:
-        if len(line) - len(line.lstrip()) <= indent:
-            break
-        key, _, value = line.strip().partition(": ")
-        if value:
-            settings[key] = value
-    return settings
 
 
 class DashboardServiceProbesTest(unittest.TestCase):
