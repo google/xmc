@@ -80,7 +80,11 @@ func (h *WorkUnitHandler) BatchRestartWorkUnits(ctx context.Context, req *msgpb.
 	experiment, err := h.storage.FetchExperiment(ctx, xid)
 	if err != nil {
 		logging.Error(ctx, "Failed to get experiment priority", "error", err)
-		multiErr = errors.Join(multiErr, fmt.Errorf("failed to get experiment priority: %w: %w", grpcerr.ErrInternal, err))
+		return nil, errors.Join(multiErr, fmt.Errorf("failed to get experiment priority: %w: %w", grpcerr.ErrInternal, err))
+	}
+	if experiment == nil {
+		logging.Error(ctx, "Failed to get experiment priority: experiment is nil")
+		return nil, errors.Join(multiErr, fmt.Errorf("failed to get experiment priority: %w", grpcerr.ErrInternal))
 	}
 
 	// 8. Prepare restart operations for each work unit and enqueue all restart tasks in one batch.
@@ -144,14 +148,8 @@ func (h *WorkUnitHandler) enqueueWorkUnitRestarts(ctx context.Context, workUnits
 	for i, item := range prepared {
 		wuCtx := logging.WithWorkUnitName(ctx, item.workUnit.GetName())
 		if err := enqueueResult(results, i); err != nil {
-			logging.Error(wuCtx, "Failed to enqueue restart request for work unit", "error", err)
 			h.stopOperationOnError(wuCtx, item.operation, err)
-			enqueueErr := fmt.Errorf("failed to enqueue restart request for work unit %s: %w: %w", item.workUnit.GetName(), grpcerr.ErrInternal, err)
-			if valErr := h.recordRestartFailureStatus(wuCtx, xid, item.wid, item.workUnit); valErr != nil {
-				multiErr = errors.Join(multiErr, valErr)
-				continue
-			}
-			multiErr = errors.Join(multiErr, enqueueErr)
+			multiErr = errors.Join(multiErr, h.handleEnqueueActionError(wuCtx, "restart", item.workUnit, xid, item.wid, msgpb.StructuredMessage_FATAL, err))
 			continue
 		}
 		logging.Info(wuCtx, "Added restart request for work unit to the queue", "operation", item.operation.GetName())
@@ -190,10 +188,7 @@ func (h *WorkUnitHandler) prepareWorkUnitRestartItem(ctx context.Context, workUn
 	if err != nil {
 		logging.Error(ctx, "Failed to add work unit operation", "error", err)
 		addOpErr := fmt.Errorf("failed to add work unit operation: %w: %w", grpcerr.ErrInternal, err)
-		if valErr := h.recordRestartFailureStatus(ctx, xid, wid, workUnit); valErr != nil {
-			return preparedWorkUnitRestart{}, valErr
-		}
-		return preparedWorkUnitRestart{}, addOpErr
+		return preparedWorkUnitRestart{}, h.handleEnqueueActionError(ctx, "restart", workUnit, xid, wid, msgpb.StructuredMessage_FATAL, addOpErr)
 	}
 
 	return preparedWorkUnitRestart{
@@ -202,25 +197,6 @@ func (h *WorkUnitHandler) prepareWorkUnitRestartItem(ctx context.Context, workUn
 		oldExecutionName: oldExecutionName,
 		operation:        operation,
 	}, nil
-}
-
-func (h *WorkUnitHandler) recordRestartFailureStatus(ctx context.Context, xid, wid int64, workUnit *msgpb.WorkUnit) error {
-	_, _, eid, err := validator.ValidateWorkUnitExecutionName(workUnit.GetCurrentWorkUnitExecution().GetName())
-	if err != nil {
-		logging.Error(ctx, "Failed to validate work unit execution name", "error", err)
-		return fmt.Errorf("failed to validate work unit execution name: %w: %w", grpcerr.ErrInternal, err)
-	}
-
-	compensationCtx, cancel := compensationContext(ctx)
-	defer cancel()
-	if statusMsgErr := h.updateWorkUnitExecutionStatusMessage(compensationCtx, xid, wid, eid, &msgpb.StructuredMessage{
-		UserFacingText: "Failed to restart work unit. Please try again.",
-		Severity:       msgpb.StructuredMessage_FATAL,
-		Source:         msgpb.StructuredMessage_XMANAGER_BACKEND,
-	}, false); statusMsgErr != nil {
-		logging.Error(ctx, "Failed to update work unit execution status message after failed restart attempt", "error", statusMsgErr)
-	}
-	return nil
 }
 
 // enqueueWorkUnitRestart handles the restarting process for a single work unit.

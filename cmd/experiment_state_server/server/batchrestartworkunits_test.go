@@ -376,6 +376,18 @@ func TestBatchRestartWorkUnits_DependencyFailures(t *testing.T) {
 			wantErr: grpcerr.ErrInternal,
 		},
 		{
+			name: "storage_fetch_experiment_fails",
+			xidClient: &mockXidClient{
+				checkUserAuthorizationResp: &xidmsgpb.CheckUserAuthorizationResponse{Authorized: proto.Bool(true)},
+			},
+			storage: &storage.MockStorage{
+				ListWorkUnitsResp:  []*msgpb.WorkUnit{workUnit},
+				WorkUnit:           workUnit,
+				FetchExperimentErr: fmt.Errorf("storage fetch experiment failed"),
+			},
+			wantErr: grpcerr.ErrInternal,
+		},
+		{
 			name: "storage_add_operation_fails",
 			xidClient: &mockXidClient{
 				checkUserAuthorizationResp: &xidmsgpb.CheckUserAuthorizationResponse{Authorized: proto.Bool(true)},
@@ -392,7 +404,8 @@ func TestBatchRestartWorkUnits_DependencyFailures(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			var opts []testServerOpt
+			taskQueueClient := &tq.FakeClient{}
+			opts := []testServerOpt{withWorkUnitActuator(taskQueueClient)}
 			if tc.storage != nil {
 				opts = append(opts, withStorage(tc.storage))
 			}
@@ -406,6 +419,9 @@ func TestBatchRestartWorkUnits_DependencyFailures(t *testing.T) {
 			_, err := server.BatchRestartWorkUnits(ctx, goodReq)
 			if !errors.Is(err, tc.wantErr) {
 				t.Errorf("BatchRestartWorkUnits() returned error %v, want %v", err, tc.wantErr)
+			}
+			if taskQueueClient.EnqueueBatchCalls != 0 {
+				t.Errorf("BatchRestartWorkUnits() EnqueueBatchCalls = %d, want 0", taskQueueClient.EnqueueBatchCalls)
 			}
 		})
 	}
