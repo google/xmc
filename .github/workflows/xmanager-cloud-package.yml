@@ -174,6 +174,7 @@ jobs:
           set -euo pipefail
           "${VENV_DIR}/bin/python" sdks/python/xmanager-cloud/install_smoke_check.py
           "${VENV_DIR}/bin/xmc" --help
+          "${VENV_DIR}/bin/xmc" launch --help
           "${VENV_DIR}/bin/xmc" login --help
           "${VENV_DIR}/bin/xmc" logout --help
           # -I keeps the source tree off sys.path so the tests import the installed package.

@@ -63,6 +63,7 @@ _SDK_MODULES = (
     "xm_cloud.cli.arg_parsing",
     "xm_cloud.cli.credentials",
     "xm_cloud.cli.experiment_client",
+    "xm_cloud.cli.launch_command",
     "xm_cloud.cli.list_command",
     "xm_cloud.cli.login_command",
     "xm_cloud.cli.logout_command",
