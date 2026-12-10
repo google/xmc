@@ -187,6 +187,35 @@ class ProbeSettingsTest(unittest.TestCase):
             },
         )
 
+    def test_ignores_blank_and_comment_lines_inside_probe_block(self) -> None:
+        manifest = "\n".join(
+            [
+                "        readinessProbe:",
+                "          httpGet:",
+                "",
+                "            path: /readyz",
+                "    ",
+                "            # Port comment at deeper indent",
+                "            port: 8080",
+                "# Unindented comment inside probe block",
+                "          timeoutSeconds: 6",
+                "        # Comment at sibling indent before next probe",
+                "        livenessProbe:",
+                "          httpGet:",
+                "            path: /healthz",
+                "            port: 8080",
+            ]
+        )
+
+        self.assertEqual(
+            probe_settings(manifest, "readinessProbe"),
+            {
+                "path": "/readyz",
+                "port": "8080",
+                "timeoutSeconds": "6",
+            },
+        )
+
     def test_raises_when_probe_is_missing(self) -> None:
         with self.assertRaises(AssertionError):
             probe_settings("kind: Deployment\n", "readinessProbe")

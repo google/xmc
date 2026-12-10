@@ -119,9 +119,12 @@ def probe_settings(manifest: str, probe_name: str) -> dict[str, str]:
     settings: dict[str, str] = {}
     indent = len(lines[starts[0]]) - len(lines[starts[0]].lstrip())
     for line in lines[starts[0] + 1 :]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
         if len(line) - len(line.lstrip()) <= indent:
             break
-        key, _, value = line.strip().partition(": ")
+        key, _, value = stripped.partition(": ")
         if value:
             settings[key] = value
     return settings
