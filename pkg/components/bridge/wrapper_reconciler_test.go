@@ -495,3 +495,100 @@ func TestResolveOperatorlessEndpointAndIPv6(t *testing.T) {
 		t.Errorf("ResolveConnectionEndpoint() = %q, want clickhouse.xmc-metrics.svc.cluster.local:9000", got)
 	}
 }
+
+// TestReconcile_3PWrapperAccessEnvVarsContract guards the component-agnostic status.access.envVars
+// contract: xmc-bridge publishes only generic coordinate keys (ENDPOINT, HOST, PORT, SCHEME,
+// SECRET_NAME) and never leaks component-specific spec.parameters (such as secretPasswordKey or
+// defaultDatabase) into status.access.envVars, which Actuator injects verbatim into JobSet pods.
+func TestReconcile_3PWrapperAccessEnvVarsContract(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		comp    string
+		params  map[string]string
+		wantEnv map[string]string
+	}{
+		{
+			name: "clickhouse emits only generic coordinates and SECRET_NAME",
+			comp: "clickhouse",
+			params: map[string]string{
+				"host":                "clickhouse.xmc-metrics.svc.cluster.local",
+				"clusterEndpoints":    "clickhouse.xmc-metrics.svc.cluster.local:9000",
+				"nativePort":          "9000",
+				"httpPort":            "8123",
+				"defaultDatabase":     "default",
+				"user":                "default",
+				"secretName":          "clickhouse-secret",
+				"secretPasswordKey":   "clickhouse-password",
+				"healthCheckEndpoint": "http://clickhouse.xmc-metrics.svc.cluster.local:8123/ping",
+				"storageSize":         "10Gi",
+			},
+			wantEnv: map[string]string{
+				"ENDPOINT":    "clickhouse.xmc-metrics.svc.cluster.local:9000",
+				"HOST":        "clickhouse.xmc-metrics.svc.cluster.local",
+				"PORT":        "9000",
+				"SECRET_NAME": "clickhouse-secret",
+			},
+		},
+		{
+			name: "redpanda emits only generic coordinates",
+			comp: "redpanda",
+			params: map[string]string{
+				"brokerEndpoints": "redpanda-0.redpanda.xmc.svc.cluster.local:9092",
+				"kafkaPort":       "9092",
+				"defaultTopic":    "xmc-metrics",
+				"storageSize":     "10Gi",
+			},
+			wantEnv: map[string]string{
+				"ENDPOINT": "redpanda-0.redpanda.xmc.svc.cluster.local:9092",
+				"HOST":     "redpanda-0.redpanda.xmc.svc.cluster.local",
+				"PORT":     "9092",
+			},
+		},
+		{
+			name: "vizier emits only generic coordinates without healthCheckEndpoint",
+			comp: "vizier",
+			params: map[string]string{
+				"endpoint":            "vizier-service.xmc.svc.cluster.local:7077",
+				"healthCheckEndpoint": "grpc://vizier-service.xmc.svc.cluster.local:7077",
+			},
+			wantEnv: map[string]string{
+				"ENDPOINT": "vizier-service.xmc.svc.cluster.local:7077",
+				"HOST":     "vizier-service.xmc.svc.cluster.local",
+				"PORT":     "7077",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			prober := &mockProber{probeRes: &healthprobe.HealthProbeResult{Healthy: true, Message: "ok"}}
+			r, err := NewReconciler(&mockCMS{}, prober, nil)
+			if err != nil {
+				t.Fatalf("NewReconciler() error = %v", err)
+			}
+			in := ReconcileComponentInput{
+				Namespace:  "xmc",
+				Name:       tc.comp,
+				Generation: 1,
+				Enabled:    true,
+				Spec: &componentspb.ComponentSpec{
+					Type:       componentspb.ComponentType_COMPONENT_TYPE_CUSTOM_3P_WRAPPER,
+					Parameters: tc.params,
+				},
+			}
+			res, err := r.ReconcileComponent(context.Background(), in)
+			if err != nil {
+				t.Fatalf("ReconcileComponent() error = %v", err)
+			}
+			if res.Access == nil {
+				t.Fatalf("res.Access = nil, want %v", tc.wantEnv)
+			}
+			if diff := cmp.Diff(tc.wantEnv, res.Access.EnvVars); diff != "" {
+				t.Errorf("Access.EnvVars mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}

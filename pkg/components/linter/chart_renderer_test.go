@@ -435,23 +435,7 @@ func validateManifestAgainstCRD(t *testing.T, crdPath string, rendered []byte, c
 
 func resolveRepoPath(t *testing.T, relPath string) string {
 	t.Helper()
-	candidates := []string{
-		relPath,
-		filepath.Join("..", "..", "..", relPath),
-	}
-	if srcDir := os.Getenv("TEST_SRCDIR"); srcDir != "" {
-		candidates = append(candidates,
-			filepath.Join(srcDir, "_main", relPath),
-			filepath.Join(srcDir, "xmanager_cloud", relPath),
-		)
-	}
-	for _, cand := range candidates {
-		if _, err := os.Stat(cand); err == nil {
-			return cand
-		}
-	}
-	t.Fatalf("unable to resolve repository path %q from candidates %v", relPath, candidates)
-	return ""
+	return linter.ResolveRepoPathForTest(t, relPath)
 }
 
 func TestChartTemplateFuncsAndHelpers(t *testing.T) {

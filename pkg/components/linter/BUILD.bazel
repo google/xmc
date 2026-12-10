@@ -50,6 +50,7 @@ go_test(
         "constraints_test.go",
         "dag_test.go",
         "diagnostic_test.go",
+        "endpoint_parity_internal_test.go",
         "hpo_chart_test.go",
         "linter_internal_test.go",
         "linter_test.go",
@@ -66,6 +67,7 @@ go_test(
     ],
     embed = [":linter"],
     deps = [
+        "//pkg/components/bridge/healthprobe",
         "@com_github_google_go_cmp//cmp",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@io_k8s_apimachinery//pkg/apis/meta/v1/unstructured",
