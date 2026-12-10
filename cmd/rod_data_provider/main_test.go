@@ -202,16 +202,16 @@ func TestBuildHTTPServerProbes(t *testing.T) {
 				t.Errorf("dbHealth.CheckReady called = %v, want %v", fakeDB.called, tt.wantDBCalled)
 			}
 			if fakeDB != nil && fakeDB.called {
-				assertReadinessDeadline(t, "dbHealth.CheckReady", fakeDB.gotCtx, before)
+				assertReadinessDeadline(fakeDB.gotCtx, t, "dbHealth.CheckReady", before)
 			}
 			if fc != nil && tt.path == "/readyz" {
-				assertReadinessDeadline(t, "WaitForCacheSync", fc.gotCtx, before)
+				assertReadinessDeadline(fc.gotCtx, t, "WaitForCacheSync", before)
 			}
 		})
 	}
 }
 
-func assertReadinessDeadline(t *testing.T, checkName string, ctx context.Context, before time.Time) {
+func assertReadinessDeadline(ctx context.Context, t *testing.T, checkName string, before time.Time) {
 	t.Helper()
 	deadline, ok := ctx.Deadline()
 	if !ok {
