@@ -169,25 +169,21 @@ func (r *Reconciler) verifyEndpointHealth(ctx context.Context, endpoint string) 
 }
 
 // sanitizeEndpointForMessage strips userinfo, query parameters, and fragments from endpoint URLs
-// before surfacing them in Kubernetes Condition messages.
+// before surfacing them in Kubernetes Condition messages. An endpoint that cannot be parsed as a URL
+// and may still carry any of those is redacted as a whole.
 func sanitizeEndpointForMessage(raw string) string {
-	if raw == "" {
-		return ""
-	}
+	raw = strings.TrimSpace(raw)
 	if strings.Contains(raw, "://") {
 		if u, err := url.Parse(raw); err == nil {
 			u.User = nil
 			u.RawQuery = ""
+			u.ForceQuery = false
 			u.Fragment = ""
 			u.RawFragment = ""
 			return u.String()
 		}
-		if strings.ContainsAny(raw, "@?") {
-			return "<redacted>"
-		}
-		return raw
 	}
-	if strings.ContainsAny(raw, "@?") {
+	if strings.ContainsAny(raw, "@?#") {
 		return "<redacted>"
 	}
 	return raw

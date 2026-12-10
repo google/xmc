@@ -120,11 +120,11 @@
               "properties": {
                 "endpoint": {
                   "type": "string",
-                  "pattern": "^$|^https?://[^/?#@\\s]+(?:/[^\\s]*)?$"
+                  "pattern": "^$|^https?://[^/?#@\\s]+(?:/[^?#\\s]*)?$"
                 },
                 "uiBaseUrl": {
                   "type": "string",
-                  "pattern": "^$|^https?://[^/?#@\\s]+(?:/[^\\s]*)?$"
+                  "pattern": "^$|^https?://[^/?#@\\s]+(?:/[^?#\\s]*)?$"
                 },
                 "secretName": { "type": "string" },
                 "secretTokenKey": { "type": "string" },
@@ -132,7 +132,7 @@
                 "secretPasswordKey": { "type": "string" },
                 "healthCheckEndpoint": {
                   "type": "string",
-                  "pattern": "^$|^https?://[^/?#@\\s]+(?:/[^\\s]*)?$"
+                  "pattern": "^$|^https?://[^/?#@\\s]+(?:/[^#\\s]*)?$"
                 }
               },
               "allOf": [

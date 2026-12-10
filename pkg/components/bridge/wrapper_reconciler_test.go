@@ -506,11 +506,17 @@ func TestReconcile_MLflowHTTPServerHealthAndAccess(t *testing.T) {
 	statusCode.Store(http.StatusOK)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/health" {
+		switch code := int(statusCode.Load()); {
+		case r.URL.Path == "/login":
+			// Target of the 302 below: a probe that followed the redirect would see 200 OK.
+			w.WriteHeader(http.StatusOK)
+		case r.URL.Path != "/health":
 			http.NotFound(w, r)
-			return
+		case code == http.StatusFound:
+			http.Redirect(w, r, "/login", http.StatusFound)
+		default:
+			w.WriteHeader(code)
 		}
-		w.WriteHeader(int(statusCode.Load()))
 	}))
 	defer srv.Close()
 
@@ -563,7 +569,7 @@ func TestReconcile_MLflowHTTPServerHealthAndAccess(t *testing.T) {
 		}
 	})
 
-	t.Run("not Ready with probed address when /health returns 302 Found", func(t *testing.T) {
+	t.Run("not Ready with probed address when /health redirects to a 200 OK login page", func(t *testing.T) {
 		statusCode.Store(http.StatusFound)
 		res, err := r.ReconcileComponent(context.Background(), in)
 		if err != nil {
@@ -619,11 +625,16 @@ func TestVerifyEndpointHealth_SanitizesCredentials(t *testing.T) {
 	)
 	rawURL := "https://admin:" + secretPass + "@mlflow.example.com:5000/health?token=" + secretToken + "#frag"
 	unparseable := "https://admin:" + secretPass + "@bad host\x7f?token=" + secretToken
+	// A closed loopback port refuses the connection, so the real prober fails in the transport.
+	closed := httptest.NewServer(http.NotFoundHandler())
+	unreachableURL := closed.URL
+	closed.Close()
+	networkProber := healthprobe.NewBridgeProber(nil, healthprobe.NewNetworkHealthProber(), time.Second)
 
 	tests := []struct {
 		name     string
 		endpoint string
-		prober   *mockProber
+		prober   healthprobe.StatusDetectorHealthProber
 		wantSub  string
 	}{
 		{
@@ -656,6 +667,18 @@ func TestVerifyEndpointHealth_SanitizesCredentials(t *testing.T) {
 			prober:   &mockProber{probeRes: &healthprobe.HealthProbeResult{}},
 			wantSub:  "<redacted>",
 		},
+		{
+			name:     "network prober rejects malformed URL with userinfo without quoting it",
+			endpoint: "https://admin:" + secretPass + "@mlflow.example.com:not-a-port/health?token=" + secretToken,
+			prober:   networkProber,
+			wantSub:  "Health probe failed for <redacted>: invalid probe URL",
+		},
+		{
+			name:     "network prober reports unreachable URL without its query token",
+			endpoint: unreachableURL + "/health?token=" + secretToken,
+			prober:   networkProber,
+			wantSub:  "Health probe unhealthy for " + unreachableURL + "/health: HTTP probe failed: dial tcp ",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -664,11 +687,35 @@ func TestVerifyEndpointHealth_SanitizesCredentials(t *testing.T) {
 			if ok {
 				t.Fatal("expected unhealthy verdict")
 			}
-			if strings.Contains(msg, secretPass) || strings.Contains(msg, secretToken) {
+			if strings.Contains(msg, secretPass) || strings.Contains(msg, secretToken) || strings.Contains(msg, "token=") {
 				t.Errorf("message leaked credentials: %q", msg)
 			}
 			if !strings.Contains(msg, tt.wantSub) {
 				t.Errorf("message = %q, want substring %q", msg, tt.wantSub)
+			}
+		})
+	}
+}
+
+func TestSanitizeEndpointForMessage(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "empty", raw: "", want: ""},
+		{name: "trims surrounding whitespace", raw: "  https://mlflow.example.com:5000/health\n", want: "https://mlflow.example.com:5000/health"},
+		{name: "strips userinfo query and fragment", raw: "https://admin:pw@mlflow.example.com/health?token=t#frag", want: "https://mlflow.example.com/health"},
+		{name: "drops a bare trailing question mark", raw: "https://mlflow.example.com/health?", want: "https://mlflow.example.com/health"},
+		{name: "keeps host and port", raw: "mlflow.example.com:5000", want: "mlflow.example.com:5000"},
+		{name: "redacts host and port with userinfo", raw: "admin:pw@db.example.com:5432", want: "<redacted>"},
+		{name: "redacts host and port with fragment", raw: "db.example.com:5432#access_token=t", want: "<redacted>"},
+		{name: "redacts unparseable URL with fragment", raw: "https://bad host\x7f#access_token=t", want: "<redacted>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := sanitizeEndpointForMessage(tt.raw); got != tt.want {
+				t.Errorf("sanitizeEndpointForMessage(%q) = %q, want %q", tt.raw, got, tt.want)
 			}
 		})
 	}
