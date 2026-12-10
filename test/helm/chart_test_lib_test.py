@@ -23,6 +23,7 @@ from chart_test_lib import (
     _resolve_chart_dir,
     find_chart_dir,
     find_repo_file,
+    probe_settings,
     render_chart,
     render_template,
     require_helm,
@@ -148,6 +149,76 @@ class RenderTemplateTest(unittest.TestCase):
             render_template("templates/does-not-exist.yaml", {})
 
         self.assertIn("templates/does-not-exist.yaml", str(raised.exception))
+
+
+class ProbeSettingsTest(unittest.TestCase):
+    """Covers the probe block parser shared by deployment probe suites."""
+
+    def test_extracts_nested_and_flat_probe_settings(self) -> None:
+        manifest = "\n".join(
+            [
+                "        readinessProbe:",
+                "          httpGet:",
+                "            path: /readyz",
+                "            port: 8080",
+                "          timeoutSeconds: 6",
+                "          periodSeconds: 10",
+                "        livenessProbe:",
+                "          httpGet:",
+                "            path: /healthz",
+                "            port: 8080",
+            ]
+        )
+
+        self.assertEqual(
+            probe_settings(manifest, "readinessProbe"),
+            {
+                "path": "/readyz",
+                "port": "8080",
+                "timeoutSeconds": "6",
+                "periodSeconds": "10",
+            },
+        )
+        self.assertEqual(
+            probe_settings(manifest, "livenessProbe"),
+            {
+                "path": "/healthz",
+                "port": "8080",
+            },
+        )
+
+    def test_ignores_blank_and_comment_lines_inside_probe_block(self) -> None:
+        manifest = "\n".join(
+            [
+                "        readinessProbe:",
+                "          httpGet:",
+                "",
+                "            path: /readyz",
+                "    ",
+                "            # Port comment at deeper indent",
+                "            port: 8080",
+                "# Unindented comment inside probe block",
+                "          timeoutSeconds: 6",
+                "        # Comment at sibling indent before next probe",
+                "        livenessProbe:",
+                "          httpGet:",
+                "            path: /healthz",
+                "            port: 8080",
+            ]
+        )
+
+        self.assertEqual(
+            probe_settings(manifest, "readinessProbe"),
+            {
+                "path": "/readyz",
+                "port": "8080",
+                "timeoutSeconds": "6",
+            },
+        )
+
+    def test_raises_when_probe_is_missing(self) -> None:
+        with self.assertRaises(AssertionError):
+            probe_settings("kind: Deployment\n", "readinessProbe")
 
 
 if __name__ == "__main__":

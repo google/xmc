@@ -104,6 +104,32 @@ def parse_set_values(module_block: str) -> dict[str, str]:
     return res
 
 
+def probe_settings(manifest: str, probe_name: str) -> dict[str, str]:
+    """Returns the settings under one probe block of a rendered deployment.
+
+    Nested keys are flattened, so httpGet.path arrives as "path". The manifests are small and
+    uniformly indented, which makes reading the block line by line cheaper than teaching the CI
+    runner about a YAML parser it needs for nothing else.
+    """
+    lines = manifest.splitlines()
+    starts = [i for i, line in enumerate(lines) if line.strip() == f"{probe_name}:"]
+    if not starts:
+        raise AssertionError(f"{probe_name} is missing from the rendered deployment")
+
+    settings: dict[str, str] = {}
+    indent = len(lines[starts[0]]) - len(lines[starts[0]].lstrip())
+    for line in lines[starts[0] + 1 :]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if len(line) - len(line.lstrip()) <= indent:
+            break
+        key, _, value = stripped.partition(": ")
+        if value:
+            settings[key] = value
+    return settings
+
+
 def render_template(show_only: str, values: dict[str, str], *, namespace: str | None = None) -> str:
     """Renders a single chart template and returns the raw manifest text."""
     extra = ("--namespace", namespace) if namespace else ()
