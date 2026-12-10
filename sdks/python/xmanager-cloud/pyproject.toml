@@ -30,7 +30,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "xmanager-cloud"
 version = "1.0.0.dev0"
-description = "XManager on Cloud (XMC) gRPC client, protos, xdash dashboard SDK, xm_cloud.dashboard, xm_cloud.snapshot_code, and xmc CLI"
+description = "XManager on Cloud (XMC) gRPC client, protos, xdash dashboard SDK, xm_cloud.dashboard, xm_cloud.snapshot_code, xm_cloud.study, and xmc CLI"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
@@ -64,6 +64,13 @@ dependencies = [
     "protobuf>=5.29.6,<7.0.0",
     "psutil>=5.9.0",
     "requests>=2.32.0",
+]
+
+[project.optional-dependencies]
+# Installs google-vizier, used to build OSS Vizier study definitions that
+# xm_cloud.study converts.
+vizier = [
+    "google-vizier>=0.1.24",
 ]
 
 [project.urls]

@@ -18,21 +18,27 @@ load("@rules_python//python:defs.bzl", "py_library", "py_test")
 # & auth), xm_cloud.artifact, xm_cloud.dashboard, and xm_cloud.snapshot_code need PyPI dependencies
 # (`packaging`, `grpcio`, `google-auth`, `requests`, `GitPython`, `psutil`,
 # compiled protos) that Bazel does not provide, so src/xmanager_cloud/**/*_test.py
-# and src/xm_cloud/*_test.py run against the installed wheel and sdist in
-# .github/workflows/xmanager-cloud-package.yml instead.
-# The xm_cloud CLI uses only the standard library; its tests run in both places.
+# and those src/xm_cloud/*_test.py suites run against the installed wheel and sdist
+# in .github/workflows/xmanager-cloud-package.yml instead.
+# The xm_cloud._study and xm_cloud CLI tests use only the standard library
+# (gRPC/proto imports are lazy); they run in both places.
 
 py_library(
     name = "xm_cloud_cli",
     srcs = [
         "src/xm_cloud/__init__.py",
+        "src/xm_cloud/_study.py",
         "src/xm_cloud/cli/__init__.py",
         "src/xm_cloud/cli/arg_parsing.py",
         "src/xm_cloud/cli/credentials.py",
+        "src/xm_cloud/cli/experiment_client.py",
+        "src/xm_cloud/cli/list_command.py",
         "src/xm_cloud/cli/login_command.py",
         "src/xm_cloud/cli/logout_command.py",
         "src/xm_cloud/cli/loopback_callback.py",
         "src/xm_cloud/cli/main.py",
+        "src/xm_cloud/cli/restart_command.py",
+        "src/xm_cloud/cli/stop_command.py",
         "src/xm_cloud/cli/terminal_text.py",
     ],
     imports = ["src"],
@@ -81,6 +87,40 @@ py_test(
 py_test(
     name = "main_test",
     srcs = ["src/xm_cloud/cli/main_test.py"],
+    deps = [":xm_cloud_cli"],
+)
+
+py_test(
+    name = "experiment_client_test",
+    srcs = ["src/xm_cloud/cli/experiment_client_test.py"],
+    deps = [":xm_cloud_cli"],
+)
+
+py_test(
+    name = "list_command_test",
+    srcs = ["src/xm_cloud/cli/list_command_test.py"],
+    deps = [":xm_cloud_cli"],
+)
+
+py_test(
+    name = "stop_command_test",
+    srcs = ["src/xm_cloud/cli/stop_command_test.py"],
+    deps = [":xm_cloud_cli"],
+)
+
+py_test(
+    name = "study_test",
+    srcs = [
+        "src/xm_cloud/_pyvizier_fakes_test.py",
+        "src/xm_cloud/_study_test.py",
+    ],
+    main = "src/xm_cloud/_study_test.py",
+    deps = [":xm_cloud_cli"],
+)
+
+py_test(
+    name = "restart_command_test",
+    srcs = ["src/xm_cloud/cli/restart_command_test.py"],
     deps = [":xm_cloud_cli"],
 )
 

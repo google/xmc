@@ -195,6 +195,179 @@ class FindLineViolationsTest(unittest.TestCase):
         self.assertTrue(cli.is_checked_doc("README.md"))
 
 
+class ExtractMarkdownAnchorsTest(unittest.TestCase):
+    def test_slugify_gfm_heading_table(self) -> None:
+        cases = [
+            ("`--flag=<value>`", "--flagvalue"),
+            ("`Map<K, V>` usage", "mapk-v-usage"),
+            ("Foo <sup>1</sup>", "foo-1"),
+            ("`foo_bar`: Step 1! (v2.0)", "foo_bar-step-1-v20"),
+            ("📦 Installation", "-installation"),
+            ("Ümlaut & 日本語 Guide", "ümlaut--日本語-guide"),
+            ("[Link `code`](other.md)", "link-code"),
+            ("_important_ note and `snake_case`", "important-note-and-snake_case"),
+            ("![logo](x.png) XMC", "-xmc"),
+            ("हिन्दी", "हिन्दी"),
+            ("A &amp; B", "a--b"),
+        ]
+        for heading, expected in cases:
+            with self.subTest(heading=heading):
+                self.assertEqual(cli.slugify_gfm_heading(heading), expected)
+
+    def test_extract_link_fragment_table(self) -> None:
+        cases = [
+            ("https://example.com#sec", None),
+            ("//example.com/a#sec", None),
+            ("mailto:x@example.com#sec", None),
+            ("file:///tmp/x.md#sec", None),
+            ("foo.md#", None),
+            ("foo.md", None),
+            ("guide.md?plain=1#L10", None),
+            ("#section", "section"),
+            ("<target.md#%C3%BCmlaut-section>", "ümlaut-section"),
+        ]
+        for raw_target, expected in cases:
+            with self.subTest(raw_target=raw_target):
+                self.assertEqual(cli.extract_link_fragment(raw_target), expected)
+
+    def test_empty_file_has_no_anchors(self) -> None:
+        self.assertEqual(cli.extract_markdown_anchors(""), frozenset())
+
+    def test_headings_with_backticks_punctuation_emoji_and_multibyte(self) -> None:
+        text = (
+            "# `foo_bar`: Step 1! (v2.0)\n"
+            "## 📦 Installation\n"
+            "### Ümlaut & 日本語 Guide ##\n"
+            "#### [Link Text](other.md) and `code`\n"
+        )
+        self.assertEqual(
+            cli.extract_markdown_anchors(text),
+            frozenset(
+                {
+                    "foo_bar-step-1-v20",
+                    "-installation",
+                    "ümlaut--日本語-guide",
+                    "link-text-and-code",
+                }
+            ),
+        )
+
+    def test_duplicate_headings_receive_numeric_suffixes(self) -> None:
+        text = "## Setup\n## Setup\n## Setup\n### Other\n"
+        self.assertEqual(
+            cli.extract_markdown_anchors(text),
+            frozenset({"setup", "setup-1", "setup-2", "other"}),
+        )
+
+    def test_ignores_headings_inside_long_and_nested_code_fences(self) -> None:
+        text = (
+            "# Real Heading\n"
+            "````md\n"
+            "```markdown\n"
+            "# Nested Backtick Heading\n"
+            "```\n"
+            "# Outer Long Fence Heading\n"
+            "````\n"
+            "~~~~md\n"
+            "~~~md\n"
+            "# Nested Tilde Heading\n"
+            "~~~\n"
+            '<a name="ignored-in-fence"></a>\n'
+            "~~~~\n"
+            "## After Fences\n"
+        )
+        self.assertEqual(
+            cli.extract_markdown_anchors(text),
+            frozenset({"real-heading", "after-fences"}),
+        )
+
+    def test_extracts_explicit_html_anchors(self) -> None:
+        text = (
+            '<a name="legacy-anchor"></a>\n'
+            '<div id="custom-id">Body</div>\n'
+            "<span id='single-quoted'></span>\n"
+            '<div data-id="ignored-data-id" client-name="ignored-client-name"></div>\n'
+            '<a href="index.html?id=123&name=abc">Link</a>\n'
+            'Inline `<a name="ignored-inline"></a>` text.\n'
+        )
+        self.assertEqual(
+            cli.extract_markdown_anchors(text),
+            frozenset({"legacy-anchor", "custom-id", "single-quoted"}),
+        )
+
+
+class AnchorValidationTest(unittest.TestCase):
+    def test_find_line_violations_with_anchor_lookup(self) -> None:
+        anchors = {
+            "docs/a.md": frozenset({"intro"}),
+            "docs/developer.md": frozenset({"setup"}),
+        }
+        line = (
+            "See [ok-same](#intro), [ok-cross](developer.md#setup), "
+            "[query](developer.md?plain=1#L10), "
+            "[bad-same](#missing), and [bad-cross](developer.md#nope)."
+        )
+        found = cli.find_line_violations(
+            "docs/a.md",
+            4,
+            line,
+            _EXISTING | {"docs/a.md"},
+            lambda doc: anchors.get(doc, frozenset()),
+        )
+        self.assertEqual(
+            [(v.line, v.kind, v.target) for v in found],
+            [
+                (4, "missing_anchor", "#missing"),
+                (4, "missing_anchor", "docs/developer.md#nope"),
+            ],
+        )
+
+    def test_validates_same_file_cross_file_encoded_and_non_md_fragments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs").mkdir()
+            (root / "script.py").write_text("# python\n", encoding="utf-8")
+            (root / "docs/target.md").write_text(
+                '# Overview\n## Ümlaut Section\n<a name="html-anchor"></a>\n',
+                encoding="utf-8",
+            )
+            (root / "docs/guide.md").write_text(
+                "# Guide\n"
+                "Valid [same-file](#guide), [cross](target.md#overview), "
+                "[encoded](target.md#%C3%BCmlaut-section), "
+                "[html](target.md#html-anchor), "
+                "[non-md](../script.py#L10), "
+                "and [ext](https://example.com#missing).\n"
+                "Broken [same](#nope) and [cross-bad](target.md#missing-section).\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(
+                cli,
+                "list_tracked_files",
+                return_value=["script.py", "docs/target.md", "docs/guide.md"],
+            ):
+                with self.assertRaises(HandledError) as ctx:
+                    cli.check_doc_links(argparse.Namespace(repo_root=tmp))
+            assert ctx.exception.details is not None
+            self.assertEqual(
+                ctx.exception.details["violations"],
+                [
+                    {
+                        "doc": "docs/guide.md",
+                        "line": 3,
+                        "kind": "missing_anchor",
+                        "target": "#nope",
+                    },
+                    {
+                        "doc": "docs/guide.md",
+                        "line": 3,
+                        "kind": "missing_anchor",
+                        "target": "docs/target.md#missing-section",
+                    },
+                ],
+            )
+
+
 class CheckDocLinksCliTest(unittest.TestCase):
     def test_scan_passes_and_fails_cleanly(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

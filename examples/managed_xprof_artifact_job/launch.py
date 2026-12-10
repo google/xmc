@@ -45,7 +45,7 @@ def _build_work_unit(
     """Builds a single-job WorkUnit running the JAX profiler workload."""
     resources = resources_pb2.ResourceSet(
         cpu_resources=resources_pb2.CpuResources(
-            cpu_millicores=1000,
+            cpu_millicores=500,
             memory_bytes=4 * 1024 * 1024 * 1024,
         ),
     )
