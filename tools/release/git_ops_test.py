@@ -100,6 +100,15 @@ class GitOpsTest(unittest.TestCase):
         self.assertIn("1.2.3.4", mock_run.call_args[0][0])
 
     @patch("tools.release.git_ops.subprocess.run")
+    def test_get_latest_tag_before_skips_pep440_pre_and_post_tags(
+        self, mock_run: MagicMock
+    ) -> None:
+        mock_run.side_effect = _fake_git_describe(["1.2.1.post1", "1.0.0rc1", "1.0.0"])
+        tag = get_latest_tag_before("HEAD", Path("."))
+        self.assertEqual(tag, "1.0.0")
+        self.assertEqual(mock_run.call_count, 3)
+
+    @patch("tools.release.git_ops.subprocess.run")
     def test_get_latest_tag_before_git_not_found(self, mock_run: MagicMock) -> None:
         mock_run.side_effect = FileNotFoundError()
         with self.assertRaises(HandledError) as ctx:

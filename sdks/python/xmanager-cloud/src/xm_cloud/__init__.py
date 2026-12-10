@@ -12,4 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""XManager on Cloud (XMC) client package; currently provides the `xmc` command-line interface."""
+"""XManager on Cloud (XMC) client package (`xm_cloud.artifact`, `xm_cloud.dashboard`, `xm_cloud.snapshot_code`, `xm_cloud.study`, and the `xmc` CLI)."""
+
+from xm_cloud._study import Study, study
+
+__all__ = ["Study", "study"]

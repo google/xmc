@@ -9,6 +9,8 @@ go_library(
         "backlog.go",
         "common.go",
         "consumer.go",
+        "delayed_promoter.go",
+        "delayed_publisher.go",
         "fake.go",
         "publisher.go",
     ],
@@ -25,6 +27,8 @@ go_test(
         "backlog_test.go",
         "common_test.go",
         "consumer_test.go",
+        "delayed_promoter_test.go",
+        "delayed_publisher_test.go",
         "fake_test.go",
         "publisher_test.go",
     ],
@@ -32,5 +36,19 @@ go_test(
     deps = [
         "@com_github_google_go_cmp//cmp",
         "@com_github_redis_go_redis_v9//:go-redis",
+    ],
+)
+
+go_test(
+    name = "redisclient_integration_test",
+    srcs = ["delayed_integration_test.go"],
+    embed = [":redisclient"],
+    tags = ["local"],
+    deps = [
+        "//internal/logging",
+        "@com_github_google_go_cmp//cmp",
+        "@com_github_redis_go_redis_v9//:go-redis",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//wait",
     ],
 )

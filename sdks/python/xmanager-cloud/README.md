@@ -2,9 +2,11 @@
 
 > [!IMPORTANT]
 > This package is under construction and is **not published to PyPI yet**. Today it ships the
-> XMC gRPC client protos, the bundled `xdash` SDK, and the `xmc login` / `xmc logout` commands.
-> The `xm_cloud` launcher, the remaining `xmc` commands, and the `xmanager` dependency arrive in
-> later changes. Until then, set up launch environments with
+> XMC gRPC client protos, the `experiment_state_server` gRPC client & auth layer, the
+> `xm_cloud.artifact` CRUD helpers, the bundled `xdash` SDK, `xm_cloud.dashboard`,
+> `xm_cloud.snapshot_code`, `xm_cloud.study`, and the `xmc` CLI (`login`, `logout`, `list`, `stop`, `restart`). The
+> `xm_cloud` launcher, `xmc launch`, and the `xmanager` dependency arrive in later changes. Until
+> then, set up launch environments with
 > [`deploy/cli/install_xmanager.py`](../../../deploy/cli/install_xmanager.py) as described in
 > [CLI Setup](../../../deploy/cli/README.md).
 
@@ -12,8 +14,8 @@
 
 | Top-level module | Source | Contents |
 | :--- | :--- | :--- |
-| `xmanager_cloud` | [`src/xmanager_cloud/`](src/xmanager_cloud/) plus protos compiled at build time | `experiment_state_server.proto`, `xid_service.proto`, and `dashboard_service.proto` generated `*_pb2` / `*_pb2_grpc` modules |
-| `xm_cloud` | [`src/xm_cloud/`](src/xm_cloud/) | The `xmc` console script ([Command-line interface](#command-line-interface)) |
+| `xmanager_cloud` | [`src/xmanager_cloud/`](src/xmanager_cloud/) plus protos compiled at build time | `experiment_state_server.experiment_state_api` gRPC client & auth, plus `experiment_state_server.proto`, `xid_service.proto`, and `dashboard_service.proto` generated `*_pb2` / `*_pb2_grpc` modules |
+| `xm_cloud` | [`src/xm_cloud/`](src/xm_cloud/) | `xm_cloud.artifact` CRUD helpers, dashboard wrappers (`xm_cloud.dashboard`: `Plot`, `Chart`, `Dashboard`), code/launch-script snapshotting (`xm_cloud.snapshot_code`), HPO study wrapper & PyVizier translator (`xm_cloud.study` / `xm_cloud.Study`, optional `xmanager-cloud[vizier]` extra), and the `xmc` console script ([Command-line interface](#command-line-interface)) |
 | `xdash` | [`sdks/python/xdash/`](../xdash/), copied at build time | Dashboard SDK and the `xdash` console script ([README](../xdash/README.md)) |
 
 The generated modules keep the import paths that `install_xmanager.py` and the examples use
@@ -21,14 +23,19 @@ today, for example `xmanager_cloud.experiment_state_server.proto.api_pb2`.
 
 ## Command-line interface
 
-The `xmc` console script needs only the standard library, so it works without `xmanager`:
+The `xmc` console script works without `xmanager` (`login` and `logout` use only the standard library; `list`, `stop`, and `restart` lazily load the bundled `experiment_state_server` gRPC client):
 
 | Command | Purpose |
 | :--- | :--- |
 | `xmc login [--no-browser] [--timeout SECONDS] [--status \| --print-token]` | Signs in to an XMC deployment (XMC `>= 0.16.0`) with a browser-based PKCE flow and caches the token |
 | `xmc logout [--all]` | Removes the cached token for the current deployment, or for every deployment with `--all` |
+| `xmc list [--strongly-consistent] [--filter-query EXPR] [--page-size N] [--timeout SECONDS]` | Lists experiments from the configured XMC deployment |
+| `xmc stop <experiment_id> [--timeout SECONDS]` | Stops all work units of an XMC experiment via `BatchStopWorkUnits` |
+| `xmc restart <experiment_id> [--timeout SECONDS]` | Restarts all work units of an XMC experiment via `BatchRestartWorkUnits` |
 
-Both commands find the deployment from `XMANAGER_ENDPOINT`, `XMC_API_URL`, `XMANAGER_UI_URL`, or
+`list`, `stop`, and `restart` connect to `XMANAGER_ENDPOINT` and authenticate with `XMC_AUTH_TOKEN`, a cached `xmc login` token for that deployment, or IAP (`IAP_CLIENT_ID` + `XMC_CLIENT_SA`; see [Authentication & Experiment Access](../../../docs/authentication.md)).
+
+`login` and `logout` find the deployment from `XMANAGER_ENDPOINT`, `XMC_API_URL`, `XMANAGER_UI_URL`, or
 `XMC_DOMAIN`, and use the credentials file `$XMC_CREDENTIALS_FILE` or
 `$XDG_CONFIG_HOME/xmc/credentials.json` (default `~/.config/xmc/credentials.json`), the same
 file that `xmanager login` writes. Tokens are keyed by deployment origin, normalized the way
@@ -85,10 +92,10 @@ Environments without `xmanager` are unaffected.
 ## Testing
 
 - `bazel test //sdks/python/xmanager-cloud/...` covers the build staging, smoke-check
-  tooling, and `xm_cloud.cli` unit tests.
+  tooling, `xm_cloud._study`, and `xm_cloud.cli` unit tests.
 - [`xmanager-cloud-package.yml`](../../../.github/workflows/xmanager-cloud-package.yml) builds the
   wheel and sdist, installs each into clean virtualenvs on Python 3.11–3.14 against the
   protobuf floor (`5.29.6`) and the latest `<7` release, then runs
-  [`install_smoke_check.py`](install_smoke_check.py), `xmc --help`, and the `xmanager_cloud` and
-  `xm_cloud.cli` unit tests against the installed package. The sdist is not installed on Python
-  3.14 (see [Building](#building)).
+  [`install_smoke_check.py`](install_smoke_check.py), `xmc --help`, and the `xmanager_cloud`,
+  `xm_cloud`, `xm_cloud.artifact`, and `xm_cloud.cli` unit tests against the installed package. The
+  sdist is not installed on Python 3.14 (see [Building](#building)).

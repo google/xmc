@@ -155,19 +155,35 @@ def closes_fence(line: str, opening: str) -> bool:
     return run[0] == opening[0] and len(run) >= len(opening) and not rest.strip()
 
 
-def iter_code_segments(text: str) -> Iterator[tuple[int, str]]:
-    """Yields (1-based line number, code text) for code spans and fenced blocks."""
+def _iter_fence_lines(text: str) -> Iterator[tuple[int, str, bool]]:
+    """Yields (1-based line number, line, in_fence) for non-delimiter lines."""
     opening = ""
     for lineno, line in enumerate(text.splitlines(), start=1):
         if opening:
             if closes_fence(line, opening):
                 opening = ""
             else:
-                yield lineno, line
+                yield lineno, line, True
             continue
         opened = opens_fence(line)
         if opened:
             opening = opened
+            continue
+        yield lineno, line, False
+
+
+def iter_unfenced_lines(text: str) -> Iterator[tuple[int, str]]:
+    """Yields (1-based line number, raw line) outside CommonMark fenced blocks."""
+    for lineno, line, in_fence in _iter_fence_lines(text):
+        if not in_fence:
+            yield lineno, line
+
+
+def iter_code_segments(text: str) -> Iterator[tuple[int, str]]:
+    """Yields (1-based line number, code text) for code spans and fenced blocks."""
+    for lineno, line, in_fence in _iter_fence_lines(text):
+        if in_fence:
+            yield lineno, line
             continue
         for match in INLINE_CODE_RE.finditer(line):
             yield lineno, match.group(2)

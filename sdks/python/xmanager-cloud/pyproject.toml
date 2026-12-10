@@ -30,7 +30,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "xmanager-cloud"
 version = "1.0.0.dev0"
-description = "XManager on Cloud (XMC) gRPC client protos, xdash dashboard SDK, and xmc CLI"
+description = "XManager on Cloud (XMC) gRPC client, protos, xdash dashboard SDK, xm_cloud.dashboard, xm_cloud.snapshot_code, xm_cloud.study, and xmc CLI"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
@@ -51,14 +51,26 @@ classifiers = [
 #   way that conflicts with modules compiled against
 #   google/longrunning/operations.proto (see deploy/cli/install_xmanager.py).
 #   1.63.1 is the first release that allows protobuf 5.x.
-# - google-auth and requests: used by the bundled xdash authentication helpers.
+# - google-auth and requests: used by xmanager_cloud.experiment_state_server.grpc_auth
+#   and the bundled xdash authentication helpers.
+# - GitPython and psutil: used by xm_cloud.snapshot_code to snapshot git repo
+#   state and resolve the invoking user command.
 dependencies = [
+    "GitPython>=3.1.41",
     "google-auth>=2.28.0",
     "googleapis-common-protos>=1.63.1,<1.75.4",
     "grpcio>=1.70.0",
     "packaging>=23.0",
     "protobuf>=5.29.6,<7.0.0",
+    "psutil>=5.9.0",
     "requests>=2.32.0",
+]
+
+[project.optional-dependencies]
+# Installs google-vizier, used to build OSS Vizier study definitions that
+# xm_cloud.study converts.
+vizier = [
+    "google-vizier>=0.1.24",
 ]
 
 [project.urls]
@@ -70,4 +82,4 @@ xmc = "xm_cloud.cli.main:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
-packages = ["xm_cloud", "xm_cloud.cli", "xmanager_cloud"]
+packages = ["xm_cloud", "xm_cloud.cli", "xmanager_cloud", "xmanager_cloud.experiment_state_server"]

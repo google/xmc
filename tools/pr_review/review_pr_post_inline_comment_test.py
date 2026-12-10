@@ -105,12 +105,56 @@ class TestReviewPRPostInlineComment(unittest.TestCase):
         args.path = None
         args.line = None
         args.in_reply_to = 101
+        args.resolve_thread = None
         args.message = "Verified that fix is applied correctly."
         args.message_file = None
 
         res = post_inline_comment(args)
         self.assertEqual(res["status"], "success")
         self.assertEqual(res["comment_id"], 1000)
+
+        mock_api.assert_called_once()
+        call_args = mock_api.call_args
+        self.assertEqual(call_args.args[0], "/repos/google/xmc/pulls/15/comments/101/replies")
+        self.assertEqual(call_args.kwargs["method"], "POST")
+        self.assertEqual(call_args.kwargs["user_agent"], "XMC-PR-Review-Agent")
+        posted_payload = call_args.kwargs["payload"]
+        self.assertEqual(set(posted_payload), {"body"})
+        self.assertNotIn("in_reply_to", posted_payload)
+        self.assertIn("Verified that fix is applied correctly.", posted_payload["body"])
+        self.assertIn("<!-- xmc-telemetry:", posted_payload["body"])
+
+    @patch("tools.pr_review.review_pr_post_inline_comment.call_github_api")
+    def test_post_inline_comment_reply_auth_error(self, mock_api):
+        mock_api.side_effect = GithubAuthError("auth failed")
+        args = MagicMock()
+        args.owner = "google"
+        args.repo = "xmc"
+        args.pr_number = 15
+        args.in_reply_to = 101
+        args.resolve_thread = None
+        args.message = "Reply text"
+        args.message_file = None
+
+        with self.assertRaises(HandledError) as ctx:
+            post_inline_comment(args)
+        self.assertIn("GitHub authentication error", ctx.exception.message)
+
+    @patch("tools.pr_review.review_pr_post_inline_comment.call_github_api")
+    def test_post_inline_comment_reply_api_error(self, mock_api):
+        mock_api.side_effect = GithubAPIError("not found")
+        args = MagicMock()
+        args.owner = "google"
+        args.repo = "xmc"
+        args.pr_number = 15
+        args.in_reply_to = 101
+        args.resolve_thread = None
+        args.message = "Reply text"
+        args.message_file = None
+
+        with self.assertRaises(HandledError) as ctx:
+            post_inline_comment(args)
+        self.assertIn("Failed to post inline review comment", ctx.exception.message)
 
     def test_post_inline_comment_both_message_and_file_raises(self):
         args = MagicMock()

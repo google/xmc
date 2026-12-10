@@ -100,9 +100,9 @@ class TestReplyPRComment(unittest.TestCase):
             ' "skill_commit_id": "mock_skill_commit_id"} -->'
         )
         mock_call.assert_any_call(
-            "/repos/google/xmc/pulls/29/comments",
+            "/repos/google/xmc/pulls/29/comments/1234/replies",
             method="POST",
-            payload={"body": expected_body, "in_reply_to": 1234},
+            payload={"body": expected_body},
             user_agent="XMC-Comment-Replier-Agent",
         )
         # The git lookup stays off stdout so the tool's JSON output remains clean.
@@ -155,9 +155,9 @@ class TestReplyPRComment(unittest.TestCase):
             ' "skill_commit_id": "mock_skill_commit_id"} -->'
         )
         mock_call.assert_any_call(
-            "/repos/google/xmc/pulls/29/comments",
+            "/repos/google/xmc/pulls/29/comments/1234/replies",
             method="POST",
-            payload={"body": expected_body, "in_reply_to": 1234},
+            payload={"body": expected_body},
             user_agent="XMC-Comment-Replier-Agent",
         )
 
@@ -202,9 +202,9 @@ class TestReplyPRComment(unittest.TestCase):
             ' "skill_commit_id": "unknown"} -->'
         )
         mock_call.assert_any_call(
-            "/repos/google/xmc/pulls/29/comments",
+            "/repos/google/xmc/pulls/29/comments/1234/replies",
             method="POST",
-            payload={"body": expected_body, "in_reply_to": 1234},
+            payload={"body": expected_body},
             user_agent="XMC-Comment-Replier-Agent",
         )
 
@@ -249,9 +249,9 @@ class TestReplyPRComment(unittest.TestCase):
             ' "skill_commit_id": "unknown"} -->'
         )
         mock_call.assert_any_call(
-            "/repos/google/xmc/pulls/29/comments",
+            "/repos/google/xmc/pulls/29/comments/1234/replies",
             method="POST",
-            payload={"body": expected_body, "in_reply_to": 1234},
+            payload={"body": expected_body},
             user_agent="XMC-Comment-Replier-Agent",
         )
 
@@ -348,9 +348,9 @@ class TestReplyPRComment(unittest.TestCase):
             ' "skill_commit_id": "mock_commit_id"} -->'
         )
         mock_call.assert_any_call(
-            "/repos/google/xmc/pulls/29/comments",
+            "/repos/google/xmc/pulls/29/comments/1234/replies",
             method="POST",
-            payload={"body": expected_body, "in_reply_to": 1234},
+            payload={"body": expected_body},
             user_agent="XMC-Comment-Replier-Agent",
         )
 
@@ -430,9 +430,9 @@ class TestReplyPRComment(unittest.TestCase):
             ' "skill_commit_id": "mock_commit_id"} -->'
         )
         mock_call.assert_any_call(
-            "/repos/google/xmc/pulls/29/comments",
+            "/repos/google/xmc/pulls/29/comments/1234/replies",
             method="POST",
-            payload={"body": expected_body, "in_reply_to": 1234},
+            payload={"body": expected_body},
             user_agent="XMC-Comment-Replier-Agent",
         )
 
@@ -607,9 +607,9 @@ class TestReplyPRCommentBatch(unittest.TestCase):
 
     def _post_call(self, message, comment_id):
         return call(
-            "/repos/google/xmc/pulls/29/comments",
+            f"/repos/google/xmc/pulls/29/comments/{comment_id}/replies",
             method="POST",
-            payload={"body": self._expected_body(message, comment_id), "in_reply_to": comment_id},
+            payload={"body": self._expected_body(message, comment_id)},
             user_agent="XMC-Comment-Replier-Agent",
         )
 

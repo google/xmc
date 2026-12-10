@@ -20,7 +20,6 @@ import contextlib
 import json
 import os
 import pathlib
-import re
 import shlex
 import shutil
 import subprocess
@@ -61,6 +60,7 @@ from tools.dev_env.upgrade_dev_env import (  # noqa: E402
     step_restart,
     wait_for_deployments_ready,
 )
+from tools.versioning.semver import parse_semver  # noqa: E402
 
 # ANSI Color Codes
 BOLD = "\033[1m"
@@ -102,6 +102,23 @@ STEPS = [
 ]
 
 
+def _resolve_execution_steps(
+    start_from: str | None,
+    stop_after: str | None,
+    only: str | None,
+) -> list[str]:
+    """Resolves the ordered slice of STEPS to execute from CLI step-selection flags."""
+    if only and (start_from or stop_after):
+        raise ValueError("Cannot combine --only with --start-from or --stop-after.")
+    if only:
+        return [only]
+    start_idx = STEPS.index(start_from) if start_from else 0
+    stop_idx = STEPS.index(stop_after) if stop_after else len(STEPS) - 1
+    if start_idx > stop_idx:
+        raise ValueError(f"--start-from '{start_from}' comes after --stop-after '{stop_after}'.")
+    return STEPS[start_idx : stop_idx + 1]
+
+
 def parse_args(args: list[str]) -> argparse.Namespace:
     """Parses command line arguments."""
     p = argparse.ArgumentParser(description="XMC v2 Dev Environment Deployment Script")
@@ -109,6 +126,11 @@ def parse_args(args: list[str]) -> argparse.Namespace:
     p.add_argument("--dns-project", required=True, help="GCP Project ID hosting DNS zone.")
     p.add_argument("--dns-zone", required=True, help="Cloud DNS Managed Zone name.")
     p.add_argument("-s", "--start-from", choices=STEPS, help="Start/resume from step.")
+    p.add_argument(
+        "--stop-after",
+        choices=STEPS,
+        help="Stop execution after completing this step.",
+    )
     p.add_argument("--only", choices=STEPS, help="Execute ONLY this step and exit.")
     p.add_argument("--skip-migrations", action="store_true", help="Skip Spanner migrations.")
     p.add_argument("--skip-verification", action="store_true", help="Skip health verification.")
@@ -129,8 +151,10 @@ def parse_args(args: list[str]) -> argparse.Namespace:
     )
     add_allow_preview_profile_flag(p)
     parsed_args = p.parse_args(args)
-    if parsed_args.start_from and parsed_args.only:
-        p.error("Cannot specify both --start-from and --only.")
+    try:
+        _resolve_execution_steps(parsed_args.start_from, parsed_args.stop_after, parsed_args.only)
+    except ValueError as e:
+        p.error(str(e))
     return parsed_args
 
 
@@ -147,18 +171,6 @@ def load_and_validate_config(config_path: str) -> DeploymentConfig:
         return tool_load_config(config_path)
     except (FileNotFoundError, ValueError) as e:
         error_exit(str(e))
-
-
-def parse_version(v: str) -> tuple[int, ...]:
-    """Parses a version string into a tuple of integers.
-
-    Args:
-        v: The version string (e.g., "1.12.2").
-
-    Returns:
-        A tuple of integers representing the version.
-    """
-    return tuple(map(int, re.findall(r"\d+", v)[:3]))
 
 
 def _find_off_path_binary(binary: str) -> pathlib.Path | None:
@@ -231,7 +243,9 @@ def _check_terraform_version() -> None:
         if not tf_version:
             error_exit("Could not detect Terraform version from JSON output.")
 
-        if parse_version(tf_version) < parse_version("1.12.2"):
+        if parse_semver(tf_version, allow_partial=True, default=None) < parse_semver(
+            "1.12.2", allow_partial=True, default=None
+        ):
             error_exit(f"Terraform version must be >= 1.12.2. Found: {tf_version}")
     except Exception as e:
         error_exit(f"Failed to check Terraform version: {e}")
@@ -893,6 +907,8 @@ def _build_resume_cmd(args: argparse.Namespace, current_step: str) -> str:
         resume_cmd += f"--only {current_step}"
     else:
         resume_cmd += f"--start-from {current_step}"
+        if getattr(args, "stop_after", None):
+            resume_cmd += f" --stop-after {args.stop_after}"
     return resume_cmd
 
 
@@ -921,13 +937,16 @@ def run_deployment(args: argparse.Namespace) -> None:
     if getattr(args, "allow_preview_profile", False):
         config = replace(config, allow_preview_profile=True)
 
+    try:
+        execution_steps = _resolve_execution_steps(
+            getattr(args, "start_from", None),
+            getattr(args, "stop_after", None),
+            getattr(args, "only", None),
+        )
+    except ValueError as e:
+        error_exit(str(e))
     run_checks(config, args.dns_project, args.dns_zone)
     step_map = _build_step_map(args, config)
-    execution_steps = (
-        [args.only]
-        if args.only
-        else (STEPS[STEPS.index(args.start_from) :] if args.start_from else STEPS)
-    )
 
     current_step = ""
     try:

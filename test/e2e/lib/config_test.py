@@ -23,8 +23,10 @@ from unittest.mock import patch
 from test.e2e.lib.config import (
     E2E_UI_VENV_DEPENDENCIES,
     E2E_WORKLOAD_VENV_DEPENDENCIES,
+    DatabaseBackend,
     E2EConfig,
     E2ETier,
+    PostgresE2EConfig,
     parse_args,
     resolve_kind_binary,
 )
@@ -119,6 +121,58 @@ class TestE2EConfig(unittest.TestCase):
         self.assertEqual(cfg.xid_db, "custom-xid")
         self.assertEqual(cfg.temp_dir, "/tmp/custom")
 
+    @patch.dict(os.environ, {}, clear=True)
+    def test_post_init_postgres_defaults_and_string_coercion(self) -> None:
+        kwargs: dict[str, Any] = {
+            "project_id": "test-proj",
+            "spanner_instance": "test-inst",
+            "cluster_name": "test-cluster",
+            "kind_bin": "kind",
+            "workspace_root": "/workspace",
+            "screenshots_dir": "/screenshots",
+            "db_backend": "postgres",
+        }
+
+        cfg = E2EConfig(**kwargs)
+        defaults = PostgresE2EConfig()
+
+        self.assertIs(cfg.db_backend, DatabaseBackend.POSTGRES)
+        self.assertEqual(cfg.postgres, defaults)
+        self.assertEqual(cfg.ess_db, defaults.ess_database)
+        self.assertEqual(cfg.xid_db, defaults.xid_database)
+
+    @patch.dict(
+        os.environ,
+        {
+            "XMC_E2E_POSTGRES_HOST": "pg.custom.svc",
+            "XMC_E2E_POSTGRES_PORT": "5433",
+            "XMC_E2E_POSTGRES_USER": "custom_user",
+            "XMC_E2E_POSTGRES_PASSWORD": "custom_password",
+            "XMC_E2E_POSTGRES_ESS_DATABASE": "custom_ess",
+            "XMC_E2E_POSTGRES_XID_DATABASE": "custom_xid",
+            "XMC_E2E_POSTGRES_SSL_MODE": "require",
+        },
+        clear=True,
+    )
+    def test_postgres_config_from_env_overrides_defaults(self) -> None:
+        cfg = E2EConfig(
+            project_id="test-proj",
+            spanner_instance="test-inst",
+            cluster_name="test-cluster",
+            kind_bin="kind",
+            workspace_root="/workspace",
+            screenshots_dir="/screenshots",
+            db_backend=DatabaseBackend.POSTGRES,
+        )
+
+        self.assertEqual(cfg.postgres.host, "pg.custom.svc")
+        self.assertEqual(cfg.postgres.port, 5433)
+        self.assertEqual(cfg.postgres.user, "custom_user")
+        self.assertEqual(cfg.postgres.password, "custom_password")
+        self.assertEqual(cfg.postgres.ssl_mode, "require")
+        self.assertEqual(cfg.ess_db, "custom_ess")
+        self.assertEqual(cfg.xid_db, "custom_xid")
+
 
 class TestResolveKindBinary(unittest.TestCase):
     """Tests for resolve_kind_binary resolution hierarchy."""
@@ -180,6 +234,7 @@ class TestParseArgs(unittest.TestCase):
             "--keep-cluster",
             "--skip-build",
             "--test-script=/path/to/custom_test.py",
+            "--db-backend=postgres",
         ]
         cfg = parse_args(args)
         self.assertEqual(cfg.project_id, "my-proj")
@@ -192,6 +247,7 @@ class TestParseArgs(unittest.TestCase):
         self.assertTrue(cfg.keep_cluster)
         self.assertTrue(cfg.skip_build)
         self.assertEqual(cfg.test_script, "/path/to/custom_test.py")
+        self.assertIs(cfg.db_backend, DatabaseBackend.POSTGRES)
 
     @patch.dict(
         os.environ,
@@ -204,6 +260,7 @@ class TestParseArgs(unittest.TestCase):
             "XMC_SCREENSHOTS_DIR": "/env/screenshots",
             "XMC_KIND_NODE_IMAGE": "us-docker.pkg.dev/env/xmc/node:v1.33.1",
             "XMC_E2E_TEST_SCRIPT": "/env/custom_test.py",
+            "XMC_E2E_DB_BACKEND": "postgres",
         },
         clear=True,
     )
@@ -221,6 +278,7 @@ class TestParseArgs(unittest.TestCase):
         self.assertFalse(cfg.keep_cluster)
         self.assertFalse(cfg.skip_build)
         self.assertEqual(cfg.test_script, "/env/custom_test.py")
+        self.assertIs(cfg.db_backend, DatabaseBackend.POSTGRES)
 
 
 if __name__ == "__main__":

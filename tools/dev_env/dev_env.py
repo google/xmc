@@ -337,6 +337,11 @@ def _add_deploy_flags(p: argparse.ArgumentParser, *, is_gke: bool) -> None:
     group = p.add_mutually_exclusive_group()
     group.add_argument("-s", "--start-from", choices=deploy_dev_env.STEPS, help="Start from step.")
     group.add_argument("--only", choices=deploy_dev_env.STEPS, help="Execute only step.")
+    p.add_argument(
+        "--stop-after",
+        choices=deploy_dev_env.STEPS,
+        help="Stop execution after completing this step.",
+    )
 
 
 def _add_upgrade_flags(p: argparse.ArgumentParser, *, is_gke: bool) -> None:

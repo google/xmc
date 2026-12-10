@@ -258,6 +258,11 @@ func (m *mockHelm) ProfileDrifted(_ context.Context, _ helm.ComponentRef, profil
 	return m != nil && m.ensureCalls > 0 && m.lastOpts.Profile != profile
 }
 
+// ChartDrifted always returns false on the mock double.
+func (m *mockHelm) ChartDrifted(_ context.Context, _ helm.ComponentRef, _ string) bool {
+	return false
+}
+
 func (m *mockHelm) RecordActuation(ref helm.ComponentRef, generation int64) {
 	if m == nil {
 		return

@@ -178,11 +178,11 @@ def _post_reply(
 ) -> dict[str, Any]:
     """Posts a validated reply to GitHub and optionally resolves its thread."""
     parsed = request.parsed
-    endpoint = f"/repos/{parsed['owner']}/{parsed['repo']}/pulls/{parsed['pull_number']}/comments"
-    payload = {
-        "body": _build_reply_body(parsed, request.message, telemetry_ctx),
-        "in_reply_to": parsed["comment_id"],
-    }
+    endpoint = (
+        f"/repos/{parsed['owner']}/{parsed['repo']}/pulls/{parsed['pull_number']}"
+        f"/comments/{parsed['comment_id']}/replies"
+    )
+    payload = {"body": _build_reply_body(parsed, request.message, telemetry_ctx)}
     try:
         response = call_github_api(endpoint, method="POST", payload=payload, user_agent=_USER_AGENT)
     except GithubAuthError as e:

@@ -21,7 +21,7 @@ import unittest
 from unittest.mock import patch
 
 from test.e2e.lib.command import TEARDOWN_TIMEOUT_SECONDS
-from test.e2e.lib.config import E2EConfig
+from test.e2e.lib.config import DatabaseBackend, E2EConfig, PostgresE2EConfig
 from test.e2e.lib.kind import KindClusterManager
 
 
@@ -216,6 +216,86 @@ class TestKindClusterManager(unittest.TestCase):
                 os.path.join("/workspace", "test", "e2e", "manifests", "dex.yaml"),
                 "-f",
                 os.path.join("/workspace", "test", "e2e", "manifests", "gateway_proxy.yaml"),
+            ]
+        )
+
+    @patch.dict(os.environ, {}, clear=True)
+    @patch("os.path.isfile", return_value=False)
+    @patch.object(KindClusterManager, "exists", return_value=False)
+    @patch("test.e2e.lib.kind.run_cmd")
+    def test_setup_postgres_uses_dummy_credentials_and_renders_postgres_manifest(
+        self, mock_run, mock_exists, mock_isfile
+    ):
+        manifests_dir = os.path.join(self.tmp_dir.name, "workspace", "test", "e2e", "manifests")
+        os.makedirs(manifests_dir, exist_ok=True)
+        with open(os.path.join(manifests_dir, "postgres.yaml"), "w", encoding="utf-8") as f:
+            f.write(
+                'CREATE DATABASE "${POSTGRES_XID_DATABASE}";\n'
+                'user: "${POSTGRES_USER}"\n'
+                'password: "${POSTGRES_PASSWORD}"\n'
+                'db: "${POSTGRES_ESS_DATABASE}"\n'
+                "port: ${POSTGRES_PORT}\n"
+            )
+
+        pg_cfg = E2EConfig(
+            project_id="test-proj",
+            spanner_instance="test-inst",
+            cluster_name="test-cluster",
+            kind_bin="kind",
+            workspace_root=os.path.join(self.tmp_dir.name, "workspace"),
+            screenshots_dir="/screenshots",
+            db_backend=DatabaseBackend.POSTGRES,
+            postgres=PostgresE2EConfig(
+                port=5433,
+                user="custom_user",
+                password="custom_password",
+                ess_database="custom_ess",
+                xid_database="custom_xid",
+            ),
+            temp_dir=self.tmp_dir.name,
+        )
+        KindClusterManager(pg_cfg).setup()
+
+        dummy_cred = os.path.join(self.tmp_dir.name, "dummy-credentials.json")
+        rendered_manifest = os.path.join(self.tmp_dir.name, "postgres.yaml")
+        self.assertTrue(os.path.exists(dummy_cred))
+        self.assertTrue(os.path.exists(rendered_manifest))
+        with open(rendered_manifest, encoding="utf-8") as f:
+            rendered = f.read()
+        self.assertIn('CREATE DATABASE "custom_xid";', rendered)
+        self.assertIn('user: "custom_user"', rendered)
+        self.assertIn('password: "custom_password"', rendered)
+        self.assertIn('db: "custom_ess"', rendered)
+        self.assertIn("port: 5433", rendered)
+        mock_run.assert_any_call(
+            [
+                "kubectl",
+                "apply",
+                "-f",
+                os.path.join(manifests_dir, "redis.yaml"),
+                "-f",
+                os.path.join(manifests_dir, "dex.yaml"),
+                "-f",
+                os.path.join(manifests_dir, "gateway_proxy.yaml"),
+                "-f",
+                rendered_manifest,
+            ]
+        )
+
+    @patch("test.e2e.lib.kind.run_cmd")
+    def test_wait_for_postgres_checks_deployment_rollout(self, mock_run):
+        self.mgr.wait_for_postgres()
+        mock_run.assert_called_once_with(
+            [
+                "kubectl",
+                "--context",
+                "kind-test-cluster",
+                "rollout",
+                "status",
+                "deployment/postgres",
+                "-n",
+                "xmc",
+                "--timeout=180s",
             ]
         )
 
