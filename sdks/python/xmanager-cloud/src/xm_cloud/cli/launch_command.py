@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""`xmc launch` subcommand (ported from `google-deepmind/xmanager/xmanager/cli/cli.py`)."""
+"""`xmc launch` subcommand (ported from https://github.com/google-deepmind/xmanager/blob/main/xmanager/cli/cli.py)."""
 
 from __future__ import annotations
 
@@ -176,7 +176,9 @@ def _launch_bazel_target(
         return int(subprocess_run(cmd, check=False).returncode)
     except FileNotFoundError as exc:
         terminal_text.write(
-            err, f"xmc launch: error: executable not found {parsed.bazel_command!r}: {exc}\n"
+            err,
+            f"xmc launch: error: Bazel executable {parsed.bazel_command!r} is not installed "
+            f"or not on PATH (install Bazel or pass --xm_bazel_command): {exc}\n",
         )
         return 127
     except (OSError, ValueError) as exc:

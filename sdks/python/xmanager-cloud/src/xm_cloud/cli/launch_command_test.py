@@ -234,7 +234,8 @@ class LaunchCommandTest(unittest.TestCase):
         code, out, err = self._run(["//foo:launcher"], subprocess_run=mock_run)
 
         self.assertEqual((code, out), (127, ""))
-        self.assertIn("executable not found 'bazel'", err)
+        self.assertIn("Bazel executable 'bazel' is not installed or not on PATH", err)
+        self.assertIn("--xm_bazel_command", err)
 
     def test_bazel_os_error_and_nul_value_error_return_1(self) -> None:
         for side_effect in (
