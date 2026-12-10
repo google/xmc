@@ -40,12 +40,16 @@ log_monitor_custom_image: "us-docker.pkg.dev/YOUR_GCP_PROJECT_ID/xmc/log-monitor
 # xmc-bridge image (mandatory controller in 1.0.0+). Empty derives
 # us-docker.pkg.dev/<projectId>/xmc/xmc-bridge-<environment>:<imageTag>; set it explicitly for any other registry or tag.
 xmc_bridge_custom_image: ""
+postgres_migrator_custom_image: "us-docker.pkg.dev/YOUR_GCP_PROJECT_ID/xmc/postgres-migrator-dev:latest"
 
 featureFlags:
   pause_scheduling_enabled: true
+  rod_resource_availability_screen: false
 
 componentsDeployment:
   cmsAddress: "grpc-service:50051"
+  # In-cluster ESS gRPC endpoint passed to 1P components as <component>Deployment.essAddr; defaults to cmsAddress / "grpc-service:50051".
+  essAddress: ""
   # Human-readable cluster label reported in CMS ownership fence declarations; defaults to release name when empty.
   clusterName: ""
   # Monotonic fencing epoch declared by xmc-bridge to CMS (>= 1).
@@ -108,7 +112,6 @@ logMonitor:
 
 healthService:
   gcpServiceAccount: ""
-  logMonitorResourceName: "projects/YOUR_GCP_PROJECT_ID/locations/YOUR_GCP_REGION/services/xmc-log-monitor-YOUR_ENVIRONMENT_NAME"
   observabilityUrl: ""
   cacheTTL: "15s"
   forceRefreshMaxRequests: 5
@@ -296,6 +299,11 @@ queues:
           nvidia.com/gpu: "100000000"
           cpu: "100000000"
           memory: "100000000Gi"
+  # The TPU queue's shape is fixed in templates/kueue-dev/tpu-queue.yaml; only
+  # `enabled` is read. A cluster with no TPU node pools can set it false to omit
+  # the TPU ResourceFlavor, ClusterQueue, LocalQueue and the tpu-queue Namespace.
+  tpu:
+    enabled: true
 
 # Pass configuration to Kueue sub-chart
 kueue:
@@ -319,6 +327,10 @@ database:
   # Opt-in for the experimental PostgreSQL backend.
   experimentalPostgres: false
   postgres:
+    # When true (default), renders a batch/v1 Job that runs PostgreSQL schema migrations
+    # (--command=up for xid and ess) during Helm installs and upgrades.
+    # Set to false to skip the migration Job when managing PostgreSQL DDL out-of-band.
+    runMigrations: true
     # host, user, essDatabase and xidDatabase are required when backend is "postgres".
     # No password in db-config: the password is delivered via the postgres-secret Secret.
     host: ""

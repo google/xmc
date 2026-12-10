@@ -47,6 +47,41 @@ DEFAULT_DEX_CLIENT_ID = "xmc-client"
 DEFAULT_DEX_CLIENT_SECRET = "xmc-client-secret"
 
 
+@dataclasses.dataclass(frozen=True)
+class PostgresE2EConfig:
+    """Connection and provisioning settings for the in-KinD PostgreSQL instance."""
+
+    host: str = "postgres-service.xmc.svc.cluster.local"
+    port: int = 5432
+    user: str = "xmc"
+    password: str = "e2e-postgres-password"
+    ess_database: str = "xmc_ess"
+    xid_database: str = "xmc_xid"
+    ssl_mode: str = "disable"
+
+    @classmethod
+    def from_env(cls) -> PostgresE2EConfig:
+        """Builds PostgreSQL settings from XMC_E2E_POSTGRES_* env vars with defaults."""
+        defaults = cls()
+        raw_port = os.environ.get("XMC_E2E_POSTGRES_PORT")
+        return cls(
+            host=os.environ.get("XMC_E2E_POSTGRES_HOST") or defaults.host,
+            port=int(raw_port) if raw_port else defaults.port,
+            user=os.environ.get("XMC_E2E_POSTGRES_USER") or defaults.user,
+            password=os.environ.get("XMC_E2E_POSTGRES_PASSWORD") or defaults.password,
+            ess_database=os.environ.get("XMC_E2E_POSTGRES_ESS_DATABASE") or defaults.ess_database,
+            xid_database=os.environ.get("XMC_E2E_POSTGRES_XID_DATABASE") or defaults.xid_database,
+            ssl_mode=os.environ.get("XMC_E2E_POSTGRES_SSL_MODE") or defaults.ssl_mode,
+        )
+
+
+class DatabaseBackend(str, enum.Enum):
+    """Database backend used by the XMC stack under test."""
+
+    SPANNER = "spanner"
+    POSTGRES = "postgres"
+
+
 # TODO: Decouple virtualenv provisioning from test execution and make dependencies
 # parametrizable (e.g., via E2EConfig, requirements files, or a dedicated
 # EnvironmentProvisioner) instead of hardcoding a static global list here. Different
@@ -72,7 +107,7 @@ E2E_WORKLOAD_VENV_DEPENDENCIES: list[str] = [
     "absl-py",
     "python-dotenv",
     "google-auth",
-    "xmanager",
+    "xmanager>=0.8.5.post1,<0.9.0",
 ]
 
 # Default Tier-1 UI dependency set
@@ -113,6 +148,8 @@ class E2EConfig:
     skip_build: bool = False
     test_script: str | None = None
     tier: E2ETier = E2ETier.UI
+    db_backend: DatabaseBackend = DatabaseBackend.SPANNER
+    postgres: PostgresE2EConfig = dataclasses.field(default_factory=PostgresE2EConfig.from_env)
     ess_db: str = ""
     xid_db: str = ""
     temp_dir: str = ""
@@ -120,12 +157,22 @@ class E2EConfig:
     def __post_init__(self) -> None:
         if isinstance(self.tier, str):
             self.tier = E2ETier(self.tier)
-        ts = int(time.time())
+        if isinstance(self.db_backend, str):
+            self.db_backend = DatabaseBackend(self.db_backend)
+        ts = int(time.time())  # noqa: TID251
         suffix = uuid.uuid4().hex[:6]
         if not self.ess_db:
-            self.ess_db = f"e2e-ess-{ts}-{suffix}"
+            self.ess_db = (
+                self.postgres.ess_database
+                if self.db_backend == DatabaseBackend.POSTGRES
+                else f"e2e-ess-{ts}-{suffix}"
+            )
         if not self.xid_db:
-            self.xid_db = f"e2e-xid-{ts}-{suffix}"
+            self.xid_db = (
+                self.postgres.xid_database
+                if self.db_backend == DatabaseBackend.POSTGRES
+                else f"e2e-xid-{ts}-{suffix}"
+            )
         if not self.temp_dir:
             self.temp_dir = os.path.join(tempfile.gettempdir(), f"xmc_e2e_{suffix}")
 
@@ -213,6 +260,12 @@ def parse_args(args: list[str] | None = None) -> E2EConfig:
         default=os.environ.get("XMC_E2E_TIER", E2ETier.UI.value),
         help="E2E test tier determining dependency set ('ui' or 'workload', default: ui)",
     )
+    parser.add_argument(
+        "--db-backend",
+        choices=[b.value for b in DatabaseBackend],
+        default=os.environ.get("XMC_E2E_DB_BACKEND", DatabaseBackend.SPANNER.value),
+        help="Database backend for the XMC stack ('spanner' or 'postgres', default: spanner)",
+    )
 
     parsed = parser.parse_args(args)
     return E2EConfig(
@@ -227,4 +280,5 @@ def parse_args(args: list[str] | None = None) -> E2EConfig:
         skip_build=parsed.skip_build,
         test_script=parsed.test_script,
         tier=E2ETier(parsed.tier),
+        db_backend=DatabaseBackend(parsed.db_backend),
     )

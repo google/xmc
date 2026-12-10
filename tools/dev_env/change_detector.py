@@ -61,6 +61,7 @@ SPANNER_MIGRATION_PREFIXES: tuple[str, ...] = (
     "internal/storage/spanner/migrations/",
     "internal/storage/spanner/schema/",
 )
+POSTGRES_MIGRATIONS_PREFIX: str = "internal/storage/postgres/migrations/"
 
 
 def has_spanner_migration_changes(files: list[str]) -> bool:
@@ -183,9 +184,10 @@ class ChangeDetector:
             if not clean_f:
                 continue
 
-            if any(clean_f.startswith(p) for p in HELM_MANIFEST_PREFIXES) and clean_f.endswith(
-                (".yaml", ".yml", ".tpl", ".json")
-            ):
+            if (
+                any(clean_f.startswith(p) for p in HELM_MANIFEST_PREFIXES)
+                and clean_f.endswith((".yaml", ".yml", ".tpl", ".json"))
+            ) or clean_f.startswith(POSTGRES_MIGRATIONS_PREFIX):
                 helm_upgrade_needed = True
 
             matched_service = self._match_service_for_file(clean_f)

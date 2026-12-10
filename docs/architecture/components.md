@@ -19,8 +19,8 @@ to. Read [Architecture Overview](overview.md) first for how these fit together.
 | ROD Data Provider | [`cmd/rod_data_provider`](../../cmd/rod_data_provider) | GKE `Deployment` | HTTP `8080`, gRPC | `rodDeployment.enabled` |
 | Ingestion Gateway | [`cmd/ingestion_gateway`](../../cmd/ingestion_gateway) | GKE `Deployment` (HPA) | HTTP `8080` | `ingestion-gateway` component enabled (in `xmc-profile`, actuated by XMC Bridge) |
 | XMC Bridge | [`cmd/xmc_bridge`](../../cmd/xmc_bridge) | GKE `Deployment` | gRPC client only | always |
-| Study Controller | [`cmd/study_controller`](../../cmd/study_controller) | GKE `Deployment` (`xmc-cmp-hpo` release installed by XMC Bridge) | HTTP `8080` (health & metrics) | `hpo` component enabled |
-| Log Monitor | [`cmd/log_monitor`](../../cmd/log_monitor) | GKE `Deployment` (or Cloud Run service) | HTTP `8080` (health) | `logMonitorDeployment.enabled` (default `true`) |
+| Study Controller | [`cmd/study_controller`](../../cmd/study_controller) | GKE `Deployment` (`xmc-cmp-hpo` release installed by XMC Bridge) | HTTP `8080` (health & metrics), Redis stream consumer (`xmc-study-reconcile-stream`), gRPC client to ESS and Vizier | `hpo` component enabled |
+| Log Monitor | [`cmd/log_monitor`](../../cmd/log_monitor) | GKE `Deployment` | HTTP `8080` (health) | `logMonitorDeployment.enabled` (default `true`) |
 | Component Linter | [`cmd/component-linter`](../../cmd/component-linter) | Developer workstation / CI | CLI | n/a |
 
 Container images are pinned per service through the `*_custom_image` values in
@@ -44,7 +44,7 @@ Its RPC surface groups into five families:
 | Family | RPCs |
 | :--- | :--- |
 | Experiments | `CreateExperiment`, `GetExperiment`, `UpdateExperiment`, `ListExperiments`, `SearchExperiments`, `GetExperimentStatus`, `UpdateExperimentLaunchState` |
-| Work units | `CreateWorkUnit`, `GetWorkUnit`, `UpdateWorkUnit`, `ListWorkUnits`, `SearchWorkUnits`, `StopWorkUnit`, `BatchStopWorkUnits`, `RestartWorkUnit`, `BatchRestartWorkUnits` |
+| Work units | `CreateWorkUnit`, `BatchCreateWorkUnits`, `GetWorkUnit`, `UpdateWorkUnit`, `ListWorkUnits`, `SearchWorkUnits`, `StopWorkUnit`, `BatchStopWorkUnits`, `RestartWorkUnit`, `BatchRestartWorkUnits` |
 | Executions | `GetCurrentWorkUnitExecution`, `ListWorkUnitExecutions` |
 | Artifacts | `CreateArtifact`, `GetArtifact`, `UpdateArtifact`, `DeleteArtifact`, `ListArtifacts`, `SearchArtifacts` |
 | Status messages | `ListStatusMessages`, `SearchStatusMessages` |
@@ -96,7 +96,7 @@ The operator-facing diagnostic and scheduling control surface, reachable at `/v1
 
 - `GetHealthStatus` — runs checks in parallel against the ESS and XID Spanner databases (including
   reporting the applied schema migration version), Redis, peer gRPC services via the standard gRPC
-  health protocol, peer HTTP services, and Cloud Run services such as the Log Monitor.
+  health protocol, and peer HTTP services (including the Log Monitor).
 - `ListConfigEntries` — returns the effective runtime configuration of the deployment, so operators
   can confirm what a running pod actually has rather than what the chart intended.
 - `GetUserInfo` — returns the calling identity as the platform sees it, including group membership
@@ -108,7 +108,7 @@ The operator-facing diagnostic and scheduling control surface, reachable at `/v1
   Actuator replicas over `xmc-pause-stream`, and (on resume) publish a resumption trigger to
   `xmc-scheduling-resume-stream` for the ESS resumption worker.
 
-**Depends on:** Cloud Spanner (both databases), Redis, ESS, XID, Cloud Run API, Cloud Identity API.
+**Depends on:** Cloud Spanner (both databases), Redis, ESS, XID, Log Monitor, Cloud Identity API.
 
 ### 2.4 Dashboard Service
 
@@ -319,7 +319,8 @@ declarations fail the build rather than a deployment.
 | :--- | :--- |
 | [`internal/storage`](../../internal/storage) | Spanner data access, schema migrations, and the storage interfaces used by ESS, Actuator, Reconciler, Health Service, and Log Monitor. |
 | [`internal/task_queue`](../../internal/task_queue) | Builds, signs, and enqueues actuator payloads. Owns the idempotency key and JWT/OIDC signing scheme. |
-| [`internal/task_queue_redis`](../../internal/task_queue_redis) | Redis Streams publisher and consumer with consumer groups, retries, abandoned-message reclamation, and dead-lettering. |
+| [`internal/task_queue_redis`](../../internal/task_queue_redis) | Redis Streams publisher, consumer, and ZSET-backed delayed scheduling with consumer groups, retries, abandoned-message reclamation, and dead-lettering. |
+| [`internal/redislock`](../../internal/redislock) | Distributed Redis lease lock (`SET ... NX PX` with token-checked Lua release). |
 | [`internal/broadcast`](../../internal/broadcast) | Redis Streams broadcast publisher and consumer used to fan out scheduling pause and resume events (`xmc-pause-stream`) to Actuator replicas. |
 | [`internal/featureflags`](../../internal/featureflags) | Unified feature flag definitions (`XMC_PAUSE_SCHEDULING_ENABLED`) and environment-variable loading across services. |
 | [`internal/auth`](../../internal/auth) | Authentication context extraction and authorization decisions shared across services. |
@@ -340,9 +341,10 @@ declarations fail the build rather than a deployment.
 
 | Client | Source | Purpose |
 | :--- | :--- | :--- |
-| XManager CLI | installed from PyPI via `pip install xmanager` and overlaid with local [`api/protos`](../../api/protos) via [`deploy/cli`](../../deploy/cli) | The user-facing CLI from [google-deepmind/xmanager](https://github.com/google-deepmind/xmanager). Launches and manages experiments over gRPC. |
+| XManager CLI | installed from PyPI via `pip install "xmanager>=0.8.5.post1,<0.9.0"` and overlaid with local [`api/protos`](../../api/protos) via [`deploy/cli`](../../deploy/cli) | The user-facing CLI from [google-deepmind/xmanager](https://github.com/google-deepmind/xmanager). Launches and manages experiments over gRPC. |
 | `xmc` Python SDK | [`sdks/python/xmc`](../../sdks/python/xmc) | Metrics client embedded in training jobs. Separates the training hot path from a background flusher thread so logging never stalls the training loop, and posts batches to the Ingestion Gateway with bounded buffering and exponential backoff. |
 | `xdash` Python SDK & CLI | [`sdks/python/xdash`](../../sdks/python/xdash) | Fluent builders and a gRPC client for creating and inspecting dashboards and charts against the Dashboard Service. |
+| `xmanager-cloud` Python package (preview, unpublished) | [`sdks/python/xmanager-cloud`](../../sdks/python/xmanager-cloud) | Installable wheel and sdist that compile the `experiment`, `xid`, and `dashboard` protos into the `xmanager_cloud.*.proto` modules, provide the `experiment_state_server` gRPC client & auth layer and `xm_cloud.artifact` CRUD helpers, and bundle `xdash`, `xm_cloud.dashboard`, `xm_cloud.snapshot_code`, `xm_cloud.study`, and the `xm_cloud` (`xmc`) CLI with their console scripts. |
 
 ---
 

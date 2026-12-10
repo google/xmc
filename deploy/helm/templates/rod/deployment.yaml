@@ -65,12 +65,20 @@ spec:
         env:
         {{- include "xmanager-cloud.oauthEnv" . | nindent 8 }}
         {{- include "xmanager-cloud.postgresEnv" . | nindent 8 }}
+        # /readyz checks Kueue cache sync and that the ESS database is reachable and at the
+        # expected schema version. The handler spends at most 5s on that, which the default 1s
+        # probe timeout would cut short and report as an unexplained failure.
         readinessProbe:
           httpGet:
             path: /readyz
             port: 8080
           initialDelaySeconds: 5
           periodSeconds: 10
+          timeoutSeconds: 6
+          failureThreshold: 3
+        # Liveness deliberately stays on /healthz, which checks nothing beyond the process being
+        # able to answer. A database or Kueue outage must leave the pod unready, not restart it:
+        # restarting the container cannot repair a dependency and only discards the warm cache.
         livenessProbe:
           httpGet:
             path: /healthz

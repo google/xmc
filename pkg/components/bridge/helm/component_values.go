@@ -32,6 +32,54 @@ const ComponentValuesConfigMapName = "xmc-component-values"
 // componentValuesKeySuffix terminates every component's data key in the release ConfigMap.
 const componentValuesKeySuffix = ".json"
 
+// persistedProfileKey is the top-level key, in a component's stored values JSON only, that records the resolved
+// profile whose embedded chart the release was actuated with. It is never passed to Helm.
+const persistedProfileKey = "xmc.dev/profile"
+
+// persistedChartDigestKey is the top-level key, in a component's stored values JSON only, that records the SHA-256
+// digest of the embedded chart files the release was actuated with. It is never passed to Helm.
+const persistedChartDigestKey = "xmc.dev/chart-digest"
+
+// withPersistedMetadata returns a copy of values that also records profile under persistedProfileKey and, when
+// non-empty, chartDigest under persistedChartDigestKey.
+func withPersistedMetadata(values map[string]any, profile, chartDigest string) map[string]any {
+	persisted := make(map[string]any, len(values)+2)
+	for k, v := range values {
+		persisted[k] = v
+	}
+	persisted[persistedProfileKey] = profile
+	if chartDigest != "" {
+		persisted[persistedChartDigestKey] = chartDigest
+	}
+	return persisted
+}
+
+// extractProfileFromValuesJSON returns the profile stored in a component's values JSON, or DefaultProfile when the
+// values were stored without one (before profiles existed) or cannot be parsed.
+func extractProfileFromValuesJSON(rawJSON string) string {
+	var values map[string]any
+	if err := json.Unmarshal([]byte(rawJSON), &values); err != nil {
+		return DefaultProfile
+	}
+	if profile, ok := values[persistedProfileKey].(string); ok && profile != "" {
+		return profile
+	}
+	return DefaultProfile
+}
+
+// extractChartDigestFromValuesJSON returns the embedded chart digest stored in a component's values JSON, or ""
+// when the values were stored without one or cannot be parsed.
+func extractChartDigestFromValuesJSON(rawJSON string) string {
+	var values map[string]any
+	if err := json.Unmarshal([]byte(rawJSON), &values); err != nil {
+		return ""
+	}
+	if digest, ok := values[persistedChartDigestKey].(string); ok && digest != "" {
+		return digest
+	}
+	return ""
+}
+
 // componentValuesKey returns the release ConfigMap data key holding componentName's Helm values JSON.
 func componentValuesKey(componentName string) string {
 	return componentName + componentValuesKeySuffix
@@ -70,6 +118,32 @@ func (m *K8sHelmManager) persistComponentValues(ctx context.Context, namespace, 
 		return false, fmt.Errorf("failed to marshal Helm values: %w", err)
 	}
 	return m.mutateComponentValues(ctx, namespace, componentName, func(string, bool) (string, bool, error) {
+		return string(rawJSON), true, nil
+	})
+}
+
+// persistComponentChartDigest records chartDigest under persistedChartDigestKey in an existing component values entry
+// without modifying any other fields or creating a new entry when none exists.
+func (m *K8sHelmManager) persistComponentChartDigest(ctx context.Context, namespace, componentName, chartDigest string) (bool, error) {
+	if chartDigest == "" {
+		return false, nil
+	}
+	return m.mutateComponentValues(ctx, namespace, componentName, func(current string, exists bool) (string, bool, error) {
+		if !exists || current == "" {
+			return "", false, nil
+		}
+		var values map[string]any
+		if err := json.Unmarshal([]byte(current), &values); err != nil || values == nil {
+			return current, true, nil
+		}
+		if existing, ok := values[persistedChartDigestKey].(string); ok && existing == chartDigest {
+			return current, true, nil
+		}
+		values[persistedChartDigestKey] = chartDigest
+		rawJSON, err := json.Marshal(values)
+		if err != nil {
+			return "", true, fmt.Errorf("failed to marshal Helm values: %w", err)
+		}
 		return string(rawJSON), true, nil
 	})
 }

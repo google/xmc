@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from typing import Any, TypeAlias
 
 from tools.nightly_tests.verification import (
+    admin_panel_health,
     ess_session as ess,
     ui_css_selectors as sel,
     ui_entities_validator,
@@ -32,15 +33,6 @@ EXPECTED_PAGE_TITLE = "XMC Admin Panel"
 INVALID_VERSION_VALUES = ("", "-", "UNAVAILABLE")
 VALID_OVERALL_BADGES = ("HEALTHY", "DEGRADED")
 EXPECTED_HEALTH_GROUPS = ("Core XMC Instances", "GCP Hosted Services")
-EXPECTED_COMPONENTS = (
-    "ESS",
-    "XID",
-    "Actuator",
-    "Reconciler",
-    "Redis",
-    "Spanner ESS",
-    "Spanner XID",
-)
 VALID_COMPONENT_STATUSES = ("Running", "Online", "Connected", "Degraded")
 EXPECTED_CONFIG_GROUPS = (
     "Experiment State Server Config",
@@ -102,8 +94,10 @@ def _verify_health_groups_and_items(session: Session, timeout_ms: int) -> dict[s
     ]:
         raise UIError(f"Missing expected health groups {missing_groups} in {groups}")
     statuses = _collect_component_statuses(session)
-    if missing_comps := [c for c in EXPECTED_COMPONENTS if c not in statuses]:
-        raise UIError(f"Missing expected health components {missing_comps} in {statuses}")
+    try:
+        admin_panel_health.validate_expected_components(statuses)
+    except ValueError as exc:
+        raise UIError(str(exc)) from exc
     if bad := {k: v for k, v in statuses.items() if v not in VALID_COMPONENT_STATUSES}:
         raise UIError(f"Unexpected component health status labels: {bad}")
     return statuses

@@ -28,6 +28,11 @@ vars:
   # The Google Cloud Project ID to deploy into
   project_id: YOUR_PROJECT_ID
 
+  # Optional: Additional custom GCP service account emails (e.g. dedicated node SAs
+  # of external MultiKueue worker clusters) granted repository-scoped
+  # roles/artifactregistry.reader on image_registry. Host node pools use xmc-np-sa.
+  reader_service_accounts: []
+
   # The Google Cloud Region to deploy into
   region: us-central1
 
@@ -104,11 +109,12 @@ vars:
   postgres_ess_database: ""
   postgres_xid_database: ""
   postgres_ssl_mode: ""
+  run_postgres_migrations: true
 
   # Enable Resource Optimization & Diagnostics (ROD) Data Provider
   rod_deployment_enabled: true
 
-  # Run Log Monitor as a GKE Deployment instead of a Cloud Run service
+  # Enable Log Monitor GKE Deployment
   log_monitor_deployment_enabled: true
 
   # Enable Health Service (backs the Admin Panel)
@@ -116,6 +122,9 @@ vars:
 
   # Feature flag to allow pausing workload scheduling
   pause_scheduling_enabled: true
+
+  # Feature flag to show the ROD Resource Availability tab
+  rod_resource_availability_screen: false
 
   # The physical address range allowed to call the GKE control plane
   authorized_cidr: 0.0.0.0/0

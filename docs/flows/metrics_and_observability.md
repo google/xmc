@@ -126,7 +126,9 @@ name, so those lead the key and let ClickHouse prune almost everything before re
 
 `GetChartData` resolves the chart, authorizes the caller against the experiment's XID ACLs — the
 _same_ check the ESS applies, so dashboards cannot leak data the user could not read directly —
-and compiles the plot spec into SQL against `xmc_metrics`.
+and compiles the plot spec into SQL against `xmc_metrics`. `PARALLEL_COORDINATES` plots are the
+exception: they read the study configuration and work units from the experiment store instead (see
+[Study Lifecycle](study_lifecycle.md#3-study-visualization-parallel-coordinates-chart)).
 
 Charts are downsampled server-side. The client sends its plot width in pixels; the engine divides
 the step range by a target point count and, if the resulting bucket exceeds 1, aggregates with
@@ -165,7 +167,7 @@ graph LR
     CL["Cloud Logging"]
     SK["Log sink<br/>(filtered)"]
     PS[("Pub/Sub topic")]
-    LM["Log Monitor<br/>(GKE / Cloud Run)"]
+    LM["Log Monitor<br/>(GKE)"]
     SP[("Spanner")]
     UI["Web UI"]
 
@@ -176,8 +178,7 @@ graph LR
 A Cloud Logging sink, provisioned by
 [`deploy/ctk_v2/modules/log_monitor`](../../deploy/ctk_v2/modules/log_monitor), filters container
 logs and routes them to a Pub/Sub topic with a dead-letter topic attached. The Log Monitor
-subscribes to it as a GKE `Deployment` by default (`log_monitor_deployment_enabled: true`, or as a
-Cloud Run service when set to `false`).
+subscribes to it as a GKE `Deployment` (`log_monitor_deployment_enabled: true`).
 
 For each entry it:
 
@@ -193,11 +194,10 @@ Those messages surface through
 [`ListStatusMessages`](experiment_lifecycle.md#7-status-messages) alongside the scheduling and
 startup diagnostics written by the [Reconciler](reconciliation.md).
 
-**Deployment modes.** The Log Monitor reads a Pub/Sub subscription and writes Spanner —
-it never touches the Kubernetes API. By default it runs as an in-cluster GKE `Deployment`
-(`log_monitor_deployment_enabled: true`); setting `log_monitor_deployment_enabled: false` deploys
-it as a Cloud Run service outside the cluster instead. It is also optional: environments that
-do not enable the Log Monitor simply get no parsed application errors.
+**Deployment mode.** The Log Monitor reads a Pub/Sub subscription and writes Spanner —
+it never touches the Kubernetes API. It runs as an in-cluster GKE `Deployment` gated by
+`log_monitor_deployment_enabled` (default `true`). It is optional: environments that disable
+the Log Monitor simply get no parsed application errors.
 
 The `XMC LOG:` convention is what makes this affordable. Ingesting every line every job prints
 would be expensive and mostly noise, so the sink filters, and users opt into the pipeline by
@@ -217,7 +217,7 @@ The Health Service answers "is XMC working?" for the UI's status page and for op
 | Actuator                  | HTTP `GET /readyz`                                                           |
 | Reconciler                | HTTP `GET /readyz`                                                           |
 | XID Service               | gRPC health check on `xmc.XidService`                                        |
-| Log Monitor               | HTTP `GET /readyz` on `log-monitor-service` (GKE) or Cloud Run service state |
+| Log Monitor               | HTTP `GET /readyz` on `log-monitor-service`                                  |
 | Redis                     | `PING`                                                                       |
 | Spanner ESS / Spanner XID | Connectivity **plus schema version comparison**                              |
 
@@ -250,6 +250,16 @@ When `XMC_PAUSE_SCHEDULING_ENABLED` is enabled, the Health Service, Actuator, an
 | `xmc_resumption_throttles_total`           | Counter | ESS            | —                  | Number of times the resumption worker paused replay for 10s due to task queue backlog.      |
 | `xmc_resumption_errors_total`              | Counter | ESS            | `stage`            | Errors encountered by the resumption worker during replay batches.                          |
 | `xmc_scheduling_pause_events_total`        | Counter | Health Service | `action`, `status` | Total count of pause and resume operations triggered via the Health Service API.            |
+
+### 4.2 Study Reconcile Observability
+
+ESS and the Study Controller expose the following Prometheus metrics under `/metrics`:
+
+| Metric | Type | Component | Labels | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `xmc_ess_study_reconcile_enqueue_failures_total` | Counter | ESS | — | Created `STUDY` experiments whose initial reconcile tick could not be enqueued to `xmc-study-reconcile-stream`. Such a study is not reconciled until a future sweeper recovers it, so alert on any increase. |
+| `xmc_ess_study_chart_provisioning_failures_total` | Counter | ESS | `stage` | Created `STUDY` experiments whose parallel coordinates chart could not be provisioned, partitioned by `stage` (`artifact` for child XID or artifact insert failure, `chart` for `DashboardService.CreateChart` or status write-back failure). |
+| `xmc_study_controller_reconcile_ticks_total` | Counter | Study Controller | `outcome` | Study reconcile ticks processed, partitioned by `outcome` (`reconciled`, `contended`, `retry_error`, `invalid_payload`, `invalid_study`). |
 
 ---
 

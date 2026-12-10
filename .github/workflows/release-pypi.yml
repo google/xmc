@@ -1,0 +1,300 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Builds, smoke-tests, and publishes XMC Python SDK distributions to PyPI via
+# OSS Exit Gate when a canonical PEP 440 SemVer release tag is pushed (for
+# example 1.0.0rc1, 1.2.1, or 1.2.1.post1). Nightly tags (nightly-*) never
+# match the tag filter and are also rejected by tools/release/pypi_release.py.
+#
+# Publishes both `xmc-metrics` (sdks/python/xmc) and `xmanager-cloud`
+# (sdks/python/xmanager-cloud) under the same canonical release version.
+name: 'Release PyPI Packages'
+
+on:
+  push:
+    tags:
+      - '[0-9]*.[0-9]*.[0-9]*'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    name: 'Build and Smoke Test xmc-metrics'
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      version: '${{ steps.tag.outputs.version }}'
+    steps:
+      - name: 'Checkout Repository'
+        uses: 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683' # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: 'Set up Python 3.13'
+        uses: 'actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38' # v5.4.0
+        with:
+          python-version: '3.13'
+
+      - name: 'Validate Release Tag'
+        id: tag
+        env:
+          TAG_NAME: '${{ github.ref_name }}'
+        run: |
+          set -euo pipefail
+          python3 tools/release/pypi_release.py validate-tag \
+            --tag "${TAG_NAME}" \
+            --github-output "${GITHUB_OUTPUT}"
+
+      - name: 'Stamp xmc-metrics Version'
+        env:
+          RELEASE_VERSION: '${{ steps.tag.outputs.version }}'
+        run: |
+          set -euo pipefail
+          python3 tools/release/pypi_release.py stamp-version \
+            --version "${RELEASE_VERSION}" \
+            --version-file sdks/python/xmc/_version.py
+
+      - name: 'Build and Verify Wheel and Sdist'
+        env:
+          RELEASE_VERSION: '${{ steps.tag.outputs.version }}'
+          BUILD_VENV: '${{ runner.temp }}/build-venv'
+          DIST_DIR: '${{ runner.temp }}/dist'
+        run: |
+          set -euo pipefail
+          python3 -m venv "${BUILD_VENV}"
+          "${BUILD_VENV}/bin/pip" install 'build==1.6.1'
+          "${BUILD_VENV}/bin/python" -m build sdks/python/xmc --outdir "${DIST_DIR}"
+          python3 tools/release/pypi_release.py verify-dist \
+            --dist-dir "${DIST_DIR}" \
+            --package xmc-metrics \
+            --version "${RELEASE_VERSION}"
+
+      - name: 'Smoke Test Built Wheel'
+        working-directory: '${{ runner.temp }}'
+        env:
+          DIST_DIR: '${{ runner.temp }}/dist'
+          SMOKE_TEST: '${{ github.workspace }}/test/packaging/xmc_metrics_install_test.py'
+          VENV_DIR: '${{ runner.temp }}/smoke-wheel-venv'
+        run: |
+          set -euo pipefail
+          python3 -m venv "${VENV_DIR}"
+          "${VENV_DIR}/bin/pip" install "${DIST_DIR}"/*.whl 'protobuf==5.29.6'
+          "${VENV_DIR}/bin/python" "${SMOKE_TEST}" -v
+
+      - name: 'Smoke Test Built Sdist'
+        working-directory: '${{ runner.temp }}'
+        env:
+          DIST_DIR: '${{ runner.temp }}/dist'
+          SMOKE_TEST: '${{ github.workspace }}/test/packaging/xmc_metrics_install_test.py'
+          VENV_DIR: '${{ runner.temp }}/smoke-sdist-venv'
+        run: |
+          set -euo pipefail
+          python3 -m venv "${VENV_DIR}"
+          "${VENV_DIR}/bin/pip" install --no-binary xmc-metrics "${DIST_DIR}"/*.tar.gz 'protobuf<7'
+          "${VENV_DIR}/bin/python" "${SMOKE_TEST}" -v
+
+      - name: 'Upload Release Distributions'
+        uses: 'actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1' # v4.6.1
+        with:
+          name: 'xmc-metrics-release-dist'
+          path: '${{ runner.temp }}/dist/'
+          if-no-files-found: 'error'
+          retention-days: 7
+
+  build-and-verify-xmanager-cloud:
+    name: 'Build and Smoke Test xmanager-cloud'
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: 'Checkout Repository'
+        uses: 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683' # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: 'Set up Python 3.13'
+        uses: 'actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38' # v5.4.0
+        with:
+          python-version: '3.13'
+
+      - name: 'Validate Release Tag'
+        id: tag
+        env:
+          TAG_NAME: '${{ github.ref_name }}'
+        run: |
+          set -euo pipefail
+          python3 tools/release/pypi_release.py validate-tag \
+            --tag "${TAG_NAME}" \
+            --github-output "${GITHUB_OUTPUT}"
+
+      - name: 'Stamp xmanager-cloud Version'
+        env:
+          RELEASE_VERSION: '${{ steps.tag.outputs.version }}'
+        run: |
+          set -euo pipefail
+          python3 tools/release/pypi_release.py stamp-version \
+            --version "${RELEASE_VERSION}" \
+            --version-file sdks/python/xmanager-cloud/src/xmanager_cloud/_version.py
+
+      - name: 'Build and Verify Wheel and Sdist'
+        env:
+          RELEASE_VERSION: '${{ steps.tag.outputs.version }}'
+          BUILD_VENV: '${{ runner.temp }}/build-venv'
+          DIST_DIR: '${{ runner.temp }}/dist'
+        run: |
+          set -euo pipefail
+          python3 -m venv "${BUILD_VENV}"
+          "${BUILD_VENV}/bin/pip" install 'build==1.6.1'
+          "${BUILD_VENV}/bin/python" -m build sdks/python/xmanager-cloud --outdir "${DIST_DIR}"
+          python3 tools/release/pypi_release.py verify-dist \
+            --dist-dir "${DIST_DIR}" \
+            --package xmanager-cloud \
+            --version "${RELEASE_VERSION}"
+
+      - name: 'Smoke Test Built Wheel'
+        working-directory: '${{ runner.temp }}'
+        env:
+          DIST_DIR: '${{ runner.temp }}/dist'
+          SMOKE_CHECK: '${{ github.workspace }}/sdks/python/xmanager-cloud/install_smoke_check.py'
+          VENV_DIR: '${{ runner.temp }}/smoke-wheel-venv'
+        run: |
+          set -euo pipefail
+          python3 -m venv "${VENV_DIR}"
+          "${VENV_DIR}/bin/pip" install "${DIST_DIR}"/*.whl 'protobuf==5.29.6'
+          "${VENV_DIR}/bin/python" "${SMOKE_CHECK}"
+          "${VENV_DIR}/bin/xmc" --help
+          "${VENV_DIR}/bin/xdash" --help
+
+      - name: 'Smoke Test Built Sdist'
+        working-directory: '${{ runner.temp }}'
+        env:
+          DIST_DIR: '${{ runner.temp }}/dist'
+          SMOKE_CHECK: '${{ github.workspace }}/sdks/python/xmanager-cloud/install_smoke_check.py'
+          VENV_DIR: '${{ runner.temp }}/smoke-sdist-venv'
+        run: |
+          set -euo pipefail
+          python3 -m venv "${VENV_DIR}"
+          "${VENV_DIR}/bin/pip" install --no-binary xmanager-cloud "${DIST_DIR}"/*.tar.gz 'protobuf<7'
+          "${VENV_DIR}/bin/python" "${SMOKE_CHECK}"
+          "${VENV_DIR}/bin/xmc" --help
+          "${VENV_DIR}/bin/xdash" --help
+
+      - name: 'Upload Release Distributions'
+        uses: 'actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1' # v4.6.1
+        with:
+          name: 'xmanager-cloud-release-dist'
+          path: '${{ runner.temp }}/dist/'
+          if-no-files-found: 'error'
+          retention-days: 7
+
+  publish:
+    name: 'Publish to PyPI via OSS Exit Gate'
+    needs:
+      - 'build-and-verify'
+      - 'build-and-verify-xmanager-cloud'
+    if: github.repository == 'google/xmc'
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RELEASE_VERSION: '${{ needs.build-and-verify.outputs.version }}'
+      ARTIFACT_REGISTRY_URL: 'https://us-python.pkg.dev/oss-exit-gate-prod/xmc--pypi'
+      EXIT_GATE_MANIFEST_URI: 'gs://oss-exit-gate-prod-projects-bucket/xmc/pypi/manifests/manifest.json'
+    steps:
+      - name: 'Checkout Release Tooling'
+        uses: 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683' # v4.2.2
+        with:
+          persist-credentials: false
+          sparse-checkout: 'tools/release'
+
+      - name: 'Set up Python 3.13'
+        uses: 'actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38' # v5.4.0
+        with:
+          python-version: '3.13'
+
+      - name: 'Download xmc-metrics Release Distributions'
+        uses: 'actions/download-artifact@cc203385981b70ca67e1cc392babf9cc229d5806' # v4.1.9
+        with:
+          name: 'xmc-metrics-release-dist'
+          path: '${{ runner.temp }}/dist/xmc-metrics'
+
+      - name: 'Download xmanager-cloud Release Distributions'
+        uses: 'actions/download-artifact@cc203385981b70ca67e1cc392babf9cc229d5806' # v4.1.9
+        with:
+          name: 'xmanager-cloud-release-dist'
+          path: '${{ runner.temp }}/dist/xmanager-cloud'
+
+      - name: 'Verify Downloaded Distributions'
+        env:
+          DIST_DIR: '${{ runner.temp }}/dist'
+        run: |
+          set -euo pipefail
+          python3 tools/release/pypi_release.py verify-dist \
+            --dist-dir "${DIST_DIR}/xmc-metrics" \
+            --package xmc-metrics \
+            --version "${RELEASE_VERSION}"
+          python3 tools/release/pypi_release.py verify-dist \
+            --dist-dir "${DIST_DIR}/xmanager-cloud" \
+            --package xmanager-cloud \
+            --version "${RELEASE_VERSION}"
+
+      - name: 'Authenticate to OSS Exit Gate via WIF'
+        uses: 'google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed' # v2.1.13
+        with:
+          workload_identity_provider: 'projects/305452601764/locations/global/workloadIdentityPools/builders/providers/github'
+
+      - name: 'Set up Google Cloud SDK'
+        uses: 'google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db' # v3.0.1
+
+      - name: 'Upload Distributions to Exit Gate Artifact Registry'
+        env:
+          DIST_DIR: '${{ runner.temp }}/dist'
+          VENV_DIR: '${{ runner.temp }}/exit-gate-venv'
+        run: |
+          set -euo pipefail
+          python3 -m venv "${VENV_DIR}"
+          "${VENV_DIR}/bin/pip" install 'twine==6.1.0'
+          "${VENV_DIR}/bin/twine" check "${DIST_DIR}/xmc-metrics/"* "${DIST_DIR}/xmanager-cloud/"*
+          access_token="$(gcloud auth print-access-token)"
+          echo "::add-mask::${access_token}"
+          TWINE_USERNAME="oauth2accesstoken" \
+          TWINE_PASSWORD="${access_token}" \
+            "${VENV_DIR}/bin/twine" upload \
+            --non-interactive \
+            --repository-url "${ARTIFACT_REGISTRY_URL}" \
+            "${DIST_DIR}/xmc-metrics/"* \
+            "${DIST_DIR}/xmanager-cloud/"*
+          unset access_token
+
+      - name: 'Generate and Upload Exit Gate Manifest'
+        env:
+          MANIFEST_PATH: '${{ runner.temp }}/manifest.json'
+        run: |
+          set -euo pipefail
+          python3 tools/release/pypi_release.py write-manifest \
+            --output "${MANIFEST_PATH}" \
+            --version "${RELEASE_VERSION}" \
+            --package xmc-metrics \
+            --package xmanager-cloud
+          gcloud storage cp "${MANIFEST_PATH}" "${EXIT_GATE_MANIFEST_URI}"

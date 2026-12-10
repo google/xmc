@@ -29,6 +29,9 @@ import (
 const (
 	// terminationGracePeriodBufferSeconds provides a 5s buffer beyond drain timeout before force killing.
 	terminationGracePeriodBufferSeconds = 5
+	// PlaceholderGRPCAudience is the Helm chart default of experimentStateServer.iap.grpcAudience,
+	// which means no gRPC audience was configured. Shared by the CMS client and essAudience.
+	PlaceholderGRPCAudience = "placeholder-grpc-audience"
 )
 
 // ComponentRef uniquely identifies a component within a Kubernetes cluster by its namespace, name, and optional CR UID.
@@ -62,6 +65,12 @@ type HelmComponentOptions struct {
 	ReleaseName string
 	// ChartPath specifies an optional explicit filesystem path to the component's Helm chart.
 	ChartPath string
+	// Profile is the Component's xmc.dev/profile label (ProfileLabel). It selects the embedded chart installed when no
+	// chart path applies; a missing or unknown profile selects DefaultProfile.
+	Profile string
+	// ChartVersion is the Component's spec.chartVersion. A profile falling back to the DefaultProfile chart of a
+	// metadata-only catalog entry requires that chart to have this version.
+	ChartVersion string
 	// Enabled indicates whether the component should be enabled in the Helm release.
 	Enabled bool
 	// ImageTag specifies an optional container image tag override.
@@ -122,7 +131,55 @@ func buildComponentDeploymentValues(opts HelmComponentOptions, effectiveTag, def
 	for k, v := range opts.RawValues {
 		compValues[k] = v
 	}
+	setBridgeRedisAddr(compValues)
+	setBridgeESSConfig(compValues)
 	return compValues
+}
+
+// setBridgeRedisAddr makes the bridge's REDIS_ADDR the only source of redisAddr: it replaces any
+// Component parameter or raw value, which could otherwise send the redis-secret password to
+// another host, and omits redisAddr when REDIS_ADDR is empty.
+func setBridgeRedisAddr(compValues map[string]any) {
+	delete(compValues, "redisAddr")
+	if addr := strings.TrimSpace(os.Getenv("REDIS_ADDR")); addr != "" {
+		compValues["redisAddr"] = addr
+	}
+}
+
+// setBridgeESSConfig makes the bridge environment the only source of essAddr and essAudience: it
+// strips any Component parameter or raw value so a CR override cannot redirect a 1P workload's
+// Google ID token to another host or audience.
+func setBridgeESSConfig(compValues map[string]any) {
+	delete(compValues, "essAddr")
+	delete(compValues, "essAudience")
+	if addr := firstNonEmptyEnv("ESS_ADDR", "CMS_ADDRESS"); addr != "" {
+		compValues["essAddr"] = addr
+	}
+	if aud := resolveBridgeESSAudience(); aud != "" {
+		compValues["essAudience"] = aud
+	}
+}
+
+func firstNonEmptyEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// resolveBridgeESSAudience applies the same precedence as the CMS client's resolveCMSAudience
+// (pkg/components/bridge/credentials.go) but reads only CLIENT_ID and returns "" when nothing is set.
+func resolveBridgeESSAudience() string {
+	iapAud := strings.TrimSpace(os.Getenv("IAP_EXPECTED_GRPC_AUDIENCE"))
+	if iapAud != "" && iapAud != PlaceholderGRPCAudience {
+		return iapAud
+	}
+	if clientID := strings.TrimSpace(os.Getenv("CLIENT_ID")); clientID != "" {
+		return clientID
+	}
+	return iapAud
 }
 
 func defaultComponentEnvImageVar(componentName string) string {
@@ -333,6 +390,7 @@ func applyVersionAndImageTag(opts *HelmComponentOptions, specMap map[string]any)
 	if chartVer != "" && opts.ImageTag == chartVer {
 		opts.ImageTagFromChartVersion = true
 	}
+	opts.ChartVersion = chartVer
 	if tag, ok := specMap["imageTag"].(string); ok && strings.TrimSpace(tag) != "" {
 		opts.ImageTag = strings.TrimSpace(tag)
 		opts.ImageTagFromChartVersion = false

@@ -66,6 +66,8 @@ CORE_INFRA_FILES: set[str] = {
 # the Bazel dependency graph.
 HELM_SUITE_PREFIXES: tuple[str, ...] = (
     "deploy/helm/",
+    # workload_identity_binding_test renders the hpo chart against the blueprint.
+    "deploy/profiles/stable-2026b/components/hpo/",
     "test/helm/",
     ".github/actions/run-chart-tests/",
 )
@@ -74,6 +76,7 @@ HELM_SUITE_FILES: set[str] = {
     # The suite also asserts the chart agrees with the deployment blueprint, so a
     # blueprint-only edit can break it just as a chart-only edit can.
     "deploy/ctk_v2/xmanager-cloud.yaml",
+    "deploy/ctk_v2/xmc-deployment-template.yaml",
     ".github/workflows/unit-tests.yml",
     # The chart job gates on this resolver's run_helm output.
     "tools/benchmark/resolve_test_scope.py",
@@ -95,12 +98,21 @@ NON_CODE_PREFIXES: tuple[str, ...] = (
 NON_CODE_FILES: set[str] = {
     "LICENSE",
     "OWNERS",
+    "CODEOWNERS",
     ".gitignore",
     ".tflint.hcl",
     ".golangci.yml",
     "pyproject.toml",
     "test/__init__.py",
 }
+
+# Code outside every Bazel package that runs only in its own CI workflow, so no Bazel test can be
+# affected by it. Without this, its .py files resolve to the root package and pull in the full
+# backend suite.
+NON_BAZEL_CODE_PREFIXES: tuple[str, ...] = (
+    # Install smoke tests run against a built wheel/sdist by xmc-metrics-package.yml.
+    "test/packaging/",
+)
 
 
 # Test targets that the backend Bazel suite never runs. //cmd/ui:ui_unit_tests wraps the npm and
@@ -131,9 +143,17 @@ BUILD_FILE_NAMES: set[str] = {
 
 
 def is_non_code_file(path_str: str) -> bool:
-    """Returns True if the file path is a pure documentation, legal, or deployment artifact."""
+    """Returns True if no Bazel test can depend on the file.
+
+    That covers pure documentation, legal, and deployment artifacts, plus code under
+    NON_BAZEL_CODE_PREFIXES that only its own CI workflow runs.
+    """
     p = Path(path_str)
     if p.name in NON_CODE_FILES or p.suffix == ".md":
+        return True
+    if path_str.startswith("deploy/profiles/"):
+        return False
+    if path_str.startswith(NON_BAZEL_CODE_PREFIXES):
         return True
     if p.name in BUILD_FILE_NAMES or p.suffix in CODE_EXTENSIONS:
         return False
@@ -519,7 +539,7 @@ def find_enclosing_bazel_package(file_path: str, cwd: Path | None = None) -> str
     or '//' for the root package). If no BUILD file is found on disk (e.g. synthetic or mocked paths),
     falls back to the file's parent directory label.
     """
-    base_dir = (cwd if cwd else Path.cwd()).resolve()
+    base_dir = (cwd or Path.cwd()).resolve()
     target_path = Path(file_path)
 
     if not target_path.is_absolute():

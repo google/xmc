@@ -96,7 +96,8 @@ unless:
   `LOG` and `REVERSE_LOG` scales require positive values, and categorical parameters take no scale.
 - `max_trial_budget` and `max_parallel_trials` are positive.
 
-A study requires the `hpo` component, which depends on `vizier` and `clickhouse`. `CreateExperiment`
+A study requires the `hpo` component, which depends on `vizier` and `clickhouse`; `hpo` and `vizier`
+ship, disabled by default, in the [`stable-2026b` profile](../../deploy/profiles/stable-2026b/README.md). `CreateExperiment`
 checks that all three are ready before allocating an XID and again in the transaction that inserts
 the experiment, then pins them as `ExperimentComponentSnapshots` at their current generation (see
 [Create Experiment](../../docs/flows/experiment_lifecycle.md#1-create-experiment)). Because `hpo` and
@@ -104,13 +105,126 @@ the experiment, then pins them as `ExperimentComponentSnapshots` at their curren
 "uses experimental components" `WARNING` to the status returned by `GetExperiment` and
 `GetExperimentStatus` while the study is `ACTIVE`; the warning is computed at read time and never stored.
 
-The operator limits study size with the `hpo` component parameter `maxTrialBudget` (default `1000`). In the
+The operator limits study size with the `hpo` component parameter `maxTrialBudget` (default `1000`;
+see the [hpo component README](../../deploy/profiles/stable-2026b/components/hpo/README.md)). In the
 creation transaction, ESS caps a larger `max_trial_budget` at that limit, stores the effective value,
 and appends a warning such as `max_trial_budget 5000 exceeds the hpo component limit; clamped to
 1000` to the initial status message, raising it to `WARNING`. Unlike the drift and experimental
 components warnings, this warning is persisted with the experiment and in its status message
 history. On read, drift detection appends its warnings to the stored message instead of replacing
 it, and skips a warning that is already present.
+
+After a study is committed, `CreateExperiment` publishes one protojson `StudyReconcilePayload`
+naming it to the `xmc-study-reconcile-stream` Redis stream (on `-redis_addr`), which the
+[Study Controller](../../cmd/study_controller) consumes; the tick is delivered at least once. The
+publish is bounded at 2s and survives a client cancelling the RPC. A failed publish does not fail
+the RPC: ESS logs it and increments the `xmc_ess_study_reconcile_enqueue_failures_total` counter,
+and the study stays created without a reconcile tick until a future sweeper recovers it (see
+[Create Experiment](../../docs/flows/experiment_lifecycle.md#1-create-experiment)).
+
+When `ess_dashboard_service_addr` is configured (via environment variable or the `ess-config`
+ConfigMap), `CreateExperiment` also provisions the study's
+parallel-coordinates chart post-commit ([`server/studychart.go`](server/studychart.go)). On a
+background goroutine tracked by the server's shutdown wait group (so `CreateExperiment` returns right
+after commit), using a cancellation-detached context bounded at 10s that preserves the caller's
+incoming auth metadata, it
+creates a server-provisioned experiment-level `ChartArtifact` under `experiments/{xid}` (title and
+display name `"Parallel Coordinates"`, `metric_names` set to the study's objective metric ID,
+status `PROVISIONING`; external `CreateArtifact` calls continue to reject experiment-level
+`ChartArtifact` payloads with `INVALID_ARGUMENT`). The Dashboard artifact observer then
+asynchronously calls `DashboardService.CreateChart` with the creating user's forwarded credentials,
+`parent = experiments/{xid}`, deterministic `chart_id = study-{xid}-parallel-coordinates` (reserved
+by [`internal/validator/studychart.go`](../../internal/validator/studychart.go) for that experiment
+parent), and a single `PARALLEL_COORDINATES` plot, writing `SUCCESS` and the created `Chart` (or
+`FAILED` and `error_message`) back to the artifact. If `CreateChart` returns `ALREADY_EXISTS` or
+`DEADLINE_EXCEEDED` (the chart may have been committed), the observer reads the chart back with
+`GetChart` and records `SUCCESS` when it exists. Provisioning failures never fail
+`CreateExperiment`: ESS logs the error and increments
+`xmc_ess_study_chart_provisioning_failures_total` with `stage="artifact"` (artifact XID or storage
+creation failure) or `stage="chart"` (`CreateChart` or artifact status write-back failure). When
+`ess_dashboard_service_addr` is empty, ESS skips provisioning without incrementing the counter (see
+[Study Lifecycle §3](../../docs/flows/study_lifecycle.md#3-study-visualization-parallel-coordinates-chart)).
+
+A study's work units are its trials, which only the study controller creates. `CreateWorkUnit` on a
+`STUDY` experiment returns `FAILED_PRECONDITION` without writing anything
+([`internal/workunit/createworkunit.go`](../../internal/workunit/createworkunit.go)), and rejects
+`parameters` and `trial_id` with `INVALID_ARGUMENT`.
+
+#### Reading Studies & Deployment Admission: `GetExperiment`
+
+ESS's gRPC authorizer (`server.NewProd` / `studyControllerAdmission`) admits the active `hpo`
+component's `parameters.studyControllerServiceAccount` in addition to the deployment admission
+allowlist (`allowed_emails` / `authorized_iam_role`), so the dedicated study controller GSA does not
+need broad deployment admission. Normal user traffic checks the deployment admission delegate first
+(zero component-catalog overhead); on delegate denial or error, ESS falls back to checking the
+active `hpo` component record.
+
+In `GetExperiment` ([`server/getexperiment.go`](server/getexperiment.go)), normal user traffic
+checks XID ACLs first (zero component-catalog lookups). When the XID service returns
+`PERMISSION_DENIED` or `INTERNAL` (e.g. during a CRM outage), ESS checks whether the caller's
+verified email matches `parameters.studyControllerServiceAccount` (ASCII case-insensitive) of an
+enabled or pending-reconciliation (and experimentally acknowledged) `hpo` component; if so, it reads
+the experiment from storage directly and returns it (with `acls` unset) only when
+`experiment_type == STUDY`, rejecting non-`STUDY` experiments with `PERMISSION_DENIED` (`NOT_FOUND`
+if the experiment does not exist). When the `hpo` component is missing, disabled, unacknowledged, or
+the parameter is empty, the XID error is returned (fail closed).
+
+#### Creating Trials: `BatchCreateWorkUnits`
+
+The study controller creates trials with `BatchCreateWorkUnits` (AIP-233, `POST
+/v1/{parent=experiments/*}/workUnits:batchCreate`). The request holds 1 to 500 `CreateWorkUnitRequest`s
+whose `parent` is empty or the batch `parent` and whose `work_unit_id` is unset. The response is
+synchronous: the created work units, in request order, with contiguous IDs that follow the
+experiment's largest work unit ID. ESS checks, in order
+([`server/batchcreateworkunits.go`](server/batchcreateworkunits.go)):
+
+| Check | Error |
+| :--- | :--- |
+| The caller is authenticated. | `UNAUTHENTICATED` |
+| `parent` is an experiment name. | `INVALID_ARGUMENT` |
+| The caller's verified email equals the `hpo` component parameter `studyControllerServiceAccount` (ASCII case-insensitive). XID ACLs are not consulted. A missing, disabled, or unacknowledged `hpo` component or an empty parameter rejects every caller. This check runs before the experiment is read or the payload is validated. | `PERMISSION_DENIED` |
+| The experiment exists. | `NOT_FOUND` |
+| The experiment is a `STUDY`; other types are not supported yet. | `UNIMPLEMENTED` |
+| The request holds 1 to 500 requests, each work unit is valid, as for `CreateWorkUnit`, and trial IDs are unique in the batch. | `INVALID_ARGUMENT` |
+| Each work unit has a `trial_id` (at most 128 bytes, printable) and `parameters` with exactly one feasible value per `study_config` parameter: a finite number in range for `DOUBLE`, an integral one for `INTEGER`, one of the values for `DISCRETE`, and one of the category strings for `CATEGORICAL`. | `INVALID_ARGUMENT` |
+
+ESS then writes all work units in one transaction
+([`internal/workunit/batchcreateworkunits.go`](../../internal/workunit/batchcreateworkunits.go)): it
+checks the caller against the `hpo` component again, reads the experiment once, allocates the IDs with a
+single next-ID read, inserts the work units in one write, and updates the experiment's denormalized
+status and resources once. After the commit it records one creation operation per work unit and
+enqueues all creation tasks in one pipelined Redis round trip. A work unit whose operation or task
+cannot be created gets the `FATAL` status message `CreateWorkUnit` uses on enqueue failure
+(`CreateWorkUnit` does not mark `FATAL` if operation creation fails); ESS writes these messages for
+all such work units in one transaction.
+Then any already-recorded `Operation` for such a work unit is marked `Done` with `INTERNAL`, and the RPC
+returns `INTERNAL` naming those work units; the other work units are scheduled. This cleanup runs
+even if the caller cancels the RPC, bounded by its own timeout. Because the trials are already
+stored, the study controller must not create them again when it retries; ESS does not deduplicate
+`trial_id` across batches. `parameters` and `trial_id` are immutable and returned by `GetWorkUnit`
+and `ListWorkUnits`.
+
+##### Trust Boundary
+
+Owning or writing to a study does not let a user create its trials. The experiment creator, like
+every other user, calls with their own identity. The email comes from the Google-signed ID token
+that ESS verifies (the `x-goog-user-email` header is not trusted), so it never matches the
+configured study controller, and `BatchCreateWorkUnits` fails with `PERMISSION_DENIED`. XID ACLs
+grant nothing there. Conversely, the configured `parameters.studyControllerServiceAccount` identity
+bypasses deployment admission and XID ACLs to call `GetExperiment` and `BatchCreateWorkUnits` on all
+`STUDY` experiments (on non-`STUDY` experiments, `GetExperiment` returns `PERMISSION_DENIED` and
+`BatchCreateWorkUnits` returns `UNIMPLEMENTED`).
+
+The check is only as strong as control over the configured identity. These principals can pass it:
+
+| Principal | How |
+| :--- | :--- |
+| Holders of `roles/iam.serviceAccountTokenCreator` on the study controller's Google service account | They can mint ID tokens for it. |
+| Users who can run pods as the `xmc-study-controller` Kubernetes ServiceAccount in the release namespace | Workload Identity hands such pods that service account's tokens. |
+| Users who can edit the `hpo` Component | They can point `parameters.studyControllerServiceAccount` at an identity they control. |
+
+Grant none of these beyond the operators who run XMC. See
+[Securing the Study Controller Identity](../../deploy/profiles/stable-2026b/components/hpo/README.md#securing-the-study-controller-identity).
 
 ---
 

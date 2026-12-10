@@ -112,7 +112,7 @@ Before planning code changes for any review comment (human or automated review b
 
 Classify every unresolved comment into one of three dispositions:
 1. **`Adopt (Valid Fix)`**: The comment identifies a genuine bug, race condition, rule violation, or clean improvement within PR scope. Plan the code edit and unit test verification.
-2. **`Push Back (Rule / Technical Conflict)`**: Adopting the suggestion would violate an existing repository rule (for example, [Go Guidelines §9](../../rules/languages/golang.md#9-context-safety-in-defer-cleanups--error-branches) requiring `context.Background()` with a bounded timeout for post-failure diagnostics, `defer`, or `t.Cleanup` paths when the parent `ctx` is already expired/canceled) or break runtime behavior/existing architecture. Do **not** modify the code; instead, prepare a concise, respectful inline technical pushback reply citing the governing rule or execution trace.
+2. **`Push Back (Rule / Technical Conflict)`**: Adopting the suggestion would violate an existing repository rule (for example, [Go Guidelines §9](../../rules/languages/golang.md#9-context-safety-in-defer-cleanups-compensation--shared-resource-rebuilds) requiring a fresh, bounded context for post-failure diagnostics, `defer`, `t.Cleanup`, or non-retried post-commit compensation paths when the parent `ctx` may already be expired or canceled) or break runtime behavior/existing architecture. Do **not** modify the code; instead, prepare a concise, respectful inline technical pushback reply citing the governing rule or execution trace.
 3. **`Push Back / Defer (Scope Creep or Diff-Size Breach)`**: Adopting the suggestion requires out-of-scope production refactoring in a focused/test PR or pushes the diff past `./tools/analyze_diff_size.py` thresholds. Propose an inline reply explaining why the change is deferred to a dedicated follow-up PR.
 
 ---
@@ -145,7 +145,7 @@ Each `go_binary` mapped above is associated with an OCI image builder and GKE de
 | `//cmd/experiment_state_server` | `//cmd/experiment_state_server:experiment_state_server_image_push` | `deploy/helm/templates/ess/deployment.yaml` | `experiment-state-server-deployment` |
 | `//cmd/actuator:actuator` | `//cmd/actuator:actuator_image_push` | `deploy/helm/templates/actuator/deployment.yaml` | `actuator-deployment` |
 | `//cmd/reconciler:reconciler` | `//cmd/reconciler:reconciler_image_push` | `deploy/helm/templates/reconciler/deployment.yaml` | `reconciler-deployment` |
-| `//cmd/log_monitor:log_monitor` | `//cmd/log_monitor:log_monitor_image_push` | N/A | N/A |
+| `//cmd/log_monitor:log_monitor` | `//cmd/log_monitor:log_monitor_image_push` | `deploy/helm/templates/log-monitor/deployment.yaml` | `log-monitor-deployment` |
 | `//cmd/ui` (Frontend TS/HTML) | `//cmd/ui:ui_image_push` | `deploy/helm/templates/ess/ui-deployment.yaml` | `ui-deployment` |
 | `//cmd/health_service:health_service` | `//cmd/health_service:health_service_image_push` | `deploy/helm/templates/health-service/deployment.yaml` | `health-service-deployment` |
 | `//cmd/rod_data_provider:rod_data_provider` | `//cmd/rod_data_provider:rod_data_provider_image_push` | `deploy/helm/templates/rod/deployment.yaml` | `rod-data-provider-deployment` |

@@ -29,6 +29,7 @@ import (
 	"strings"
 	"testing"
 	"text/template"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
@@ -37,11 +38,15 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+
+	"helm.sh/helm/v3/pkg/chart"
+	"helm.sh/helm/v3/pkg/chart/loader"
 
 	"xmanager_cloud/pkg/components/bridge/helm"
 )
@@ -321,6 +326,12 @@ func workloadRBACCases(kube kubernetes.Interface) []rbacCase {
 		{"DELETE allowlisted ingestion-gateway-components-reader Role passes RBAC (NotFound)", func(ctx context.Context) error {
 			return kube.RbacV1().Roles("xmc").Delete(ctx, "ingestion-gateway-components-reader", metav1.DeleteOptions{})
 		}, apierrors.IsNotFound},
+		{"DELETE allowlisted xmc-study-controller-components-reader Role passes RBAC (NotFound)", func(ctx context.Context) error {
+			return kube.RbacV1().Roles("xmc").Delete(ctx, "xmc-study-controller-components-reader", metav1.DeleteOptions{})
+		}, apierrors.IsNotFound},
+		{"DELETE allowlisted xmc-study-controller-components-reader-binding RoleBinding passes RBAC (NotFound)", func(ctx context.Context) error {
+			return kube.RbacV1().RoleBindings("xmc").Delete(ctx, "xmc-study-controller-components-reader-binding", metav1.DeleteOptions{})
+		}, apierrors.IsNotFound},
 		{"DELETE non-allowlisted xmc-bridge-role Role is Forbidden", func(ctx context.Context) error {
 			return kube.RbacV1().Roles("xmc").Delete(ctx, "xmc-bridge-role", metav1.DeleteOptions{})
 		}, apierrors.IsForbidden},
@@ -353,14 +364,15 @@ func wrapperRBACCases(dyn dynamic.Interface) []rbacCase {
 }
 
 // TestComponentsRBAC_HelmLifecycleEnvtest installs, upgrades, inspects and uninstalls the embedded
-// ingestion-gateway chart as xmc-bridge-sa, so xmc-bridge-role is checked against the requests
-// Helm actually makes (release Secrets, chart objects by name, RBAC escalation checks) rather than a verb list.
+// ingestion-gateway (stable-2026a) and hpo (stable-2026b) charts as xmc-bridge-sa, so xmc-bridge-role is checked
+// against the requests Helm actually makes (release Secrets, chart objects by name, RBAC escalation checks) rather
+// than a verb list.
 func TestComponentsRBAC_HelmLifecycleEnvtest(t *testing.T) {
 	ctx := context.Background()
 	adminCfg, adminKube := startBridgeRBACEnvtest(ctx, t, "xmc")
 	runner := helm.NewSDKHelmActionRunner(impersonatedHelmGetter(t, adminCfg, "xmc"))
 	// The first call installs (GET, then CREATE); the second changes the HPA, so Helm PATCHes it.
-	runHelmLifecycleAsBridge(ctx, t, runner, "xmc-cmp-ingestion-gateway", []map[string]any{
+	runHelmLifecycleAsBridge(ctx, t, runner, "xmc-cmp-ingestion-gateway", nil, []map[string]any{
 		{"deployWorkload": true},
 		{"deployWorkload": true, "minReplicas": 3},
 	}, func() {
@@ -372,14 +384,59 @@ func TestComponentsRBAC_HelmLifecycleEnvtest(t *testing.T) {
 	if _, err := adminKube.AppsV1().Deployments("xmc").Get(ctx, "ingestion-gateway-deployment", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Errorf("Deployment ingestion-gateway-deployment after Uninstall: err = %v, want NotFound", err)
 	}
+
+	repoRoot, err := findRepoRoot()
+	if err != nil {
+		t.Fatalf("could not locate repository root: %v", err)
+	}
+	// The same files that stable2026b.EmbeddedCharts embeds for xmc-bridge (Chart.yaml, values.yaml, templates/).
+	hpoChart, err := loader.Load(filepath.Join(repoRoot, "deploy", "profiles", "stable-2026b", "components", "hpo"))
+	if err != nil {
+		t.Fatalf("failed to load the stable-2026b hpo chart: %v", err)
+	}
+	// The second call changes the image, so Helm PATCHes the xmc-study-controller Deployment.
+	const (
+		studyControllerImage = "registry.example.com/xmc/study-controller-dev:v2"
+		redisAddr            = "redis-service.xmc.svc.cluster.local:6379"
+		essAddr              = "grpc-service:50051"
+		essAudience          = "test-ess-audience"
+	)
+	runHelmLifecycleAsBridge(ctx, t, runner, "xmc-cmp-hpo", hpoChart, []map[string]any{
+		{"hpoDeployment": map[string]any{"enabled": true, "image": "registry.example.com/xmc/study-controller-dev:v1", "redisAddr": redisAddr, "essAddr": essAddr, "essAudience": essAudience}},
+		{"hpoDeployment": map[string]any{"enabled": true, "image": studyControllerImage, "redisAddr": redisAddr, "essAddr": essAddr, "essAudience": essAudience}},
+	}, func() {
+		dep, err := adminKube.AppsV1().Deployments("xmc").Get(ctx, "xmc-study-controller", metav1.GetOptions{})
+		if err != nil || len(dep.Spec.Template.Spec.Containers) != 1 || dep.Spec.Template.Spec.Containers[0].Image != studyControllerImage {
+			t.Fatalf("Deployment xmc-study-controller after upgrade = %+v, %v; want image %s", dep, err, studyControllerImage)
+		}
+		if _, err := adminKube.RbacV1().Roles("xmc").Get(ctx, "xmc-study-controller-components-reader", metav1.GetOptions{}); err != nil {
+			t.Fatalf("Role xmc-study-controller-components-reader after upgrade: %v", err)
+		}
+		if _, err := adminKube.RbacV1().RoleBindings("xmc").Get(ctx, "xmc-study-controller-components-reader-binding", metav1.GetOptions{}); err != nil {
+			t.Fatalf("RoleBinding xmc-study-controller-components-reader-binding after upgrade: %v", err)
+		}
+	})
+	if _, err := adminKube.AppsV1().Deployments("xmc").Get(ctx, "xmc-study-controller", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("Deployment xmc-study-controller after Uninstall: err = %v, want NotFound", err)
+	}
+	if _, err := adminKube.CoreV1().ServiceAccounts("xmc").Get(ctx, "xmc-study-controller", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("ServiceAccount xmc-study-controller after Uninstall: err = %v, want NotFound", err)
+	}
+	if _, err := adminKube.RbacV1().Roles("xmc").Get(ctx, "xmc-study-controller-components-reader", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("Role xmc-study-controller-components-reader after Uninstall: err = %v, want NotFound", err)
+	}
+	if _, err := adminKube.RbacV1().RoleBindings("xmc").Get(ctx, "xmc-study-controller-components-reader-binding", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("RoleBinding xmc-study-controller-components-reader-binding after Uninstall: err = %v, want NotFound", err)
+	}
 }
 
-// runHelmLifecycleAsBridge applies each values revision of releaseName in order, runs afterUpgrade,
-// then checks Status and MissingResources and uninstalls the release, all as xmc-bridge-sa.
-func runHelmLifecycleAsBridge(ctx context.Context, t *testing.T, runner *helm.SDKHelmActionRunner, releaseName string, revisions []map[string]any, afterUpgrade func()) {
+// runHelmLifecycleAsBridge applies each values revision of releaseName with chartObj (nil selects the runner's
+// default chart) in order, runs afterUpgrade, then checks Status and MissingResources and uninstalls the release, all
+// as xmc-bridge-sa.
+func runHelmLifecycleAsBridge(ctx context.Context, t *testing.T, runner *helm.SDKHelmActionRunner, releaseName string, chartObj *chart.Chart, revisions []map[string]any, afterUpgrade func()) {
 	t.Helper()
 	for _, values := range revisions {
-		if _, err := runner.Upgrade(ctx, releaseName, "xmc", nil, values); err != nil {
+		if _, err := runner.Upgrade(ctx, releaseName, "xmc", chartObj, values); err != nil {
 			t.Fatalf("Upgrade(%s, %v) as xmc-bridge-sa: %v", releaseName, values, err)
 		}
 	}
@@ -441,7 +498,44 @@ func startBridgeRBACEnvtest(ctx context.Context, t *testing.T, ns string) (*rest
 		t.Fatalf("failed to create %s namespace: %v", ns, err)
 	}
 	applyBridgeRBACManifests(ctx, t, adminKube, ns)
+	waitForBridgeRBACPropagation(ctx, t, adminCfg, ns)
 	return adminCfg, adminKube
+}
+
+// waitForBridgeRBACPropagation blocks until the API server's RBAC authorizer, which serves from
+// asynchronously updated informer caches, honors every xmc-bridge binding. Without it the first
+// impersonated request can race the binding create and be spuriously Forbidden.
+func waitForBridgeRBACPropagation(ctx context.Context, t *testing.T, adminCfg *rest.Config, ns string) {
+	t.Helper()
+	kube, _ := impersonateBridgeSA(t, adminCfg, ns)
+	// One allowed read per binding; NotFound proves the request passed authorization.
+	probes := []struct {
+		binding string
+		call    func(context.Context) error
+	}{
+		{"xmc-bridge-rolebinding", func(ctx context.Context) error {
+			_, err := kube.CoreV1().Secrets(ns).List(ctx, metav1.ListOptions{})
+			return err
+		}},
+		{"xmc-bridge-leader-election", func(ctx context.Context) error {
+			_, err := kube.CoordinationV1().Leases(ns).Get(ctx, "xmc-bridge", metav1.GetOptions{})
+			return err
+		}},
+		{"xmc-bridge-cluster-identity", func(ctx context.Context) error {
+			_, err := kube.CoreV1().Namespaces().Get(ctx, "kube-system", metav1.GetOptions{})
+			return err
+		}},
+	}
+	for _, p := range probes {
+		var lastErr error
+		err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
+			lastErr = p.call(ctx)
+			return lastErr == nil || apierrors.IsNotFound(lastErr), nil
+		})
+		if err != nil {
+			t.Fatalf("timed out waiting for RBAC binding %s to propagate: %v (last error: %v)", p.binding, err, lastErr)
+		}
+	}
 }
 
 // bridgeSAIdentity returns the user name and groups of xmc-bridge-sa in namespace ns.

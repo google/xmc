@@ -90,6 +90,7 @@ The XMC services require OCI container images built from the codebase. You must 
    bazel run //cmd/ingestion_gateway:ingestion_gateway_image_push
    bazel run //cmd/xmc_bridge:xmc_bridge_image_push
    bazel run //cmd/study_controller:study_controller_image_push
+   bazel run //internal/storage/postgres/migrations:postgres_migrator_image_push
    ```
 
 5. **Update image variables** in your deployment configuration file (e.g. `xmanager-cloud-deployment.yaml`, copy of [xmc-deployment-template.yaml](deploy/ctk_v2/xmc-deployment-template.yaml)):
@@ -97,6 +98,27 @@ The XMC services require OCI container images built from the codebase. You must 
    image_registry: "<LOCATION>-docker.pkg.dev/<PROJECT_ID>/xmc"
    image_tag: "<IMAGE_TAG>"
    ```
+   > **Note on Experiment Images (`image_registry` Repository Scope)**: Cluster Toolkit v2 grants `xmc-np-sa` (and any `reader_service_accounts`) `roles/artifactregistry.reader` scoped specifically to the Artifact Registry repository parsed from `image_registry` (`<LOCATION>-docker.pkg.dev/<PROJECT_ID>/<REPO>`). Experiment container images (including `examples/*/launch.py` and `deploy/cli/launch.py`, which default to `us-docker.pkg.dev/<PROJECT_ID>/xmc/...`) must either be pushed to that same `image_registry` repository or have `roles/artifactregistry.reader` granted to `xmc-np-sa` on any additional Artifact Registry repositories.
+
+6. **Grant Artifact Registry repository reader access to external GKE node service accounts** (host cluster node pools in Cluster Toolkit v2 use `xmc-np-sa` automatically; required only for external MultiKueue worker clusters or standalone Helm deployments):
+   GKE kubelets pull container images using the **node's IAM service account** rather than the pod's Workload Identity service account. Provision GKE Standard node pools and GKE Autopilot clusters with a dedicated custom node IAM service account (`gcloud container clusters create-auto ... --service-account=<NODE_SA_EMAIL>` or `ComputeClass` `spec.nodePoolConfig.serviceAccount`) rather than the Compute Engine default service account:
+   - **Cluster Toolkit v2 (`deploy/ctk_v2`)**: Set `reader_service_accounts: ["<WORKER_NODE_SA_EMAIL>"]` in `xmanager-cloud-deployment.yaml` to grant repository-scoped `roles/artifactregistry.reader` on `image_registry`.
+   - **Standalone Helm / Existing Clusters**: Grant repository-scoped `roles/artifactregistry.reader` on the `xmc` Artifact Registry repository to each cluster's custom node service account:
+     ```bash
+     REGISTRY_PROJECT_ID="<PROJECT_ID>"
+     REGISTRY_LOCATION="<LOCATION>"
+     REGISTRY_REPO="xmc"
+     NODE_SERVICE_ACCOUNTS=(
+       "<CUSTOM_NODE_SA_EMAIL>"
+     )
+     for NODE_SA in "${NODE_SERVICE_ACCOUNTS[@]}"; do
+       gcloud artifacts repositories add-iam-policy-binding "${REGISTRY_REPO}" \
+         --project="${REGISTRY_PROJECT_ID}" \
+         --location="${REGISTRY_LOCATION}" \
+         --member="serviceAccount:${NODE_SA}" \
+         --role="roles/artifactregistry.reader"
+     done
+     ```
 
 ### 3. DNS and Domain Name Configuration
 
@@ -321,6 +343,8 @@ We provide automated HPC Cluster Toolkit blueprints to compile and deploy the en
    ```
    If `dashboard-service` was already running before you enabled `clickhouse` (or `bigquery`), wait until `xmc-bridge` has reconciled the enabled component (use `component.xmc.dev/bigquery` when enabling BigQuery) and then restart it once so it picks up the new data engine: `kubectl wait component.xmc.dev/clickhouse -n xmc --for=condition=Ready --timeout=120s && kubectl rollout restart deployment/dashboard-service-deployment -n xmc`.
 
+   XMC `1.0.1+` also ships the preview [`stable-2026b` profile](deploy/profiles/stable-2026b/README.md) (not released yet; it may change incompatibly), installed the same way from `./deploy/profiles/stable-2026b`.
+
 ---
 
 ## Approach 3: Terraform and Helm Directly (Hands-on)
@@ -421,12 +445,16 @@ bazel run //cmd/rod_data_provider:rod_data_provider_image_push
 bazel run //cmd/ingestion_gateway:ingestion_gateway_image_push
 bazel run //cmd/xmc_bridge:xmc_bridge_image_push
 bazel run //cmd/study_controller:study_controller_image_push
+bazel run //internal/storage/postgres/migrations:postgres_migrator_image_push
 ```
 
 > [!IMPORTANT]
 > **Binary-to-Spanner Schema Version Parity**: Every database-backed XMC service binary compiles in the expected migration schema version and enforces exact version parity (`current == expected` and `dirty == false`) on its `/readyz` readiness probe, while OCI images record `xmc.google.com/ess-schema-version` and `xmc.google.com/xid-schema-version` labels. Always apply pending Spanner migrations (Step 3) before rolling out updated workloads (Step 4) so pods pass `/readyz` on startup.
 
 #### Step 3: Run Database Schema Migrations
+
+> [!NOTE]
+> **PostgreSQL Backend (`database_backend: "postgres"`)**: When using PostgreSQL, the Helm chart and Cluster Toolkit blueprint (`run_postgres_migrations: true` / `database.postgres.runMigrations: true`) automatically run a Kubernetes `batch/v1` `Job` (`postgres-migrations-r<revision>`) that executes `--command=up` for both `xid` and `ess` during `gcluster deploy --only xmc_app` or manual `helm upgrade --install` (pass `--wait --wait-for-jobs --timeout 10m` on manual Helm invocations to match Cluster Toolkit's blocking behavior and `timeout: 600`). Set `database.postgres.runMigrations: false` (`run_postgres_migrations: false`) only if you manage PostgreSQL DDL out-of-band via `bazel run //internal/storage/postgres/migrations:migrations`.
 
 Existing Cloud Spanner databases (`ess` and `xid`) must be upgraded to apply any new incremental DDL migrations introduced in the updated version.
 
@@ -608,6 +636,7 @@ Supply these parameters in your Cluster Toolkit overrides file (`xmanager-cloud-
 | Parameter Name | Required? | Default Value | Used By / Description |
 |---|---|---|---|
 | `project_id` | **Yes** | - | Target Google Cloud Project ID |
+| `reader_service_accounts` | No | `[]` | Additional custom GCP service account emails (e.g. external MultiKueue worker node SAs) granted repository-scoped `roles/artifactregistry.reader` on `image_registry` (Cluster Toolkit only) |
 | `deployment_name` | **Yes** | - | Unique prefix for resource naming (e.g. `xmc-v2-run`) |
 | `region` | **Yes** | - | Google Cloud region for resource provisioning (e.g. `us-west1`) |
 | `domain_name` | **Yes** | - | Base DNS domain name for external endpoints (e.g. `example.com`) |
@@ -625,11 +654,11 @@ Supply these parameters in your Cluster Toolkit overrides file (`xmanager-cloud-
 | `image_tag` | No | `"latest"` | OCI container image tag to deploy (e.g. git commit hash or release version) |
 | `namespace` | No | `"xmc"` | Target Kubernetes namespace for services |
 | `gcp_public_cidrs_access_enabled` | No | `false` | Toggles public endpoints on the GKE Control Plane |
-| `deletion_protection` | No | `false` | Enables deletion protection on supported GCP resources (databases, Cloud Run) |
+| `deletion_protection` | No | `false` | Enables deletion protection on supported GCP resources (databases) |
 | `authorized_cidr` | No | `"0.0.0.0/0"`| Authorized IP CIDR allowed to connect to GKE master |
 | `task_signature_ttl_seconds` | No | `86400` | Validity duration of task signature tokens |
 | `pause_scheduling_enabled` | No | `true` | Enables the global workload scheduling pause feature across the Admin Panel, Health Service, Actuator, and ESS |
-| `log_monitor_deployment_enabled` | No | `true` | Runs the Log Monitor as a GKE Deployment (`true`) instead of a Cloud Run service (`false`) |
+| `log_monitor_deployment_enabled` | No | `true` | Provisions the Log Monitor GKE Deployment |
 | `health_scheduling_resume_batch_size` | No | `100` | Number of paused tasks replayed per batch from Spanner during unpause resumption |
 | `health_scheduling_resume_max_backlog` | No | `500` | Maximum unprocessed tasks in `xmc-tasks-stream` before resumption worker pauses replay |
 | `use_redis_queue` | No | `true` | Uses Memorystore Redis for internal queues when true |

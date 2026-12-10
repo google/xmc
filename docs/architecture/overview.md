@@ -161,8 +161,7 @@ Scheduling itself is delegated to third-party controllers: **Kueue** admits work
 The **Ingestion Gateway** receives metric batches from training jobs over HTTP and publishes them
 to the metrics message bus; it runs in GKE. The **Log Monitor** pulls filtered workload log entries
 from a Pub/Sub subscription, parses them into structured status messages, and writes them to
-Spanner; it runs as a GKE `Deployment` by default (or on **Cloud Run** when
-`log_monitor_deployment_enabled` is `false`).
+Spanner; it runs as a GKE `Deployment`.
 
 Metrics never transit the control plane: the SDK writes straight to the Ingestion Gateway, and
 ClickHouse consumes from the bus on its own. See
@@ -217,7 +216,7 @@ graph TD
 
     subgraph Tel["Telemetry Plane"]
         IG["Ingestion Gateway<br/>:8080 (GKE)"]
-        LM["Log Monitor<br/>:8080 (GKE / Cloud Run)"]
+        LM["Log Monitor<br/>:8080 (GKE)"]
     end
 
     subgraph Stores["Data Stores"]
@@ -295,7 +294,7 @@ path. The effective table (from [`deploy/helm/templates`](../../deploy/helm/temp
 | :--- | :--- | :--- |
 | `/v1/health` | `health-service` | 8080 |
 | `/v1/clusterqueues` | `rod-data-provider-service` | 8080 |
-| `/v1/dashboards`, `/v1/charts`, `/v1/experiments/*/workUnits/*/charts*` | `dashboard-service` | 8080 |
+| `/v1/dashboards`, `/v1/charts`, `/v1/experiments/*/workUnits/*/charts*`, `/v1/experiments/*/charts*` | `dashboard-service` | 8080 |
 | `/api`, `/v1` | ESS `http-service` (gRPC-Gateway transcoding) | 8080 |
 | `/` (catch-all) | `ui-service` | 80 |
 | gRPC (dedicated hostname) | ESS `grpc-service` | 50051 |
@@ -312,7 +311,7 @@ their sub-paths before the ESS catch-all sees them. Full routing, TLS, and IAM d
 | :--- | :--- | :--- | :--- |
 | **Cloud Spanner** (ESS database) | Source of truth for experiments, work units, executions, operations, artifacts, status messages, dashboards, components, global scheduling pause state (`PauseSchedulingState`), and buffered paused tasks (`PausedTasks`). | ESS, Actuator, Reconciler, Log Monitor, Dashboard Service, Health Service | ESS, Actuator, Health Service, ROD, Dashboard Service |
 | **Cloud Spanner** (XID database) | Experiment ID allocation and authorization records. | XID Service | XID Service, Health Service |
-| **Redis** (Memorystore or in-cluster) | Actuation task stream (`xmc-tasks-stream`), dead-letter stream (`xmc-dlq-stream`), pause broadcast stream (`xmc-pause-stream`), resumption trigger stream (`xmc-scheduling-resume-stream`), OAuth2 session cache. | ESS, Actuator, Health Service | Actuator, ESS, Health Service |
+| **Redis** (Memorystore or in-cluster) | Actuation task stream (`xmc-tasks-stream`), dead-letter stream (`xmc-dlq-stream`), pause broadcast stream (`xmc-pause-stream`), resumption trigger stream (`xmc-scheduling-resume-stream`), study reconcile tick stream (`xmc-study-reconcile-stream`), its dead-letter stream (`xmc-study-reconcile-dlq-stream`), and delayed tick ZSET/payload/dedup keys (`delayed:<stream>:zset`, `delayed:<stream>:payload:<dedupKey>`, `delayed:<stream>:dedup:<dedupKey>`), OAuth2 session cache. | ESS, Actuator, Health Service, Study Controller | Actuator, ESS, Health Service, Study Controller |
 | **Redpanda / Kafka** | Durable buffer for the metrics firehose (topic `xmc-metrics`). Cloud Pub/Sub is a supported alternative backend, chosen with the Ingestion Gateway's `-message_bus` flag. | Ingestion Gateway | ClickHouse |
 | **ClickHouse** | Analytical store for time-series metrics (`xmc_metrics` table). | ClickHouse Kafka engine + materialized view | Dashboard Service |
 | **Pub/Sub** | Transport for workload log entries exported from Cloud Logging. | Cloud Logging sink | Log Monitor |
@@ -355,6 +354,13 @@ trust boundary. Each message carries three parts:
 The Actuator validates both tokens and the body hash before acting. A tampered or replayed payload
 fails verification and is rejected.
 
+Study reconcile ticks on `xmc-study-reconcile-stream` are a documented exception: they are unsigned
+hints, delivered at least once. A tick only names a study (`StudyReconcilePayload`, protojson); the
+Study Controller derives every action from the study's state, which it reads from ESS with its own
+identity, so a forged tick can at most cause an extra reconcile of an existing study. Tick fields
+must never carry intent or state; a field that does needs a signed envelope like the
+`ActuatorPayload`'s.
+
 ### 7.3 Identifier propagation
 
 The `xid` / `wid` / `eid` triple is stamped onto every Kubernetes object XMC creates, as labels
@@ -394,10 +400,9 @@ the Actuator, Reconciler, and ROD Data Provider additionally hold `ClusterRole` 
 `JobSet`, Kueue, and namespace resources, since they are the components that read or write
 cluster-scoped workload and quota objects.
 
-The **Log Monitor** runs as an in-cluster `Deployment` by default (`logMonitorDeployment.enabled: true`), while the
+The **Log Monitor** runs as an in-cluster `Deployment` (`logMonitorDeployment.enabled: true`), while the
 Terraform module [`deploy/ctk_v2/modules/log_monitor`](../../deploy/ctk_v2/modules/log_monitor)
-provisions its Cloud Logging sink, Pub/Sub topic, dead-letter topic, and subscription (plus the
-fallback Cloud Run service when `log_monitor_deployment_enabled` is `false`). **Redpanda** and
+provisions its Cloud Logging sink, Pub/Sub topic, dead-letter topic, and subscription. **Redpanda** and
 **ClickHouse** are bring-your-own addons under [`deploy/addons/metrics`](../../deploy/addons/metrics).
 
 Two topologies exist — a legacy split across GKE and Cloud Run behind IAP, and the current unified

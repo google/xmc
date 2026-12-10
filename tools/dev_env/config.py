@@ -148,7 +148,7 @@ def _clean_str(val: Any) -> str | None:
     if val is None:
         return None
     s = str(val).strip()
-    return s if s else None
+    return s or None
 
 
 def _resolve_str_flag(

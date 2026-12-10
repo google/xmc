@@ -38,11 +38,19 @@ type TaskResult struct {
 // Config holds all of the necessary pieces to connect to Redis instance.
 type Config struct {
 	Addr string
+	// ContextTimeoutEnabled makes socket reads and writes honor the deadline of the command's
+	// context instead of the client's fixed read and write timeouts. Off by default.
+	ContextTimeoutEnabled bool
 }
 
 // Publisher is an interface for publishing messages to Redis.
 type Publisher interface {
 	AddMessage(ctx context.Context, data string, failedAttempts string) error
+	// AddMessages adds new messages in a single pipelined round trip and returns one error per
+	// message, nil for the messages that were added. A non-nil error does not guarantee the message
+	// was not added: the reply may be lost after Redis applied the XADD, and go-redis may retry the
+	// pipeline, so consumers must tolerate duplicates.
+	AddMessages(ctx context.Context, data []string) []error
 	// BacklogLength returns the number of unprocessed messages for the consumer group on the
 	// publisher's stream, exact below maxThreshold and capped just above it.
 	BacklogLength(ctx context.Context, group string, maxThreshold int) (int64, error)
@@ -78,6 +86,7 @@ type Client interface {
 	XRange(ctx context.Context, stream, start, stop string) *redis.XMessageSliceCmd
 	XRangeN(ctx context.Context, stream, start, stop string, count int64) *redis.XMessageSliceCmd
 	XInfoGroups(ctx context.Context, key string) *redis.XInfoGroupsCmd
+	Pipelined(ctx context.Context, fn func(redis.Pipeliner) error) ([]redis.Cmder, error)
 }
 
 type baseManager struct {
@@ -111,7 +120,7 @@ func (b *baseManager) Ping(ctx context.Context) error {
 }
 
 func getRedisOptions(redisConfig Config) *redis.Options {
-	options := &redis.Options{Addr: redisConfig.Addr}
+	options := &redis.Options{Addr: redisConfig.Addr, ContextTimeoutEnabled: redisConfig.ContextTimeoutEnabled}
 	redisPassword := os.Getenv("REDIS_PASSWORD")
 	if redisPassword != "" {
 		options.Password = redisPassword

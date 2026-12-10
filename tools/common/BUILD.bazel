@@ -33,6 +33,9 @@ py_library(
         "setup_venv.py",
     ],
     imports = ["../.."],
+    deps = [
+        "//tools/versioning:semver",
+    ],
 )
 
 py_test(
@@ -40,6 +43,7 @@ py_test(
     srcs = ["tool_utils_test.py"],
     data = [
         "//deploy/profiles/stable-2026a:chart",
+        "//deploy/profiles/stable-2026b:chart",
     ],
     imports = ["../.."],
     deps = [

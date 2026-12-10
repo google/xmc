@@ -1153,11 +1153,11 @@ image_tag: latest
     def test_step_images_default(self, mock_docker_auth, mock_run):
         bazel_res = MagicMock()
 
-        mock_run.side_effect = [bazel_res] * 12
+        mock_run.side_effect = [bazel_res] * 13
 
         deploy_dev_env.step_images(self.valid_config)
 
-        self.assertEqual(mock_run.call_count, 12)
+        self.assertEqual(mock_run.call_count, 13)
         mock_docker_auth.assert_called_once_with(self.valid_config)
         mock_run.assert_any_call(
             ["bazel", "run", "//cmd/actuator:actuator_image_push"],
@@ -1171,21 +1171,6 @@ image_tag: latest
             ["bazel", "run", "//cmd/xmc_bridge:xmc_bridge_image_push"],
             env=ANY,
         )
-
-    def test_build_verify_env(self):
-        env = deploy_dev_env._build_verify_env(self.valid_config)
-        self.assertEqual(
-            env,
-            {
-                "ENVIRONMENT": "dev",
-                "REGION": "us-central1",
-                "PROJECT_ID": "my-project",
-                "LOG_MONITOR_DEPLOYMENT_ENABLED": "true",
-            },
-        )
-        cfg_without_lm = replace(self.valid_config, log_monitor_deployment_enabled=False)
-        env_lm = deploy_dev_env._build_verify_env(cfg_without_lm)
-        self.assertEqual(env_lm["LOG_MONITOR_DEPLOYMENT_ENABLED"], "false")
 
     @patch("tools.dev_env.deploy_dev_env.wait_for_deployments_ready")
     @patch("tools.dev_env.deploy_dev_env.run_command")
@@ -1229,12 +1214,6 @@ image_tag: latest
                 ),
                 call(
                     [sys.executable, "./deploy/ctk_v2/verify_xmc.py"],
-                    env={
-                        "ENVIRONMENT": "dev",
-                        "REGION": "us-central1",
-                        "PROJECT_ID": "my-project",
-                        "LOG_MONITOR_DEPLOYMENT_ENABLED": "true",
-                    },
                     log_on_error=False,
                 ),
                 call(
@@ -1389,6 +1368,86 @@ image_tag: latest
             "Profile values file '/tmp/nonexistent-profile-values-1429.yaml' does not exist or is not a file."
         )
 
+    @patch("tools.dev_env.deploy_dev_env._check_dns_access")
+    @patch("tools.dev_env.deploy_dev_env._check_gcp_project_alignment")
+    @patch("tools.dev_env.deploy_dev_env.log_error")
+    @patch("tools.dev_env.deploy_dev_env.verify_helm_min_version", return_value="v3.15.0")
+    @patch("tools.dev_env.deploy_dev_env._check_terraform_version")
+    @patch("tools.dev_env.deploy_dev_env._verify_binaries")
+    def test_run_checks_preview_profile_needs_flag(
+        self,
+        _mock_bin: MagicMock,
+        _mock_tf: MagicMock,
+        _mock_helm: MagicMock,
+        mock_log_error: MagicMock,
+        mock_project: MagicMock,
+        _mock_dns: MagicMock,
+    ) -> None:
+        """--profile naming a preview profile exits before any GCP check without the flag."""
+        cases = (
+            # (--profile, --allow-preview-profile, want exit)
+            ("stable-2026b", False, True),
+            ("stable-2026b", True, False),
+            ("stable-2026a", False, False),
+            (None, False, False),
+        )
+        for profile, allow, want_exit in cases:
+            with self.subTest(profile=profile, allow=allow):
+                mock_log_error.reset_mock()
+                mock_project.reset_mock()
+                cfg = replace(
+                    self.valid_config, component_profile=profile, allow_preview_profile=allow
+                )
+                if not want_exit:
+                    deploy_dev_env.run_checks(cfg, self.dns_project, self.dns_zone)
+                    mock_project.assert_called_once()
+                    continue
+                with self.assertRaises(SystemExit):
+                    deploy_dev_env.run_checks(cfg, self.dns_project, self.dns_zone)
+                self.assertIn("--allow-preview-profile", mock_log_error.call_args[0][0])
+                mock_project.assert_not_called()
+
+    @patch("tools.dev_env.deploy_dev_env._print_deployment_summary")
+    @patch("tools.dev_env.deploy_dev_env._build_step_map", return_value={"verify": lambda: None})
+    @patch("tools.dev_env.deploy_dev_env.run_checks")
+    @patch("tools.dev_env.deploy_dev_env.load_and_validate_config")
+    def test_run_deployment_threads_profile_into_config(
+        self,
+        mock_load: MagicMock,
+        mock_checks: MagicMock,
+        _mock_steps: MagicMock,
+        _mock_summary: MagicMock,
+    ) -> None:
+        """--profile and --allow-preview-profile reach the config; both default to unset."""
+        mock_load.return_value = DeploymentConfig(
+            project_id="p",
+            deployment_name="d",
+            region="r",
+            environment="e",
+            image_registry="reg",
+            image_tag="t",
+        )
+        base_argv = [
+            "-c",
+            "cfg.yaml",
+            "--dns-project",
+            "dp",
+            "--dns-zone",
+            "dz",
+            "--only",
+            "verify",
+        ]
+        cases: tuple[tuple[list[str], str | None, bool], ...] = (
+            ([], None, False),
+            (["--profile", "stable-2026b", "--allow-preview-profile"], "stable-2026b", True),
+        )
+        for extra, want, want_allow in cases:
+            with self.subTest(extra=extra):
+                deploy_dev_env.run_deployment(deploy_dev_env.parse_args(base_argv + extra))
+                config = mock_checks.call_args[0][0]
+                self.assertEqual(config.component_profile, want)
+                self.assertEqual(config.allow_preview_profile, want_allow)
+
     def test_build_resume_cmd_quotes_profile_values_and_rejects_removed_components_flags(self):
         parsed = deploy_dev_env.parse_args(
             [
@@ -1400,10 +1459,14 @@ image_tag: latest
                 "dns-zone",
                 "--profile-values",
                 "/tmp/my dir/profile values.yaml",
+                "--profile",
+                "stable-2026b",
+                "--allow-preview-profile",
             ]
         )
         cmd = deploy_dev_env._build_resume_cmd(parsed, "app")
         self.assertIn("--profile-values '/tmp/my dir/profile values.yaml' ", cmd)
+        self.assertIn("--profile stable-2026b --allow-preview-profile ", cmd)
         self.assertTrue(cmd.endswith("--start-from app"))
 
         for flag in ("--enable-components", "--no-enable-components"):
@@ -1422,6 +1485,36 @@ image_tag: latest
                 )
             self.assertEqual(cm.exception.code, 2)
             self.assertIn("unrecognized arguments", err_stream.getvalue())
+
+    def test_stop_after_step_resolution_and_validation(self):
+        self.assertEqual(
+            deploy_dev_env._resolve_execution_steps(None, "prereqs", None),
+            deploy_dev_env.STEPS[: deploy_dev_env.STEPS.index("prereqs") + 1],
+        )
+        self.assertEqual(
+            deploy_dev_env._resolve_execution_steps("compute", "prereqs", None),
+            ["compute", "gateway-api", "prereqs"],
+        )
+        with self.assertRaises(ValueError):
+            deploy_dev_env._resolve_execution_steps(None, "prereqs", "app")
+        with self.assertRaises(ValueError):
+            deploy_dev_env._resolve_execution_steps("app", "prereqs", None)
+
+    def test_build_resume_cmd_preserves_stop_after(self):
+        parsed = deploy_dev_env.parse_args(
+            [
+                "--config",
+                "cfg.yaml",
+                "--dns-project",
+                "dns-proj",
+                "--dns-zone",
+                "dns-zone",
+                "--stop-after",
+                "prereqs",
+            ]
+        )
+        cmd = deploy_dev_env._build_resume_cmd(parsed, "compute")
+        self.assertTrue(cmd.endswith("--start-from compute --stop-after prereqs"))
 
 
 if __name__ == "__main__":

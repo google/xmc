@@ -18,6 +18,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	apipb "xmanager_cloud/api/protos/experiment"
 	actuatortaskpb "xmanager_cloud/api/protos/task_queue"
@@ -26,6 +27,7 @@ import (
 	"xmanager_cloud/internal/auth"
 	"xmanager_cloud/internal/experiment"
 	"xmanager_cloud/internal/storage"
+	tq "xmanager_cloud/internal/task_queue"
 	"xmanager_cloud/internal/workunit"
 )
 
@@ -50,6 +52,8 @@ type Server struct {
 // WorkUnitActuator defines the interface for task actuation on work units.
 type WorkUnitActuator interface {
 	EnqueueWorkUnitTask(ctx context.Context, target string, workUnit *apipb.WorkUnit, action *actuatortaskpb.Action, operationName string) error
+	// EnqueueWorkUnitTasks enqueues tasks in one round trip and returns one error per task.
+	EnqueueWorkUnitTasks(ctx context.Context, tasks []tq.WorkUnitTask) []error
 }
 
 // baseHandler encapsulates common infrastructure dependencies shared across domain handlers.
@@ -63,8 +67,10 @@ type baseHandler struct {
 // ExperimentHandler handles experiment lifecycle operations.
 type ExperimentHandler struct {
 	baseHandler
-	driftEvaluator *experiment.DriftEvaluator
-	server         apipb.ExperimentStateServiceServer
+	driftEvaluator          *experiment.DriftEvaluator
+	studyReconcilePublisher StudyReconcilePublisher
+	studyCharts             *studyChartProvisioner
+	server                  apipb.ExperimentStateServiceServer
 }
 
 // ArtifactHandler handles artifact operations.
@@ -86,11 +92,12 @@ type WorkUnitHandler struct {
 	server          apipb.ExperimentStateServiceServer
 }
 
-func newExperimentHandler(base baseHandler, server apipb.ExperimentStateServiceServer) *ExperimentHandler {
+func newExperimentHandler(base baseHandler, publisher StudyReconcilePublisher, server apipb.ExperimentStateServiceServer) *ExperimentHandler {
 	return &ExperimentHandler{
-		baseHandler:    base,
-		driftEvaluator: experiment.NewDriftEvaluator(base.storage),
-		server:         server,
+		baseHandler:             base,
+		driftEvaluator:          experiment.NewDriftEvaluator(base.storage),
+		studyReconcilePublisher: publisher,
+		server:                  server,
 	}
 }
 
@@ -124,6 +131,11 @@ type Params struct {
 	XidClient         xidgrpcpb.XidServiceClient
 	WorkUnitActuator  WorkUnitActuator
 	ArtifactObservers []ArtifactObserver
+	// StudyReconcilePublisher receives the initial reconcile tick of every created STUDY.
+	StudyReconcilePublisher StudyReconcilePublisher
+	// BackgroundTasks, when set, tracks post-commit study chart provisioning so shutdown can drain
+	// it; when nil, provisioning runs inline in CreateExperiment.
+	BackgroundTasks *sync.WaitGroup
 }
 
 // New creates a new instance of the Experiment State Server.
@@ -143,6 +155,9 @@ func New(p Params) (*Server, error) {
 	if p.WorkUnitActuator == nil {
 		return nil, fmt.Errorf("server.New: WorkUnitActuator is required")
 	}
+	if p.StudyReconcilePublisher == nil {
+		return nil, fmt.Errorf("server.New: StudyReconcilePublisher is required")
+	}
 
 	base := baseHandler{
 		cfg:       p.Config,
@@ -152,9 +167,10 @@ func New(p Params) (*Server, error) {
 	}
 
 	s := &Server{}
-	s.ExperimentHandler = newExperimentHandler(base, s)
+	s.ExperimentHandler = newExperimentHandler(base, p.StudyReconcilePublisher, s)
 	s.WorkUnitHandler = newWorkUnitHandler(base, p.WorkUnitActuator, s)
 	s.ArtifactHandler = newArtifactHandler(base, p.ArtifactObservers...)
+	s.ExperimentHandler.studyCharts = newStudyChartProvisioner(s.ArtifactHandler, p.BackgroundTasks)
 	s.StatusMessageHandler = newStatusMessageHandler(base)
 	return s, nil
 }

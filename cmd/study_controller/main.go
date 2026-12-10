@@ -13,11 +13,12 @@
 // limitations under the License.
 
 // Package main is the entrypoint of xmc-study-controller, the workload of the hpo component.
-// It currently serves only health and metrics endpoints.
 package main
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -29,7 +30,13 @@ import (
 	"time"
 
 	"xmanager_cloud/cmd/study_controller/config"
+	"xmanager_cloud/cmd/study_controller/essclient"
+	"xmanager_cloud/cmd/study_controller/worker"
+	"xmanager_cloud/internal/kubernetes/common/constants"
 	"xmanager_cloud/internal/logging"
+	"xmanager_cloud/internal/task_queue_redis/redisclient"
+	"xmanager_cloud/pkg/components/crreader"
+	"xmanager_cloud/pkg/study/vizier"
 )
 
 // HTTP server timeouts bound per-connection resource usage (e.g. slow-client attacks).
@@ -65,16 +72,141 @@ func run(ctx context.Context, args []string) int {
 		logging.Error(ctx, "Invalid configuration", "error", err)
 		return 1
 	}
-	lis, err := net.Listen("tcp", ":"+cfg.Port)
-	if err != nil {
-		logging.Error(ctx, "Failed to listen", "port", cfg.Port, "error", err)
-		return 1
-	}
-	if err := serve(ctx, lis, newHTTPHandler()); err != nil {
+	if err := listenAndServe(ctx, *cfg); err != nil {
 		logging.Error(ctx, "Study controller stopped with error", "error", err)
 		return 1
 	}
 	return 0
+}
+
+// listenAndServe serves HTTP endpoints, resolves Vizier, and consumes study reconcile ticks until ctx is done.
+func listenAndServe(ctx context.Context, cfg config.Config) error {
+	lis, err := net.Listen("tcp", ":"+cfg.Port)
+	if err != nil {
+		return fmt.Errorf("failed to listen on port %s: %w", cfg.Port, err)
+	}
+	essClient, err := essclient.New(ctx, cfg.ESSAddr, cfg.ESSAudience)
+	if err != nil {
+		_ = lis.Close()
+		return fmt.Errorf("failed to create ESS client: %w", err)
+	}
+	defer func() {
+		if closeErr := essClient.Close(); closeErr != nil {
+			logging.Warn(ctx, "Failed to close ESS client", "error", closeErr)
+		}
+	}()
+	consumerClient := worker.NewRedisConsumer(cfg.RedisAddr)
+	scheduler := redisclient.NewDelayedPublisherWithClient(consumerClient.Client, constants.RedisStudyReconcileStream)
+	newReconciler := func(vc *vizier.Client) (worker.ReconcileFunc, error) {
+		engine, err := vizier.NewEngine(vc)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create Vizier engine: %w", err)
+		}
+		return worker.NewESSReconciler(essClient, engine, scheduler)
+	}
+	return serveWithClient(ctx, lis, consumerClient, newReconciler, cfg.ComponentsNamespace, crreader.NewK8sGetter)
+}
+
+func serveWithClient(
+	ctx context.Context,
+	lis net.Listener,
+	client *redisclient.ConsumerClient,
+	newReconciler func(*vizier.Client) (worker.ReconcileFunc, error),
+	componentsNamespace string,
+	newGetter func() (crreader.Getter, error),
+) error {
+	if _, err := worker.NewRedisHandler(client, nil); err != nil {
+		_ = lis.Close()
+		closeRedisClient(ctx, client)
+		return fmt.Errorf("failed to create study reconcile handler: %w", err)
+	}
+	vp := &vizierProbe{}
+	httpCtx, cancelHTTP := context.WithCancel(ctx)
+	defer cancelHTTP()
+	resolveCtx, cancelResolve := context.WithCancel(ctx)
+	defer cancelResolve()
+	serveErr := make(chan error, 1)
+	go func() {
+		defer cancelResolve()
+		serveErr <- serve(httpCtx, lis, newHTTPHandler(client, vp))
+	}()
+
+	vizierClient, err := resolveAndDialVizier(resolveCtx, componentsNamespace, newGetter)
+	if err != nil {
+		cancelHTTP()
+		sErr := <-serveErr
+		closeRedisClient(ctx, client)
+		if sErr != nil || ctx.Err() == nil {
+			return cmp.Or(sErr, err)
+		}
+		return nil
+	}
+	defer func() { _ = vizierClient.Close() }()
+
+	var reconcile worker.ReconcileFunc
+	if newReconciler != nil {
+		if reconcile, err = newReconciler(vizierClient); err != nil {
+			stopServing(ctx, client, cancelHTTP, serveErr)
+			return fmt.Errorf("failed to create ESS reconciler: %w", err)
+		}
+	}
+	handler, err := worker.NewRedisHandler(client, reconcile)
+	if err != nil {
+		stopServing(ctx, client, cancelHTTP, serveErr)
+		return fmt.Errorf("failed to create study reconcile handler: %w", err)
+	}
+	vp.Set(vizierClient)
+
+	consumer := worker.Start(ctx, client, handler)
+	defer stopConsumer(ctx, consumer)
+
+	promoter := redisclient.NewDelayedPromoter(client.Client, constants.RedisStudyReconcileStream, redisclient.DelayedPromoterConfig{})
+	promoter.Start(ctx)
+	defer stopPromoter(promoter)
+	return <-serveErr
+}
+
+func stopServing(ctx context.Context, client *redisclient.ConsumerClient, cancel context.CancelFunc, serveErr <-chan error) {
+	cancel()
+	<-serveErr
+	closeRedisClient(ctx, client)
+}
+
+func closeRedisClient(ctx context.Context, client *redisclient.ConsumerClient) {
+	if client != nil && client.Client != nil {
+		_ = client.Close(context.WithoutCancel(ctx))
+	}
+}
+
+func resolveAndDialVizier(ctx context.Context, ns string, newGetter func() (crreader.Getter, error)) (*vizier.Client, error) {
+	if newGetter == nil {
+		return nil, errors.New("component getter constructor must not be nil")
+	}
+	getter, err := newGetter()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create component getter: %w", err)
+	}
+	endpoint, err := vizier.WaitForEndpoint(ctx, getter, ns)
+	if err != nil {
+		return nil, err
+	}
+	return vizier.Dial(endpoint)
+}
+
+// stopPromoter stops the delayed promoter and waits for its loop to exit.
+func stopPromoter(promoter *redisclient.DelayedPromoter) {
+	if promoter == nil {
+		return
+	}
+	promoter.Stop()
+	promoter.Wait()
+}
+
+// stopConsumer stops consumer, logging rather than returning a failure: it runs on shutdown.
+func stopConsumer(ctx context.Context, consumer *worker.Consumer) {
+	if err := consumer.Close(context.WithoutCancel(ctx)); err != nil {
+		logging.Warn(ctx, "Failed to close the study reconcile consumer", "error", err)
+	}
 }
 
 // serve serves handler on lis until ctx is done, then shuts the server down gracefully.

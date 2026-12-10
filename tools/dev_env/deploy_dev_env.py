@@ -20,7 +20,6 @@ import contextlib
 import json
 import os
 import pathlib
-import re
 import shlex
 import shutil
 import subprocess
@@ -35,11 +34,15 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from tools.common.tool_utils import (  # noqa: E402
+    COMPONENT_PROFILES,
+    DEFAULT_COMPONENT_PROFILE,
     GREEN,
     NC,
     RED,
     DeploymentConfig,
+    add_allow_preview_profile_flag,
     build_and_push_images,
+    check_component_profile_status,
     configure_docker_auth,
     deploy_component_profile,
     ensure_venv,
@@ -58,6 +61,7 @@ from tools.dev_env.upgrade_dev_env import (  # noqa: E402
     verify_schema_version_alignment,
     wait_for_deployments_ready,
 )
+from tools.versioning.semver import parse_semver  # noqa: E402
 
 # ANSI Color Codes
 BOLD = "\033[1m"
@@ -99,6 +103,23 @@ STEPS = [
 ]
 
 
+def _resolve_execution_steps(
+    start_from: str | None,
+    stop_after: str | None,
+    only: str | None,
+) -> list[str]:
+    """Resolves the ordered slice of STEPS to execute from CLI step-selection flags."""
+    if only and (start_from or stop_after):
+        raise ValueError("Cannot combine --only with --start-from or --stop-after.")
+    if only:
+        return [only]
+    start_idx = STEPS.index(start_from) if start_from else 0
+    stop_idx = STEPS.index(stop_after) if stop_after else len(STEPS) - 1
+    if start_idx > stop_idx:
+        raise ValueError(f"--start-from '{start_from}' comes after --stop-after '{stop_after}'.")
+    return STEPS[start_idx : stop_idx + 1]
+
+
 def parse_args(args: list[str]) -> argparse.Namespace:
     """Parses command line arguments."""
     p = argparse.ArgumentParser(description="XMC v2 Dev Environment Deployment Script")
@@ -106,6 +127,11 @@ def parse_args(args: list[str]) -> argparse.Namespace:
     p.add_argument("--dns-project", required=True, help="GCP Project ID hosting DNS zone.")
     p.add_argument("--dns-zone", required=True, help="Cloud DNS Managed Zone name.")
     p.add_argument("-s", "--start-from", choices=STEPS, help="Start/resume from step.")
+    p.add_argument(
+        "--stop-after",
+        choices=STEPS,
+        help="Stop execution after completing this step.",
+    )
     p.add_argument("--only", choices=STEPS, help="Execute ONLY this step and exit.")
     p.add_argument("--skip-migrations", action="store_true", help="Skip Spanner migrations.")
     p.add_argument("--skip-verification", action="store_true", help="Skip health verification.")
@@ -114,9 +140,22 @@ def parse_args(args: list[str]) -> argparse.Namespace:
         default=None,
         help="Optional values YAML file passed to helm -f when deploying xmc-profile.",
     )
+    p.add_argument(
+        "--profile",
+        dest="component_profile",
+        choices=COMPONENT_PROFILES,
+        default=None,
+        help=(
+            "Component profile deployed as xmc-profile (default: the installed profile, "
+            f"or {DEFAULT_COMPONENT_PROFILE} on a fresh install)."
+        ),
+    )
+    add_allow_preview_profile_flag(p)
     parsed_args = p.parse_args(args)
-    if parsed_args.start_from and parsed_args.only:
-        p.error("Cannot specify both --start-from and --only.")
+    try:
+        _resolve_execution_steps(parsed_args.start_from, parsed_args.stop_after, parsed_args.only)
+    except ValueError as e:
+        p.error(str(e))
     return parsed_args
 
 
@@ -133,18 +172,6 @@ def load_and_validate_config(config_path: str) -> DeploymentConfig:
         return tool_load_config(config_path)
     except (FileNotFoundError, ValueError) as e:
         error_exit(str(e))
-
-
-def parse_version(v: str) -> tuple[int, ...]:
-    """Parses a version string into a tuple of integers.
-
-    Args:
-        v: The version string (e.g., "1.12.2").
-
-    Returns:
-        A tuple of integers representing the version.
-    """
-    return tuple(map(int, re.findall(r"\d+", v)[:3]))
 
 
 def _find_off_path_binary(binary: str) -> pathlib.Path | None:
@@ -217,7 +244,9 @@ def _check_terraform_version() -> None:
         if not tf_version:
             error_exit("Could not detect Terraform version from JSON output.")
 
-        if parse_version(tf_version) < parse_version("1.12.2"):
+        if parse_semver(tf_version, allow_partial=True, default=None) < parse_semver(
+            "1.12.2", allow_partial=True, default=None
+        ):
             error_exit(f"Terraform version must be >= 1.12.2. Found: {tf_version}")
     except Exception as e:
         error_exit(f"Failed to check Terraform version: {e}")
@@ -288,9 +317,26 @@ def run_checks(config: DeploymentConfig, dns_project: str, dns_zone: str) -> Non
         error_exit(
             f"Profile values file '{config.profile_values}' does not exist or is not a file."
         )
+    _check_preview_profile_allowed(config)
     _check_gcp_project_alignment(config.project_id)
     _check_dns_access(dns_project, dns_zone)
     log_success("All pre-flight checks passed.")
+
+
+def _check_preview_profile_allowed(config: DeploymentConfig) -> None:
+    """Exits before any change if --profile names a preview profile without the opt-in flag.
+
+    The cluster may not exist yet, so the explicit profile is checked as a fresh install;
+    deploy_component_profile repeats the check against the installed release.
+    """
+    if not config.component_profile:
+        return
+    try:
+        check_component_profile_status(
+            config.component_profile, None, allow_preview=config.allow_preview_profile
+        )
+    except (ValueError, OSError) as e:
+        error_exit(str(e))
 
 
 def _dns_transaction_abort(dns_project: str, dns_zone: str) -> None:
@@ -788,18 +834,6 @@ def _wait_for_cert_active(project_id: str, cert_name: str) -> None:
     log_success("Managed Certificate is ACTIVE.")
 
 
-def _build_verify_env(config: DeploymentConfig) -> dict[str, str]:
-    """Constructs environment variables for verify_xmc.py execution."""
-    return {
-        "ENVIRONMENT": config.environment,
-        "REGION": config.region,
-        "PROJECT_ID": config.project_id,
-        "LOG_MONITOR_DEPLOYMENT_ENABLED": (
-            "true" if config.log_monitor_deployment_enabled else "false"
-        ),
-    }
-
-
 def step_verify(config: DeploymentConfig, _dns_project: str, _dns_zone: str) -> None:
     """Verifies the deployed XMC environment.
 
@@ -815,7 +849,6 @@ def step_verify(config: DeploymentConfig, _dns_project: str, _dns_zone: str) -> 
     log_info("Running verification script...")
     run_command(
         [sys.executable, "./deploy/ctk_v2/verify_xmc.py"],
-        env=_build_verify_env(config),
         log_on_error=False,
     )
 
@@ -868,10 +901,16 @@ def _build_resume_cmd(args: argparse.Namespace, current_step: str) -> str:
         resume_cmd += "--skip-verification "
     if getattr(args, "profile_values", None):
         resume_cmd += f"--profile-values {shlex.quote(args.profile_values)} "
+    if getattr(args, "component_profile", None):
+        resume_cmd += f"--profile {shlex.quote(args.component_profile)} "
+    if getattr(args, "allow_preview_profile", False):
+        resume_cmd += "--allow-preview-profile "
     if args.only:
         resume_cmd += f"--only {current_step}"
     else:
         resume_cmd += f"--start-from {current_step}"
+        if getattr(args, "stop_after", None):
+            resume_cmd += f" --stop-after {args.stop_after}"
     return resume_cmd
 
 
@@ -895,14 +934,21 @@ def run_deployment(args: argparse.Namespace) -> None:
     config = load_and_validate_config(args.config)
     if getattr(args, "profile_values", None):
         config = replace(config, profile_values=args.profile_values)
+    if getattr(args, "component_profile", None):
+        config = replace(config, component_profile=args.component_profile)
+    if getattr(args, "allow_preview_profile", False):
+        config = replace(config, allow_preview_profile=True)
 
+    try:
+        execution_steps = _resolve_execution_steps(
+            getattr(args, "start_from", None),
+            getattr(args, "stop_after", None),
+            getattr(args, "only", None),
+        )
+    except ValueError as e:
+        error_exit(str(e))
     run_checks(config, args.dns_project, args.dns_zone)
     step_map = _build_step_map(args, config)
-    execution_steps = (
-        [args.only]
-        if args.only
-        else (STEPS[STEPS.index(args.start_from) :] if args.start_from else STEPS)
-    )
 
     current_step = ""
     try:

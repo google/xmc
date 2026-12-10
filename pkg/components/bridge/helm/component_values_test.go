@@ -225,3 +225,100 @@ func TestK8sHelmManager_ComponentValues_CreateAlreadyExistsRetriesAsUpdate(t *te
 		})
 	}
 }
+
+func TestWithPersistedMetadata(t *testing.T) {
+	values := map[string]any{"ingestionGatewayDeployment": map[string]any{"enabled": true}}
+	got := withPersistedMetadata(values, "stable-test", "sha256:abc")
+	want := map[string]any{
+		"ingestionGatewayDeployment": map[string]any{"enabled": true},
+		persistedProfileKey:          "stable-test",
+		persistedChartDigestKey:      "sha256:abc",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("withPersistedMetadata() mismatch (-want +got):\n%s", diff)
+	}
+	if _, leaked := values[persistedProfileKey]; leaked {
+		t.Errorf("withPersistedMetadata() modified the Helm values (profile): %v", values)
+	}
+	if _, leaked := values[persistedChartDigestKey]; leaked {
+		t.Errorf("withPersistedMetadata() modified the Helm values (digest): %v", values)
+	}
+	gotNoDigest := withPersistedMetadata(values, "stable-test", "")
+	if _, hasDigest := gotNoDigest[persistedChartDigestKey]; hasDigest {
+		t.Errorf("withPersistedMetadata() with empty digest set %q: %v", persistedChartDigestKey, gotNoDigest)
+	}
+}
+
+func TestExtractChartDigestFromValuesJSON(t *testing.T) {
+	tests := []struct {
+		name    string
+		rawJSON string
+		want    string
+	}{
+		{name: "stored digest", rawJSON: `{"xmc.dev/chart-digest":"sha256:abc"}`, want: "sha256:abc"},
+		{name: "stored without digest", rawJSON: `{"xmc.dev/profile":"stable-test"}`, want: ""},
+		{name: "empty digest", rawJSON: `{"xmc.dev/chart-digest":""}`, want: ""},
+		{name: "non-string digest", rawJSON: `{"xmc.dev/chart-digest":3}`, want: ""},
+		{name: "malformed JSON", rawJSON: `{`, want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := extractChartDigestFromValuesJSON(tc.rawJSON); got != tc.want {
+				t.Errorf("extractChartDigestFromValuesJSON(%s) = %q, want %q", tc.rawJSON, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPersistComponentChartDigest(t *testing.T) {
+	ctx := context.Background()
+	ns := "xmc"
+	client := fake.NewClientset(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: ComponentValuesConfigMapName, Namespace: ns},
+		Data:       map[string]string{"hpo.json": `{"hpoDeployment":{"enabled":true},"xmc.dev/profile":"stable-2026b"}`},
+	})
+	mgr := NewK8sHelmManager(client, ns, "xmanager-cloud", WithSyncExecution(true))
+	defer mgr.Close()
+
+	modified, err := mgr.persistComponentChartDigest(ctx, ns, "hpo", "sha256:deadbeef")
+	if err != nil || !modified {
+		t.Fatalf("persistComponentChartDigest(hpo) = (%v, %v), want (true, nil)", modified, err)
+	}
+	cm, err := client.CoreV1().ConfigMaps(ns).Get(ctx, ComponentValuesConfigMapName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Get ConfigMap failed: %v", err)
+	}
+	if got := extractChartDigestFromValuesJSON(cm.Data["hpo.json"]); got != "sha256:deadbeef" {
+		t.Errorf("stored digest = %q, want sha256:deadbeef", got)
+	}
+	if got := extractProfileFromValuesJSON(cm.Data["hpo.json"]); got != "stable-2026b" {
+		t.Errorf("stored profile = %q, want stable-2026b preserved", got)
+	}
+	if modifiedAgain, err := mgr.persistComponentChartDigest(ctx, ns, "hpo", "sha256:deadbeef"); err != nil || modifiedAgain {
+		t.Errorf("repeat persistComponentChartDigest = (%v, %v), want (false, nil)", modifiedAgain, err)
+	}
+	if modifiedMissing, err := mgr.persistComponentChartDigest(ctx, ns, "nonexistent", "sha256:deadbeef"); err != nil || modifiedMissing {
+		t.Errorf("missing key persistComponentChartDigest = (%v, %v), want (false, nil)", modifiedMissing, err)
+	}
+}
+
+func TestExtractProfileFromValuesJSON(t *testing.T) {
+	tests := []struct {
+		name    string
+		rawJSON string
+		want    string
+	}{
+		{name: "stored profile", rawJSON: `{"xmc.dev/profile":"stable-test"}`, want: "stable-test"},
+		{name: "stored before profiles existed", rawJSON: `{"ingestionGatewayDeployment":{"enabled":true}}`, want: DefaultProfile},
+		{name: "empty profile", rawJSON: `{"xmc.dev/profile":""}`, want: DefaultProfile},
+		{name: "non-string profile", rawJSON: `{"xmc.dev/profile":3}`, want: DefaultProfile},
+		{name: "malformed JSON", rawJSON: `{`, want: DefaultProfile},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := extractProfileFromValuesJSON(tc.rawJSON); got != tc.want {
+				t.Errorf("extractProfileFromValuesJSON(%s) = %q, want %q", tc.rawJSON, got, tc.want)
+			}
+		})
+	}
+}

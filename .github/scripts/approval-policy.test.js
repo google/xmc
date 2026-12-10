@@ -63,6 +63,26 @@ test('isProtectedFile protects the protobuf breaking-check configuration but not
   assert.strictEqual(isProtectedFile('api/buf.yaml.orig'), false);
 });
 
+test('isProtectedFile protects CODEOWNERS and GA-locked component profile governance surfaces', () => {
+  assert.strictEqual(isProtectedFile('CODEOWNERS'), true);
+  assert.strictEqual(isProtectedFile('deploy/profiles/locked_profiles.yaml'), true);
+  assert.strictEqual(isProtectedFile('deploy/profiles/locked_profiles.yml'), true);
+  assert.strictEqual(isProtectedFile('deploy/profiles/BUILD.bazel'), true);
+  assert.strictEqual(isProtectedFile('deploy/profiles/BUILD'), true);
+  assert.strictEqual(isProtectedFile('deploy/profiles/stable-2026a/Chart.yaml'), true);
+  assert.strictEqual(isProtectedFile('deploy/profiles/stable-2026a/charts/rod/values.yaml'), true);
+  assert.strictEqual(isProtectedFile('tools/components/check_profile_lock.py'), true);
+  assert.strictEqual(isProtectedFile('tools/components/BUILD.bazel'), true);
+  assert.strictEqual(isProtectedFile('tools/lint/check_codeowners_alignment.py'), true);
+  assert.strictEqual(isProtectedFile('tools/lint/BUILD.bazel'), true);
+  assert.strictEqual(isProtectedFile('test/helm/profiles/profilecontract/render.go'), true);
+  assert.strictEqual(isProtectedFile('test/helm/profiles/stable2026a/profile_digest_test.go'), true);
+  assert.strictEqual(isProtectedFile('test/helm/profiles/stable2026a/BUILD.bazel'), true);
+  assert.strictEqual(isProtectedFile('deploy/profiles/experimental-2026b/Chart.yaml'), false);
+  assert.strictEqual(isProtectedFile('tools/components/run_linter.py'), false);
+  assert.strictEqual(isProtectedFile('tools/lint/check_file_naming.py'), false);
+});
+
 test('hasProtectedFile checks arrays of paths and handles null/undefined inputs safely', () => {
   assert.strictEqual(hasProtectedFile(['pkg/main.go', '.github/workflows/test.yml']), true);
   assert.strictEqual(hasProtectedFile(['pkg/main.go', 'README.md']), false);
@@ -76,7 +96,7 @@ test('checkProtectedFileChanges detects sensitive modifications and handles git 
 
   // Sensitive files modified
   childProcess.execFileSync = (cmd, args) => {
-    if (cmd === 'git' && args[0] === 'diff') {
+    if (cmd === 'git' && args[0] === 'diff' && args[1] === '--name-only' && args[2] === '--no-renames') {
       return '.github/scripts/incremental-approval.js\ncmd/server/main.go\n';
     }
     throw new Error(`Unexpected command: ${cmd}`);
@@ -91,7 +111,7 @@ test('checkProtectedFileChanges detects sensitive modifications and handles git 
 
   // Non-sensitive files modified
   childProcess.execFileSync = (cmd, args) => {
-    if (cmd === 'git' && args[0] === 'diff') {
+    if (cmd === 'git' && args[0] === 'diff' && args[1] === '--name-only' && args[2] === '--no-renames') {
       return 'pkg/main.go\nREADME.md\n';
     }
     throw new Error(`Unexpected command: ${cmd}`);
@@ -143,11 +163,11 @@ test('checkProtectedFileChanges uses 3-dot diff against baseRef and avoids false
   const originalExec = childProcess.execFileSync;
 
   childProcess.execFileSync = (cmd, args) => {
-    if (cmd === 'git' && args[0] === 'diff') {
-      if (args[2] === 'origin/feat/tools-dev-env-helm-deployer...c40cf0f') {
+    if (cmd === 'git' && args[0] === 'diff' && args[1] === '--name-only' && args[2] === '--no-renames') {
+      if (args[3] === 'origin/feat/tools-dev-env-helm-deployer...c40cf0f') {
         return 'tools/dev_env/local_runner.py\ntools/dev_env/local_runner_test.py\n';
       }
-      if (args[2] === '8fa2009' && args[3] === 'c40cf0f') {
+      if (args[3] === '8fa2009' && args[4] === 'c40cf0f') {
         return '.github/scripts/incremental-approval.js\ntools/dev_env/local_runner.py\n';
       }
     }
@@ -171,7 +191,7 @@ test('checkProtectedFileChanges detects sensitive files in 3-dot diff', () => {
   const originalExec = childProcess.execFileSync;
 
   childProcess.execFileSync = (cmd, args) => {
-    if (cmd === 'git' && args[0] === 'diff' && args[2] === 'origin/main...c40cf0f') {
+    if (cmd === 'git' && args[0] === 'diff' && args[1] === '--name-only' && args[2] === '--no-renames' && args[3] === 'origin/main...c40cf0f') {
       return '.github/workflows/incremental-pr-approval.yml\n';
     }
     throw new Error(`Unexpected command: ${cmd} ${args.join(' ')}`);
@@ -189,7 +209,7 @@ test('checkProtectedFileChanges respects 3-argument signature even when execOpti
   const originalExec = childProcess.execFileSync;
 
   childProcess.execFileSync = (cmd, args) => {
-    if (cmd === 'git' && args[0] === 'diff' && args[2] === 'origin/main...c40cf0f') {
+    if (cmd === 'git' && args[0] === 'diff' && args[1] === '--name-only' && args[2] === '--no-renames' && args[3] === 'origin/main...c40cf0f') {
       return 'pkg/foo.go\n';
     }
     throw new Error(`Unexpected command: ${cmd} ${args.join(' ')}`);
@@ -198,6 +218,23 @@ test('checkProtectedFileChanges respects 3-argument signature even when execOpti
   try {
     const hasProtected = checkProtectedFileChanges('main', '8fa2009', 'c40cf0f', { encoding: 'utf8' });
     assert.strictEqual(hasProtected, false);
+  } finally {
+    childProcess.execFileSync = originalExec;
+  }
+});
+
+test('checkProtectedFileChanges detects moved protected file when --no-renames reports both paths', () => {
+  const originalExec = childProcess.execFileSync;
+
+  childProcess.execFileSync = (cmd, args) => {
+    if (cmd === 'git' && args[0] === 'diff' && args[1] === '--name-only' && args[2] === '--no-renames' && args[3] === 'origin/main...c40cf0f') {
+      return '.github/workflows/lint.yml\ndocs/lint.yml.bak\n';
+    }
+    throw new Error(`Unexpected command: ${cmd} ${args.join(' ')}`);
+  };
+
+  try {
+    assert.strictEqual(checkProtectedFileChanges('main', 'c40cf0f', 'c40cf0f'), true);
   } finally {
     childProcess.execFileSync = originalExec;
   }
@@ -354,6 +391,23 @@ test('evaluateIncrementalApproval rejects code owner when delta exceeds 50 lines
   });
   assert.strictEqual(result.shouldReapprove, false);
   assert.strictEqual(result.trigger, 'EXCEEDS_OWNER_GRACE');
+});
+
+test('evaluateIncrementalApproval uses singular line phrasing when 1 non-test line exceeds maxGraceLines', () => {
+  const result = evaluateIncrementalApproval({
+    hasPriorApproval: true,
+    approvedSha: 'sha-111',
+    currentSha: 'sha-222',
+    isAuthorOwner: true,
+    deltaLines: 1,
+    isCleanRebase: false,
+    hasRemovedCommits: false,
+    hasProtectedFileChanges: false,
+    maxGraceLines: 0
+  });
+  assert.strictEqual(result.shouldReapprove, false);
+  assert.strictEqual(result.trigger, 'EXCEEDS_OWNER_GRACE');
+  assert.match(result.reason, /\(1 line\)/);
 });
 
 test('evaluateIncrementalApproval excludes test file lines from code owner grace budget', () => {
