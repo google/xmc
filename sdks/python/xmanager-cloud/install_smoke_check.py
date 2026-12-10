@@ -21,7 +21,8 @@ installed and no `xmanager`:
 
 It imports every generated proto module, the `xmanager_cloud.experiment_state_server`
 client/auth modules, the bundled xdash SDK, the xm_cloud modules (including
-`xm_cloud.artifact`, `xm_cloud.dashboard`, `xm_cloud.snapshot_code`, and the CLI),
+`xm_cloud._study`, `xm_cloud.artifact`, `xm_cloud.dashboard`,
+`xm_cloud.snapshot_code`, and the CLI),
 and the xdash and xmc console scripts, requires each to load from the virtualenv
 rather than the repository, and checks that no `*_test.py` module was packaged.
 Prints a JSON summary and exits 0 on success, 1 when a check fails, and 2 when
@@ -54,16 +55,21 @@ _SDK_MODULES = (
     "xdash.cli",
     "xdash.client",
     "xm_cloud",
+    "xm_cloud._study",
     "xm_cloud.artifact",
     "xm_cloud.dashboard",
     "xm_cloud.snapshot_code",
     "xm_cloud.cli",
     "xm_cloud.cli.arg_parsing",
     "xm_cloud.cli.credentials",
+    "xm_cloud.cli.experiment_client",
+    "xm_cloud.cli.list_command",
     "xm_cloud.cli.login_command",
     "xm_cloud.cli.logout_command",
     "xm_cloud.cli.loopback_callback",
     "xm_cloud.cli.main",
+    "xm_cloud.cli.restart_command",
+    "xm_cloud.cli.stop_command",
     "xm_cloud.cli.terminal_text",
 )
 _CONSOLE_SCRIPTS = ("xdash", "xmc")
