@@ -34,7 +34,11 @@ import { RouterLink } from '@angular/router';
 import { FilterMenu } from 'app/common/components/filter_menu/filter_menu';
 import { LoadingBar } from 'app/common/components/loading_bar/loading_bar';
 import { PageSizeSelector } from 'app/common/components/page_size_selector/page_size_selector';
-import { StatusChip, StatusOption } from 'app/common/components/status_chip/status_chip';
+import {
+  StatusChip,
+  StatusOption,
+  workUnitStateToStatusOption,
+} from 'app/common/components/status_chip/status_chip';
 import {
   getStatusMessages,
   StatusMessage,
@@ -190,33 +194,8 @@ export class WorkUnitsTable {
     this.store.fetchPage();
   }
 
-  getStatusChip(status: WorkUnitStatus.WorkUnitState): StatusOption {
-    switch (status) {
-      case 'RUNNING':
-        return StatusOption.RUNNING;
-      case 'STARTING':
-        return StatusOption.STARTING;
-      case 'COMPLETED':
-        return StatusOption.COMPLETED;
-      case 'INITIALIZING':
-        return StatusOption.INITIALIZING;
-      case 'FAILED':
-        return StatusOption.FAILED;
-      case 'STOPPED':
-        return StatusOption.STOPPED;
-      case 'STOPPING':
-        return StatusOption.STOPPING;
-      case 'RESTARTING':
-        return StatusOption.RESTARTING;
-      case 'DESCHEDULING':
-        return StatusOption.DESCHEDULING;
-      case 'SCHEDULING':
-        return StatusOption.SCHEDULING;
-      case 'SCHEDULING_PAUSED':
-        return StatusOption.SCHEDULING_PAUSED;
-      default:
-        return StatusOption.UNKNOWN;
-    }
+  getStatusChip(status?: WorkUnitStatus.WorkUnitState): StatusOption {
+    return workUnitStateToStatusOption(status);
   }
 
   getWorkUnitId(name: string): string {

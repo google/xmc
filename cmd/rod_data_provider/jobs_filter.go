@@ -28,6 +28,7 @@ import (
 // activeJobFilterStates restricts status filters to states present in WorkUnits.IsPendingOrRunningJob.
 var activeJobFilterStates = map[string]essmsgpb.WorkUnitStatus_WorkUnitState{
 	"RUNNING":      essmsgpb.WorkUnitStatus_RUNNING,
+	"DESCHEDULING": essmsgpb.WorkUnitStatus_DESCHEDULING,
 	"STARTING":     essmsgpb.WorkUnitStatus_STARTING,
 	"INITIALIZING": essmsgpb.WorkUnitStatus_INITIALIZING,
 	"SCHEDULING":   essmsgpb.WorkUnitStatus_SCHEDULING,
@@ -101,7 +102,7 @@ func applyJobsFilterPredicate(result *storage.ActiveWorkUnitFilter, field string
 		}
 		state, ok := activeJobFilterStates[value]
 		if !ok {
-			return fmt.Errorf("status must be RUNNING, STARTING, INITIALIZING, or SCHEDULING")
+			return fmt.Errorf("status must be RUNNING, DESCHEDULING, STARTING, INITIALIZING, or SCHEDULING")
 		}
 		result.Status = state
 	default:

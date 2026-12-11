@@ -32,7 +32,11 @@ import { filter, finalize, switchMap, tap } from 'rxjs/operators';
 
 import { ConfirmDialogService } from 'app/common/components/confirmation_dialog/confirmation_dialog_service';
 import { PriorityChip } from 'app/common/components/priority_chip/priority_chip';
-import { StatusChip, StatusOption } from 'app/common/components/status_chip/status_chip';
+import {
+  StatusChip,
+  StatusOption,
+  workUnitStateToStatusOption,
+} from 'app/common/components/status_chip/status_chip';
 import { type Experiment, type WorkUnit } from 'app/protos/experiment_state_server';
 import { SnackbarService } from 'app/service/snackbar_service';
 import { WorkUnitsService } from 'app/service/work_units_service';
@@ -81,24 +85,9 @@ export class Header {
   private destroyRef = inject(DestroyRef);
 
   getStatusOption(workUnit: WorkUnit): StatusOption {
-    const state: string = workUnit.currentWorkUnitExecution?.status?.state ?? 'STATE_UNSPECIFIED';
-
-    switch (state) {
-      case 'RUNNING':
-        return StatusOption.RUNNING;
-      case 'FAILED':
-        return StatusOption.FAILED;
-      case 'COMPLETED':
-        return StatusOption.COMPLETED;
-      case 'PENDING':
-        return StatusOption.PENDING;
-      case 'STOPPED':
-        return StatusOption.NOT_RUNNING;
-      case 'SCHEDULING_PAUSED':
-        return StatusOption.SCHEDULING_PAUSED;
-      default:
-        return StatusOption.UNKNOWN;
-    }
+    const state = workUnit.currentWorkUnitExecution?.status?.state;
+    // The header shows a stopped work unit as "Not Running".
+    return state === 'STOPPED' ? StatusOption.NOT_RUNNING : workUnitStateToStatusOption(state);
   }
 
   private executeWorkUnitAction(options: {

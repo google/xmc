@@ -22,6 +22,7 @@ import { DashboardJob, Resource } from 'app/protos/rod';
 /** Known job status string constants. */
 export const JOB_STATUS_STRINGS = {
   RUNNING: 'RUNNING',
+  DESCHEDULING: 'DESCHEDULING',
   STARTING: 'STARTING',
   SCHEDULING: 'SCHEDULING',
   INITIALIZING: 'INITIALIZING',
@@ -34,6 +35,14 @@ export const JOB_STATUS_STRINGS = {
 
 export const NOT_APPLICABLE_RUNNING_DISPLAY = 'N/A - running';
 export const NOT_RUNNING_DURATION_DISPLAY = '–';
+
+/** Job statuses listed with the running jobs, for which a queue position does not apply. */
+const JOB_STATUSES_WITHOUT_QUEUE_POSITION: ReadonlySet<string> = new Set([
+  JOB_STATUS_STRINGS.RUNNING,
+  JOB_STATUS_STRINGS.DESCHEDULING,
+  JOB_STATUS_STRINGS.STARTING,
+  JOB_STATUS_STRINGS.INITIALIZING,
+]);
 
 const SECONDS_PER_MINUTE = 60;
 const SECONDS_PER_HOUR = 3600;
@@ -53,6 +62,7 @@ export const RESOURCE_TYPE_MEMORY = 'memory';
 export class QueueJobStatusPipe implements PipeTransform {
   private static readonly STATUS_MAP = new Map<string, StatusOption>([
     [JOB_STATUS_STRINGS.RUNNING, StatusOption.RUNNING],
+    [JOB_STATUS_STRINGS.DESCHEDULING, StatusOption.DESCHEDULING],
     [JOB_STATUS_STRINGS.STARTING, StatusOption.STARTING],
     [JOB_STATUS_STRINGS.SCHEDULING, StatusOption.SCHEDULING],
     [JOB_STATUS_STRINGS.INITIALIZING, StatusOption.INITIALIZING],
@@ -80,11 +90,7 @@ export class QueueJobStatusPipe implements PipeTransform {
 export class QueueJobPositionPipe implements PipeTransform {
   transform(job?: DashboardJob | null): string {
     const status = String(job?.status || '').toUpperCase();
-    if (
-      status === JOB_STATUS_STRINGS.RUNNING ||
-      status === JOB_STATUS_STRINGS.STARTING ||
-      status === JOB_STATUS_STRINGS.INITIALIZING
-    ) {
+    if (JOB_STATUSES_WITHOUT_QUEUE_POSITION.has(status)) {
       return NOT_APPLICABLE_RUNNING_DISPLAY;
     }
     const pos = job?.positionInQueue;
