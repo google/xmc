@@ -34,7 +34,7 @@ const (
 
 // HealthProbeResult contains health probe telemetry and outcome.
 type HealthProbeResult struct {
-	// Healthy indicates whether the network probe succeeded (HTTP 2xx/3xx, TCP connection established,
+	// Healthy indicates whether the network probe succeeded (HTTP 2xx, TCP connection established,
 	// or gRPC health SERVING / UNIMPLEMENTED).
 	Healthy bool `json:"healthy"`
 	// StatusCode is the HTTP response status code (if an HTTP probe was executed).
@@ -69,12 +69,26 @@ var _ HealthProber = (*NetworkHealthProber)(nil)
 // HealthProberOption configures a NetworkHealthProber instance.
 type HealthProberOption func(*NetworkHealthProber)
 
-// WithHealthHTTPClient sets a custom HTTP client for HTTP health probing.
+// noRedirect stops an HTTP probe at the first response instead of following its Location header,
+// so a probe target cannot send xmc-bridge to another host (for example a login page that answers
+// 200 OK).
+func noRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+// WithHealthHTTPClient sets a custom HTTP client for HTTP health probing. The prober works on its
+// own shallow copy and leaves c untouched; a client without a CheckRedirect policy does not follow
+// redirects.
 func WithHealthHTTPClient(c *http.Client) HealthProberOption {
 	return func(p *NetworkHealthProber) {
-		if p != nil && c != nil {
-			p.httpClient = c
+		if p == nil || c == nil {
+			return
 		}
+		cp := *c
+		if cp.CheckRedirect == nil {
+			cp.CheckRedirect = noRedirect
+		}
+		p.httpClient = &cp
 	}
 }
 
@@ -99,7 +113,7 @@ func WithHealthProbeTimeout(t time.Duration) HealthProberOption {
 // NewNetworkHealthProber creates a new NetworkHealthProber instance with optional configurations.
 func NewNetworkHealthProber(opts ...HealthProberOption) *NetworkHealthProber {
 	p := &NetworkHealthProber{
-		httpClient:   &http.Client{},
+		httpClient:   &http.Client{CheckRedirect: noRedirect},
 		dialer:       &net.Dialer{},
 		probeTimeout: defaultHealthProbeTimeout,
 	}
@@ -142,7 +156,28 @@ func (p *NetworkHealthProber) effectiveTimeout(timeout time.Duration) time.Durat
 	return defaultHealthProbeTimeout
 }
 
+// probeHTTPClient returns the configured HTTP client, or one that does not follow redirects when the
+// prober was built without NewNetworkHealthProber.
+func (p *NetworkHealthProber) probeHTTPClient() *http.Client {
+	if p.httpClient != nil {
+		return p.httpClient
+	}
+	return &http.Client{CheckRedirect: noRedirect}
+}
+
+// transportCause returns the cause of an http.Client.Do failure without the *url.Error wrapper,
+// which quotes the request URL together with its query string.
+func transportCause(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		return urlErr.Err
+	}
+	return err
+}
+
 // ProbeHTTP executes a bounded HTTP GET probe against targetURL, reading up to 64KB of the response body.
+// Its errors and result messages never quote targetURL, which may embed credentials or query tokens;
+// callers name the probed address themselves.
 func (p *NetworkHealthProber) ProbeHTTP(ctx context.Context, targetURL string, timeout time.Duration) (*HealthProbeResult, error) {
 	if p == nil {
 		return nil, errors.New("network health prober is nil")
@@ -151,28 +186,28 @@ func (p *NetworkHealthProber) ProbeHTTP(ctx context.Context, targetURL string, t
 	if targetURL == "" {
 		return nil, errors.New("targetURL must not be empty")
 	}
-	if _, err := url.ParseRequestURI(targetURL); err != nil {
-		return nil, fmt.Errorf("invalid probe URL %q: %w", targetURL, err)
+	u, err := url.ParseRequestURI(targetURL)
+	if err != nil {
+		return nil, errors.New("invalid probe URL")
+	}
+	if u.User != nil {
+		return nil, errors.New("probe URL must not contain userinfo")
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, p.effectiveTimeout(timeout))
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create probe request: %w", err)
-	}
-	client := p.httpClient
-	if client == nil {
-		client = http.DefaultClient
+		return nil, errors.New("failed to create probe request")
 	}
 	start := time.Now()
-	resp, err := client.Do(req)
+	resp, err := p.probeHTTPClient().Do(req)
 	latency := time.Since(start)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return &HealthProbeResult{Healthy: false, Latency: latency, Message: fmt.Sprintf("HTTP probe failed: %v", err)}, nil
+		return &HealthProbeResult{Healthy: false, Latency: latency, Message: fmt.Sprintf("HTTP probe failed: %v", transportCause(err))}, nil
 	}
 	defer resp.Body.Close()
 	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024)); err != nil {
@@ -181,7 +216,7 @@ func (p *NetworkHealthProber) ProbeHTTP(ctx context.Context, targetURL string, t
 		}
 		return &HealthProbeResult{Healthy: false, StatusCode: resp.StatusCode, Latency: time.Since(start), Message: fmt.Sprintf("HTTP body read failed: %v", err)}, nil
 	}
-	healthy := resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusBadRequest
+	healthy := resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices
 	msg := fmt.Sprintf("HTTP %d", resp.StatusCode)
 	if !healthy {
 		msg = fmt.Sprintf("HTTP %d (unhealthy status)", resp.StatusCode)
