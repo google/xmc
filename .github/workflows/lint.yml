@@ -61,7 +61,9 @@ jobs:
               - 'deploy/**/*.tfvars'
               - 'deploy/**/*.yaml'
               - 'deploy/**/*.yml'
+              - 'deploy/**/Dockerfile*'
               - 'deploy/helm/**'
+              - '.trivyignore'
               - '.github/workflows/lint.yml'
             github_scripts:
               - '.github/scripts/**'

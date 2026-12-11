@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -199,14 +200,43 @@ def check_helm(ctx: gates.RunContext) -> None:
     _run_helm_unit_tests(ctx)
 
 
+_SECURITY_PATH_PATTERN = (
+    r"^(?:deploy/(?:.*\.(?:tf|tfvars|ya?ml)|(?:.*/)?Dockerfile[^/]*|helm/.*)|\.trivyignore)$"
+)
+_SECURITY_PATH_RE = re.compile(_SECURITY_PATH_PATTERN)
+
+
+def _should_run_security(mode: str, repo_root: Path) -> bool:
+    """Returns True when Trivy `deploy/` security scanning should run."""
+    if mode != "check":
+        return gates.staged_paths_match("AMD", _SECURITY_PATH_PATTERN)
+    if (repo_root / ".trivyignore").is_file():
+        return True
+    return any(
+        _SECURITY_PATH_RE.match(path)
+        for path in gates.walk_repo_files(("deploy",), base_dir=repo_root)
+    )
+
+
+def _build_trivy_cmd(base_cmd: Sequence[str], repo_root: Path) -> list[str]:
+    """Builds the `trivy config` command for `deploy/`, passing `.trivyignore` when present."""
+    cmd = [
+        *base_cmd,
+        "config",
+        "--skip-check-update",
+        "--exit-code",
+        "1",
+        "--severity",
+        "HIGH,CRITICAL",
+    ]
+    if (repo_root / ".trivyignore").is_file():
+        cmd.extend(["--ignorefile", ".trivyignore"])
+    return [*cmd, "deploy/"]
+
+
 def check_security(ctx: gates.RunContext) -> None:
     """Runs Trivy IaC config scanning across `deploy/`."""
-    if not gates.should_run_scope(
-        ctx.mode,
-        roots=("deploy",),
-        suffixes=(".tf", ".tfvars", ".yaml", ".yml"),
-        fix_pattern=r"^deploy/",
-    ):
+    if not _should_run_security(ctx.mode, gates.REPO_ROOT):
         return
     resolved = gates.resolve_local_or_docker(
         ctx,
@@ -218,8 +248,7 @@ def check_security(ctx: gates.RunContext) -> None:
     if not resolved:
         return
     print("--> Running Infrastructure & Workload Security Scanner (Trivy)...")
-    # TODO: Add "--exit-code", "1" once deploy/ manifests are verified clean under it.
-    cmd = [*resolved[0], "config", "--skip-check-update", "--severity", "HIGH,CRITICAL", "deploy/"]
+    cmd = _build_trivy_cmd(resolved[0], gates.REPO_ROOT)
     if gates.exec_cmd(cmd, cwd=gates.REPO_ROOT).returncode != 0:
         ctx.fail("Trivy security check failed.")
 

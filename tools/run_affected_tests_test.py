@@ -126,6 +126,7 @@ class ResolveScopeTest(unittest.TestCase):
         )
         resolver_args, passed_env = mock_ci.call_args.args
         self.assertIs(passed_env, env)
+        self.assertEqual(mock_ci.call_args.kwargs, {"cwd": rat._REPO_ROOT})
         self.assertEqual(
             (resolver_args.repository_cache, resolver_args.base, resolver_args.files),
             ("/c", None, None),
@@ -137,6 +138,7 @@ class ResolveScopeTest(unittest.TestCase):
         rat.resolve_scope(parse("--ci", "--base-ref", "abc123"), {})
         resolver_args = mock_ci.call_args.args[0]
         self.assertEqual((resolver_args.base, resolver_args.repository_cache), ("abc123", None))
+        self.assertEqual(mock_ci.call_args.kwargs, {"cwd": rat._REPO_ROOT})
 
 
 class DescribeScopeTest(unittest.TestCase):
