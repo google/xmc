@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { MetricPolarity, PlotSpec, PlotType } from './dashboard_models';
+import { MetricPolarity, PlotSpec, PlotType, RawChartData } from './dashboard_models';
 import {
+  mergePlotsById,
   normalizeChart,
   normalizeChartData,
   normalizeDashboard,
@@ -198,6 +199,73 @@ describe('dashboard_normalizer', () => {
       expect(cd?.xid).toBe(123);
       expect(cd?.wid).toBe(1);
       expect(cd?.plotsData?.length).toBe(1);
+    });
+  });
+
+  describe('normalizeChartData multi-metric plots', () => {
+    // GetChartData returns one entry per metric, all sharing the plot's plot_id.
+    const perMetricResponse = {
+      name: 'experiments/7/workUnits/1/charts/c1',
+      plots_data: [
+        {
+          plot_id: 'loss_curves',
+          type: 'SCATTER',
+          scatter_series: { metric_name: 'eval/loss', points: [{ step: 1, avg_value: 2.1 }] },
+        },
+        {
+          plot_id: 'loss_curves',
+          type: 'SCATTER',
+          scatter_series: { metric_name: 'train/loss', points: [{ step: 1, avg_value: 1.9 }] },
+        },
+        {
+          plot_id: 'loss_kpi',
+          type: 'SUMMARY_BOX',
+          summary_data: { metric_name: 'eval/loss', latest_value: 0.17 },
+        },
+        {
+          plot_id: 'loss_kpi',
+          type: 'SUMMARY_BOX',
+          summary_data: { metric_name: 'train/loss', latest_value: 0.11 },
+        },
+        {
+          plot_id: 'step_time',
+          type: 'SCATTER',
+          scatter_series: { metric_name: 'perf/step_time_ms', points: [] },
+        },
+      ],
+    } as unknown as RawChartData;
+
+    it('should fold every metric of a plot into one entry, in response order', () => {
+      const plots = normalizeChartData(perMetricResponse)!.plotsData!;
+
+      expect(plots.map((p) => p.plotId)).toEqual(['loss_curves', 'loss_kpi', 'step_time']);
+      expect(plots[0].seriesList!.map((s) => s.metricName)).toEqual(['eval/loss', 'train/loss']);
+      expect(plots[1].summaryList!.map((s) => s.metricName)).toEqual(['eval/loss', 'train/loss']);
+      expect(plots[2].seriesList!.map((s) => s.metricName)).toEqual(['perf/step_time_ms']);
+    });
+
+    it('should keep entries without a plotId separate', () => {
+      const plots = mergePlotsById([
+        { plotId: '', scatterSeries: { metricName: 'a', points: [] } },
+        { plotId: '', scatterSeries: { metricName: 'b', points: [] } },
+      ]);
+
+      expect(plots.length).toBe(2);
+    });
+
+    it('should append to a seriesList the server already sent', () => {
+      const plots = mergePlotsById([
+        {
+          plotId: 'p',
+          seriesList: [
+            { metricName: 'a', points: [] },
+            { metricName: 'b', points: [] },
+          ],
+        },
+        { plotId: 'p', scatterSeries: { metricName: 'c', points: [] } },
+      ]);
+
+      expect(plots[0].seriesList!.map((s) => s.metricName)).toEqual(['a', 'b', 'c']);
     });
   });
 

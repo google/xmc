@@ -79,8 +79,54 @@ export function normalizeChartData(cd?: RawChartData): ChartData | undefined {
     name: cd.name,
     xid: parseNumericId(cd.xid),
     wid: parseNumericId(cd.wid),
-    plotsData: rawPlots.map((p) => normalizePlotData(p)).filter(Boolean) as PlotData[],
+    plotsData: mergePlotsById(
+      rawPlots.map((p) => normalizePlotData(p)).filter(Boolean) as PlotData[],
+    ),
   };
+}
+
+/**
+ * Folds the per-metric entries of each plot into one entry.
+ *
+ * GetChartData returns one `PlotData` for every metric of a plot, all carrying that plot's
+ * `plotId`. Components look plot data up by `plotId`, so without this only the last metric of a
+ * multi-metric plot would be drawn. Series are collected into `seriesList` and summaries into
+ * `summaryList`, in response order; entries without a `plotId` are kept as they are.
+ */
+export function mergePlotsById(plots: readonly PlotData[]): PlotData[] {
+  const merged: PlotData[] = [];
+  const byId = new Map<string, PlotData>();
+  for (const plot of plots) {
+    const existing = plot.plotId ? byId.get(plot.plotId) : undefined;
+    if (!existing) {
+      const entry = withLists(plot);
+      if (plot.plotId) byId.set(plot.plotId, entry);
+      merged.push(entry);
+      continue;
+    }
+    existing.seriesList = [...(existing.seriesList ?? []), ...seriesOf(plot)];
+    existing.summaryList = [...(existing.summaryList ?? []), ...summariesOf(plot)];
+  }
+  return merged;
+}
+
+function withLists(plot: PlotData): PlotData {
+  const entry: PlotData = { ...plot };
+  const series = seriesOf(plot);
+  const summaries = summariesOf(plot);
+  if (series.length) entry.seriesList = series;
+  if (summaries.length) entry.summaryList = summaries;
+  return entry;
+}
+
+function seriesOf(plot: PlotData): SeriesData[] {
+  if (plot.seriesList?.length) return plot.seriesList;
+  return plot.scatterSeries ? [plot.scatterSeries] : [];
+}
+
+function summariesOf(plot: PlotData): SummaryBoxValue[] {
+  if (plot.summaryList?.length) return plot.summaryList;
+  return plot.summaryData ? [plot.summaryData] : [];
 }
 
 export function normalizePlotSpec(p?: RawPlotSpec): PlotSpec {
