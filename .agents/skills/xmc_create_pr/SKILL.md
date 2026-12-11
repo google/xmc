@@ -84,7 +84,7 @@ Before creating any commit:
 When creating a new PR or populating its description:
 
 1. **Diff Sizing Pre-Flight Check**:
-   Fetch the target base branch (`git fetch origin <base_branch>`, defaulting to `main`) and run the deterministic diff sizing tool before preparing the PR:
+   Fetch the PR's target base branch (`<base_branch>`, defaulting to `main`: `git fetch origin <base_branch>`) and run the deterministic diff sizing tool before preparing the PR:
    ```bash
    ./tools/analyze_diff_size.py --base-ref origin/<base_branch>...
    ```
@@ -200,7 +200,7 @@ Pull Requests in XMC MUST always be created as Draft PRs by default.
 ### Rules & Guardrails:
 1. **Draft State Default**: All newly created PRs remain in Draft state throughout development, testing, and automated review iterations.
 2. **Generic Authorizations Insufficient**: General instructions like "proceed", "continue", "finish", "all done", "looks good", or "resolve comments" authorize local fixes or test verification, but **DO NOT authorize converting a Draft PR to Open**.
-3. **Pre-Conversion Description Reconciliation**: Before asking the user to convert a Draft PR to Open, if any follow-up commits (review fixes, CI fixes, or author updates) were pushed after PR creation, reconcile the live PR description (`Summary`, `Motivation & Context`, `Key Changes`, `Assumptions`, and `Verification & Testing`) against `git diff origin/<baseRefName>...HEAD` using the workflow in [Reconcile Live PR Description & Tradeoffs](../xmc_address_pr_comment/SKILL.md#reconcile-live-pr-description--tradeoffs-adopt-items-only) and the pre-confirmation cross-checks in [Pull Request Creation & PR Body Population](#3-pull-request-creation--pr-body-population) (Step 6).
+3. **Pre-Conversion Description Reconciliation**: Before asking the user to convert a Draft PR to Open, if any follow-up commits (review fixes, CI fixes, or author updates) were pushed after PR creation, fetch `origin <base_branch>` (defaulting to `main`) and reconcile the live PR description (`Summary`, `Motivation & Context`, `Key Changes`, `Assumptions`, and `Verification & Testing`) against `git diff origin/<base_branch>...HEAD` using the workflow in [Reconcile Live PR Description & Tradeoffs](../xmc_address_pr_comment/SKILL.md#reconcile-live-pr-description--tradeoffs-adopt-items-only) and the pre-confirmation cross-checks in [Pull Request Creation & PR Body Population](#3-pull-request-creation--pr-body-population) (Step 6).
 4. **Mandatory Confirmation Prompt**: Even after all CI checks pass (`./tools/pr_review/wait_for_ci.py <pr_number>` exits `0`) and 100% of review comments are resolved, the agent MUST NOT run `gh pr ready`. Instead, the agent reports completion and explicitly asks:
    > *"All CI checks have passed and all review comments have been resolved for Draft PR #<pr_number>."*
    > 
