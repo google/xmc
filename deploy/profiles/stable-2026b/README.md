@@ -43,7 +43,7 @@ A metadata-only component directory holds only `Chart.yaml`, `values.yaml` and `
 ## Selecting the Profile
 
 - **dev_env:** pass `--profile stable-2026b --allow-preview-profile` to `dev_env.py gke-deploy` or `gke-upgrade` (see [`tools/dev_env/README.md`](../../../tools/dev_env/README.md)). Without `--allow-preview-profile`, dev_env refuses to install or switch to this preview profile before changing anything; once installed, it is kept (with a warning) without the flag. Without `--profile`, dev_env keeps the profile of the installed `xmc-profile` release (read from its chart name) and installs `stable-2026a` only when there is none, so switching always needs an explicit `--profile`.
-- **Helm:** install or upgrade the `xmc-profile` release from this directory, for example `helm upgrade --install --reset-then-reuse-values xmc-profile deploy/profiles/stable-2026b -n xmc -f profile-values.yaml --wait`.
+- **Helm:** install or upgrade the `xmc-profile` release from this directory, for example `helm upgrade --install --reset-then-reuse-values xmc-profile deploy/profiles/stable-2026b -n xmc -f profile-values.yaml` (then wait on enabled components with `kubectl wait --for=condition=Ready components.xmc.dev/<name> -n xmc`).
 
 ## Switching Between `stable-2026a` and `stable-2026b`
 
