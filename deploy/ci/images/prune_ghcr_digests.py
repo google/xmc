@@ -42,20 +42,22 @@ _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _OCI, _DKR = "application/vnd.oci.image", "application/vnd.docker.distribution.manifest"
 _OCI_IDX = f"{_OCI}.index.v1+json"
 _ACCEPT = f"{_OCI_IDX}, {_DKR}.list.v2+json, {_OCI}.manifest.v1+json, {_DKR}.v2+json"
+_NOT_FOUND = object()
 
 
 def _pkg_url(org: str, pkg: str, suffix: str = "") -> str:
     return f"/orgs/{org}/packages/container/{parse.quote(pkg, safe='')}/versions{suffix}"
 
 
-def _tags(ver: Mapping[str, Any]) -> Sequence[Any]:
+def _tags(ver: Mapping[str, Any]) -> Sequence[Any] | None:
+    """Returns container tags list when present, or ``None`` if metadata is missing/null."""
     meta = ver.get("metadata")
     cont = meta.get("container") if isinstance(meta, Mapping) else None
     tags = cont.get("tags") if isinstance(cont, Mapping) else None
-    return tags if isinstance(tags, Sequence) and not isinstance(tags, str) else ()
+    return tags if isinstance(tags, Sequence) and not isinstance(tags, str) else None
 
 
-def _run_gh_api(cmd: list[str], label: str, runner: _Run = subprocess.run) -> str | None:
+def _run_gh_api(cmd: list[str], label: str, runner: _Run = _RUN) -> str | None:
     try:
         proc = runner(cmd, capture_output=True, text=True, check=False, timeout=_CMD_TIMEOUT)
     except subprocess.SubprocessError as exc:
@@ -86,12 +88,12 @@ def parse_pinned_digests(manifest: Mapping[str, Any]) -> set[str]:
     return pinned
 
 
-def list_package_versions(org: str, pkg: str, runner: _Run = _RUN) -> list[dict[str, Any]]:
-    """Lists all GHCR package versions across all pages via ``gh api --slurp``."""
+def list_package_versions(org: str, pkg: str, runner: _Run = _RUN) -> list[dict[str, Any]] | None:
+    """Lists all GHCR package versions across all pages via ``gh api --slurp``, or ``None`` on 404."""
     ep = _pkg_url(org, pkg)
     stdout = _run_gh_api(["gh", "api", "--paginate", "--slurp", ep], f"list {pkg}", runner)
     if stdout is None:
-        return []
+        return None
     pages = json.loads(stdout or "[]")
     if not isinstance(pages, list):
         raise ValueError(f"Unexpected gh api --slurp payload for {pkg}.")
@@ -112,14 +114,14 @@ def fetch_ghcr_bearer_token(repo: str, gh_token: str, opener: _Open = request.ur
     return token
 
 
-def _get_json(url: str, tok: str, accept: str, ok404: bool, opener: _Open) -> dict[str, Any] | None:
+def _get_json(url: str, tok: str, accept: str, ok404: bool, opener: _Open) -> Any:
     req = request.Request(url, headers={"Authorization": f"Bearer {tok}", "Accept": accept})
     try:
         with opener(req, timeout=_HTTP_TIMEOUT) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except error.HTTPError as exc:
         if ok404 and exc.code == 404:
-            return None
+            return _NOT_FOUND
         raise RuntimeError(f"Registry request failed ({exc.code}) for {url}") from exc
     return data if isinstance(data, dict) else None
 
@@ -129,13 +131,19 @@ def resolve_referenced_digests(
 ) -> set[str]:
     """Resolves transitive OCI child manifests and referrers for ``root_digests``."""
     protected, queue = set(root_digests), deque(sorted(root_digests))
-    base = f"https://ghcr.io/v2/{repo}"
+    base, referrers_ok = f"https://ghcr.io/v2/{repo}", True
     while queue:
         d = queue.popleft()
         doc = _get_json(f"{base}/manifests/{d}", bearer_token, _ACCEPT, False, opener)
-        refs = _get_json(f"{base}/referrers/{d}", bearer_token, _OCI_IDX, True, opener)
+        refs = (
+            _get_json(f"{base}/referrers/{d}", bearer_token, _OCI_IDX, True, opener)
+            if referrers_ok
+            else None
+        )
+        if refs is _NOT_FOUND:
+            referrers_ok, refs = False, None
         for src in (doc, refs):
-            for entry in (src.get("manifests") or ()) if src else ():
+            for entry in (src.get("manifests") or ()) if isinstance(src, Mapping) else ():
                 child = entry.get("digest") if isinstance(entry, Mapping) else None
                 if isinstance(child, str) and child not in protected:
                     protected.add(child)
@@ -151,17 +159,20 @@ def select_stale_versions(
     referenced_resolver: Callable[[set[str]], set[str]],
     keep_newest: int = 5,
 ) -> list[dict[str, Any]]:
-    """Returns untagged versions older than ``cutoff`` that are not pinned or OCI-referenced."""
+    """Returns known-untagged versions older than ``cutoff`` that are not pinned or referenced."""
     ordered = sorted(versions, key=lambda v: str(v.get("created_at", "")), reverse=True)
+    # Fail closed: unknown/null metadata (`tags is None`) is treated as protected, never untagged.
     roots = set(pinned_digests) | {
         v["name"]
         for i, v in enumerate(ordered)
-        if isinstance(v.get("name"), str) and (i < keep_newest or _tags(v))
+        if isinstance(v.get("name"), str)
+        and (i < keep_newest or (tags := _tags(v)) is None or bool(tags))
     }
     cands = [
         dict(v)
         for v in ordered[keep_newest:]
-        if not _tags(v)
+        if (tags := _tags(v)) is not None
+        and not tags
         and isinstance(v.get("name"), str)
         and v["name"] not in roots
         and v.get("created_at")
@@ -174,16 +185,25 @@ def select_stale_versions(
     return [v for v in cands if v["name"] not in protected]
 
 
-def delete_package_version(org: str, pkg: str, ver_id: int | str, runner: _Run = _RUN) -> None:
-    """Deletes one GHCR package version via ``gh api``, tolerating only HTTP 404."""
+def delete_package_version(org: str, pkg: str, ver_id: int | str, runner: _Run = _RUN) -> bool:
+    """Deletes one GHCR package version via ``gh api``; returns False if already absent (404)."""
     ep = _pkg_url(org, pkg, f"/{ver_id}")
-    _run_gh_api(["gh", "api", "-X", "DELETE", ep], f"delete {pkg} {ver_id}", runner)
+    return (
+        _run_gh_api(["gh", "api", "-X", "DELETE", ep], f"delete {pkg} {ver_id}", runner) is not None
+    )
 
 
 def _prune_package(args: argparse.Namespace, pkg: str, pinned: set[str], cutoff: datetime) -> None:
     pkg_name = f"{args.repo}/{pkg}"
     versions = list_package_versions(args.org, pkg_name)
+    if versions is None:
+        print(
+            f"::warning::GHCR package {pkg_name} not found (HTTP 404);"
+            " verify the package exists and grants this repository Actions access."
+        )
+        return
     if not versions:
+        print(f"Summary for {pkg_name}: versions=0 stale=0 deleted=0 absent=0")
         return
     repo = f"{args.org}/{pkg_name}"
 
@@ -191,28 +211,52 @@ def _prune_package(args: argparse.Namespace, pkg: str, pinned: set[str], cutoff:
         tok = fetch_ghcr_bearer_token(repo, os.environ.get("GH_TOKEN", ""))
         return resolve_referenced_digests(repo, digests, tok)
 
-    for ver in select_stale_versions(
+    stale = select_stale_versions(
         versions,
         cutoff=cutoff,
         pinned_digests=pinned,
         referenced_resolver=_resolve,
         keep_newest=args.keep_newest,
-    ):
-        print(f"Pruning stale version {ver['id']} ({ver.get('name')}) of {pkg_name}")
-        if not args.dry_run:
-            delete_package_version(args.org, pkg_name, ver["id"])
+    )
+    deleted = absent = 0
+    for ver in stale:
+        ver_label = f"{ver['id']} ({ver.get('name')}) of {pkg_name}"
+        if args.dry_run:
+            print(f"[dry-run] Would prune stale version {ver_label}")
+        elif delete_package_version(args.org, pkg_name, ver["id"]):
+            deleted += 1
+            print(f"Deleted stale version {ver_label}")
+        else:
+            absent += 1
+            print(f"Skipped already-absent version {ver_label} (HTTP 404)")
+    print(
+        f"Summary for {pkg_name}: versions={len(versions)} stale={len(stale)}"
+        f" deleted={deleted} absent={absent} dry_run={args.dry_run}"
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint that prunes stale untagged GHCR digests safely."""
     p = argparse.ArgumentParser(description=__doc__)
-    for flag, default in (("--org", "google"), ("--repo", "xmc")):
-        p.add_argument(flag, default=default)
-    for flag, int_default in (("--retention-days", 30), ("--keep-newest", 5)):
-        p.add_argument(flag, type=int, default=int_default)
-    p.add_argument("--versions", type=Path, default=_DEFAULT_VERSIONS)
-    p.add_argument("--dry-run", action="store_true")
-    p.add_argument("packages", nargs="+")
+    p.add_argument("--org", default="google", help="GitHub org owning the GHCR packages.")
+    p.add_argument("--repo", default="xmc", help="Repository prefix under the org.")
+    p.add_argument(
+        "--retention-days",
+        type=int,
+        default=30,
+        help="Minimum age in days before an unreferenced untagged version is eligible for pruning.",
+    )
+    p.add_argument(
+        "--keep-newest",
+        type=int,
+        default=5,
+        help="Newest raw package versions to always keep (~5 per multi-manifest build, not images).",
+    )
+    p.add_argument(
+        "--versions", type=Path, default=_DEFAULT_VERSIONS, help="Path to versions.json."
+    )
+    p.add_argument("--dry-run", action="store_true", help="Log stale versions without deleting.")
+    p.add_argument("packages", nargs="+", help="Package suffixes under <repo>/ (e.g. ci-base).")
     args = p.parse_args(argv)
     try:
         if args.retention_days < 0 or args.keep_newest < 0:

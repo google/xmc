@@ -54,6 +54,7 @@ jobs:
       contents: read
       packages: write
     outputs:
+      should_push: ${{ steps.plan.outputs.should_push }}
       pushed_images: ${{ steps.collect-digests.outputs.pushed_images }}
       target_list: ${{ steps.plan.outputs.target_list }}
 
@@ -88,55 +89,24 @@ jobs:
           GIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          short_sha="${GIT_SHA:0:12}"
-          utc_day="$(date -u +%Y%m%d)"
-          date_tag="${utc_day}-${RUN_NUMBER}"
-          if [ "${EVENT_NAME}" != "pull_request" ] && [ "${GIT_REF}" = "refs/heads/main" ]; then
-            should_push="true"
-            local_tag="sha-${short_sha}"
-            publish_tags="sha-${short_sha},${date_tag},main"
-          else
-            should_push="false"
-            local_tag="pr-${PR_NUMBER:-${short_sha}}"
-            publish_tags="${local_tag}"
-          fi
-          allowed_targets="$(docker buildx bake -f deploy/ci/images/docker-bake.hcl \
-            -f "${RUNNER_TEMP}/bake-vars.json" --print default | jq -r '.target | keys | join(" ")')"
-          if [ -z "${INPUT_IMAGES}" ] || [ "${INPUT_IMAGES}" = "default" ] || [ "${INPUT_IMAGES}" = "all" ]; then
-            bake_targets="default"
-            target_list="${allowed_targets}"
-          else
-            IFS=',' read -ra raw_targets <<< "${INPUT_IMAGES}"
-            validated=()
-            for raw in "${raw_targets[@]}"; do
-              t="${raw//[[:space:]]/}"
-              [ -z "${t}" ] && continue
-              if [[ " ${allowed_targets} " != *" ${t} "* ]]; then
-                echo "::error::Unknown target '${t}'. Allowed: ${allowed_targets}" >&2
-                exit 1
-              fi
-              [[ " ${validated[*]} " == *" ${t} "* ]] && continue
-              validated+=("${t}")
-            done
-            if [ "${#validated[@]}" -eq 0 ]; then
-              echo "::error::No valid targets specified in inputs.images." >&2
-              exit 1
-            fi
-            bake_targets="$(IFS=,; echo "${validated[*]}")"
-            target_list="${validated[*]}"
-          fi
-          printf 'should_push=%s\nutc_day=%s\nlocal_tag=%s\npublish_tags=%s\nbake_targets=%s\ntarget_list=%s\n' \
-            "${should_push}" "${utc_day}" "${local_tag}" "${publish_tags}" "${bake_targets}" "${target_list}" >> "${GITHUB_OUTPUT}"
+          docker buildx bake -f deploy/ci/images/docker-bake.hcl \
+            -f "${RUNNER_TEMP}/bake-vars.json" --print default \
+            | python3 deploy/ci/images/plan_build.py \
+                --event "${EVENT_NAME}" --ref "${GIT_REF}" --sha "${GIT_SHA}" \
+                --run-number "${RUN_NUMBER}" --pr-number "${PR_NUMBER}" \
+                --images "${INPUT_IMAGES}" --bake-print - \
+                --github-output "${GITHUB_OUTPUT}"
 
       - name: 'Build & Load Images Locally for Verification'
         uses: 'docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e' # v7.5.0
         env:
           TAGS: ${{ steps.plan.outputs.local_tag }}
           GIT_SHA: ${{ github.sha }}
-          CACHE_MODE: ${{ github.event_name != 'schedule' && 'gha' || '' }}
+          # Keep GHA cache attached on schedule so --no-cache exports patched layers as the new cache baseline.
+          CACHE_MODE: gha
         with:
           source: '.'
-          files: |
+          files: &bake-files |
             deploy/ci/images/docker-bake.hcl
             ${{ runner.temp }}/bake-vars.json
           targets: ${{ steps.plan.outputs.bake_targets }}
@@ -146,15 +116,15 @@ jobs:
 
       - name: 'Run In-Container Smoke Tests'
         env:
-          LOCAL_TAG: ${{ steps.plan.outputs.local_tag }}
-          TARGET_LIST: ${{ steps.plan.outputs.target_list }}
+          IMAGE_REFS: ${{ steps.plan.outputs.image_refs }}
         run: |
           set -euo pipefail
-          read -ra targets <<< "${TARGET_LIST}"
+          read -ra refs <<< "${IMAGE_REFS}"
           rc=0
-          for target in "${targets[@]}"; do
+          for entry in "${refs[@]}"; do
+            target="${entry%%=*}"
+            image="${entry#*=}"
             role="${target#ci-}"
-            image="ghcr.io/google/xmc/${target}:${LOCAL_TAG}"
             echo "::group::Smoke testing ${image} (role=${role})"
             # --shm-size=2g prevents headless Chromium crashes in ci-playwright and ci-e2e.
             if ! docker run --rm --shm-size=2g \
@@ -177,8 +147,7 @@ jobs:
 
       - name: 'Scan Built Images with Trivy (HIGH, CRITICAL)'
         env:
-          LOCAL_TAG: ${{ steps.plan.outputs.local_tag }}
-          TARGET_LIST: ${{ steps.plan.outputs.target_list }}
+          IMAGE_REFS: ${{ steps.plan.outputs.image_refs }}
         run: |
           set -euo pipefail
           read -r trivy_ver trivy_sha < <(jq -r '[.tools.trivy.version, .tools.trivy.sha256] | @tsv' deploy/ci/images/versions.json)
@@ -187,17 +156,18 @@ jobs:
           curl -fsSL --retry 3 --retry-delay 2 "https://github.com/aquasecurity/trivy/releases/download/v${trivy_ver}/trivy_${trivy_ver}_Linux-64bit.tar.gz" -o "${RUNNER_TEMP}/trivy.tar.gz"
           echo "${trivy_sha}  ${RUNNER_TEMP}/trivy.tar.gz" | sha256sum -c -
           tar --no-same-owner -xzf "${RUNNER_TEMP}/trivy.tar.gz" -C "${RUNNER_TEMP}/trivy" trivy && chmod +x "${trivy_bin}"
-          read -ra targets <<< "${TARGET_LIST}"
+          read -ra refs <<< "${IMAGE_REFS}"
           trivy_args=(image --scanners vuln --severity "HIGH,CRITICAL" --ignore-unfixed --no-progress --cache-dir "${HOME}/.cache/trivy")
           rc=0
-          for target in "${targets[@]}"; do
-            image="ghcr.io/google/xmc/${target}:${LOCAL_TAG}"
+          for entry in "${refs[@]}"; do
+            image="${entry#*=}"
             echo "::group::Trivy OS gate + library audit: ${image}"
             if ! "${trivy_bin}" "${trivy_args[@]}" --pkg-types os --exit-code 1 "${image}"; then
               echo "::error title=Trivy OS gate failed::${image}"
               rc=1
             fi
-            "${trivy_bin}" "${trivy_args[@]}" --pkg-types library --exit-code 0 "${image}"
+            "${trivy_bin}" "${trivy_args[@]}" --pkg-types library --exit-code 0 "${image}" \
+              || echo "::warning title=Trivy library audit failed::${image}"
             echo "::endgroup::"
           done
           exit "${rc}"
@@ -220,9 +190,7 @@ jobs:
           GIT_SHA: ${{ github.sha }}
         with:
           source: '.'
-          files: |
-            deploy/ci/images/docker-bake.hcl
-            ${{ runner.temp }}/bake-vars.json
+          files: *bake-files
           targets: ${{ steps.plan.outputs.bake_targets }}
           push: true
           provenance: mode=max
@@ -234,12 +202,11 @@ jobs:
         env:
           BAKE_METADATA: ${{ steps.push.outputs.metadata }}
           PRIMARY_TAG: ${{ steps.plan.outputs.local_tag }}
-          TARGET_LIST: ${{ steps.plan.outputs.target_list }}
+          IMAGE_REPOS_JSON: ${{ steps.plan.outputs.image_repos_json }}
         run: |
           set -euo pipefail
-          read -ra targets <<< "${TARGET_LIST}"
-          pushed_json="$(echo "${BAKE_METADATA}" | jq -ce --arg tag "${PRIMARY_TAG}" --argjson count "${#targets[@]}" \
-            '[to_entries[] | {name: .key, image: ("ghcr.io/google/xmc/" + .key), tag: $tag, digest: .value["containerimage.digest"]}] | select(length == $count and length > 0) | select(all(.[]; (.digest | type == "string") and (.digest | test("^sha256:[0-9a-f]{64}$"))))')"
+          pushed_json="$(echo "${BAKE_METADATA}" | jq -ce --arg tag "${PRIMARY_TAG}" --argjson repos "${IMAGE_REPOS_JSON}" \
+            '[to_entries[] | select($repos[.key] != null) | {name: .key, image: $repos[.key], tag: $tag, digest: .value["containerimage.digest"]}] | select(length == ($repos | length) and length > 0) | select(all(.[]; (.digest | type == "string") and (.digest | test("^sha256:[0-9a-f]{64}$"))))')"
           echo "pushed_images=${pushed_json}" >> "${GITHUB_OUTPUT}"
           {
             printf '## Published GHCR CI Runner Images\n| Image | Immutable Reference |\n| :--- | :--- |\n'
@@ -249,7 +216,7 @@ jobs:
   attest-provenance:
     name: 'Attest Build Provenance (${{ matrix.item.name }})'
     needs: [build-and-publish]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build-and-publish.outputs.pushed_images != '' && needs.build-and-publish.outputs.pushed_images != '[]'
+    if: needs.build-and-publish.outputs.should_push == 'true' && needs.build-and-publish.outputs.pushed_images != '' && needs.build-and-publish.outputs.pushed_images != '[]'
     runs-on: 'ubuntu-latest'
     timeout-minutes: 15
     permissions:
@@ -261,6 +228,13 @@ jobs:
       matrix:
         item: ${{ fromJSON(needs.build-and-publish.outputs.pushed_images) }}
     steps:
+      - name: 'Log in to GitHub Container Registry'
+        uses: 'docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550' # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: 'Attest OCI Image Provenance'
         uses: 'actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8' # v4.2.2
         with:
@@ -271,7 +245,8 @@ jobs:
   prune-old-digests:
     name: 'Prune Untagged GHCR Digests (>30d)'
     needs: [build-and-publish, attest-provenance]
-    if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    # Runs only after every attestation succeeded (fail-closed); do not add always().
+    if: needs.build-and-publish.outputs.should_push == 'true'
     runs-on: 'ubuntu-latest'
     timeout-minutes: 15
     permissions:

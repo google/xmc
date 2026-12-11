@@ -93,12 +93,12 @@ class PruneGhcrDigestsTest(unittest.TestCase):
         versions = prune_ghcr_digests.list_package_versions(
             "google", "xmc/ci-base", runner=_ok_runner
         )
-        self.assertEqual([v["id"] for v in versions], [1, 2])
-        self.assertEqual(
+        self.assertIsNotNone(versions)
+        self.assertEqual([v["id"] for v in versions or []], [1, 2])
+        self.assertIsNone(
             prune_ghcr_digests.list_package_versions(
                 "google", "xmc/ci-base", runner=_failing_runner("gh: HTTP 404")
-            ),
-            [],
+            )
         )
         with self.assertRaisesRegex(RuntimeError, "HTTP 403"):
             prune_ghcr_digests.list_package_versions(
@@ -166,6 +166,28 @@ class PruneGhcrDigestsTest(unittest.TestCase):
             protected, {"sha256:idx", "sha256:amd64", "sha256:buildx-att", "sha256:sigstore-ref"}
         )
 
+    def test_resolve_referenced_digests_skips_further_referrers_calls_after_404(self) -> None:
+        referrer_calls: list[str] = []
+        manifests: dict[str, dict[str, Any]] = {
+            "https://ghcr.io/v2/google/xmc/ci-base/manifests/sha256:idx": {
+                "manifests": [{"digest": "sha256:child1"}, {"digest": "sha256:child2"}]
+            },
+            "https://ghcr.io/v2/google/xmc/ci-base/manifests/sha256:child1": {"layers": []},
+            "https://ghcr.io/v2/google/xmc/ci-base/manifests/sha256:child2": {"layers": []},
+        }
+
+        def _opener(req: urllib.request.Request, timeout: int | None = None) -> Any:
+            if "/referrers/" in req.full_url:
+                referrer_calls.append(req.full_url)
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
+            return io.BytesIO(json.dumps(manifests[req.full_url]).encode("utf-8"))
+
+        protected = prune_ghcr_digests.resolve_referenced_digests(
+            "google/xmc/ci-base", {"sha256:idx"}, "tok", opener=_opener
+        )
+        self.assertEqual(protected, {"sha256:idx", "sha256:child1", "sha256:child2"})
+        self.assertEqual(len(referrer_calls), 1)
+
     def test_resolve_referenced_digests_fails_closed_on_registry_error(self) -> None:
         def _err_opener(req: urllib.request.Request, timeout: int | None = None) -> Any:
             raise urllib.error.HTTPError(req.full_url, 503, "Unavailable", {}, None)  # type: ignore[arg-type]
@@ -175,7 +197,7 @@ class PruneGhcrDigestsTest(unittest.TestCase):
                 "google/xmc/ci-base", {"sha256:idx"}, "tok", opener=_err_opener
             )
 
-    def test_select_stale_versions_preserves_protected_and_handles_null_metadata(self) -> None:
+    def test_select_stale_versions_fails_closed_on_null_metadata_and_filters_pinned(self) -> None:
         cutoff = datetime.datetime(2026, 11, 1, tzinfo=datetime.UTC)
         versions = [
             _ver(10, "sha256:newest1", "2026-11-20T00:00:00Z"),
@@ -186,31 +208,34 @@ class PruneGhcrDigestsTest(unittest.TestCase):
             _ver(5, "sha256:recent-untagged", "2026-11-10T00:00:00Z"),
             {
                 "id": 4,
-                "name": "sha256:stale-null-meta",
+                "name": "sha256:null-meta-protected",
                 "created_at": "2026-08-01T00:00:00Z",
                 "metadata": None,
             },
             {
                 "id": 3,
-                "name": "sha256:stale-null-container",
+                "name": "sha256:null-container-protected",
                 "created_at": "2026-07-01T00:00:00Z",
                 "metadata": {"container": None},
             },
+            _ver(2, "sha256:stale-untagged", "2026-06-01T00:00:00Z", tags=[]),
         ]
 
         def _resolver(roots: set[str]) -> set[str]:
             self.assertIn("sha256:tagged-old", roots)
             self.assertIn("sha256:pinned-old", roots)
+            self.assertIn("sha256:null-meta-protected", roots)
+            self.assertNotIn("sha256:pinned-other-pkg", roots)
             return roots | {"sha256:child-of-tagged"}
 
         stale = prune_ghcr_digests.select_stale_versions(
             versions,
             cutoff=cutoff,
-            pinned_digests={"sha256:pinned-old"},
+            pinned_digests={"sha256:pinned-old", "sha256:pinned-other-pkg"},
             referenced_resolver=_resolver,
             keep_newest=2,
         )
-        self.assertEqual([v["id"] for v in stale], [4, 3])
+        self.assertEqual([v["id"] for v in stale], [2])
 
     def test_select_stale_versions_skips_resolver_when_no_candidates(self) -> None:
         cutoff = datetime.datetime(2026, 11, 1, tzinfo=datetime.UTC)
@@ -237,7 +262,11 @@ class PruneGhcrDigestsTest(unittest.TestCase):
             self.assertEqual(kwargs.get("timeout"), prune_ghcr_digests._CMD_TIMEOUT)
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
-        prune_ghcr_digests.delete_package_version("google", "xmc/ci-base", 42, runner=_ok_runner)
+        self.assertTrue(
+            prune_ghcr_digests.delete_package_version(
+                "google", "xmc/ci-base", 42, runner=_ok_runner
+            )
+        )
         self.assertEqual(
             recorded,
             [
@@ -250,32 +279,43 @@ class PruneGhcrDigestsTest(unittest.TestCase):
                 ]
             ],
         )
-        prune_ghcr_digests.delete_package_version(
-            "google", "xmc/ci-base", 42, runner=_failing_runner("HTTP 404")
+        self.assertFalse(
+            prune_ghcr_digests.delete_package_version(
+                "google", "xmc/ci-base", 42, runner=_failing_runner("HTTP 404")
+            )
         )
         with self.assertRaisesRegex(RuntimeError, "HTTP 500"):
             prune_ghcr_digests.delete_package_version(
                 "google", "xmc/ci-base", 42, runner=_failing_runner("HTTP 500")
             )
 
-    def test_prune_package_handles_empty_dry_run_and_live_delete(self) -> None:
+    def test_prune_package_handles_not_found_empty_dry_run_delete_and_404(self) -> None:
         cutoff = datetime.datetime(2026, 11, 1, tzinfo=datetime.UTC)
         base_args = argparse.Namespace(org="google", repo="xmc", keep_newest=1, dry_run=True)
+
+        buf = io.StringIO()
         with (
-            mock.patch.object(prune_ghcr_digests, "list_package_versions", return_value=[]),
+            mock.patch.object(prune_ghcr_digests, "list_package_versions", return_value=None),
             mock.patch.object(prune_ghcr_digests, "fetch_ghcr_bearer_token") as mock_tok,
+            mock.patch("sys.stdout", buf),
         ):
             prune_ghcr_digests._prune_package(base_args, "ci-base", set(), cutoff)
             mock_tok.assert_not_called()
+        self.assertIn("::warning::", buf.getvalue())
 
         versions = [
             _ver(2, "sha256:new", "2026-11-20T00:00:00Z"),
             _ver(1, "sha256:old", "2026-08-01T00:00:00Z"),
         ]
-        for dry_run in (True, False):
+        for dry_run, delete_result, expected_log in (
+            (True, True, "[dry-run] Would prune stale version"),
+            (False, True, "Deleted stale version"),
+            (False, False, "Skipped already-absent version"),
+        ):
             args = argparse.Namespace(org="google", repo="xmc", keep_newest=1, dry_run=dry_run)
+            out = io.StringIO()
             with (
-                self.subTest(dry_run=dry_run),
+                self.subTest(dry_run=dry_run, delete_result=delete_result),
                 mock.patch.object(
                     prune_ghcr_digests, "list_package_versions", return_value=versions
                 ),
@@ -283,10 +323,14 @@ class PruneGhcrDigestsTest(unittest.TestCase):
                 mock.patch.object(
                     prune_ghcr_digests, "resolve_referenced_digests", return_value=set()
                 ),
-                mock.patch.object(prune_ghcr_digests, "delete_package_version") as mock_del,
-                mock.patch("sys.stdout", io.StringIO()),
+                mock.patch.object(
+                    prune_ghcr_digests, "delete_package_version", return_value=delete_result
+                ) as mock_del,
+                mock.patch("sys.stdout", out),
             ):
                 prune_ghcr_digests._prune_package(args, "ci-base", set(), cutoff)
+                self.assertIn(expected_log, out.getvalue())
+                self.assertIn("Summary for xmc/ci-base:", out.getvalue())
                 if dry_run:
                     mock_del.assert_not_called()
                 else:
