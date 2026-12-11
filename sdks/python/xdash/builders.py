@@ -27,6 +27,17 @@ def _slugify(text: str) -> str:
     return slug.strip("_") or "default"
 
 
+def _validate_resource_id(value: str, field_name: str, slash_hint: str) -> str:
+    """Validates a raw resource ID (non-blank, no slashes) and strips surrounding whitespace."""
+    if not isinstance(value, str):
+        raise TypeError(f"{field_name} must be a string, got {type(value).__name__}")
+    if not value.strip():
+        raise ValueError(f"{field_name} is required and cannot be blank")
+    if "/" in value:
+        raise ValueError(f"{field_name} {value!r} cannot contain slashes. {slash_hint}")
+    return value.strip()
+
+
 def validate_chart_id(chart_id: str) -> str:
     """Validates a raw chart ID and returns it stripped of surrounding whitespace.
 
@@ -41,16 +52,36 @@ def validate_chart_id(chart_id: str) -> str:
         The validated chart ID.
 
     Raises:
+        TypeError: If chart_id is not a string.
         ValueError: If chart_id is blank or contains a slash.
     """
-    if not chart_id or not chart_id.strip():
-        raise ValueError("chart_id is required and cannot be blank")
-    if "/" in chart_id:
-        raise ValueError(
-            f"chart_id {chart_id!r} cannot contain slashes. Dashboards reference charts by "
-            "raw ID, not by resource name — use chart_id_from_name() to extract it."
-        )
-    return chart_id.strip()
+    return _validate_resource_id(
+        chart_id,
+        "chart_id",
+        "Dashboards reference charts by raw ID, not by resource name — use chart_id_from_name() to extract it.",
+    )
+
+
+def validate_dashboard_id(dashboard_id: str) -> str:
+    """Validates a raw dashboard ID and returns it stripped of surrounding whitespace.
+
+    Mirrors validateDashboardID in the Go validator package.
+
+    Args:
+        dashboard_id: Raw dashboard identifier without a 'dashboards/' prefix.
+
+    Returns:
+        The validated dashboard ID.
+
+    Raises:
+        TypeError: If dashboard_id is not a string.
+        ValueError: If dashboard_id is blank or contains a slash.
+    """
+    return _validate_resource_id(
+        dashboard_id,
+        "dashboard_id",
+        "Pass the bare ID without a 'dashboards/' prefix.",
+    )
 
 
 def chart_id_from_name(name: str) -> str:
@@ -326,7 +357,9 @@ class DashboardBuilder:
         """Initializes a new DashboardBuilder instance.
 
         Args:
-            name: Optional resource name (e.g. 'dashboards/my_dash').
+            name: Optional full resource name for the dashboard (e.g. 'dashboards/my_dash').
+                DashboardClient.create_dashboard() ignores it and the server assigns the ID;
+                pass dashboard_id to create_dashboard() to choose one.
             title: Human-readable dashboard title.
             description: Optional dashboard description.
         """
@@ -337,7 +370,11 @@ class DashboardBuilder:
         self._columns: int = 2
 
     def set_name(self, name: str) -> DashboardBuilder:
-        """Sets the dashboard resource name."""
+        """Sets the explicit resource name for the dashboard.
+
+        DashboardClient.create_dashboard() ignores it and the server assigns the ID; pass
+        dashboard_id to create_dashboard() to choose one.
+        """
         self._name = name
         return self
 

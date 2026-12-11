@@ -14,7 +14,7 @@
 """Example script demonstrating how to create XMC Dashboards and Charts using xdash.
 
 Usage:
-    python3 create_dashboard.py [--endpoint localhost:8080] [--dashboard-id example_vcc]
+    python3 create_dashboard.py [--endpoint localhost:8080] [--dashboard-id custom_id]
         [--create-experiments]
 """
 
@@ -31,7 +31,9 @@ from xdash import (
     ChartBuilder,
     DashboardBuilder,
     DashboardClient,
+    XDashConnectionError,
     XDashError,
+    XDashRPCError,
     chart_id_from_name,
     scatter_plot,
     summary_kpi_plot,
@@ -116,8 +118,8 @@ def build_experiment_chart(xid: int, title: str) -> messages_pb2.Chart:
 
 def create_example_dashboard(
     client: DashboardClient,
-    dashboard_id: str,
-    title: str,
+    dashboard_id: str | None = None,
+    title: str = DEFAULT_DASHBOARD_TITLE,
     create_experiments: bool = DEFAULT_CREATE_EXPERIMENTS,
 ) -> None:
     """Creates and displays a comparative metrics dashboard across experiment runs.
@@ -127,9 +129,10 @@ def create_example_dashboard(
     the IDs the server assigned.
     """
     runs = _resolve_experiment_runs(create_experiments=create_experiments)
-    if create_experiments and dashboard_id == DEFAULT_DASHBOARD_ID and runs:
-        dashboard_id = f"{dashboard_id}_{runs[0][0]}"
-    sys.stdout.write(f"--> Building dashboard '{title}' (ID: {dashboard_id})...\n")
+    if create_experiments and dashboard_id is None and runs:
+        dashboard_id = f"{DEFAULT_DASHBOARD_ID}_{runs[0][0]}"
+    id_label = dashboard_id or "<server-assigned>"
+    sys.stdout.write(f"--> Building dashboard '{title}' (ID: {id_label})...\n")
 
     charts = []
     for xid, run_title in runs:
@@ -139,8 +142,9 @@ def create_example_dashboard(
     sys.stdout.write("--> Sending CreateChart requests to DashboardService...\n")
     created_charts = client.create_charts(charts)
 
+    dash_name = f"dashboards/{dashboard_id}" if dashboard_id is not None else None
     dashboard_builder = (
-        DashboardBuilder(name=f"dashboards/{dashboard_id}")
+        DashboardBuilder(name=dash_name)
         .set_title(title)
         .set_description("Comparative evaluation of model tuning across multiple experiments.")
         .set_grid_layout(columns=2)
@@ -150,6 +154,7 @@ def create_example_dashboard(
 
     sys.stdout.write("--> Sending CreateDashboard request to DashboardService...\n")
     created = client.create_dashboard(dashboard_builder.build(), dashboard_id=dashboard_id)
+    created_id = created.name.removeprefix("dashboards/")
 
     sys.stdout.write("\n=== ✅ Dashboard Created Successfully! ===\n")
     sys.stdout.write(f"Resource Name: {created.name}\n")
@@ -170,7 +175,17 @@ def create_example_dashboard(
             sys.stdout.write(f"    (Note: Could not fetch live ChartData: {err})\n")
 
     sys.stdout.write("\n👉 Open the UI to view your dashboard:\n")
-    sys.stdout.write(f"   http://localhost:8080/dashboards/{dashboard_id}\n\n")
+    sys.stdout.write(f"   http://localhost:8080/dashboards/{created_id}\n\n")
+
+
+def _is_connection_unavailable(err: XDashError) -> bool:
+    """Reports whether an XDashError indicates the Dashboard service is unreachable."""
+    if isinstance(err, XDashConnectionError):
+        return True
+    if isinstance(err, XDashRPCError):
+        code_name = getattr(err.code, "name", err.code)
+        return code_name == "UNAVAILABLE"
+    return False
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -185,8 +200,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--dashboard-id",
-        default=DEFAULT_DASHBOARD_ID,
-        help="Resource ID slug for the dashboard",
+        default=None,
+        help=(
+            "Optional custom dashboard ID (default: server-assigned UUID; "
+            f"with --create-experiments: {DEFAULT_DASHBOARD_ID}_<xid>)"
+        ),
     )
     parser.add_argument(
         "--title",
@@ -218,11 +236,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 create_experiments=args.create_experiments,
             )
     except XDashError as err:
-        sys.stderr.write(f"⚠️  xdash connection notice: {err}\n")
-        # In CI environments where Dashboard gRPC service is optional/not exposed,
-        # print the dashboard identifier to allow downstream runner tracking.
-        print(f"dashboards/{args.dashboard_id}")
-        return 0
+        if _is_connection_unavailable(err):
+            sys.stderr.write(f"⚠️  xdash connection notice: {err}\n")
+            # In CI environments where Dashboard gRPC service is optional/not exposed,
+            # print the dashboard identifier to allow downstream runner tracking.
+            fallback_id = args.dashboard_id or DEFAULT_DASHBOARD_ID
+            print(f"dashboards/{fallback_id}")
+            return 0
+        sys.stderr.write(f"❌ xdash error: {err}\n")
+        return 1
 
     return 0
 

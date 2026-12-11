@@ -26,6 +26,7 @@ from xdash.builders import (
     chart_id_from_name,
     scatter_plot,
     summary_kpi_plot,
+    validate_dashboard_id,
 )
 from xdash.client import DashboardClient, XDashError
 from xdash.presets import (
@@ -60,8 +61,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     preset_parser.add_argument(
         "--dashboard-id",
-        default="vcc_comparison",
-        help="Resource ID slug for the preset dashboard",
+        default=None,
+        help="Optional custom dashboard ID (default: server-assigned UUID)",
     )
     preset_parser.add_argument(
         "--title",
@@ -75,7 +76,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Create a new dashboard with optional experiment charts",
     )
     create_dash_parser.add_argument("--title", required=True, help="Dashboard title")
-    create_dash_parser.add_argument("--dashboard-id", default="", help="Custom dashboard ID slug")
+    create_dash_parser.add_argument(
+        "--dashboard-id",
+        default=None,
+        help="Optional custom dashboard ID (default: server-assigned UUID)",
+    )
     create_dash_parser.add_argument("--description", default="", help="Dashboard description")
     create_dash_parser.add_argument(
         "--xids",
@@ -114,9 +119,10 @@ def _build_parser() -> argparse.ArgumentParser:
     get_parser.add_argument(
         "name",
         help=(
-            "charts/<chart_id> or dashboards/<dashboard_id> (e.g. dashboards/vcc_comparison). "
-            "Chart IDs are server-assigned; take one from the Chart IDs line of "
-            "`get dashboards/...` or the name create-chart prints"
+            "charts/<chart_id> or dashboards/<dashboard_id>. IDs are server-assigned by "
+            "default; take a dashboard ID from `list` or the name create-preset/create-dashboard "
+            "prints, and a chart ID from the Chart IDs line of `get dashboards/...` or the name "
+            "create-chart prints"
         ),
     )
 
@@ -139,14 +145,15 @@ def _handle_create_preset(client: DashboardClient, args: argparse.Namespace) -> 
     Charts are created first and the dashboard then references the IDs the server
     assigned, because a Dashboard only stores chart IDs and never creates the charts.
     """
+    dash_id = validate_dashboard_id(args.dashboard_id) if args.dashboard_id is not None else None
     created_charts = client.create_charts(create_vcc_comparison_charts())
     chart_ids = [chart_id_from_name(chart.name) for chart in created_charts]
     dashboard = create_vcc_comparison_dashboard(
-        dashboard_id=args.dashboard_id,
+        dashboard_id=dash_id,
         title=args.title,
         chart_ids=chart_ids,
     )
-    created = client.create_dashboard(dashboard, dashboard_id=args.dashboard_id)
+    created = client.create_dashboard(dashboard, dashboard_id=dash_id)
     sys.stdout.write(
         f"Created VCC preset dashboard: {created.name} ({len(created.chart_ids)} charts)\n"
     )
@@ -155,8 +162,8 @@ def _handle_create_preset(client: DashboardClient, args: argparse.Namespace) -> 
 
 def _handle_create_dashboard(client: DashboardClient, args: argparse.Namespace) -> int:
     """Handles the create-dashboard subcommand."""
-    dash_id = args.dashboard_id
-    dash_name = f"dashboards/{dash_id}" if dash_id else None
+    dash_id = validate_dashboard_id(args.dashboard_id) if args.dashboard_id is not None else None
+    dash_name = f"dashboards/{dash_id}" if dash_id is not None else None
     builder = DashboardBuilder(name=dash_name).set_title(args.title)
     if args.description:
         builder.set_description(args.description)
@@ -181,7 +188,7 @@ def _handle_create_dashboard(client: DashboardClient, args: argparse.Namespace) 
     for created_chart in client.create_charts(charts):
         builder.add_chart_id(chart_id_from_name(created_chart.name))
 
-    created = client.create_dashboard(builder.build(), dashboard_id=dash_id or None)
+    created = client.create_dashboard(builder.build(), dashboard_id=dash_id)
     sys.stdout.write(f"Created dashboard: {created.name} (title: {created.title})\n")
     return 0
 

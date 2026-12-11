@@ -148,6 +148,10 @@ service DashboardService {
 
 message CreateDashboardRequest {
   Dashboard dashboard = 1 [(google.api.field_behavior) = REQUIRED];
+
+  // ID for the new dashboard. When omitted, the server generates a UUID. Dashboard IDs are unique
+  // across the service; an ID that is already taken returns ALREADY_EXISTS and the existing
+  // dashboard is never overwritten. Use UpdateDashboard to modify an existing dashboard.
   string dashboard_id = 2 [(google.api.field_behavior) = OPTIONAL];
 
   // Charts to create together with the dashboard.
