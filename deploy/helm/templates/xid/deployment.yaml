@@ -27,6 +27,9 @@ spec:
     metadata:
       annotations:
         checksum/db-config: {{ include (print $.Template.BasePath "/db-config.yaml") . | sha256sum }}
+        {{- with (include "xmanager-cloud.postgresSecretChecksumAnnotation" .) }}
+        {{ . }}
+        {{- end }}
       labels:
         app: xid-service
     spec:

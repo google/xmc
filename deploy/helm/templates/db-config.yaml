@@ -33,6 +33,10 @@ data:
   POSTGRES_ESS_DATABASE: {{ required "database.postgres.essDatabase is required when database.backend is postgres" $pg.essDatabase | quote }}
   POSTGRES_XID_DATABASE: {{ required "database.postgres.xidDatabase is required when database.backend is postgres" $pg.xidDatabase | quote }}
   POSTGRES_SSLMODE: {{ default "verify-full" $pg.sslMode | quote }}
+{{- $maxConns := include "xmanager-cloud.postgresMaxConns" . }}
+{{- if $maxConns }}
+  POSTGRES_MAX_CONNS: {{ $maxConns | quote }}
+{{- end }}
 {{- else }}
   SPANNER_ESS_DATABASE: {{ include "xmanager-cloud.essSpannerDatabase" . | quote }}
   SPANNER_XID_DATABASE: {{ include "xmanager-cloud.xidSpannerDatabase" . | quote }}

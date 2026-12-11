@@ -33,7 +33,10 @@ py_library(
 py_test(
     name = "blueprint_parsing_test",
     srcs = ["blueprint_parsing_test.py"],
-    data = ["//deploy/ctk_v2:blueprint"],
+    data = [
+        "//deploy/ctk_v2:blueprint",
+        "//deploy/ctk_v2:deployment_template",
+    ],
     imports = [
         ".",
         "../..",
