@@ -64,7 +64,7 @@ func (h *WorkUnitHandler) BatchCreateWorkUnits(ctx context.Context, req *msgpb.B
 		return nil, fmt.Errorf("BatchCreateWorkUnits validation failed: %w", err)
 	}
 
-	// 6. Validate the trial fields and assemble each work unit.
+	// 6. Validate the trial fields and preemption protection eligibility, and assemble each work unit.
 	wus, err := h.assembleStudyTrials(ctx, xid, exp.GetStudyConfig(), req.GetRequests())
 	if err != nil {
 		return nil, err
@@ -121,12 +121,16 @@ func (h *WorkUnitHandler) fetchBatchCreateParent(ctx context.Context, xid int64)
 	return exp, nil
 }
 
-// assembleStudyTrials validates the trial fields of each requested work unit against cfg and
-// returns copies assembled for creation in experiment xid.
+// assembleStudyTrials validates the trial fields of each requested work unit against cfg and its
+// preemption protection eligibility, and returns copies assembled for creation in experiment xid.
 func (h *WorkUnitHandler) assembleStudyTrials(ctx context.Context, xid int64, cfg *msgpb.StudyConfig, reqs []*msgpb.CreateWorkUnitRequest) ([]*msgpb.WorkUnit, error) {
 	wus := make([]*msgpb.WorkUnit, len(reqs))
 	for i, req := range reqs {
 		if err := validator.ValidateWorkUnitTrialFields(req.GetWorkUnit(), cfg); err != nil {
+			logging.Warn(ctx, "BatchCreateWorkUnits validation failed", "index", i, "error", err)
+			return nil, fmt.Errorf("BatchCreateWorkUnits validation failed: requests[%d]: %w", i, err)
+		}
+		if err := validator.ValidatePreemptionProtection(req.GetWorkUnit().GetExecutable().GetJobset(), h.cfg.FeatureFlags.PreemptionProtectionEnabled); err != nil {
 			logging.Warn(ctx, "BatchCreateWorkUnits validation failed", "index", i, "error", err)
 			return nil, fmt.Errorf("BatchCreateWorkUnits validation failed: requests[%d]: %w", i, err)
 		}

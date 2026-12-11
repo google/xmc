@@ -45,3 +45,25 @@ func TestLoad_EnvFalse(t *testing.T) {
 		t.Errorf("Load() PauseSchedulingEnabled = true; want false")
 	}
 }
+
+func TestLoad_PreemptionProtection(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		{name: "unset or empty defaults to disabled", value: "", want: false},
+		{name: "true enables", value: "true", want: true},
+		{name: "false disables", value: "false", want: false},
+		{name: "unparsable value falls back to disabled", value: "maybe", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(PreemptionProtectionFlagName, tt.value)
+
+			if got := Load().PreemptionProtectionEnabled; got != tt.want {
+				t.Errorf("Load() PreemptionProtectionEnabled = %v with %s=%q; want %v", got, PreemptionProtectionFlagName, tt.value, tt.want)
+			}
+		})
+	}
+}
