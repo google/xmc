@@ -179,12 +179,19 @@ def _are_component_crs_ready(crs_json_str: str) -> tuple[bool, int, str]:
         }
         st, sfx = status.get("state"), ("ENABLED", "READY") if enabled else ("DISABLED", "DISABLED")
         generation = meta.get("generation")
+        ready = conds.get("Ready")
+        disabled_state = st in ("COMPONENT_STATE_DISABLED", "STATE_DISABLED")
+        # Settled disabled CRs omit Ready for kstatus compatibility; accept legacy Ready=False too.
+        ready_ok = (
+            ready == "True" if enabled else (ready == "False" or (ready is None and disabled_state))
+        )
         if (
             # Status from a previous spec generation must not count as converged.
             (generation is not None and status.get("observedGeneration") != generation)
             or conds.get("Stalled") == "True"
+            or conds.get("Reconciling") == "True"
             or conds.get("Synced") == "False"
-            or conds.get("Ready") != str(enabled)
+            or not ready_ok
             or (st and st not in (f"COMPONENT_STATE_{sfx[0]}", f"STATE_{sfx[1]}"))
         ):
             return False, len(items), str(meta.get("name", "unknown"))

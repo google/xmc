@@ -322,7 +322,6 @@ func TestReconcileComponent_DeactivationGating(t *testing.T) {
 	}
 	disabled := func(o gateOutcome) gateOutcome {
 		o.State = componentspb.ComponentState_COMPONENT_STATE_DISABLED
-		o.ReadyStatus, o.ReadyReason = ConditionStatusFalse, reasonComponentDisabled
 		o.SetCalls = 1
 		return o
 	}
@@ -354,6 +353,8 @@ func TestReconcileComponent_DeactivationGating(t *testing.T) {
 		helm           *mockHelm
 		spec           *componentspb.ComponentSpec
 		existing       []Condition
+		existingState  componentspb.ComponentState
+		existingObsGen int64
 		blockedGen     int64
 		blockedAge     time.Duration
 		want           gateOutcome
@@ -401,6 +402,13 @@ func TestReconcileComponent_DeactivationGating(t *testing.T) {
 		},
 		{
 			name: "already disabled at generation skips handshake",
+			cms:  &mockCMS{}, helm: &mockHelm{}, spec: spec1P,
+			existingState:  componentspb.ComponentState_COMPONENT_STATE_DISABLED,
+			existingObsGen: 2,
+			want:           disabled(gateOutcome{}),
+		},
+		{
+			name: "already disabled at generation with legacy Ready=False skips handshake",
 			cms:  &mockCMS{}, helm: &mockHelm{}, spec: spec1P,
 			existing: []Condition{{Type: ConditionTypeReady, Status: ConditionStatusFalse, ObservedGeneration: 2, Reason: reasonComponentDisabled}},
 			want:     disabled(gateOutcome{}),
@@ -498,6 +506,7 @@ func TestReconcileComponent_DeactivationGating(t *testing.T) {
 			res, err := r.ReconcileComponent(context.Background(), ReconcileComponentInput{
 				Namespace: "xmc", Name: "redpanda", Generation: 2, Spec: tt.spec,
 				Enabled: false, ExistingConditions: tt.existing,
+				ExistingState: tt.existingState, ExistingObservedGeneration: tt.existingObsGen,
 			})
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("ReconcileComponent() error = %v, wantErr %v", err, tt.wantErr)
@@ -559,8 +568,7 @@ func TestReconcileComponent_DeactivationUnblocksAcrossPasses(t *testing.T) {
 		t.Fatalf("second pass: ReconcileComponent() error = %v", err)
 	}
 	want := gateOutcome{
-		State:       componentspb.ComponentState_COMPONENT_STATE_DISABLED,
-		ReadyStatus: ConditionStatusFalse, ReadyReason: reasonComponentDisabled,
+		State:    componentspb.ComponentState_COMPONENT_STATE_DISABLED,
 		SetCalls: 2, PrepareCalls: 2, CompleteCalls: 1, HelmDeleted: true,
 	}
 	if diff := cmp.Diff(want, summarizeGate(second, cms, helm)); diff != "" {
@@ -677,6 +685,8 @@ func TestReconcileComponent_DisabledSteadyStateThrottlesCMSUpdate(t *testing.T) 
 	}
 
 	in.ExistingConditions = first.Conditions
+	in.ExistingState = first.State
+	in.ExistingObservedGeneration = first.ObservedGeneration
 	cms.lastObsReq = nil
 	now = now.Add(time.Minute)
 	if _, err := r.ReconcileComponent(context.Background(), in); err != nil {

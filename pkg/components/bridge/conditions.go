@@ -138,12 +138,17 @@ func setCondition(conditions *[]Condition, existing []Condition, condType, statu
 }
 
 // setReadiness records the Ready condition and manages kstatus abnormal-true conditions (Reconciling and Stalled).
-// Settled states (Ready=True or ComponentDisabled) omit both Reconciling and Stalled.
+// Settled states (Ready=True or ComponentDisabled) omit both Reconciling and Stalled; ComponentDisabled also omits
+// Ready because kstatus evaluates Ready=False as InProgress regardless of reason.
 func setReadiness(res *ReconcileResult, in ReconcileComponentInput, ready, reason, msg string) {
-	setCondition(&res.Conditions, in.ExistingConditions, ConditionTypeReady, ready, in.Generation, reason, msg)
 	deleteCondition(&res.Conditions, ConditionTypeReconciling)
 	deleteCondition(&res.Conditions, ConditionTypeStalled)
-	if ready == ConditionStatusTrue || reason == reasonComponentDisabled {
+	if reason == reasonComponentDisabled {
+		deleteCondition(&res.Conditions, ConditionTypeReady)
+		return
+	}
+	setCondition(&res.Conditions, in.ExistingConditions, ConditionTypeReady, ready, in.Generation, reason, msg)
+	if ready == ConditionStatusTrue {
 		return
 	}
 	if isStalledReason(reason) {
@@ -244,13 +249,22 @@ func componentGenerationChanged(in ReconcileComponentInput, res *ReconcileResult
 // evaluated in the current pass, preserving the previous Ready/Reconciling/Stalled conditions and
 // status.access (or reporting Ready=Unknown/InitialSyncPending on first reconcile). Ready=True is
 // preserved only while spec.enabled: a disabled component whose deactivation cannot reach CMS
-// reports Ready=Unknown/CMSSyncFailed instead.
+// reports Ready=Unknown/CMSSyncFailed instead. A settled disabled component (COMPONENT_STATE_DISABLED
+// with Ready omitted) keeps status.state as COMPONENT_STATE_DISABLED and Ready/Reconciling/Stalled
+// omitted across consecutive CMS failures.
 func recordCMSSyncFailure(res *ReconcileResult, in ReconcileComponentInput, err error) {
 	res.State = componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION
 	setSynced(res, in, ConditionStatusFalse, ReasonCMSSyncFailed, err.Error())
 	preserveExistingAccess(res, in.ExistingAccess)
 	existingReady := findCondition(in.ExistingConditions, ConditionTypeReady)
 	if existingReady == nil {
+		if !in.Enabled && in.ExistingState == componentspb.ComponentState_COMPONENT_STATE_DISABLED {
+			res.State = in.ExistingState
+			deleteCondition(&res.Conditions, ConditionTypeReady)
+			deleteCondition(&res.Conditions, ConditionTypeReconciling)
+			deleteCondition(&res.Conditions, ConditionTypeStalled)
+			return
+		}
 		setReadiness(res, in, ConditionStatusUnknown, ReasonInitialSyncPending, err.Error())
 		return
 	}

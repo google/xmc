@@ -543,3 +543,24 @@ func TestParseSpecFromUnstructured_Stability(t *testing.T) {
 		})
 	}
 }
+
+func TestParseStateFromUnstructured(t *testing.T) {
+	tests := []struct {
+		name   string
+		status any
+		want   componentspb.ComponentState
+	}{
+		{name: "nil status", status: nil, want: componentspb.ComponentState_COMPONENT_STATE_UNSPECIFIED},
+		{name: "missing state", status: map[string]any{}, want: componentspb.ComponentState_COMPONENT_STATE_UNSPECIFIED},
+		{name: "unknown state", status: map[string]any{"state": "BOGUS"}, want: componentspb.ComponentState_COMPONENT_STATE_UNSPECIFIED},
+		{name: "disabled state", status: map[string]any{"state": "COMPONENT_STATE_DISABLED"}, want: componentspb.ComponentState_COMPONENT_STATE_DISABLED},
+		{name: "enabled state", status: map[string]any{"state": "COMPONENT_STATE_ENABLED"}, want: componentspb.ComponentState_COMPONENT_STATE_ENABLED},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ParseStateFromUnstructured(tt.status); got != tt.want {
+				t.Errorf("ParseStateFromUnstructured() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

@@ -150,7 +150,10 @@ class VerifyXmcTest(unittest.TestCase):
                 '{"metadata": {"name": "comp-a"}, "spec": {"enabled": true}, '
                 '"status": {"conditions": [{"type": "Ready", "status": "True"}]}},'
                 '{"metadata": {"name": "comp-b"}, "spec": {"enabled": false}, '
-                '"status": {"conditions": [{"type": "Ready", "status": "False", "reason": "Disabled"}]}}'
+                '"status": {"conditions": [{"type": "Ready", "status": "False", "reason": "Disabled"}]}},'
+                '{"metadata": {"name": "comp-c", "generation": 1}, "spec": {"enabled": false}, '
+                '"status": {"observedGeneration": 1, "state": "COMPONENT_STATE_DISABLED", '
+                '"conditions": [{"type": "Synced", "status": "True"}]}}'
                 "]}"
             ),
         ]
@@ -164,7 +167,7 @@ class VerifyXmcTest(unittest.TestCase):
         output = captured.getvalue()
         self.assertIn("Component CRD found", output)
         self.assertIn("xmc-bridge pod is Running and Ready", output)
-        self.assertIn("All 2 Component CRs verified in expected state", output)
+        self.assertIn("All 3 Component CRs verified in expected state", output)
 
     @mock.patch.object(verify_xmc.time, "sleep")
     @mock.patch.object(verify_xmc, "_run_command")
@@ -224,6 +227,16 @@ class VerifyXmcTest(unittest.TestCase):
         mock_sleep.reset_mock()
         for bad_payload in (
             '{"items": [{"metadata": {"name": "comp-b"}, "spec": {"enabled": false}, "status": {}}]}',
+            (
+                '{"items": [{"metadata": {"name": "comp-b", "generation": 1}, "spec": {"enabled": false}, '
+                '"status": {"observedGeneration": 1, "state": "COMPONENT_STATE_DISABLED", '
+                '"conditions": [{"type": "Reconciling", "status": "True"}]}}]}'
+            ),
+            (
+                '{"items": [{"metadata": {"name": "comp-b", "generation": 1}, "spec": {"enabled": false}, '
+                '"status": {"observedGeneration": 1, "state": "COMPONENT_STATE_PENDING_RECONCILIATION", '
+                '"conditions": [{"type": "Synced", "status": "True"}]}}]}'
+            ),
             (
                 '{"items": [{"metadata": {"name": "comp-a", "generation": 2}, "spec": {"enabled": true}, '
                 '"status": {"observedGeneration": 1, "state": "COMPONENT_STATE_ENABLED", '

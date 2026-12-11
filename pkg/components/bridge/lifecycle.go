@@ -244,7 +244,7 @@ func (r *Reconciler) reportDisabled(ctx context.Context, in ReconcileComponentIn
 	res.State = componentspb.ComponentState_COMPONENT_STATE_DISABLED
 	setReadiness(res, in, ConditionStatusFalse, reasonComponentDisabled, "Component is disabled")
 	// Compared before syncObservedToCMS, which rewrites Ready on a source conflict.
-	changed := healthConditionsChanged(in.ExistingConditions, res.Conditions, in.Generation)
+	changed := !isDisabledAtGeneration(in) || healthConditionsChanged(in.ExistingConditions, res.Conditions, in.Generation)
 	if err := r.syncObservedToCMS(ctx, in, canonicalName, res, ConditionStatusFalse, true); err != nil {
 		markDeactivationFailed(in, res, ReasonDeactivationIncomplete, err.Error())
 		return res, err
@@ -302,10 +302,21 @@ func (r *Reconciler) applyDisabledIntent(ctx context.Context, in ReconcileCompon
 	return nil
 }
 
+// isDisabledAtGeneration reports whether in was already settled as disabled at its current
+// generation, accepting either the current kstatus shape (status.state=DISABLED, observedGeneration
+// matching) or a legacy Ready=False/ComponentDisabled condition from an earlier bridge release.
+func isDisabledAtGeneration(in ReconcileComponentInput) bool {
+	if in.ExistingState == componentspb.ComponentState_COMPONENT_STATE_DISABLED && in.ExistingObservedGeneration == in.Generation {
+		return true
+	}
+	ready := findCondition(in.ExistingConditions, ConditionTypeReady)
+	return ready != nil && ready.Reason == reasonComponentDisabled && ready.ObservedGeneration == in.Generation
+}
+
 // prepareDeactivation runs the CMS safety check unless already disabled at this generation. It returns
 // true when CompleteDeactivation must follow; a CMS NotFound means there is nothing to guard.
 func (r *Reconciler) prepareDeactivation(ctx context.Context, in ReconcileComponentInput, canonicalName string) (bool, error) {
-	if ready := findCondition(in.ExistingConditions, ConditionTypeReady); ready != nil && ready.Reason == reasonComponentDisabled && ready.ObservedGeneration == in.Generation {
+	if isDisabledAtGeneration(in) {
 		return false, nil
 	}
 	_, err := callWithOwnership(ctx, r, in, func(ctx context.Context, src *componentspb.RequestSource) (*componentspb.PrepareDeactivationResponse, error) {
