@@ -43,7 +43,7 @@ Before running any upgrade step, verify that the required CLI tools are installe
 | :--- | :--- | :--- |
 | **`gcloud`** | `gcloud --version` | Prints Google Cloud SDK version info |
 | **`kubectl`** | `kubectl version --client` | Prints Kubernetes client version |
-| **`helm`** | `helm version` | Prints Helm client version (minimum 3.14.0) |
+| **`helm`** | `helm version` | Prints Helm client version (minimum 3.14.0; Helm v4 supported — omit `--wait` on `xmc-profile` commands) |
 | **`bazel`** | `bazel --version` | Prints Bazel version |
 
 > [!CAUTION]

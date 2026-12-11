@@ -849,7 +849,8 @@ class TestComponentProfileAndFlags(unittest.TestCase):
             ["helm", "upgrade", "--install", "--reset-then-reuse-values", "xmc-profile"],
         )
         self.assertTrue(cmd[5].endswith("deploy/profiles/stable-2026a"))
-        self.assertEqual(cmd[6:], ["-n", "xmc", "--wait"])
+        self.assertEqual(cmd[6:], ["-n", "xmc"])
+        self.assertNotIn("--wait", cmd)
 
     @patch("tools.common.tool_utils.run_command")
     def test_deploy_component_profile_selected_profile(self, mock_run: MagicMock) -> None:
@@ -920,7 +921,7 @@ class TestComponentProfileAndFlags(unittest.TestCase):
             )
             deploy_component_profile(cfg)
             cmd = mock_run.call_args[0][0]
-            self.assertEqual(cmd[6:], ["-f", str(values_file), "-n", "tenant-a", "--wait"])
+            self.assertEqual(cmd[6:], ["-f", str(values_file), "-n", "tenant-a"])
 
     @patch("tools.common.tool_utils.run_command")
     def test_deploy_component_profile_unprotects_only_retired_disabled_crs(self, mock_run):
@@ -1276,7 +1277,7 @@ class TestComponentProfileAndFlags(unittest.TestCase):
             self.assertTrue(flag_files[0].endswith("/sanitized-values.json"))
             self.assertEqual(
                 upgrade_cmd[6:],
-                ["-f", flag_files[0], "-f", str(values_file), "-n", "tenant-a", "--wait"],
+                ["-f", flag_files[0], "-f", str(values_file), "-n", "tenant-a"],
             )
             self.assertEqual(captured_sanitized, {"components": {"clickhouse": {"enabled": True}}})
 
