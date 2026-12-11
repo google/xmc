@@ -28,6 +28,7 @@ Before modifying or reviewing code, check the file extensions of touched files a
 | `*.ts`, `*.js`, `*.html` | [TypeScript & Modern Angular Guidelines](rules/languages/typescript_javascript.md) |
 | `*.sh`, `*.bash` | [Shell Scripting Guidelines](rules/languages/shell.md) |
 | `*.md` | [Markdown Guidelines](rules/languages/markdown.md) |
+| `.github/workflows/*.{yml,yaml}`, `.github/actions/*/action.{yml,yaml}` | [GitHub Authoring Standards §6](rules/github_authoring_and_prs.md#6-github-actions-workflow--composite-action-security-zizmor-compliance) & [Shell Scripting Guidelines](rules/languages/shell.md) |
 
 ### Task Intent Routing Matrix
 Identify the primary task type to load the mandatory workflow rules and skills:
