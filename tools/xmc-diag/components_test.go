@@ -109,21 +109,29 @@ func TestCheckComponents_AllHealthy(t *testing.T) {
 	delete(c1.Object["spec"].(map[string]any), "enabled") // omitted spec.enabled defaults to true
 	c2 := buildFakeComponentCR("profiling", "xmc", false, 1, 1, "False", "ComponentDisabled", "False")
 	c2.Object["status"].(map[string]any)["state"] = "COMPONENT_STATE_DISABLED"
-	client := newFakeDynamicClient(c1, c2)
+	c3 := buildFakeComponentCR("redpanda", "xmc", false, 1, 1, "", "", "")
+	c3.Object["status"].(map[string]any)["state"] = "COMPONENT_STATE_DISABLED"
+	c3.Object["status"].(map[string]any)["conditions"] = []any{
+		map[string]any{"type": "Synced", "status": "True", "reason": "CMSSynced", "message": "Component synchronized with CMS"},
+	}
+	client := newFakeDynamicClient(c1, c2, c3)
 
 	cfg := &Config{CheckComponents: true, Namespace: "xmc"}
 	rep := CheckComponents(context.Background(), &ComponentChecker{Client: client}, cfg)
 	if rep.Status != StatusHealthy || !rep.Healthy {
 		t.Fatalf("CheckComponents all healthy = %+v, want StatusHealthy", rep)
 	}
-	if len(rep.Components) != 2 {
-		t.Fatalf("len(Components) = %d, want 2", len(rep.Components))
+	if len(rep.Components) != 3 {
+		t.Fatalf("len(Components) = %d, want 3", len(rep.Components))
 	}
 	if rep.Components[0].Name != "metrics" || !rep.Components[0].Enabled || rep.Components[0].State != "STATE_READY" || rep.Components[0].Stability != "STABLE" {
 		t.Errorf("Component[0] = %+v, want metrics Enabled=true STATE_READY Stability=STABLE", rep.Components[0])
 	}
 	if rep.Components[1].Name != "profiling" || rep.Components[1].State != "STATE_DISABLED" {
 		t.Errorf("Component[1] = %+v, want profiling STATE_DISABLED", rep.Components[1])
+	}
+	if rep.Components[2].Name != "redpanda" || rep.Components[2].Enabled || !rep.Components[2].Healthy || rep.Components[2].State != "STATE_DISABLED" {
+		t.Errorf("Component[2] = %+v, want redpanda Enabled=false Healthy=true STATE_DISABLED", rep.Components[2])
 	}
 }
 

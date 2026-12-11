@@ -249,7 +249,9 @@ func componentGenerationChanged(in ReconcileComponentInput, res *ReconcileResult
 // evaluated in the current pass, preserving the previous Ready/Reconciling/Stalled conditions and
 // status.access (or reporting Ready=Unknown/InitialSyncPending on first reconcile). Ready=True is
 // preserved only while spec.enabled: a disabled component whose deactivation cannot reach CMS
-// reports Ready=Unknown/CMSSyncFailed instead.
+// reports Ready=Unknown/CMSSyncFailed instead. A settled disabled component (COMPONENT_STATE_DISABLED
+// with Ready omitted) keeps status.state as COMPONENT_STATE_DISABLED and Ready/Reconciling/Stalled
+// omitted across consecutive CMS failures.
 func recordCMSSyncFailure(res *ReconcileResult, in ReconcileComponentInput, err error) {
 	res.State = componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION
 	setSynced(res, in, ConditionStatusFalse, ReasonCMSSyncFailed, err.Error())
@@ -257,6 +259,7 @@ func recordCMSSyncFailure(res *ReconcileResult, in ReconcileComponentInput, err 
 	existingReady := findCondition(in.ExistingConditions, ConditionTypeReady)
 	if existingReady == nil {
 		if !in.Enabled && in.ExistingState == componentspb.ComponentState_COMPONENT_STATE_DISABLED {
+			res.State = in.ExistingState
 			deleteCondition(&res.Conditions, ConditionTypeReady)
 			deleteCondition(&res.Conditions, ConditionTypeReconciling)
 			deleteCondition(&res.Conditions, ConditionTypeStalled)
