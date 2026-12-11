@@ -1,0 +1,218 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Unit tests for deploy.ci.images.verify_image."""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+import verify_image
+
+_IMAGES_DIR = Path(__file__).resolve().parent
+_REPO_VERSIONS_PATH = _IMAGES_DIR / "versions.json"
+_REPO_BAKE_PATH = _IMAGES_DIR / "docker-bake.hcl"
+
+
+def _load_manifest() -> dict[str, Any]:
+    """Loads the repository versions.json baseline fixture."""
+    return dict(json.loads(_REPO_VERSIONS_PATH.read_text(encoding="utf-8")))
+
+
+def _fake_runner_factory(
+    overrides: dict[tuple[str, ...], subprocess.CompletedProcess[str]] | None = None,
+) -> Any:
+    """Creates a hermetic subprocess runner keyed on exact argv tuples."""
+    manifest = _load_manifest()
+    tools = manifest["tools"]
+    defaults: dict[tuple[str, ...], str] = {
+        ("python3", "--version"): f"Python {tools['python']['version']}",
+        ("node", "--version"): f"v{tools['node']['version']}",
+        ("git", "--version"): "git version 2.43.0",
+        ("git", "config", "--system", "--get-all", "safe.directory"): "*",
+        ("jq", "--version"): "jq-1.7",
+        ("curl", "--version"): "curl 8.5.0",
+    }
+
+    def _run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        key = tuple(argv)
+        if overrides and key in overrides:
+            return overrides[key]
+        return subprocess.CompletedProcess(argv, 0, defaults.get(key, ""), "")
+
+    return _run
+
+
+class RunSmokeChecksTest(unittest.TestCase):
+    """Tests smoke check logic for base role and failure modes."""
+
+    def test_base_role_passes(self) -> None:
+        failures = verify_image.run_smoke_checks(
+            "base", _load_manifest(), runner=_fake_runner_factory()
+        )
+        self.assertEqual(failures, [])
+
+    def test_reports_nonzero_exit_and_version_mismatch(self) -> None:
+        bad_runner = _fake_runner_factory(
+            {
+                ("python3", "--version"): subprocess.CompletedProcess(["python3"], 1, "", "boom"),
+                ("node", "--version"): subprocess.CompletedProcess(["node"], 0, "v18.0.0", ""),
+            }
+        )
+        failures = verify_image.run_smoke_checks("base", _load_manifest(), runner=bad_runner)
+        self.assertTrue(any("exited 1" in f for f in failures))
+        self.assertTrue(any("expected 'v22." in f for f in failures))
+
+    def test_rejects_prefix_version_match(self) -> None:
+        runner = _fake_runner_factory(
+            {
+                ("python3", "--version"): subprocess.CompletedProcess(
+                    ["python3"], 0, "Python 3.13.18", ""
+                )
+            }
+        )
+        err = verify_image._run_command_expectation(
+            verify_image.CommandExpectation(
+                "python3", ("python3", "--version"), ("Python 3.13.1",)
+            ),
+            runner,
+        )
+        self.assertIsNotNone(err)
+        assert err is not None
+        self.assertIn("expected 'Python 3.13.1'", err)
+
+    def test_reports_missing_or_partial_git_safe_directory(self) -> None:
+        safe_argv = ("git", "config", "--system", "--get-all", "safe.directory")
+        for output in ("", "/workspace/*"):
+            with self.subTest(output=output):
+                runner = _fake_runner_factory(
+                    {safe_argv: subprocess.CompletedProcess(list(safe_argv), 0, output, "")}
+                )
+                failures = verify_image.run_smoke_checks("base", _load_manifest(), runner=runner)
+                self.assertEqual(len(failures), 1)
+                self.assertIn("git-safe-dir: expected line '*'", failures[0])
+
+    def test_handles_oserror_empty_argv_and_none_output(self) -> None:
+        def _raising_runner(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            raise FileNotFoundError(argv[0])
+
+        with self.subTest(case="oserror"):
+            err = verify_image._run_command_expectation(
+                verify_image.CommandExpectation("missing", ("nope",)), _raising_runner
+            )
+            self.assertIsNotNone(err)
+            assert err is not None
+            self.assertIn("failed to execute nope", err)
+
+        with self.subTest(case="empty_argv"):
+            empty_err = verify_image._run_command_expectation(
+                verify_image.CommandExpectation("empty", ()), _raising_runner
+            )
+            self.assertIsNotNone(empty_err)
+            assert empty_err is not None
+            self.assertIn("argv is empty", empty_err)
+
+        with self.subTest(case="none_output"):
+            none_runner = _fake_runner_factory(
+                {("node", "--version"): subprocess.CompletedProcess(["node"], 0, None, None)}
+            )
+            none_err = verify_image._run_command_expectation(
+                verify_image.CommandExpectation("node", ("node", "--version"), ("None",)),
+                none_runner,
+            )
+            self.assertIsNotNone(none_err)
+            assert none_err is not None
+            self.assertIn("expected 'None'", none_err)
+
+    def test_preserves_stderr_and_tail_on_long_failure_output(self) -> None:
+        long_stdout = "noise\n" * 400 + "TAIL_MARKER"
+        runner = _fake_runner_factory(
+            {
+                ("python3", "--version"): subprocess.CompletedProcess(
+                    ["python3"], 1, long_stdout, "ROOT_ERR"
+                )
+            }
+        )
+        err = verify_image._run_command_expectation(
+            verify_image.CommandExpectation("python3", ("python3", "--version")), runner
+        )
+        self.assertIsNotNone(err)
+        assert err is not None
+        self.assertIn("TAIL_MARKER", err)
+
+    def test_rejects_unsupported_role_and_invalid_manifest(self) -> None:
+        with self.assertRaises(ValueError):
+            verify_image.run_smoke_checks("invalid", _load_manifest())
+        with self.assertRaises(ValueError):
+            verify_image._tool_version({}, "python")
+        with self.assertRaises(ValueError):
+            verify_image._tool_version({"tools": {}}, "python")
+        with self.assertRaises(ValueError):
+            verify_image._tool_version({"tools": {"python": {"version": "   "}}}, "python")
+
+    def test_valid_roles_match_bake_default_group(self) -> None:
+        bake_text = _REPO_BAKE_PATH.read_text(encoding="utf-8")
+        match = re.search(
+            r'group\s+"default"\s*\{[^}]*targets\s*=\s*\[([^\]]+)\]', bake_text, re.DOTALL
+        )
+        self.assertIsNotNone(match)
+        assert match is not None
+        targets = re.findall(r'"([^"]+)"', match.group(1))
+        self.assertEqual(tuple(t.removeprefix("ci-") for t in targets), verify_image.VALID_ROLES)
+
+
+class VerifyImageCliTest(unittest.TestCase):
+    """Tests CLI exit codes and error reporting."""
+
+    def test_cli_returns_zero_on_pass(self) -> None:
+        out = io.StringIO()
+        with (
+            mock.patch.object(verify_image, "run_smoke_checks", return_value=[]),
+            mock.patch("sys.stdout", out),
+        ):
+            rc = verify_image.main(["--role", "base", "--versions", str(_REPO_VERSIONS_PATH)])
+        self.assertEqual(rc, 0)
+        self.assertIn("PASS:", out.getvalue())
+
+    def test_cli_returns_one_on_failures(self) -> None:
+        err = io.StringIO()
+        with (
+            mock.patch.object(verify_image, "run_smoke_checks", return_value=["node: bad version"]),
+            mock.patch("sys.stderr", err),
+        ):
+            rc = verify_image.main(["--role", "base", "--versions", str(_REPO_VERSIONS_PATH)])
+        self.assertEqual(rc, 1)
+        self.assertIn("FAIL: node: bad version", err.getvalue())
+
+    def test_cli_returns_one_on_non_object_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad.json"
+            bad.write_text("123", encoding="utf-8")
+            err = io.StringIO()
+            with mock.patch("sys.stderr", err):
+                rc = verify_image.main(["--role", "base", "--versions", str(bad)])
+            self.assertEqual(rc, 1)
+            self.assertIn("SMOKE TEST ERROR", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
