@@ -19,6 +19,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "Dockerfile.base",
+    "Dockerfile.lint",
     "docker-bake.hcl",
     "versions.json",
 ])
@@ -35,6 +36,7 @@ py_test(
     srcs = ["render_bake_vars_test.py"],
     data = [
         "Dockerfile.base",
+        "Dockerfile.lint",
         "docker-bake.hcl",
         "versions.json",
     ],
@@ -56,6 +58,7 @@ py_test(
     data = [
         "docker-bake.hcl",
         "versions.json",
+        "//:.tflint.hcl",
     ],
     imports = ["."],
     deps = [":verify_image_lib"],

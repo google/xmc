@@ -20,12 +20,14 @@ on:
   pull_request:
     paths:
       - 'deploy/ci/images/**'
+      - '.tflint.hcl'
       - '.github/workflows/ci-images.yml'
   push:
     branches:
       - main
     paths:
       - 'deploy/ci/images/**'
+      - '.tflint.hcl'
       - '.github/workflows/ci-images.yml'
   workflow_dispatch:
     inputs:
