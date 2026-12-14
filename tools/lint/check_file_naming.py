@@ -142,6 +142,7 @@ _NON_BAZEL_PY_TEST_DIRS = (
     "sdks/python/xmanager-cloud/src/xm_cloud/artifact_test.py",
     "sdks/python/xmanager-cloud/src/xm_cloud/dashboard_test.py",
     "sdks/python/xmanager-cloud/src/xm_cloud/executor_test.py",
+    "sdks/python/xmanager-cloud/src/xm_cloud/experiment_test.py",
     "sdks/python/xmanager-cloud/src/xm_cloud/packaging/",
     "sdks/python/xmanager-cloud/src/xm_cloud/snapshot_code_test.py",
 )

@@ -1,22 +1,18 @@
 # `xmanager-cloud`: XManager on Cloud Python Package
 
-> [!IMPORTANT]
-> **Pre-Alpha preview:** This package ships the XMC gRPC client protos, the
-> `experiment_state_server` gRPC client & auth layer, the `xm_cloud.artifact` CRUD helpers,
-> the bundled `xdash` SDK, `xm_cloud.dashboard`, `xm_cloud.executor` (`KubernetesJobExecutor`),
-> `xm_cloud.packaging.router`, `xm_cloud.snapshot_code`, `xm_cloud.study`,
-> and the `xmc` CLI (`launch`, `login`, `logout`, `list`, `stop`, `restart`), depending on
-> `xmanager>=0.9.0rc1`. `xm_cloud.experiment` (`xm_cloud.create_experiment`) arrives in the
-> follow-up PR. Until then, set up full launch environments with
-> [`deploy/cli/install_xmanager.py`](../../../deploy/cli/install_xmanager.py) as described in
-> [CLI Setup](../../../deploy/cli/README.md).
+> [!NOTE]
+> `xmanager-cloud` ships the full `xm_cloud` experiment launcher (`xm_cloud.create_experiment`,
+> `xm_cloud.KubernetesJobExecutor`, `experiment.add(xm_cloud.study(...))`), the `xmanager_cloud`
+> gRPC client & protos, the bundled `xdash` SDK, and the `xmc` CLI, depending on
+> `xmanager>=0.9.0rc1`. Legacy `from xmanager import xm_cloud` imports continue to work via the
+> compatibility shim in `xmanager>=0.9.0rc1` (with a `DeprecationWarning`).
 
 ## Contents
 
 | Top-level module | Source | Contents |
 | :--- | :--- | :--- |
 | `xmanager_cloud` | [`src/xmanager_cloud/`](src/xmanager_cloud/) plus protos compiled at build time | `experiment_state_server.experiment_state_api` gRPC client & auth, plus `experiment_state_server.proto`, `xid_service.proto`, and `dashboard_service.proto` generated `*_pb2` / `*_pb2_grpc` modules |
-| `xm_cloud` | [`src/xm_cloud/`](src/xm_cloud/) | `xm_cloud.artifact` CRUD helpers, dashboard wrappers (`xm_cloud.dashboard`: `Plot`, `Chart`, `Dashboard`), Kubernetes executor (`xm_cloud.executor`: `KubernetesJobExecutor`, `KubernetesJobExecutorSpec`, `Dependency`), packaging router (`xm_cloud.packaging.router`), code/launch-script snapshotting (`xm_cloud.snapshot_code`), HPO study wrapper & PyVizier translator (`xm_cloud.study` / `xm_cloud.Study`, optional `xmanager-cloud[vizier]` extra), and the `xmc` console script ([Command-line interface](#command-line-interface)) |
+| `xm_cloud` | [`src/xm_cloud/`](src/xm_cloud/) | Full `xm_cloud` experiment & work-unit launcher (`create_experiment`, `KubernetesJobExecutor`, `WorkUnitSettings`, `xm_cloud.packaging.router`), `xm_cloud.artifact` CRUD helpers, dashboard wrappers (`xm_cloud.dashboard`: `Plot`, `Chart`, `Dashboard`), code/launch-script snapshotting (`xm_cloud.snapshot_code`), HPO study wrapper & PyVizier translator (`xm_cloud.study` / `xm_cloud.Study`, optional `xmanager-cloud[vizier]` extra), and the `xmc` console script ([Command-line interface](#command-line-interface)) |
 | `xdash` | [`sdks/python/xdash/`](../xdash/), copied at build time | Dashboard SDK and the `xdash` console script ([README](../xdash/README.md)) |
 
 The generated modules keep the import paths that `install_xmanager.py` and the examples use

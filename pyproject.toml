@@ -131,5 +131,5 @@ exclude = [
 # xmanager is not installed in the repo mypy environment, so subclasses of
 # xmanager.xm.* base classes resolve to Any under ignore_missing_imports = true.
 [[tool.mypy.overrides]]
-module = ["xm_cloud.executor"]
+module = ["xm_cloud.executor", "xm_cloud.experiment", "xm_cloud.experiment_test"]
 disallow_subclassing_any = false
