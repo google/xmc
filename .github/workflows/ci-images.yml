@@ -212,6 +212,7 @@ jobs:
           IMAGE_REPOS_JSON: ${{ steps.plan.outputs.image_repos_json }}
         run: |
           set -euo pipefail
+          ls -lh "${RUNNER_TEMP}/push-metadata.json"
           python3 deploy/ci/images/collect_digests.py \
             --metadata-file "${RUNNER_TEMP}/push-metadata.json" \
             --primary-tag "${PRIMARY_TAG}" \
@@ -271,4 +272,4 @@ jobs:
         run: |
           set -euo pipefail
           read -ra targets <<< "${TARGET_LIST}"
-          python3 deploy/ci/images/prune_ghcr_digests.py --versions deploy/ci/images/versions.json --retention-days 30 --keep-newest 5 "${targets[@]}"
+          python3 deploy/ci/images/prune_ghcr_digests.py --dry-run --versions deploy/ci/images/versions.json --retention-days 30 --keep-newest 5 "${targets[@]}"

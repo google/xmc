@@ -80,8 +80,18 @@ def compute_plan(
         raise ValueError("--sha must be a non-whitespace commit SHA of at least 12 characters.")
     short_sha = sha[:12]
     day = (utc_day or datetime.now(UTC).strftime("%Y%m%d")).strip()
-    should_push = event_name != "pull_request" and git_ref == "refs/heads/main"
-    if should_push:
+    is_verify_dispatch = (
+        event_name == "workflow_dispatch"
+        and git_ref == "refs/heads/chore/verify-ci-images-metadata-file"
+    )
+    should_push = (
+        event_name != "pull_request" and git_ref == "refs/heads/main"
+    ) or is_verify_dispatch
+    if is_verify_dispatch:
+        # DO NOT MERGE: throwaway verification tag only; never touches :main or date tags.
+        local_tag = f"test-{short_sha}"
+        publish_tags = local_tag
+    elif should_push:
         run_num = run_number.strip()
         if not run_num:
             raise ValueError("--run-number is required for publishing runs.")
