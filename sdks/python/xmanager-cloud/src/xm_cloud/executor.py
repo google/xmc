@@ -60,20 +60,22 @@ class Dependency:
 
 
 @attr.s(auto_attribs=True)
-class KubernetesJobExecutorSpec(xm.ExecutorSpec):  # type: ignore[misc]
-    """Specification for packaging jobs targeting KubernetesJobExecutor."""
+class KubernetesJobExecutorSpec(xm.ExecutorSpec):
+    """Specification for packaging jobs targeting KubernetesJobExecutor.
 
-    # The container registry to push packageable images to.
+    Attributes:
+        container_registry: Container registry to push packageable images to.
+        image_name: Name of the image to push.
+        image_tag: Tag to append to the image (`{container_registry}/{image_name}:{image_tag}`).
+    """
+
     container_registry: str | None = None
-    # The name of the image to push.
     image_name: str | None = None
-    # The tag to append to the image. Note the image path will then be in the form
-    # '{container_registry}/{image_name}:{image_tag}'
     image_tag: str | None = None
 
 
 @attr.s(auto_attribs=True)
-class KubernetesJobExecutor(xm.Executor):  # type: ignore[misc]
+class KubernetesJobExecutor(xm.Executor):
     """Executor for jobs running on Kubernetes.
 
     Attributes:

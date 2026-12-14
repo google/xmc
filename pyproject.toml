@@ -127,3 +127,9 @@ exclude = [
     '(^|/)test/regression/',
     '(^|/)dev_env\.py$',
 ]
+
+# xmanager is not installed in the repo mypy environment, so subclasses of
+# xmanager.xm.* base classes resolve to Any under ignore_missing_imports = true.
+[[tool.mypy.overrides]]
+module = ["xm_cloud.executor"]
+disallow_subclassing_any = false

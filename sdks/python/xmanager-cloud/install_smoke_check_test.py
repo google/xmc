@@ -191,6 +191,21 @@ class EnvironmentFailuresTest(InstallSmokeCheckTestCase):
 
         self.assertEqual(failures, {"xmanager": "must be installed (>=0.9.0rc1), but is missing"})
 
+    def test_malformed_xmanager_metadata_fails(self) -> None:
+        key_err_failures = self._environment_failures(
+            mock.MagicMock(side_effect=KeyError("Version")), [mock.MagicMock()]
+        )
+        self.assertEqual(
+            key_err_failures, {"xmanager": "installed distribution has no Version metadata"}
+        )
+
+        empty_failures = self._environment_failures(
+            mock.MagicMock(return_value=None), [mock.MagicMock()]
+        )
+        self.assertEqual(
+            empty_failures, {"xmanager": "installed distribution has empty Version metadata"}
+        )
+
     def test_missing_console_scripts_fail(self) -> None:
         version = mock.MagicMock(return_value="0.9.0rc1")
 
@@ -304,6 +319,20 @@ class VersionFailuresTest(InstallSmokeCheckTestCase):
             self.assertEqual(
                 install_smoke_check.version_failures(),
                 {"xmanager_cloud.__version__": "xmanager-cloud is not installed"},
+            )
+
+    def test_malformed_distribution_version_metadata_fails(self) -> None:
+        with mock.patch.object(
+            install_smoke_check.metadata, "version", side_effect=KeyError("Version")
+        ):
+            self.assertEqual(
+                install_smoke_check.version_failures(),
+                {"xmanager_cloud.__version__": "xmanager-cloud has no Version metadata"},
+            )
+        with mock.patch.object(install_smoke_check.metadata, "version", return_value=None):
+            self.assertEqual(
+                install_smoke_check.version_failures(),
+                {"xmanager_cloud.__version__": "xmanager-cloud has empty Version metadata"},
             )
 
 

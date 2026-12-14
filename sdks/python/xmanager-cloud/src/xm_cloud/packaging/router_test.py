@@ -86,6 +86,63 @@ class GetPushImageTagTest(unittest.TestCase):
             f"us-docker.pkg.dev/proj/repo/{packageable.executable_spec.name}:20261214-093000-alice",
         )
 
+    def test_sanitizes_unset_empty_and_hostile_user_env(self) -> None:
+        fixed_now = datetime.datetime(2026, 12, 14, 9, 30, 0)
+        packageable = xm.Packageable(
+            executable_spec=xm.Container(image_path="gcr.io/proj/img:latest"),
+            executor_spec=executor.KubernetesJobExecutorSpec(
+                container_registry="us-docker.pkg.dev/proj/repo/",
+                image_name="trainer",
+            ),
+        )
+        cases = (
+            (None, "us-docker.pkg.dev/proj/repo/trainer:20261214-093000"),
+            ("", "us-docker.pkg.dev/proj/repo/trainer:20261214-093000"),
+            ("alice:evil", "us-docker.pkg.dev/proj/repo/trainer:20261214-093000-alice-evil"),
+            ("...", "us-docker.pkg.dev/proj/repo/trainer:20261214-093000"),
+        )
+        for user_val, expected in cases:
+            with self.subTest(user_val=user_val):
+                env = {} if user_val is None else {"USER": user_val}
+                with (
+                    mock.patch.object(router.datetime, "datetime") as mock_dt,
+                    mock.patch.dict(router.os.environ, env, clear=True),
+                ):
+                    mock_dt.now.return_value = fixed_now
+                    self.assertEqual(router._get_push_image_tag(packageable), expected)
+
+    def test_rejects_malformed_registry_image_name_or_tag(self) -> None:
+        invalid_specs = (
+            executor.KubernetesJobExecutorSpec(
+                container_registry="user:secret@us-docker.pkg.dev/proj/repo",
+                image_name="trainer",
+                image_tag="v1",
+            ),
+            executor.KubernetesJobExecutorSpec(
+                container_registry="us-docker.pkg.dev/proj/repo\nX",
+                image_name="trainer",
+                image_tag="v1",
+            ),
+            executor.KubernetesJobExecutorSpec(
+                container_registry="us-docker.pkg.dev/proj/repo",
+                image_name="trainer:bad",
+                image_tag="v1",
+            ),
+            executor.KubernetesJobExecutorSpec(
+                container_registry="us-docker.pkg.dev/proj/repo",
+                image_name="trainer",
+                image_tag="bad tag:1",
+            ),
+        )
+        for spec in invalid_specs:
+            with self.subTest(spec=spec):
+                packageable = xm.Packageable(
+                    executable_spec=xm.Container(image_path="gcr.io/proj/img:latest"),
+                    executor_spec=spec,
+                )
+                with self.assertRaises(ValueError):
+                    router._get_push_image_tag(packageable)
+
 
 class ConvertToLocalExecutorSpecTest(unittest.TestCase):
     def test_leaves_other_executor_specs_untouched(self) -> None:
@@ -129,6 +186,7 @@ class PackagingRouterTest(unittest.TestCase):
             xm.BazelContainer(label="//app:image"),
             xm.PythonContainer(path="/tmp", entrypoint=xm.ModuleName("train")),
         )
+        built_targets = {bazel_client.BazelTarget(label="//app:image", bazel_args=()): "out"}
         for exec_spec in supported_specs:
             with self.subTest(spec_type=type(exec_spec).__name__):
                 packageable = xm.Packageable(
@@ -145,24 +203,35 @@ class PackagingRouterTest(unittest.TestCase):
                     "package_cloud_executable",
                     return_value=sentinel,
                 ) as pack_mock:
-                    result = router._packaging_router({}, packageable)
+                    result = router._packaging_router(built_targets, packageable)
 
                 self.assertIs(result, sentinel)
                 pack_mock.assert_called_once()
+                self.assertIs(pack_mock.call_args.args[0], built_targets)
                 passed_packageable = pack_mock.call_args.args[1]
                 self.assertIsInstance(
                     passed_packageable.executor_spec,
                     local_executors.KubernetesSpec,
                 )
+                self.assertEqual(
+                    passed_packageable.executor_spec.push_image_tag,
+                    "us-docker.pkg.dev/proj/repo/img:v1",
+                )
+                self.assertIs(pack_mock.call_args.args[2], exec_spec)
 
-    def test_rejects_unsupported_executor_spec(self) -> None:
+    def test_rejects_unsupported_executor_spec_without_leaking_secrets(self) -> None:
         packageable = xm.Packageable(
             executable_spec=xm.Container(image_path="gcr.io/proj/img:latest"),
             executor_spec=local_executors.KubernetesSpec(),
+            env_vars={"XMC_AUTH_TOKEN": "SUPER_SECRET_ENV"},
+            args={"api_key": "SUPER_SECRET_ARG"},
         )
 
-        with self.assertRaisesRegex(TypeError, "Unsupported executor specification"):
+        with self.assertRaisesRegex(TypeError, "Unsupported executor specification") as ctx:
             router._packaging_router({}, packageable)
+
+        self.assertNotIn("SUPER_SECRET_ENV", str(ctx.exception))
+        self.assertNotIn("SUPER_SECRET_ARG", str(ctx.exception))
 
     def test_rejects_unsupported_executable_spec(self) -> None:
         packageable = xm.Packageable(
@@ -242,6 +311,31 @@ class PackageTest(unittest.TestCase):
             pack_mock.call_args.args[0],
             {target_a: "out-a", target_b: "out-b", target_c: "out-c"},
         )
+
+    def test_raises_on_bazel_output_count_mismatch(self) -> None:
+        target_a = bazel_client.BazelTarget(label="//a:img", bazel_args=("--opt",))
+        target_b = bazel_client.BazelTarget(label="//b:img", bazel_args=("--opt",))
+        packageable = xm.Packageable(
+            executable_spec=xm.BazelContainer(label="//a:img"),
+            executor_spec=executor.KubernetesJobExecutorSpec(),
+        )
+        fake_service = mock.MagicMock()
+        fake_service.build_targets.return_value = types.SimpleNamespace(resources=["out-a"])
+
+        with (
+            mock.patch.object(
+                router.bazel_tools,
+                "collect_bazel_targets",
+                return_value=[target_a, target_b],
+            ),
+            mock.patch.object(
+                router.bazel_tools,
+                "local_bazel_service",
+                return_value=fake_service,
+            ),
+        ):
+            with self.assertRaises(ValueError):
+                router.package([packageable])
 
 
 if __name__ == "__main__":

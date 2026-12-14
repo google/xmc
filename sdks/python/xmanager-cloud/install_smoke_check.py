@@ -129,9 +129,14 @@ def environment_failures() -> dict[str, str]:
     """
     failures: dict[str, str] = {}
     try:
-        metadata.version("xmanager")
+        installed = metadata.version("xmanager")
     except metadata.PackageNotFoundError:
         failures["xmanager"] = "must be installed (>=0.9.0rc1), but is missing"
+    except KeyError:
+        failures["xmanager"] = "installed distribution has no Version metadata"
+    else:
+        if not installed:
+            failures["xmanager"] = "installed distribution has empty Version metadata"
     for name in _CONSOLE_SCRIPTS:
         failures.update(console_script_failures(name))
     return failures
@@ -189,6 +194,10 @@ def version_failures() -> dict[str, str]:
         expected = metadata.version(_DISTRIBUTION)
     except metadata.PackageNotFoundError:
         return {label: f"{_DISTRIBUTION} is not installed"}
+    except KeyError:
+        return {label: f"{_DISTRIBUTION} has no Version metadata"}
+    if not expected:
+        return {label: f"{_DISTRIBUTION} has empty Version metadata"}
     try:
         module = importlib.import_module("xmanager_cloud")
     except Exception as err:

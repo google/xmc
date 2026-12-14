@@ -20,6 +20,7 @@ import collections
 import copy
 import datetime
 import os
+import re
 from collections.abc import Sequence
 
 from xmanager import xm
@@ -29,6 +30,49 @@ from xmanager.xm_local.packaging import bazel_tools, cloud as cloud_packaging
 
 from xm_cloud import executor
 
+_CONTROL_OR_SPACE_RE = re.compile(r"[\x00-\x1f\x7f\s]")
+_OCI_TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
+_UNSAFE_TAG_CHARS_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+
+
+def _validate_registry(registry: str) -> str:
+    """Validates and normalizes a container registry prefix."""
+    cleaned = registry.rstrip("/")
+    if not cleaned or _CONTROL_OR_SPACE_RE.search(cleaned) or "@" in cleaned:
+        raise ValueError(f"Invalid container_registry: {registry!r}")
+    return cleaned
+
+
+def _validate_image_name(image_name: str) -> str:
+    """Validates a container image name component."""
+    if (
+        not image_name
+        or _CONTROL_OR_SPACE_RE.search(image_name)
+        or "@" in image_name
+        or ":" in image_name
+        or image_name.startswith("/")
+        or image_name.endswith("/")
+    ):
+        raise ValueError(f"Invalid image_name: {image_name!r}")
+    return image_name
+
+
+def _validate_image_tag(image_tag: str) -> str:
+    """Validates an explicit OCI container image tag."""
+    if not _OCI_TAG_RE.match(image_tag):
+        raise ValueError(f"Invalid image_tag: {image_tag!r}")
+    return image_tag
+
+
+def _default_image_tag() -> str:
+    """Builds a safe OCI image tag from the current timestamp and sanitized USER."""
+    timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    raw_user = os.environ.get("USER") or ""
+    sanitized_user = _UNSAFE_TAG_CHARS_RE.sub("-", raw_user).strip(".-")
+    if not sanitized_user:
+        return timestamp
+    return f"{timestamp}-{sanitized_user}"[:128]
+
 
 def _get_push_image_tag(packageable: xm.Packageable) -> str | None:
     """Gets the push_image_tag from the packageable's executor spec."""
@@ -37,13 +81,14 @@ def _get_push_image_tag(packageable: xm.Packageable) -> str | None:
     executor_spec = packageable.executor_spec
     if not executor_spec.container_registry:
         return None
-    image_name = executor_spec.image_name or packageable.executable_spec.name
-    default_image_tag = (
-        f"{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}-{os.environ.get('USER')}"
+    registry = _validate_registry(executor_spec.container_registry)
+    image_name = _validate_image_name(executor_spec.image_name or packageable.executable_spec.name)
+    image_tag = (
+        _validate_image_tag(executor_spec.image_tag)
+        if executor_spec.image_tag is not None
+        else _default_image_tag()
     )
-    image_tag = executor_spec.image_tag or default_image_tag
-
-    return f"{executor_spec.container_registry}/{image_name}:{image_tag}"
+    return f"{registry}/{image_name}:{image_tag}"
 
 
 def _convert_to_local_executor_spec(packageable: xm.Packageable) -> xm.Packageable:
@@ -73,8 +118,9 @@ def _packaging_router(
             packageable = _convert_to_local_executor_spec(packageable)
         case _:
             raise TypeError(
-                f"Unsupported executor specification: {packageable.executor_spec!r}. "
-                f"Packageable: {packageable!r}"
+                "Unsupported executor specification: "
+                f"{type(packageable.executor_spec).__qualname__} "
+                f"(executable_spec: {type(packageable.executable_spec).__qualname__})"
             )
 
     match packageable.executable_spec:
@@ -85,10 +131,10 @@ def _packaging_router(
                 packageable.executable_spec,
             )
         case _:
-            # TODO: b/465509423 - fix support for other packageable types.
+            # TODO: fix support for other packageable types.
             raise TypeError(
                 "Unsupported packageable type for KubernetesJobExecutorSpec: "
-                f"{packageable.executable_spec!r}"
+                f"{type(packageable.executable_spec).__qualname__}"
             )
 
 
@@ -96,7 +142,20 @@ _ArgsToTargets = dict[tuple[str, ...], list[bazel_client.BazelTarget]]
 
 
 def package(packageables: Sequence[xm.Packageable]) -> Sequence[xm.Executable]:
-    """Routes packageables to an appropriate packaging mechanism."""
+    """Routes packageables to an appropriate packaging mechanism.
+
+    Args:
+        packageables: Packageables targeting `KubernetesJobExecutorSpec`.
+
+    Returns:
+        Packaged `xm.Executable` objects in the same order as `packageables`.
+
+    Raises:
+        TypeError: If a packageable has an unsupported `executor_spec` or
+            `executable_spec`.
+        ValueError: If image reference fields are invalid or Bazel returns a
+            mismatched number of build outputs.
+    """
     built_targets: bazel_tools.TargetOutputs = {}
     bazel_targets = bazel_tools.collect_bazel_targets(packageables)
 
@@ -112,7 +171,7 @@ def package(packageables: Sequence[xm.Packageable]) -> Sequence[xm.Executable]:
                 labels=tuple(target.label for target in targets),
                 bazel_args=args,
             )
-            for target, output in zip(targets, outputs.resources, strict=False):
+            for target, output in zip(targets, outputs.resources, strict=True):
                 built_targets[target] = output
 
     return [_packaging_router(built_targets, packageable) for packageable in packageables]
