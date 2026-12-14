@@ -22,7 +22,10 @@ import datetime
 import functools
 import itertools
 import logging
+import math
 import os
+import re
+import sys
 import threading
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from concurrent import futures
@@ -31,7 +34,6 @@ from typing import Any, cast, overload
 
 import attr
 import termcolor
-from absl import flags
 from google.longrunning import operations_pb2
 from google.protobuf import field_mask_pb2
 from xmanager import xm
@@ -59,15 +61,26 @@ from xm_cloud import (
     executor as xm_cloud_executor,
     snapshot_code,
 )
+from xm_cloud.cli import terminal_text
 from xm_cloud.packaging import router as packaging_router
 
 _logger = logging.getLogger(__name__)
 
-FLAGS = flags.FLAGS
 _WELCOME_MESSAGE = """
 Welcome to XManager on Cloud!"""
 
 _DEFAULT_QUEUE_NAME = "cpu-queue"
+_DEFAULT_RPC_TIMEOUT_SECONDS = 30.0
+_MAX_LIST_PAGES = 1000
+_MAX_INT32 = (1 << 31) - 1
+_MAX_INT64 = (1 << 63) - 1
+_QUEUE_NAME_RE = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", re.ASCII)
+_EXPERIMENT_NAME_RE = re.compile(r"experiments/([1-9][0-9]*)", re.ASCII)
+_WORK_UNIT_NAME_RE = re.compile(r"experiments/([1-9][0-9]*)/workUnits/([1-9][0-9]*)", re.ASCII)
+_WORK_UNIT_OP_NAME_RE = re.compile(
+    r"(experiments/[1-9][0-9]*/workUnits/[1-9][0-9]*)/operations/[^/\s]+",
+    re.ASCII,
+)
 
 _TPU_TYPE_TO_GKE_ACCELERATOR = {
     xm.ResourceType.TPU_V4: "tpu-v4-podslice",
@@ -76,6 +89,32 @@ _TPU_TYPE_TO_GKE_ACCELERATOR = {
     xm.ResourceType.TPU_V6E: "tpu-v6e-slice",
     xm.ResourceType.TPU_V7X: "tpu7x-standard-4t",
 }
+
+
+def _validate_positive_id(value: int, field_name: str) -> int:
+    """Validates a positive int64 experiment or work-unit ID."""
+    if isinstance(value, bool) or not isinstance(value, int) or not (1 <= value <= _MAX_INT64):
+        raise ValueError(f"Invalid {field_name}: must be an integer between 1 and {_MAX_INT64}.")
+    return value
+
+
+def _parse_experiment_id(experiment_name: str) -> int:
+    """Parses a positive int64 XID from a canonical `experiments/{XID}` name."""
+    match = _EXPERIMENT_NAME_RE.fullmatch(experiment_name)
+    if match is None:
+        raise ValueError("Invalid experiment resource name: expected 'experiments/<positive-int>'.")
+    return _validate_positive_id(int(match.group(1)), "experiment_id")
+
+
+def _parse_work_unit_id(work_unit_name: str) -> int:
+    """Parses a positive int64 WID from `experiments/{XID}/workUnits/{WID}`."""
+    match = _WORK_UNIT_NAME_RE.fullmatch(work_unit_name)
+    if match is None:
+        raise ValueError(
+            "Invalid work unit resource name: expected "
+            "'experiments/<positive-int>/workUnits/<positive-int>'."
+        )
+    return _validate_positive_id(int(match.group(2)), "work_unit_id")
 
 
 def _tpu_type_to_gke_accelerator(
@@ -104,14 +143,20 @@ def _tpu_type_to_gke_accelerator(
     raise ValueError(f"Unsupported TPU type for GKE: {resource_type!r}")
 
 
-def _get_xmanager_ui_url() -> str:
-    return os.environ.get("XMANAGER_UI_URL", "")
-
-
 def _get_kueue_queue_name() -> str:
-    if env_var := os.environ.get("XMANAGER_CPU_QUEUE_NAME"):
-        return env_var
-    return _DEFAULT_QUEUE_NAME
+    """Returns the validated Kueue queue name from `XMANAGER_CPU_QUEUE_NAME` or default."""
+    raw = os.environ.get("XMANAGER_CPU_QUEUE_NAME")
+    if raw is None:
+        return _DEFAULT_QUEUE_NAME
+    stripped = raw.strip()
+    if not stripped:
+        return _DEFAULT_QUEUE_NAME
+    if not _QUEUE_NAME_RE.fullmatch(stripped):
+        raise ValueError(
+            "Invalid XMANAGER_CPU_QUEUE_NAME: must be a lowercase ASCII DNS label/subdomain "
+            "without whitespace or control characters."
+        )
+    return stripped
 
 
 def _default_scheduling_constraints() -> work_unit_pb2.SchedulingConstraints:
@@ -190,6 +235,18 @@ class XManagerCloudExperiment(xm.Experiment):
         *,
         _pending_request: _PendingExperimentRequest | None = None,
     ) -> None:
+        """Initializes an experiment handle from a server proto or pending request.
+
+        Args:
+            experiment_state_stub: Experiment State Server gRPC client.
+            experiment_proto: Already-materialized Experiment protobuf message.
+            id_predictor: Optional local work-unit ID predictor.
+            _pending_request: Deferred CreateExperiment metadata when lazy.
+
+        Raises:
+            ValueError: If neither or both of `experiment_proto` and
+                `_pending_request` are provided.
+        """
         super().__init__()
         if (experiment_proto is None) == (_pending_request is None):
             raise ValueError("Exactly one of experiment_proto or _pending_request must be set.")
@@ -203,6 +260,22 @@ class XManagerCloudExperiment(xm.Experiment):
     def _get_experiment_proto(self) -> experiment_pb2.Experiment:
         """Returns the server-backed experiment proto, creating it if pending."""
         return self._ensure_experiment_created()
+
+    def _build_work_unit_from_proto(
+        self,
+        work_unit_proto: work_unit_pb2.WorkUnit,
+    ) -> XManagerCloudWorkUnit:
+        """Constructs an `XManagerCloudWorkUnit` bound to this experiment."""
+        return XManagerCloudWorkUnit(
+            experiment=self,
+            create_task=self._create_task,
+            experiment_state_stub=self._experiment_state_stub,
+            work_unit_id_predictor=self._id_predictor,
+            settings=_get_settings_from_work_unit_proto(work_unit_proto),
+            identity=None,
+            args=None,
+            work_unit_proto=work_unit_proto,
+        )
 
     def _ensure_experiment_created(
         self,
@@ -234,7 +307,10 @@ class XManagerCloudExperiment(xm.Experiment):
                 notes=self._pending_request.notes,
                 study_config=study_config,
             )
-            experiment_proto = self._experiment_state_stub.create_experiment(request=request)
+            experiment_proto = self._experiment_state_stub.create_experiment(
+                request=request,
+                timeout=_DEFAULT_RPC_TIMEOUT_SECONDS,
+            )
             self._experiment_proto = experiment_proto
             self._pending_request = None
             self._is_study = study_config is not None
@@ -253,10 +329,7 @@ class XManagerCloudExperiment(xm.Experiment):
     @property
     def id(self) -> int:
         """The unique ID of the experiment (a.k.a. XID)."""
-        return self._parse_experiment_id(self._get_experiment_proto().name)
-
-    def _parse_experiment_id(self, experiment_name: str) -> int:
-        return int(experiment_name.split("/")[-1])
+        return _parse_experiment_id(self._get_experiment_proto().name)
 
     @property
     def resource_name(self) -> str:
@@ -309,22 +382,30 @@ class XManagerCloudExperiment(xm.Experiment):
 
         Returns:
             A mapping from work unit ID to WorkUnit.
+
+        Raises:
+            RuntimeError: If the server repeats a pagination token or exceeds
+                the maximum page limit.
         """
         all_work_units: list[xm.WorkUnit] = []
         next_page_token: str | None = None
-        while True:
+        seen_tokens: set[str] = set()
+        for _ in range(_MAX_LIST_PAGES):
             work_units, next_page_token = self._list_work_units(
                 filter_query=None,
                 strongly_consistent=False,
                 page_token=next_page_token,
             )
             all_work_units.extend(work_units)
-            if next_page_token is None:
-                break
-        return {work_unit.work_unit_id: work_unit for work_unit in all_work_units}
+            if not next_page_token:
+                return {work_unit.work_unit_id: work_unit for work_unit in all_work_units}
+            if next_page_token in seen_tokens:
+                raise RuntimeError("ListWorkUnits returned a repeated next_page_token.")
+            seen_tokens.add(next_page_token)
+        raise RuntimeError(f"ListWorkUnits exceeded maximum page limit ({_MAX_LIST_PAGES}).")
 
     def get_work_unit_count(self) -> int:
-        """Number of work units on the first page of the experiment."""
+        """Returns the total number of work units across all pages of the experiment."""
         return len(self.list_all_work_units())
 
     @overload
@@ -498,6 +579,8 @@ class XManagerCloudExperiment(xm.Experiment):
             RuntimeError: If called outside of the experiment context, or from the
                 thread running the experiment's event loop.
             TimeoutError: If the work unit is not launched within `timeout` seconds.
+            ValueError: If unsupported work-unit or study arguments are supplied.
+            TypeError: If `job` is not a supported job or `Study` type.
         """
         self._check_can_block_on_event_loop()
         if isinstance(job, xm_cloud_study.Study):
@@ -548,9 +631,13 @@ class XManagerCloudExperiment(xm.Experiment):
             page_size=page_size,
         )
         if strongly_consistent:
-            response = self._experiment_state_stub.list_work_units(request)
+            response = self._experiment_state_stub.list_work_units(
+                request, timeout=_DEFAULT_RPC_TIMEOUT_SECONDS
+            )
         else:
-            response = self._experiment_state_stub.search_work_units(request)
+            response = self._experiment_state_stub.search_work_units(
+                request, timeout=_DEFAULT_RPC_TIMEOUT_SECONDS
+            )
 
         experiment_proto = self._get_experiment_proto()
         work_units = [
@@ -574,7 +661,6 @@ class XManagerCloudExperiment(xm.Experiment):
         acls: xid_messages_pb2.XidAcls | None = None,
     ) -> None:
         """Updates the experiment in the Experiment State Server database."""
-        stub = experiment_state_api.get_experiment_state_api()
         kwargs: dict[str, Any] = {
             "title": title,
             "priority": priority,
@@ -584,31 +670,48 @@ class XManagerCloudExperiment(xm.Experiment):
             "acls": acls,
         }
         paths = [name for name, value in kwargs.items() if value is not None]
-        updated_proto = stub.update_experiment(
+        updated_proto = self._experiment_state_stub.update_experiment(
             experiment_state_service_pb2.UpdateExperimentRequest(
                 experiment=experiment_pb2.Experiment(
                     name=f"experiments/{self.id}",
                     **kwargs,
                 ),
                 update_mask=field_mask_pb2.FieldMask(paths=paths),
-            )
+            ),
+            timeout=_DEFAULT_RPC_TIMEOUT_SECONDS,
         )
         self._experiment_proto = updated_proto
 
     def set_title(self, title: str) -> None:
-        """Sets the title of the experiment."""
+        """Sets the title of the experiment.
+
+        Args:
+            title: New experiment title.
+        """
         self._update_experiment(title=title)
 
     def set_priority(self, priority: priority_pb2.Priority) -> None:
-        """Sets the priority of the experiment."""
+        """Sets the priority of the experiment.
+
+        Args:
+            priority: New experiment priority.
+        """
         self._update_experiment(priority=priority)
 
     def set_notes(self, notes: str) -> None:
-        """Sets the notes of the experiment."""
+        """Sets the notes of the experiment.
+
+        Args:
+            notes: New experiment notes text.
+        """
         self._update_experiment(notes=notes)
 
     def set_acls(self, acls: xid_messages_pb2.XidAcls) -> None:
-        """Sets the ACLs of the experiment."""
+        """Sets the ACLs of the experiment.
+
+        Args:
+            acls: New access control list protobuf message.
+        """
         self._update_experiment(acls=acls)
 
     # Methods for updating the tags of the experiment.
@@ -631,7 +734,11 @@ class XManagerCloudExperiment(xm.Experiment):
         self._update_experiment(tags=list(itertools.chain(existing_tags, tags)))
 
     def remove_tags(self, tags_to_remove: Sequence[str]) -> None:
-        """Removes specified tags from the experiment, if present."""
+        """Removes specified tags from the experiment, if present.
+
+        Args:
+            tags_to_remove: Tag strings to remove from the experiment.
+        """
         existing_tags = self._get_experiment_proto().tags
         self._update_experiment(
             tags=[tag for tag in existing_tags if tag not in tags_to_remove],
@@ -657,7 +764,11 @@ class XManagerCloudExperiment(xm.Experiment):
         self._update_experiment(urls=list(itertools.chain(existing_urls, urls)))
 
     def remove_urls(self, urls_to_remove: Sequence[url_pb2.Url]) -> None:
-        """Removes URLs from the experiment, if present."""
+        """Removes URLs from the experiment, if present.
+
+        Args:
+            urls_to_remove: URL messages to remove from the experiment.
+        """
         existing_urls = self._get_experiment_proto().urls
         self._update_experiment(
             urls=[url for url in existing_urls if url not in urls_to_remove],
@@ -714,27 +825,37 @@ class XManagerCloudExperiment(xm.Experiment):
         self,
         title: str,
         charts: Sequence[dashboard.Chart | Any] | None = None,
+        *,
+        work_unit_id: int | None = None,
         **kwargs: Any,
     ) -> dashboard.Dashboard:
         """Creates a standalone dashboard referencing this experiment.
 
-        If charts is not specified, a default chart referencing this experiment (id)
-        with a default plot will be created automatically.
+        If charts is not specified, a default chart referencing this experiment
+        and work unit (defaulting to `wid=1`) with a default plot is created.
 
         Args:
             title: Display title of the dashboard.
             charts: Optional sequence of charts. Each chart references an experiment.
+            work_unit_id: Optional work unit ID for the default chart when `charts`
+                is omitted (defaults to `1`).
             **kwargs: Additional dashboard properties.
 
         Returns:
             The created Dashboard wrapper instance.
         """
         if not charts:
+            default_wid = (
+                _validate_positive_id(work_unit_id, "work_unit_id")
+                if work_unit_id is not None
+                else 1
+            )
             default_plot = dashboard.create_plot(title=f"Experiment {self.id} Main Metric")
             default_chart = dashboard.create_chart(
                 title=f"Experiment {self.id} Chart",
                 experiment_id=self.id,
                 plots=[default_plot],
+                wid=default_wid,
             )
             charts = [default_chart]
         return dashboard.create_dashboard(
@@ -743,9 +864,20 @@ class XManagerCloudExperiment(xm.Experiment):
             **kwargs,
         )
 
-    def list_dashboards(self) -> Sequence[dashboard.Dashboard]:
-        """Lists standalone dashboards that contain a chart referencing this experiment."""
-        return dashboard.list_dashboards(filter_query=f"charts.experiment_id={self.id}")
+    def list_dashboards(
+        self,
+        *,
+        filter_query: str | None = None,
+    ) -> Sequence[dashboard.Dashboard]:
+        """Lists standalone dashboards from the Dashboard Service.
+
+        Args:
+            filter_query: Optional AIP-132 filter query over Dashboard fields.
+
+        Returns:
+            A sequence of matching `Dashboard` wrapper instances.
+        """
+        return dashboard.list_dashboards(filter_query=filter_query)
 
     # Other utility methods.
 
@@ -797,6 +929,13 @@ class XManagerCloudExperiment(xm.Experiment):
         result = snapshot_code.push_repo_state(self.id)
         user_command = snapshot_code.find_user_command()
         if result.commit_url is not None:
+            command_str = " ".join(user_command).strip()
+            extra_kwargs: dict[str, Any] = {}
+            if command_str:
+                extra_kwargs["additional_info"] = artifact_pb2.Artifact.AdditionalInfo(
+                    title="User launch command",
+                    code_block=command_str,
+                )
             self.create_artifact(
                 url=url_pb2.Url(
                     url=result.commit_url,
@@ -805,25 +944,23 @@ class XManagerCloudExperiment(xm.Experiment):
                 ),
                 data_type=artifact_pb2.Artifact.DataType.CODE_SOURCE,
                 lifecycle_phase=artifact_pb2.Artifact.LifecyclePhase.INPUT,
-                additional_info=artifact_pb2.Artifact.AdditionalInfo(
-                    title="User launch command",
-                    code_block=" ".join(user_command),
-                ),
+                **extra_kwargs,
             )
         launch_script_snapshot = snapshot_code.snapshot_launch_script(result)
-        self.create_artifact(
-            url=url_pb2.Url(
-                url=launch_script_snapshot.launch_script_url,
-                display_name="Launch script",
-                icon="code",
-            ),
-            data_type=artifact_pb2.Artifact.DataType.CODE_SOURCE,
-            lifecycle_phase=artifact_pb2.Artifact.LifecyclePhase.INPUT,
-            additional_info=artifact_pb2.Artifact.AdditionalInfo(
-                title=launch_script_snapshot.launch_script_path,
-                code_block=launch_script_snapshot.launch_script_content,
-            ),
-        )
+        if launch_script_snapshot.launch_script_content:
+            self.create_artifact(
+                url=url_pb2.Url(
+                    url=launch_script_snapshot.launch_script_url,
+                    display_name="Launch script",
+                    icon="code",
+                ),
+                data_type=artifact_pb2.Artifact.DataType.CODE_SOURCE,
+                lifecycle_phase=artifact_pb2.Artifact.LifecyclePhase.INPUT,
+                additional_info=artifact_pb2.Artifact.AdditionalInfo(
+                    title=launch_script_snapshot.launch_script_path,
+                    code_block=launch_script_snapshot.launch_script_content,
+                ),
+            )
 
     def list_status_messages(
         self,
@@ -854,11 +991,16 @@ class XManagerCloudExperiment(xm.Experiment):
         )
 
     def _print_experiment_link(self) -> None:
-        print()
-        print(f"Launched experiment {self.id} {self.title!r}.")
-        if ui_url := _get_xmanager_ui_url():
-            print()
-            print(f"XManager UI: {ui_url}/{self.resource_name}")
+        safe_title = terminal_text.escape_nonprintable(self.title)
+        terminal_text.write(sys.stdout, f"\nLaunched experiment {self.id} {safe_title!r}.\n")
+        try:
+            ui_url = artifact._get_xmanager_ui_url()  # noqa: SLF001
+        except ValueError:
+            _logger.warning("Skipping XManager UI link: invalid XMANAGER_UI_URL.")
+            return
+        if ui_url:
+            safe_resource = terminal_text.escape_nonprintable(self.resource_name)
+            terminal_text.write(sys.stdout, f"\nXManager UI: {ui_url}/{safe_resource}\n")
 
     def _update_experiment_launch_state(
         self,
@@ -872,7 +1014,8 @@ class XManagerCloudExperiment(xm.Experiment):
             experiment_state_service_pb2.UpdateExperimentLaunchStateRequest(
                 name=self.resource_name,
                 launch_state=launch_state,
-            )
+            ),
+            timeout=_DEFAULT_RPC_TIMEOUT_SECONDS,
         )
 
     def _validate_added_roles(self) -> None:
@@ -981,10 +1124,14 @@ def _log_status_warning(experiment_proto: experiment_pb2.Experiment) -> None:
     message = experiment_proto.status.structured_status_message
     if message.severity != warning_severity:
         return
+    safe_name = terminal_text.escape_nonprintable(str(experiment_proto.name)).replace("\n", "\\n")
+    safe_text = terminal_text.escape_nonprintable(str(message.user_facing_text)).replace(
+        "\n", "\\n"
+    )
     _logger.warning(
         "Experiment %s was created with a warning: %s",
-        experiment_proto.name,
-        message.user_facing_text,
+        safe_name,
+        safe_text,
     )
 
 
@@ -1039,11 +1186,23 @@ def create_experiment(
 def _parse_work_unit_name_from_operation(
     operation: operations_pb2.Operation,
 ) -> str:
-    """Parses the work unit name from the operation."""
-    # The operation name is of the form
-    # `experiments/{XID}/workUnits/{WID}/operations/{operation_id}`, so we just
-    # need to remove the /operations/{operation_id} suffix.
-    return cast(str, operation.name.split("/operations")[0])
+    """Parses the canonical work unit name from an LRO operation name."""
+    match = _WORK_UNIT_OP_NAME_RE.fullmatch(operation.name)
+    if match is None:
+        raise ValueError(
+            "Invalid work unit operation name: expected "
+            "'experiments/<id>/workUnits/<id>/operations/<op_id>'."
+        )
+    return match.group(1)
+
+
+def _validate_positive_quantity(value: Any, name: str, max_value: int) -> int:
+    """Validates a finite positive numeric resource quantity within bounds."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"Invalid {name} quantity: must be a finite positive number.")
+    if not math.isfinite(value) or value <= 0 or value > max_value:
+        raise ValueError(f"Invalid {name} quantity: must be between 1 and {max_value}.")
+    return int(value)
 
 
 def _convert_requirements_to_resource_set(
@@ -1054,14 +1213,25 @@ def _convert_requirements_to_resource_set(
     error_message = (
         f"Exactly one of (CPU and Memory), GPU, or TPU must be specified, got {requirements}"
     )
-    if len(requirements) > 2:
+    if not requirements or len(requirements) > 2:
         raise ValueError(error_message)
     if len(requirements) == 2:
         if xm.ResourceType.CPU in requirements and xm.ResourceType.MEMORY in requirements:
+            cpu_raw = requirements[xm.ResourceType.CPU]
+            if isinstance(cpu_raw, bool) or not isinstance(cpu_raw, (int, float)):
+                raise ValueError("Invalid CPU quantity: must be a finite positive number.")
+            if not math.isfinite(cpu_raw) or cpu_raw <= 0:
+                raise ValueError("Invalid CPU quantity: must be positive and finite.")
+            cpu_millicores = _validate_positive_quantity(
+                cpu_raw * 1000, "CPU millicores", _MAX_INT32
+            )
+            memory_bytes = _validate_positive_quantity(
+                requirements[xm.ResourceType.MEMORY], "memory_bytes", _MAX_INT64
+            )
             return resources_pb2.ResourceSet(
                 cpu_resources=resources_pb2.CpuResources(
-                    cpu_millicores=int(requirements[xm.ResourceType.CPU] * 1000),
-                    memory_bytes=int(requirements[xm.ResourceType.MEMORY]),
+                    cpu_millicores=cpu_millicores,
+                    memory_bytes=memory_bytes,
                 ),
             )
         raise ValueError(error_message)
@@ -1070,7 +1240,7 @@ def _convert_requirements_to_resource_set(
         return resources_pb2.ResourceSet(
             gpu_resources=resources_pb2.GpuResources(
                 type=str(resource_type),
-                count=int(count),
+                count=_validate_positive_quantity(count, "GPU count", _MAX_INT32),
             ),
         )
     if resource_type in xm.resources.TpuType:
@@ -1084,6 +1254,36 @@ def _convert_requirements_to_resource_set(
             ),
         )
     raise ValueError(error_message)
+
+
+def _extract_extra_proto_fields(
+    source: Any,
+    descriptor: Any,
+    excluded_fields: frozenset[str],
+) -> dict[str, Any]:
+    """Copies non-None attributes matching proto fields outside `excluded_fields`."""
+    kwargs: dict[str, Any] = {}
+    for field in descriptor.fields:
+        if field.name in excluded_fields:
+            continue
+        val = getattr(source, field.name, None)
+        if val is not None:
+            kwargs[field.name] = val
+    return kwargs
+
+
+_EXPLICIT_EXECUTABLE_FIELDS = frozenset({"resources", "docker_image", "args", "env_vars"})
+_EXPLICIT_JOB_FIELDS = frozenset(
+    {
+        "name",
+        "spec",
+        "dependency_order",
+        "replicas",
+        "annotations",
+        "retry_limit",
+        "active_deadline_seconds",
+    }
+)
 
 
 def _convert_xm_job_to_ess_job(
@@ -1114,15 +1314,9 @@ def _convert_xm_job_to_ess_job(
             ),
         )
 
-    explicit_executable_fields = {"resources", "docker_image", "args", "env_vars"}
-    executable_proto_kwargs = {}
-    for field in work_unit_pb2.ExecutableSpec.DESCRIPTOR.fields:
-        if field.name in explicit_executable_fields:
-            continue
-        val = getattr(job.executable, field.name, None)
-        if val is not None:
-            executable_proto_kwargs[field.name] = val
-
+    executable_proto_kwargs = _extract_extra_proto_fields(
+        job.executable, work_unit_pb2.ExecutableSpec.DESCRIPTOR, _EXPLICIT_EXECUTABLE_FIELDS
+    )
     spec = work_unit_pb2.ExecutableSpec(
         resources=resources,
         docker_image=job.executable.image_path,
@@ -1131,24 +1325,9 @@ def _convert_xm_job_to_ess_job(
         **executable_proto_kwargs,
     )
 
-    explicit_job_fields = {
-        "name",
-        "spec",
-        "dependency_order",
-        "replicas",
-        "annotations",
-        "retry_limit",
-        "active_deadline_seconds",
-    }
-    job_proto_kwargs = {}
-    # Map Executor fields to KubernetesJob fields.
-    for field in work_unit_pb2.KubernetesJob.DESCRIPTOR.fields:
-        if field.name in explicit_job_fields:
-            continue
-        val = getattr(job.executor, field.name, None)
-        if val is not None:
-            job_proto_kwargs[field.name] = val
-
+    job_proto_kwargs = _extract_extra_proto_fields(
+        executor, work_unit_pb2.KubernetesJob.DESCRIPTOR, _EXPLICIT_JOB_FIELDS
+    )
     return work_unit_pb2.KubernetesJob(
         name=job.name,
         spec=spec,
@@ -1199,6 +1378,18 @@ class XManagerCloudWorkUnit(xm.WorkUnit):
         args: Mapping[str, Any] | None = None,
         work_unit_proto: work_unit_pb2.WorkUnit | None = None,
     ) -> None:
+        """Initializes a work unit handle for an XManager on Cloud experiment.
+
+        Args:
+            experiment: Owning experiment instance.
+            create_task: Experiment background-loop task scheduler.
+            experiment_state_stub: Experiment State Server gRPC client.
+            settings: Work unit scheduling and metadata settings.
+            work_unit_id_predictor: Optional local ID predictor for pre-launch IDs.
+            identity: Optional unique work unit identity string.
+            args: Optional job arguments mapping.
+            work_unit_proto: Optional existing WorkUnit protobuf message.
+        """
         super().__init__(
             experiment=experiment,
             create_task=create_task,
@@ -1215,7 +1406,7 @@ class XManagerCloudWorkUnit(xm.WorkUnit):
 
         if work_unit_proto and work_unit_proto.name:
             self._resource_name: str | None = work_unit_proto.name
-            self._work_unit_id: int | None = self._parse_work_unit_id(work_unit_proto.name)
+            self._work_unit_id: int | None = _parse_work_unit_id(work_unit_proto.name)
         elif self._work_unit_id_predictor is not None:
             self._work_unit_id = self._work_unit_id_predictor.reserve_id()
             self._resource_name = (
@@ -1229,7 +1420,11 @@ class XManagerCloudWorkUnit(xm.WorkUnit):
 
     @property
     def work_unit_id(self) -> int:
-        """The unique ID of the work unit."""
+        """The unique ID of the work unit.
+
+        Raises:
+            RuntimeError: If the work unit ID is not yet known.
+        """
         if self._work_unit_id is not None:
             return self._work_unit_id
         raise RuntimeError(
@@ -1275,11 +1470,12 @@ class XManagerCloudWorkUnit(xm.WorkUnit):
         updated_proto = self._experiment_state_stub.update_work_unit(
             experiment_state_service_pb2.UpdateWorkUnitRequest(
                 work_unit=work_unit_pb2.WorkUnit(
-                    name=self._resource_name,
+                    name=self.experiment_unit_name,
                     **kwargs,
                 ),
                 update_mask=field_mask_pb2.FieldMask(paths=paths),
-            )
+            ),
+            timeout=_DEFAULT_RPC_TIMEOUT_SECONDS,
         )
         self._work_unit_proto = updated_proto
 
@@ -1287,11 +1483,19 @@ class XManagerCloudWorkUnit(xm.WorkUnit):
         self,
         priority: priority_pb2.Priority,
     ) -> None:
-        """Sets the priority of the work unit."""
+        """Sets the priority of the work unit.
+
+        Args:
+            priority: New work unit priority.
+        """
         self._update_work_unit(priority=priority)
 
     def set_notes(self, notes: str) -> None:
-        """Sets the notes of the work unit."""
+        """Sets the notes of the work unit.
+
+        Args:
+            notes: New work unit notes text.
+        """
         self._update_work_unit(notes=notes)
 
     def _current_tags(self) -> list[str]:
@@ -1334,7 +1538,11 @@ class XManagerCloudWorkUnit(xm.WorkUnit):
         self._update_work_unit(tags=list(itertools.chain(existing_tags, tags)))
 
     def remove_tags(self, tags_to_remove: Sequence[str]) -> None:
-        """Removes specified tags from the work unit, if present."""
+        """Removes specified tags from the work unit, if present.
+
+        Args:
+            tags_to_remove: Tag strings to remove from the work unit.
+        """
         existing_tags = self._current_tags()
         self._update_work_unit(
             tags=[tag for tag in existing_tags if tag not in tags_to_remove],
@@ -1360,7 +1568,11 @@ class XManagerCloudWorkUnit(xm.WorkUnit):
         self._update_work_unit(urls=list(itertools.chain(existing_urls, urls)))
 
     def remove_urls(self, urls_to_remove: Sequence[url_pb2.Url]) -> None:
-        """Removes URLs from the work unit, if present."""
+        """Removes URLs from the work unit, if present.
+
+        Args:
+            urls_to_remove: URL messages to remove from the work unit.
+        """
         existing_urls = self._current_urls()
         self._update_work_unit(
             urls=[url for url in existing_urls if url not in urls_to_remove],
@@ -1444,10 +1656,11 @@ class XManagerCloudWorkUnit(xm.WorkUnit):
                     notes=self._settings.notes,
                     urls=self._settings.urls,
                 ),
-            )
+            ),
+            timeout=_DEFAULT_RPC_TIMEOUT_SECONDS,
         )
         self._resource_name = _parse_work_unit_name_from_operation(self._work_unit_operation)
-        self._work_unit_id = self._parse_work_unit_id(self._resource_name)
+        self._work_unit_id = _parse_work_unit_id(self._resource_name)
 
     def list_status_messages(
         self,
@@ -1476,18 +1689,6 @@ class XManagerCloudWorkUnit(xm.WorkUnit):
             page_size=page_size,
             page_token=page_token,
         )
-
-    def _parse_work_unit_id(self, work_unit_name: str) -> int:
-        """Parses the work unit ID from the resource name.
-
-        Args:
-            work_unit_name: The resource name of the work unit
-                (i.e. experiments/{XID}/workUnits/{WID}).
-
-        Returns:
-            The work unit ID.
-        """
-        return int(work_unit_name.split("/")[-1])
 
 
 def _get_settings_from_work_unit_proto(
@@ -1522,45 +1723,61 @@ def _convert_ess_proto_to_xm_cloud_work_unit(
 ) -> XManagerCloudWorkUnit:
     """Returns the work unit for the given protos."""
     experiment = _convert_ess_proto_to_xm_cloud_experiment(stub, experiment_proto)
-    return XManagerCloudWorkUnit(
-        experiment=experiment,
-        create_task=experiment._create_task,  # noqa: SLF001
-        experiment_state_stub=stub,
-        work_unit_id_predictor=experiment._id_predictor,  # noqa: SLF001
-        settings=_get_settings_from_work_unit_proto(work_unit_proto),
-        identity=None,
-        args=None,
-        work_unit_proto=work_unit_proto,
-    )
+    return experiment._build_work_unit_from_proto(work_unit_proto)  # noqa: SLF001
 
 
 def get_experiment(
     experiment_id: int,
 ) -> XManagerCloudExperiment:
-    """Returns the experiment with the given ID."""
+    """Returns the experiment with the given ID.
+
+    Args:
+        experiment_id: Positive integer experiment ID (XID).
+
+    Returns:
+        The matching `XManagerCloudExperiment`.
+
+    Raises:
+        ValueError: If `experiment_id` is not a positive int64.
+    """
+    validated_id = _validate_positive_id(experiment_id, "experiment_id")
     stub = experiment_state_api.get_experiment_state_api()
     return _convert_ess_proto_to_xm_cloud_experiment(
         stub,
         stub.get_experiment(
-            experiment_state_service_pb2.GetExperimentRequest(name=f"experiments/{experiment_id}")
+            experiment_state_service_pb2.GetExperimentRequest(name=f"experiments/{validated_id}"),
+            timeout=_DEFAULT_RPC_TIMEOUT_SECONDS,
         ),
     )
 
 
 def get_work_unit(experiment_id: int, work_unit_id: int) -> XManagerCloudWorkUnit:
-    """Returns the work unit with the given ID."""
+    """Returns the work unit with the given ID.
+
+    Args:
+        experiment_id: Positive integer experiment ID (XID).
+        work_unit_id: Positive integer work unit ID (WID).
+
+    Returns:
+        The matching `XManagerCloudWorkUnit`.
+
+    Raises:
+        ValueError: If `experiment_id` or `work_unit_id` is not a positive int64.
+    """
+    validated_xid = _validate_positive_id(experiment_id, "experiment_id")
+    validated_wid = _validate_positive_id(work_unit_id, "work_unit_id")
     stub = experiment_state_api.get_experiment_state_api()
-    experiment = get_experiment(experiment_id)
+    experiment_proto = stub.get_experiment(
+        experiment_state_service_pb2.GetExperimentRequest(name=f"experiments/{validated_xid}"),
+        timeout=_DEFAULT_RPC_TIMEOUT_SECONDS,
+    )
     work_unit_proto = stub.get_work_unit(
         experiment_state_service_pb2.GetWorkUnitRequest(
-            name=f"experiments/{experiment_id}/workUnits/{work_unit_id}"
-        )
+            name=f"experiments/{validated_xid}/workUnits/{validated_wid}"
+        ),
+        timeout=_DEFAULT_RPC_TIMEOUT_SECONDS,
     )
-    return _convert_ess_proto_to_xm_cloud_work_unit(
-        stub,
-        experiment._get_experiment_proto(),  # noqa: SLF001
-        work_unit_proto,
-    )
+    return _convert_ess_proto_to_xm_cloud_work_unit(stub, experiment_proto, work_unit_proto)
 
 
 def get_current_experiment() -> XManagerCloudExperiment:
@@ -1587,16 +1804,21 @@ def get_current_experiment() -> XManagerCloudExperiment:
 
 
 def get_current_work_unit() -> XManagerCloudWorkUnit:
-    """Returns the current work unit, if it is an xm_cloud.XManagerCloudWorkUnit."""
+    """Returns the current work unit, if it is an xm_cloud.XManagerCloudWorkUnit.
+
+    Returns:
+        The current `XManagerCloudWorkUnit`.
+
+    Raises:
+        RuntimeError: If no current work unit is active or it is not an
+            `XManagerCloudWorkUnit`.
+    """
     current_work_unit = xm.core._current_experiment_unit.get(None)  # noqa: SLF001
     if current_work_unit:
         if not isinstance(current_work_unit, XManagerCloudWorkUnit):
             raise RuntimeError("Current work unit is not an XManagerCloudWorkUnit.")
         # Retrieve the up to date work unit proto from the backend.
-        return get_work_unit(
-            current_work_unit._experiment.id,  # noqa: SLF001
-            current_work_unit.work_unit_id,
-        )
+        return get_work_unit(current_work_unit.experiment.id, current_work_unit.work_unit_id)
     raise RuntimeError("No current work unit found.")
 
 
@@ -1626,9 +1848,9 @@ def list_experiments(
         page_size=page_size,
     )
     if strongly_consistent:
-        response = stub.list_experiments(request)
+        response = stub.list_experiments(request, timeout=_DEFAULT_RPC_TIMEOUT_SECONDS)
     else:
-        response = stub.search_experiments(request)
+        response = stub.search_experiments(request, timeout=_DEFAULT_RPC_TIMEOUT_SECONDS)
 
     experiments = [
         _convert_ess_proto_to_xm_cloud_experiment(stub, experiment)
@@ -1668,9 +1890,9 @@ def _list_status_messages(
         page_size=page_size,
     )
     if strongly_consistent:
-        response = stub.list_status_messages(request)
+        response = stub.list_status_messages(request, timeout=_DEFAULT_RPC_TIMEOUT_SECONDS)
     else:
-        response = stub.search_status_messages(request)
+        response = stub.search_status_messages(request, timeout=_DEFAULT_RPC_TIMEOUT_SECONDS)
     return list(response.status_messages), response.next_page_token
 
 

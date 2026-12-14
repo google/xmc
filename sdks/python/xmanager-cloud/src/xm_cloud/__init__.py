@@ -138,6 +138,17 @@ __all__ = [
 
 
 def __getattr__(name: str) -> Any:
+    """Lazily resolves public `xm_cloud` re-exports on first attribute access.
+
+    Args:
+        name: Requested attribute name on the `xm_cloud` package.
+
+    Returns:
+        The resolved class, function, or protobuf symbol.
+
+    Raises:
+        AttributeError: If `name` is not a public export of `xm_cloud`.
+    """
     target = _LAZY_EXPORTS.get(name)
     if target is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -148,4 +159,5 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
+    """Returns sorted attribute names including lazy public exports."""
     return sorted(set(globals()) | set(__all__))

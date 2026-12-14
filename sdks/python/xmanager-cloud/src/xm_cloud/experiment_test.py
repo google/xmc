@@ -14,8 +14,8 @@
 
 """Unit tests for xm_cloud.experiment and xm_cloud public re-exports.
 
-Bazel has no PyPI dependencies (`xmanager`, `attrs`, `termcolor`, `absl-py`,
-compiled protos), so this suite runs against the installed package in
+Bazel has no PyPI dependencies (`xmanager`, `attrs`, `termcolor`, compiled
+protos), so this suite runs against the installed package in
 `.github/workflows/xmanager-cloud-package.yml`.
 """
 
@@ -24,13 +24,15 @@ from __future__ import annotations
 import asyncio
 import datetime
 import importlib
+import io
 import os
 import types
+import unittest
 from typing import Any
 from unittest import mock
 
-from absl.testing import absltest, parameterized
 from google.longrunning import operations_pb2
+from google.protobuf import timestamp_pb2
 from xmanager import xm
 from xmanager.xm import id_predictor as xm_id_predictor
 from xmanager.xm_local import executables
@@ -38,17 +40,17 @@ from xmanager_cloud.experiment_state_server import experiment_state_api
 from xmanager_cloud.experiment_state_server.proto import (
     api_pb2 as experiment_state_service_pb2,
     experiment_pb2,
+    priority_pb2,
+    status_message_pb2,
     status_pb2,
     structured_message_pb2,
+    study_pb2,
     url_pb2,
     work_unit_pb2,
 )
 
 import xm_cloud
-from xm_cloud import _study, executor as xm_cloud_executor, experiment
-
-# Suppress git executable warning/errors in sandboxed test environments.
-os.environ["GIT_PYTHON_REFRESH"] = "quiet"
+from xm_cloud import _study, executor as xm_cloud_executor, experiment, snapshot_code
 
 _EXPERIMENT_NAME = "experiments/123"
 _URL_A = url_pb2.Url(url="https://a.example.com", display_name="A")
@@ -68,8 +70,12 @@ class _FakeUpdateWorkUnit:
         }
 
     def __call__(
-        self, request: experiment_state_service_pb2.UpdateWorkUnitRequest
+        self,
+        request: experiment_state_service_pb2.UpdateWorkUnitRequest,
+        *,
+        timeout: float | None = None,
     ) -> work_unit_pb2.WorkUnit:
+        del timeout
         for path in request.update_mask.paths:
             value = getattr(request.work_unit, path)
             self._stored[path] = list(value) if path in ("urls", "tags") else value
@@ -138,7 +144,183 @@ def _sent_work_unit(stub: mock.MagicMock) -> work_unit_pb2.WorkUnit:
     return request.work_unit
 
 
-class WorkUnitTagsAndUrlsTest(parameterized.TestCase):
+class _IsolatedEnvTestCase(unittest.TestCase):
+    """Base TestCase that isolates env vars read by xm_cloud.experiment."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        env_patch = mock.patch.dict(
+            os.environ,
+            {"GIT_PYTHON_REFRESH": "quiet"},
+            clear=True,
+        )
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+
+
+class PublicExportsAndShimTest(_IsolatedEnvTestCase):
+    """Verifies real unpatched xm_cloud exports, __dir__, and xmanager.xm_cloud shim."""
+
+    def test_reexports_all_public_symbols_on_xm_cloud_and_compat_shim(self) -> None:
+        self.assertIs(xm_cloud.Study, _study.Study)
+        self.assertIs(xm_cloud.study, _study.study)
+        self.assertIs(xm_cloud.StructuredMessage, structured_message_pb2.StructuredMessage)
+        from xmanager import xm_cloud as legacy_xm_cloud
+
+        for symbol in xm_cloud.__all__:
+            with self.subTest(symbol=symbol):
+                value = getattr(xm_cloud, symbol)
+                self.assertIsNotNone(value)
+                self.assertIs(getattr(legacy_xm_cloud, symbol), value)
+
+    def test_dir_lists_public_exports_and_unknown_attr_raises(self) -> None:
+        names = dir(xm_cloud)
+        for symbol in xm_cloud.__all__:
+            self.assertIn(symbol, names)
+        with self.assertRaisesRegex(AttributeError, "no attribute 'does_not_exist'"):
+            _ = xm_cloud.does_not_exist
+
+
+class EnvAndResourceConversionTest(_IsolatedEnvTestCase):
+    """Covers TPU mapping, resource conversion, job conversion, and env validation."""
+
+    def test_tpu_type_to_gke_accelerator_mappings_and_v3_boundary(self) -> None:
+        cases = (
+            (xm.ResourceType.TPU_V4, xm.Topology("2x2x1"), "tpu-v4-podslice"),
+            (xm.ResourceType.TPU_V5E, xm.Topology("2x4"), "tpu-v5-lite-podslice"),
+            (xm.ResourceType.TPU_V5P, xm.Topology("2x2x1"), "tpu-v5p-slice"),
+            (xm.ResourceType.TPU_V6E, xm.Topology("2x4"), "tpu-v6e-slice"),
+            (xm.ResourceType.TPU_V7X, xm.Topology("2x2x1"), "tpu7x-standard-4t"),
+            (xm.ResourceType.TPU_V3, xm.Topology("2x2"), "tpu-v3-device"),
+            (xm.ResourceType.TPU_V3, xm.Topology("4x4"), "tpu-v3-slice"),
+        )
+        for resource_type, topology, expected in cases:
+            with self.subTest(resource_type=resource_type, topology=topology.name):
+                self.assertEqual(
+                    experiment._tpu_type_to_gke_accelerator(resource_type, topology),
+                    expected,
+                )
+
+        with self.assertRaisesRegex(ValueError, "Unsupported TPU type"):
+            experiment._tpu_type_to_gke_accelerator(xm.ResourceType.CPU, xm.Topology("2x2"))
+
+    def test_kueue_queue_name_validation_and_work_unit_settings_isolation(self) -> None:
+        first = experiment.WorkUnitSettings()
+        second = experiment.WorkUnitSettings()
+        self.assertIsNot(first.scheduling_constraints, second.scheduling_constraints)
+        self.assertEqual(first.scheduling_constraints.queue_name, "cpu-queue")
+
+        with mock.patch.dict(os.environ, {"XMANAGER_CPU_QUEUE_NAME": "custom-q"}, clear=True):
+            self.assertEqual(
+                experiment.WorkUnitSettings().scheduling_constraints.queue_name, "custom-q"
+            )
+
+        with mock.patch.dict(os.environ, {"XMANAGER_CPU_QUEUE_NAME": "   "}, clear=True):
+            self.assertEqual(experiment._get_kueue_queue_name(), "cpu-queue")
+
+        for bad_queue in ("BAD_UPPER", "q\nnext", "q\x1b[31m", "bad\udcff"):
+            with self.subTest(bad_queue=bad_queue):
+                with mock.patch.dict(
+                    os.environ, {"XMANAGER_CPU_QUEUE_NAME": bad_queue}, clear=True
+                ):
+                    with self.assertRaisesRegex(ValueError, "Invalid XMANAGER_CPU_QUEUE_NAME"):
+                        experiment._get_kueue_queue_name()
+
+    def test_convert_requirements_cpu_gpu_tpu_and_errors(self) -> None:
+        cpu_exec = xm_cloud_executor.KubernetesJobExecutor(
+            xm.JobRequirements(cpu=2.5, ram=4 * xm.GiB)
+        )
+        cpu_res = experiment._convert_requirements_to_resource_set(cpu_exec)
+        self.assertEqual(cpu_res.cpu_resources.cpu_millicores, 2500)
+        self.assertEqual(cpu_res.cpu_resources.memory_bytes, 4 * xm.GiB)
+
+        gpu_exec = xm_cloud_executor.KubernetesJobExecutor(xm.JobRequirements(v100=2))
+        gpu_res = experiment._convert_requirements_to_resource_set(gpu_exec)
+        self.assertEqual(gpu_res.gpu_resources.count, 2)
+
+        tpu_exec = xm_cloud_executor.KubernetesJobExecutor(xm.JobRequirements(tpu_v5e="2x4"))
+        tpu_res = experiment._convert_requirements_to_resource_set(tpu_exec)
+        self.assertEqual(tpu_res.tpu_resources.type, "tpu-v5-lite-podslice")
+        self.assertEqual(tpu_res.tpu_resources.topology, "2x4")
+
+        # Empty requirements fails cleanly with domain ValueError (not unpacking error).
+        with self.assertRaisesRegex(ValueError, "Exactly one of"):
+            experiment._convert_requirements_to_resource_set(
+                xm_cloud_executor.KubernetesJobExecutor()
+            )
+
+        # Negative / NaN / Inf CPU/memory fail cleanly with ValueError (never OverflowError).
+        for bad_req in (
+            {xm.ResourceType.CPU: -1, xm.ResourceType.MEMORY: xm.GiB},
+            {xm.ResourceType.CPU: float("inf"), xm.ResourceType.MEMORY: xm.GiB},
+            {xm.ResourceType.CPU: float("nan"), xm.ResourceType.MEMORY: xm.GiB},
+            {xm.ResourceType.CPU: 1, xm.ResourceType.MEMORY: 10**30},
+            {xm.ResourceType.CPU: 1},
+        ):
+            with self.subTest(bad_req=bad_req):
+                bad_exec = xm_cloud_executor.KubernetesJobExecutor()
+                bad_exec.requirements.task_requirements = bad_req
+                with self.assertRaises(ValueError):
+                    experiment._convert_requirements_to_resource_set(bad_exec)
+
+    def test_convert_xm_job_to_ess_job_and_job_group(self) -> None:
+        job = xm.Job(
+            name="worker",
+            executable=executables.GoogleContainerRegistryImage(
+                name="img",
+                image_path="gcr.io/project/img:v1",
+            ),
+            executor=xm_cloud_executor.KubernetesJobExecutor(
+                requirements=xm.JobRequirements(cpu=2, ram=2 * xm.GiB, replicas=3),
+                replica_retry_limit=1,
+                active_deadline_seconds=600,
+                annotations={"k": "v"},
+                dependency=xm_cloud_executor.Dependency(
+                    job_name="server",
+                    state=xm_cloud_executor.JobDependencyState.COMPLETED,
+                ),
+            ),
+            args={"lr": "0.01"},
+            env_vars={"ENV": "prod"},
+        )
+        ess_jobs = experiment._convert_job_group_to_ess_job_set(
+            xm.JobGroup(worker=job),
+            {"worker": {"batch": "32"}},
+        )
+        self.assertEqual(len(ess_jobs), 1)
+        ess_job = ess_jobs[0]
+        self.assertEqual(ess_job.name, "worker")
+        self.assertEqual(ess_job.replicas, 3)
+        self.assertEqual(ess_job.retry_limit, 1)
+        self.assertEqual(ess_job.active_deadline_seconds, 600)
+        self.assertEqual(dict(ess_job.annotations), {"k": "v"})
+        self.assertEqual(ess_job.dependency_order.job_name, "server")
+        self.assertEqual(ess_job.spec.docker_image, "gcr.io/project/img:v1")
+        self.assertEqual(dict(ess_job.spec.args), {"lr": "0.01", "batch": "32"})
+        self.assertEqual(dict(ess_job.spec.env_vars), {"ENV": "prod"})
+
+        # Unsupported executable type fails cleanly.
+        bad_exec_job = xm.Job(
+            name="bad",
+            executable=mock.MagicMock(),
+            executor=xm_cloud_executor.KubernetesJobExecutor(xm.JobRequirements(cpu=1, ram=xm.GiB)),
+        )
+        with self.assertRaisesRegex(ValueError, "Only GoogleContainerRegistryImage"):
+            experiment._convert_xm_job_to_ess_job(bad_exec_job, {})
+
+        # Unsupported executor type fails cleanly.
+        bad_executor_job = xm.Job(
+            name="bad",
+            executable=executables.GoogleContainerRegistryImage(
+                name="img", image_path="gcr.io/p/i:1"
+            ),
+            executor=mock.MagicMock(),
+        )
+        with self.assertRaisesRegex(ValueError, "Only KubernetesJobExecutor"):
+            experiment._convert_xm_job_to_ess_job(bad_executor_job, {})
+
+
+class WorkUnitTagsAndUrlsTest(_IsolatedEnvTestCase):
     def test_add_urls_without_initial_urls(self) -> None:
         stub = _create_stub()
         work_unit = _create_work_unit(stub, experiment.WorkUnitSettings())
@@ -176,22 +358,17 @@ class WorkUnitTagsAndUrlsTest(parameterized.TestCase):
 
         self.assertSequenceEqual(_sent_work_unit(stub).urls, [_URL_A, _URL_B])
 
-    @parameterized.named_parameters(
-        {"testcase_name": "no_initial_urls", "initial_urls": None, "expected": []},
-        {"testcase_name": "initial_urls", "initial_urls": [_URL_A, _URL_B], "expected": [_URL_B]},
-    )
-    def test_remove_urls(
-        self,
-        initial_urls: list[url_pb2.Url] | None,
-        expected: list[url_pb2.Url],
-    ) -> None:
-        settings = experiment.WorkUnitSettings(urls=initial_urls)
-        stub = _create_stub(settings)
-        work_unit = _create_work_unit(stub, settings)
-
-        work_unit.remove_urls([_URL_A])
-
-        self.assertSequenceEqual(_sent_work_unit(stub).urls, expected)
+    def test_remove_urls(self) -> None:
+        for name, initial_urls, expected in (
+            ("no_initial_urls", None, []),
+            ("initial_urls", [_URL_A, _URL_B], [_URL_B]),
+        ):
+            with self.subTest(name=name):
+                settings = experiment.WorkUnitSettings(urls=initial_urls)
+                stub = _create_stub(settings)
+                work_unit = _create_work_unit(stub, settings)
+                work_unit.remove_urls([_URL_A])
+                self.assertSequenceEqual(_sent_work_unit(stub).urls, expected)
 
     def test_remove_urls_after_add_urls(self) -> None:
         stub = _create_stub()
@@ -202,18 +379,17 @@ class WorkUnitTagsAndUrlsTest(parameterized.TestCase):
 
         self.assertSequenceEqual(_sent_work_unit(stub).urls, [_URL_B])
 
-    @parameterized.named_parameters(
-        {"testcase_name": "no_initial_tags", "initial_tags": None, "expected": ["b"]},
-        {"testcase_name": "initial_tags", "initial_tags": ["a"], "expected": ["a", "b"]},
-    )
-    def test_add_tags(self, initial_tags: list[str] | None, expected: list[str]) -> None:
-        settings = experiment.WorkUnitSettings(tags=initial_tags)
-        stub = _create_stub(settings)
-        work_unit = _create_work_unit(stub, settings)
-
-        work_unit.add_tags(["b"])
-
-        self.assertSequenceEqual(_sent_work_unit(stub).tags, expected)
+    def test_add_tags(self) -> None:
+        for name, initial_tags, expected in (
+            ("no_initial_tags", None, ["b"]),
+            ("initial_tags", ["a"], ["a", "b"]),
+        ):
+            with self.subTest(name=name):
+                settings = experiment.WorkUnitSettings(tags=initial_tags)
+                stub = _create_stub(settings)
+                work_unit = _create_work_unit(stub, settings)
+                work_unit.add_tags(["b"])
+                self.assertSequenceEqual(_sent_work_unit(stub).tags, expected)
 
     def test_add_tags_twice_keeps_previously_added_tags(self) -> None:
         stub = _create_stub()
@@ -234,18 +410,17 @@ class WorkUnitTagsAndUrlsTest(parameterized.TestCase):
 
         self.assertSequenceEqual(_sent_work_unit(stub).tags, ["a", "b"])
 
-    @parameterized.named_parameters(
-        {"testcase_name": "no_initial_tags", "initial_tags": None, "expected": []},
-        {"testcase_name": "initial_tags", "initial_tags": ["a", "b"], "expected": ["b"]},
-    )
-    def test_remove_tags(self, initial_tags: list[str] | None, expected: list[str]) -> None:
-        settings = experiment.WorkUnitSettings(tags=initial_tags)
-        stub = _create_stub(settings)
-        work_unit = _create_work_unit(stub, settings)
-
-        work_unit.remove_tags(["a"])
-
-        self.assertSequenceEqual(_sent_work_unit(stub).tags, expected)
+    def test_remove_tags(self) -> None:
+        for name, initial_tags, expected in (
+            ("no_initial_tags", None, []),
+            ("initial_tags", ["a", "b"], ["b"]),
+        ):
+            with self.subTest(name=name):
+                settings = experiment.WorkUnitSettings(tags=initial_tags)
+                stub = _create_stub(settings)
+                work_unit = _create_work_unit(stub, settings)
+                work_unit.remove_tags(["a"])
+                self.assertSequenceEqual(_sent_work_unit(stub).tags, expected)
 
     def test_remove_tags_after_add_tags(self) -> None:
         stub = _create_stub()
@@ -256,9 +431,26 @@ class WorkUnitTagsAndUrlsTest(parameterized.TestCase):
 
         self.assertSequenceEqual(_sent_work_unit(stub).tags, ["b"])
 
+    def test_uncreated_work_unit_raises_on_id_name_and_update(self) -> None:
+        stub = _create_stub()
+        exp = _create_experiment(stub)
+        wu = experiment.XManagerCloudWorkUnit(
+            experiment=exp,
+            create_task=mock.MagicMock(),
+            experiment_state_stub=stub,
+            settings=experiment.WorkUnitSettings(),
+            work_unit_id_predictor=None,
+        )
+        with self.assertRaisesRegex(RuntimeError, "work unit ID is not known"):
+            _ = wu.work_unit_id
+        with self.assertRaisesRegex(RuntimeError, "resource name is not yet known"):
+            _ = wu.experiment_unit_name
+        with self.assertRaisesRegex(RuntimeError, "resource name is not yet known"):
+            wu.set_notes("note")
 
-class AddAndWaitTest(absltest.TestCase):
-    def test_returns_launched_work_unit(self) -> None:
+
+class AddAndWaitTest(_IsolatedEnvTestCase):
+    def test_returns_launched_work_unit_with_real_job_conversion(self) -> None:
         settings = experiment.WorkUnitSettings(urls=[_URL_A])
         stub = _create_stub(settings)
         stub.create_work_unit.return_value = operations_pb2.Operation(
@@ -266,15 +458,17 @@ class AddAndWaitTest(absltest.TestCase):
         )
         exp = _create_experiment(stub)
 
-        with mock.patch.object(experiment, "_convert_job_group_to_ess_job_set", return_value=[]):
-            with exp:
-                work_unit = exp.add_and_wait(_create_job(), settings=settings)
-                work_unit.add_urls([_URL_B])
+        with exp:
+            work_unit = exp.add_and_wait(_create_job(), settings=settings)
+            work_unit.add_urls([_URL_B])
 
         self.assertIsInstance(work_unit, experiment.XManagerCloudWorkUnit)
         self.assertEqual(work_unit.work_unit_id, 7)
         self.assertEqual(work_unit.experiment_unit_name, f"{_EXPERIMENT_NAME}/workUnits/7")
         stub.create_work_unit.assert_called_once()
+        req = stub.create_work_unit.call_args.args[0]
+        self.assertEqual(len(req.work_unit.executable.jobset.jobs), 1)
+        self.assertEqual(req.work_unit.executable.jobset.jobs[0].name, "job")
         self.assertSequenceEqual(_sent_work_unit(stub).urls, [_URL_A, _URL_B])
 
     def test_defaults_settings_when_omitted(self) -> None:
@@ -284,12 +478,17 @@ class AddAndWaitTest(absltest.TestCase):
         )
         exp = _create_experiment(stub)
 
-        with mock.patch.object(experiment, "_convert_job_group_to_ess_job_set", return_value=[]):
-            with exp:
-                work_unit = exp.add_and_wait(_create_job())
+        with exp:
+            work_unit = exp.add_and_wait(_create_job())
 
         self.assertEqual(work_unit.work_unit_id, 1)
         stub.create_work_unit.assert_called_once()
+        req = stub.create_work_unit.call_args.args[0]
+        self.assertEqual(req.work_unit.executable.scheduling_constraints.queue_name, "cpu-queue")
+        self.assertEqual(
+            req.work_unit.work_unit_type,
+            work_unit_pb2.WorkUnit.WorkUnitType.STANDARD,
+        )
 
     def test_propagates_launch_exception(self) -> None:
         async def _failing_launch(*args: Any, **kwargs: Any) -> None:
@@ -352,8 +551,7 @@ class AddAndWaitTest(absltest.TestCase):
             async with exp:
                 return await asyncio.to_thread(exp.add_and_wait, _create_job())
 
-        with mock.patch.object(experiment, "_convert_job_group_to_ess_job_set", return_value=[]):
-            work_unit = asyncio.run(_add_and_wait_in_worker_thread())
+        work_unit = asyncio.run(_add_and_wait_in_worker_thread())
 
         self.assertEqual(work_unit.work_unit_id, 3)
 
@@ -368,16 +566,9 @@ class AddAndWaitTest(absltest.TestCase):
             asyncio.run(_add_and_wait_in_async_context())
 
 
-class _FakeExperimentProto(types.SimpleNamespace):
-    """Records the fields of an Experiment proto; STANDARD/STUDY are sentinels."""
-
-    STANDARD = "STANDARD"
-    STUDY = "STUDY"
-
-
 def _study_spec() -> _study.Study:
     return _study.Study(
-        types.SimpleNamespace(
+        study_pb2.StudyConfig(
             max_trial_budget=10,
             max_parallel_trials=1,
             algorithm="GRID_SEARCH",
@@ -385,116 +576,86 @@ def _study_spec() -> _study.Study:
     )
 
 
-def _created_experiment(severity: int = 0) -> types.SimpleNamespace:
-    """Returns a created experiment proto with a status message of severity."""
-    message = types.SimpleNamespace(
-        severity=severity, user_facing_text="max_trial_budget clamped to 5"
-    )
-    create_time = mock.MagicMock()
-    create_time.ToDatetime.return_value = datetime.datetime(2026, 1, 2, tzinfo=datetime.UTC)
-    return types.SimpleNamespace(
+def _created_experiment(
+    *,
+    severity: int = structured_message_pb2.StructuredMessage.SEVERITY_UNSPECIFIED,
+    user_facing_text: str = "max_trial_budget clamped to 5",
+    experiment_type: int = experiment_pb2.Experiment.STANDARD,
+) -> experiment_pb2.Experiment:
+    """Returns a real compiled Experiment proto with status message."""
+    ts = timestamp_pb2.Timestamp()
+    ts.FromDatetime(datetime.datetime(2026, 1, 2, tzinfo=datetime.UTC))
+    return experiment_pb2.Experiment(
         name=_EXPERIMENT_NAME,
         title="title",
         creator="alice@example.com",
-        create_time=create_time,
-        priority="NORMAL",
+        create_time=ts,
+        priority=priority_pb2.Priority.NORMAL,
         tags=["initial"],
         urls=[_URL_A],
-        status=types.SimpleNamespace(structured_status_message=message),
+        experiment_type=experiment_type,
+        status=status_pb2.ExperimentStatus(
+            structured_status_message=structured_message_pb2.StructuredMessage(
+                severity=severity,
+                user_facing_text=user_facing_text,
+            )
+        ),
     )
 
 
-class LazyExperimentAndStudyTest(parameterized.TestCase):
-    """Tests lazy CreateExperiment materialization and study submission."""
+class LazyExperimentAndStudyTest(_IsolatedEnvTestCase):
+    """Tests lazy CreateExperiment materialization and study submission against real protos."""
 
     def setUp(self) -> None:
         super().setUp()
         self.stub = mock.create_autospec(experiment_state_api.ExperimentStateGRpcApi, instance=True)
-        self.stub.create_experiment.return_value = _created_experiment(0)
-        self.stub.update_experiment.return_value = _created_experiment(0)
-        self.stub.search_work_units.return_value = types.SimpleNamespace(
-            work_units=[], next_page_token=None
+        self.stub.create_experiment.return_value = _created_experiment()
+        self.stub.update_experiment.return_value = _created_experiment()
+        self.stub.search_work_units.return_value = (
+            experiment_state_service_pb2.ListWorkUnitsResponse(work_units=[], next_page_token="")
         )
-        self.stub.search_status_messages.return_value = types.SimpleNamespace(
-            status_messages=[], next_page_token=None
+        self.stub.search_status_messages.return_value = (
+            experiment_state_service_pb2.ListStatusMessagesResponse(
+                status_messages=[], next_page_token=""
+            )
         )
         self.push_repo_state = self.enterContext(
             mock.patch.object(experiment.XManagerCloudExperiment, "_push_repo_state")
         )
-        for patcher in (
-            mock.patch.object(experiment_pb2, "Experiment", _FakeExperimentProto),
-            mock.patch.object(
-                experiment_state_service_pb2,
-                "CreateExperimentRequest",
-                types.SimpleNamespace,
-            ),
-            mock.patch.object(
-                experiment_state_service_pb2,
-                "UpdateExperimentRequest",
-                types.SimpleNamespace,
-            ),
-            mock.patch.object(
-                experiment_state_service_pb2,
-                "ListWorkUnitsRequest",
-                types.SimpleNamespace,
-            ),
-            mock.patch.object(
-                experiment_state_service_pb2,
-                "ListStatusMessagesRequest",
-                types.SimpleNamespace,
-            ),
-            mock.patch.object(
-                experiment_state_service_pb2,
-                "UpdateExperimentLaunchStateRequest",
-                types.SimpleNamespace,
-            ),
-            mock.patch.object(
-                status_pb2,
-                "ExperimentStatus",
-                types.SimpleNamespace(
-                    LaunchState=types.SimpleNamespace(COMPLETED="COMPLETED", FAILED="FAILED")
-                ),
-            ),
-            mock.patch.object(
-                structured_message_pb2,
-                "StructuredMessage",
-                types.SimpleNamespace(INFO=20, WARNING=30),
-            ),
-            mock.patch.object(_study.Study, "to_proto", return_value="study-config"),
+        self.enterContext(
             mock.patch.object(
                 experiment_state_api,
                 "get_experiment_state_api",
                 return_value=self.stub,
-            ),
-        ):
-            self.enterContext(patcher)
+            )
+        )
 
-    def _sent_experiment(self) -> _FakeExperimentProto:
+    def _sent_experiment(self) -> experiment_pb2.Experiment:
         return self.stub.create_experiment.call_args.kwargs["request"].experiment
 
-    def _sent_launch_states(self) -> list[str]:
+    def _sent_launch_states(self) -> list[int]:
         return [
-            call.kwargs["args"][0].launch_state
-            if "args" in call.kwargs
-            else call.args[0].launch_state
+            call.args[0].launch_state
             for call in self.stub.update_experiment_launch_state.call_args_list
         ]
 
     def test_standard_request_is_unchanged(self) -> None:
         request = experiment._generate_create_experiment_request(
-            "title", acls=None, priority="HIGH", urls=None, tags=["t"], notes="n"
+            "title",
+            acls=None,
+            priority=priority_pb2.Priority.HIGH,
+            urls=None,
+            tags=["t"],
+            notes="n",
         )
 
+        self.assertEqual(request.experiment.title, "title")
+        self.assertEqual(request.experiment.priority, priority_pb2.Priority.HIGH)
+        self.assertEqual(list(request.experiment.tags), ["t"])
+        self.assertEqual(request.experiment.notes, "n")
         self.assertEqual(
-            vars(request.experiment),
-            {
-                "title": "title",
-                "acls": None,
-                "priority": "HIGH",
-                "urls": None,
-                "tags": ["t"],
-                "notes": "n",
-            },
+            request.experiment.experiment_type,
+            experiment_pb2.Experiment.EXPERIMENT_TYPE_UNSPECIFIED,
         )
 
     def test_study_request_sets_type_and_config(self) -> None:
@@ -503,8 +664,8 @@ class LazyExperimentAndStudyTest(parameterized.TestCase):
         )
 
         self.assertEqual(request.experiment.title, "title")
-        self.assertEqual(request.experiment.experiment_type, "STUDY")
-        self.assertEqual(request.experiment.study_config, "study-config")
+        self.assertEqual(request.experiment.experiment_type, experiment_pb2.Experiment.STUDY)
+        self.assertEqual(request.experiment.study_config.max_trial_budget, 10)
 
     def test_init_requires_exactly_one_of_proto_or_pending_request(self) -> None:
         with self.assertRaisesRegex(ValueError, "Exactly one"):
@@ -512,26 +673,18 @@ class LazyExperimentAndStudyTest(parameterized.TestCase):
         with self.assertRaisesRegex(ValueError, "Exactly one"):
             experiment.XManagerCloudExperiment(
                 self.stub,
-                _FakeExperimentProto(name=_EXPERIMENT_NAME),
+                experiment_pb2.Experiment(name=_EXPERIMENT_NAME),
                 _pending_request=experiment._PendingExperimentRequest(),
             )
 
     def test_init_with_experiment_proto_detects_study_type(self) -> None:
         study_exp = experiment.XManagerCloudExperiment(
             self.stub,
-            _FakeExperimentProto(
-                name=_EXPERIMENT_NAME,
-                title="study",
-                experiment_type=_FakeExperimentProto.STUDY,
-            ),
+            _created_experiment(experiment_type=experiment_pb2.Experiment.STUDY),
         )
         std_exp = experiment.XManagerCloudExperiment(
             self.stub,
-            _FakeExperimentProto(
-                name=_EXPERIMENT_NAME,
-                title="standard",
-                experiment_type=_FakeExperimentProto.STANDARD,
-            ),
+            _created_experiment(experiment_type=experiment_pb2.Experiment.STANDARD),
         )
 
         self.assertTrue(study_exp._is_study)
@@ -542,43 +695,53 @@ class LazyExperimentAndStudyTest(parameterized.TestCase):
                     study_exp.add(_create_job())
         self.stub.update_experiment_launch_state.assert_not_called()
 
-    @parameterized.named_parameters(
-        ("id", lambda exp: exp.id),
-        ("resource_name", lambda exp: exp.resource_name),
-        ("title", lambda exp: exp.title),
-        ("author", lambda exp: exp.author),
-        ("creation_time", lambda exp: exp.creation_time),
-        ("priority", lambda exp: exp.priority),
-        ("status", lambda exp: exp.status),
-        ("work_units", lambda exp: exp.work_units),
-        ("add_tags", lambda exp: exp.add_tags(["extra"])),
-        ("remove_tags", lambda exp: exp.remove_tags(["initial"])),
-        ("add_urls", lambda exp: exp.add_urls([_URL_B])),
-        ("remove_urls", lambda exp: exp.remove_urls([_URL_A])),
-        ("set_notes", lambda exp: exp.set_notes("notes")),
-        ("create_artifact", lambda exp: exp.create_artifact(title="artifact")),
-        ("list_status_messages", lambda exp: exp.list_status_messages()),
-        ("create_dashboard", lambda exp: exp.create_dashboard("dash")),
-        ("list_dashboards", lambda exp: exp.list_dashboards()),
-    )
-    def test_first_access_materializes_pending_experiment(self, access_fn) -> None:
-        with (
-            mock.patch.object(experiment, "_create_artifact", return_value="art"),
-            mock.patch.object(experiment.dashboard, "create_plot"),
-            mock.patch.object(experiment.dashboard, "create_chart"),
-            mock.patch.object(experiment.dashboard, "create_dashboard", return_value="dash"),
-            mock.patch.object(experiment.dashboard, "list_dashboards", return_value=[]),
-        ):
-            exp = xm_cloud.create_experiment("title", tags=["t"])
-            self.stub.create_experiment.assert_not_called()
-            self.push_repo_state.assert_not_called()
+    def test_first_access_materializes_pending_experiment(self) -> None:
+        accessors = (
+            ("id", lambda exp: exp.id),
+            ("resource_name", lambda exp: exp.resource_name),
+            ("title", lambda exp: exp.title),
+            ("author", lambda exp: exp.author),
+            ("creation_time", lambda exp: exp.creation_time),
+            ("priority", lambda exp: exp.priority),
+            ("status", lambda exp: exp.status),
+            ("work_units", lambda exp: exp.work_units),
+            ("add_tags", lambda exp: exp.add_tags(["extra"])),
+            ("remove_tags", lambda exp: exp.remove_tags(["initial"])),
+            ("add_urls", lambda exp: exp.add_urls([_URL_B])),
+            ("remove_urls", lambda exp: exp.remove_urls([_URL_A])),
+            ("set_notes", lambda exp: exp.set_notes("notes")),
+            ("create_artifact", lambda exp: exp.create_artifact(title="artifact")),
+            ("list_status_messages", lambda exp: exp.list_status_messages()),
+            ("create_dashboard", lambda exp: exp.create_dashboard("dash")),
+        )
+        for name, access_fn in accessors:
+            with self.subTest(accessor=name):
+                self.stub.create_experiment.reset_mock()
+                self.push_repo_state.reset_mock()
+                with (
+                    mock.patch.object(experiment, "_create_artifact", return_value="art"),
+                    mock.patch.object(experiment.dashboard, "create_plot"),
+                    mock.patch.object(experiment.dashboard, "create_chart") as mock_chart,
+                    mock.patch.object(
+                        experiment.dashboard, "create_dashboard", return_value="dash"
+                    ),
+                    mock.patch.object(experiment.dashboard, "list_dashboards", return_value=[]),
+                ):
+                    exp = xm_cloud.create_experiment("title", tags=["t"])
+                    self.stub.create_experiment.assert_not_called()
+                    self.push_repo_state.assert_not_called()
 
-            access_fn(exp)
+                    access_fn(exp)
 
-        self.stub.create_experiment.assert_called_once()
-        self.push_repo_state.assert_called_once()
-        self.assertNotIn("experiment_type", vars(self._sent_experiment()))
-        self.assertNotIn("study_config", vars(self._sent_experiment()))
+                    if name == "create_dashboard":
+                        self.assertEqual(mock_chart.call_args.kwargs["wid"], 1)
+
+                self.stub.create_experiment.assert_called_once()
+                self.push_repo_state.assert_called_once()
+                self.assertEqual(
+                    self._sent_experiment().experiment_type,
+                    experiment_pb2.Experiment.EXPERIMENT_TYPE_UNSPECIFIED,
+                )
 
     def test_empty_with_block_materializes_standard_experiment_on_exit(self) -> None:
         with self.assertLogs(level="WARNING") as logs:
@@ -586,8 +749,10 @@ class LazyExperimentAndStudyTest(parameterized.TestCase):
                 self.stub.create_experiment.assert_not_called()
 
         self.stub.create_experiment.assert_called_once()
-        self.assertNotIn("experiment_type", vars(self._sent_experiment()))
-        self.assertEqual(self._sent_launch_states(), ["COMPLETED"])
+        self.assertEqual(
+            self._sent_launch_states(),
+            [status_pb2.ExperimentStatus.LaunchState.COMPLETED],
+        )
         self.assertTrue(any("No work units were added" in line for line in logs.output))
 
     def test_empty_async_with_block_materializes_standard_experiment_on_exit(self) -> None:
@@ -599,8 +764,10 @@ class LazyExperimentAndStudyTest(parameterized.TestCase):
             asyncio.run(_run())
 
         self.stub.create_experiment.assert_called_once()
-        self.assertNotIn("experiment_type", vars(self._sent_experiment()))
-        self.assertEqual(self._sent_launch_states(), ["COMPLETED"])
+        self.assertEqual(
+            self._sent_launch_states(),
+            [status_pb2.ExperimentStatus.LaunchState.COMPLETED],
+        )
         self.assertTrue(any("No work units were added" in line for line in logs.output))
 
     def test_empty_with_exit_rpc_failure_cleans_up_context_and_event_loop(self) -> None:
@@ -667,12 +834,14 @@ class LazyExperimentAndStudyTest(parameterized.TestCase):
         self.stub.create_work_unit.side_effect = _create_wu
         self.stub.update_experiment_launch_state.side_effect = _update_state
 
-        with mock.patch.object(experiment, "_convert_job_group_to_ess_job_set", return_value=[]):
-            with xm_cloud.create_experiment("title") as exp:
-                exp.add(_create_job())
+        with xm_cloud.create_experiment("title") as exp:
+            exp.add(_create_job())
 
         self.assertEqual(call_order, ["create_work_unit", "update_launch_state"])
-        self.assertEqual(self._sent_launch_states(), ["COMPLETED"])
+        self.assertEqual(
+            self._sent_launch_states(),
+            [status_pb2.ExperimentStatus.LaunchState.COMPLETED],
+        )
 
     def test_background_add_work_unit_failure_marks_launch_state_failed(self) -> None:
         async def _failing_launch(*args: Any, **kwargs: Any) -> None:
@@ -686,7 +855,10 @@ class LazyExperimentAndStudyTest(parameterized.TestCase):
                 with xm_cloud.create_experiment("title") as exp:
                     exp.add(_create_job())
 
-        self.assertEqual(self._sent_launch_states(), ["FAILED"])
+        self.assertEqual(
+            self._sent_launch_states(),
+            [status_pb2.ExperimentStatus.LaunchState.FAILED],
+        )
         self.assertIsNone(xm.core._current_experiment.get(None))
         self.assertFalse(exp._event_loop.is_running())
         self.assertFalse(exp._event_loop_thread.is_alive())
@@ -706,61 +878,67 @@ class LazyExperimentAndStudyTest(parameterized.TestCase):
             with self.assertRaisesRegex(ValueError, "background launch failed"):
                 asyncio.run(_run())
 
-        self.assertEqual(self._sent_launch_states(), ["FAILED"])
+        self.assertEqual(
+            self._sent_launch_states(),
+            [status_pb2.ExperimentStatus.LaunchState.FAILED],
+        )
         self.assertIsNone(xm.core._current_experiment.get(None))
 
-    @parameterized.named_parameters(
-        (
-            "unwrapped_study_object",
-            types.SimpleNamespace(search_space="s", metric_information=[]),
-            None,
-            TypeError,
-            r"xm_cloud\.study",
-        ),
-        (
-            "auxiliary_unit_job",
-            lambda: xm.AuxiliaryUnitJob(_create_job(), termination_delay_secs=10),
-            None,
-            ValueError,
-            "AuxiliaryUnitJob",
-        ),
-        (
-            "invalid_settings",
-            _create_job,
-            xm.WorkUnitRole(),
-            ValueError,
-            "WorkUnitSettings",
-        ),
-    )
-    def test_invalid_add_arguments_do_not_materialize_experiment(
-        self, job_or_factory, settings, exc_cls, error_regex
-    ) -> None:
-        job = (
-            job_or_factory()
-            if callable(job_or_factory) and not isinstance(job_or_factory, xm.Job)
-            else job_or_factory
+    def test_invalid_add_arguments_do_not_materialize_experiment(self) -> None:
+        cases = (
+            (
+                "unwrapped_study_object",
+                types.SimpleNamespace(search_space="s", metric_information=[]),
+                None,
+                TypeError,
+                r"xm_cloud\.study",
+            ),
+            (
+                "auxiliary_unit_job",
+                lambda: xm.AuxiliaryUnitJob(_create_job(), termination_delay_secs=10),
+                None,
+                ValueError,
+                "AuxiliaryUnitJob",
+            ),
+            (
+                "invalid_settings",
+                _create_job,
+                xm.WorkUnitRole(),
+                ValueError,
+                "WorkUnitSettings",
+            ),
         )
-        with self.assertNoLogs(level="WARNING"):
-            with self.assertRaisesRegex(exc_cls, error_regex):
-                with xm_cloud.create_experiment("title") as exp:
-                    exp.add(job, settings=settings)
+        for name, job_or_factory, settings, exc_cls, error_regex in cases:
+            with self.subTest(case=name):
+                self.stub.create_experiment.reset_mock()
+                self.stub.update_experiment_launch_state.reset_mock()
+                job = (
+                    job_or_factory()
+                    if callable(job_or_factory) and not isinstance(job_or_factory, xm.Job)
+                    else job_or_factory
+                )
+                with self.assertNoLogs(level="WARNING"):
+                    with self.assertRaisesRegex(exc_cls, error_regex):
+                        with xm_cloud.create_experiment("title") as exp:
+                            exp.add(job, settings=settings)
 
-        self.stub.create_experiment.assert_not_called()
-        self.stub.update_experiment_launch_state.assert_not_called()
+                self.stub.create_experiment.assert_not_called()
+                self.stub.update_experiment_launch_state.assert_not_called()
 
     def test_add_work_unit_materializes_standard_and_completes_on_exit(self) -> None:
         self.stub.create_work_unit.return_value = operations_pb2.Operation(
             name=f"{_EXPERIMENT_NAME}/workUnits/1/operations/op"
         )
 
-        with mock.patch.object(experiment, "_convert_job_group_to_ess_job_set", return_value=[]):
-            with xm_cloud.create_experiment("title") as exp:
-                work_unit = exp.add_and_wait(_create_job())
+        with xm_cloud.create_experiment("title") as exp:
+            work_unit = exp.add_and_wait(_create_job())
 
         self.assertEqual(work_unit.work_unit_id, 1)
         self.stub.create_experiment.assert_called_once()
-        self.assertNotIn("experiment_type", vars(self._sent_experiment()))
-        self.assertEqual(self._sent_launch_states(), ["COMPLETED"])
+        self.assertEqual(
+            self._sent_launch_states(),
+            [status_pb2.ExperimentStatus.LaunchState.COMPLETED],
+        )
 
     def test_push_repo_state_failure_logs_warning_without_deadlock(self) -> None:
         self.push_repo_state.side_effect = OSError("git error")
@@ -779,8 +957,8 @@ class LazyExperimentAndStudyTest(parameterized.TestCase):
                 self.assertEqual(exp.id, 123)
                 self.assertEqual(exp.resource_name, _EXPERIMENT_NAME)
 
-        self.assertEqual(self._sent_experiment().experiment_type, "STUDY")
-        self.assertEqual(self._sent_experiment().study_config, "study-config")
+        self.assertEqual(self._sent_experiment().experiment_type, experiment_pb2.Experiment.STUDY)
+        self.assertEqual(self._sent_experiment().study_config.max_trial_budget, 10)
         self.stub.update_experiment_launch_state.assert_not_called()
 
     def test_async_add_study_resolves_none_and_leaves_launch_state_launching(self) -> None:
@@ -792,7 +970,7 @@ class LazyExperimentAndStudyTest(parameterized.TestCase):
             result = asyncio.run(_run())
 
         self.assertIsNone(result)
-        self.assertEqual(self._sent_experiment().experiment_type, "STUDY")
+        self.assertEqual(self._sent_experiment().experiment_type, experiment_pb2.Experiment.STUDY)
         self.stub.update_experiment_launch_state.assert_not_called()
 
     def test_add_and_wait_study_returns_none_and_leaves_launch_state_launching(self) -> None:
@@ -801,7 +979,7 @@ class LazyExperimentAndStudyTest(parameterized.TestCase):
                 result = exp.add_and_wait(xm_cloud.study(_study_spec()))
 
         self.assertIsNone(result)
-        self.assertEqual(self._sent_experiment().experiment_type, "STUDY")
+        self.assertEqual(self._sent_experiment().experiment_type, experiment_pb2.Experiment.STUDY)
         self.stub.update_experiment_launch_state.assert_not_called()
 
     def test_study_exit_with_exception_marks_launch_state_failed(self) -> None:
@@ -814,7 +992,10 @@ class LazyExperimentAndStudyTest(parameterized.TestCase):
             with self.assertRaisesRegex(RuntimeError, "post-add failure"):
                 _run()
 
-        self.assertEqual(self._sent_launch_states(), ["FAILED"])
+        self.assertEqual(
+            self._sent_launch_states(),
+            [status_pb2.ExperimentStatus.LaunchState.FAILED],
+        )
 
     def test_async_study_exit_with_exception_marks_launch_state_failed(self) -> None:
         async def _run() -> None:
@@ -826,7 +1007,10 @@ class LazyExperimentAndStudyTest(parameterized.TestCase):
             with self.assertRaisesRegex(RuntimeError, "post-add failure"):
                 asyncio.run(_run())
 
-        self.assertEqual(self._sent_launch_states(), ["FAILED"])
+        self.assertEqual(
+            self._sent_launch_states(),
+            [status_pb2.ExperimentStatus.LaunchState.FAILED],
+        )
 
     def test_add_study_rpc_failure_raises_immediately_without_orphan_cleanup(self) -> None:
         self.stub.create_experiment.side_effect = RuntimeError("hpo disabled")
@@ -838,19 +1022,25 @@ class LazyExperimentAndStudyTest(parameterized.TestCase):
         self.stub.create_experiment.assert_called_once()
         self.stub.update_experiment_launch_state.assert_not_called()
 
-    def test_add_study_logs_server_status_warning(self) -> None:
-        self.stub.create_experiment.return_value = _created_experiment(30)
+    def test_add_study_logs_escaped_server_status_warning(self) -> None:
+        self.stub.create_experiment.return_value = _created_experiment(
+            severity=structured_message_pb2.StructuredMessage.WARNING,
+            user_facing_text="max_trial_budget clamped\n\x1b[31mFAKE",
+        )
 
         with self.assertLogs(level="WARNING") as logs:
             with xm_cloud.create_experiment(experiment_title="my study") as exp:
                 exp.add(xm_cloud.study(_study_spec()))
 
-        self.assertLen(logs.output, 1)
-        self.assertIn("max_trial_budget clamped to 5", logs.output[0])
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("max_trial_budget clamped\\n", logs.output[0])
+        self.assertNotIn("\x1b", logs.output[0])
         self.assertIn(_EXPERIMENT_NAME, logs.output[0])
 
     def test_add_study_ignores_non_warning_severities(self) -> None:
-        self.stub.create_experiment.return_value = _created_experiment(20)
+        self.stub.create_experiment.return_value = _created_experiment(
+            severity=structured_message_pb2.StructuredMessage.INFO
+        )
 
         with self.assertNoLogs(level="WARNING"):
             with xm_cloud.create_experiment(experiment_title="my study") as exp:
@@ -876,17 +1066,18 @@ class LazyExperimentAndStudyTest(parameterized.TestCase):
             with self.assertRaisesRegex(RuntimeError, r"additional experiment\.add\(\) calls"):
                 exp.add(xm_cloud.study(_study_spec()))
 
-    @parameterized.named_parameters(
-        ("args", {"args": {"lr": 0.1}}),
-        ("settings", {"settings": experiment.WorkUnitSettings()}),
-        ("identity", {"identity": "wu-1"}),
-    )
-    def test_rejects_work_unit_kwargs_when_adding_study(self, extra_kwargs) -> None:
-        with self.assertRaisesRegex(ValueError, "does not accept args, settings"):
-            with xm_cloud.create_experiment(experiment_title="my study") as exp:
-                exp.add(_study_spec(), **extra_kwargs)
-
-        self.stub.create_experiment.assert_not_called()
+    def test_rejects_work_unit_kwargs_when_adding_study(self) -> None:
+        for name, extra_kwargs in (
+            ("args", {"args": {"lr": 0.1}}),
+            ("settings", {"settings": experiment.WorkUnitSettings()}),
+            ("identity", {"identity": "wu-1"}),
+        ):
+            with self.subTest(kwarg=name):
+                self.stub.create_experiment.reset_mock()
+                with self.assertRaisesRegex(ValueError, "does not accept args, settings"):
+                    with xm_cloud.create_experiment(experiment_title="my study") as exp:
+                        exp.add(_study_spec(), **extra_kwargs)
+                self.stub.create_experiment.assert_not_called()
 
     def test_rejects_work_unit_kwargs_in_add_and_wait_for_study(self) -> None:
         extra_kwargs: dict[str, Any] = {"identity": "wu-1"}
@@ -918,35 +1109,209 @@ class LazyExperimentAndStudyTest(parameterized.TestCase):
         cfg = _study_spec()
         self.assertIs(xm_cloud.study(cfg), cfg)
 
-    def test_reexports_all_public_symbols_on_xm_cloud_and_compat_shim(self) -> None:
-        self.assertIs(xm_cloud.Study, _study.Study)
-        self.assertIs(xm_cloud.study, _study.study)
-        from xmanager import xm_cloud as legacy_xm_cloud
 
-        for symbol in xm_cloud.__all__:
-            with self.subTest(symbol=symbol):
-                value = getattr(xm_cloud, symbol)
-                self.assertIsNotNone(value)
-                self.assertIs(getattr(legacy_xm_cloud, symbol), value)
+class PaginationStubAndTopLevelApisTest(_IsolatedEnvTestCase):
+    """Tests pagination, stub isolation, repo snapshot guards, UI link safety, and module APIs."""
 
-
-class DummyProtoEnumAliasingTest(absltest.TestCase):
-    """Tests unpatched proto enum checks against real compiled protos."""
-
-    def test_standard_experiment_proto_is_not_marked_as_study(self) -> None:
+    def test_list_all_work_units_handles_empty_string_token_and_detects_cycles(self) -> None:
         stub = _create_stub()
-        exp = experiment.XManagerCloudExperiment(
-            stub,
-            experiment_pb2.Experiment(
-                name=_EXPERIMENT_NAME,
-                experiment_type=experiment_pb2.Experiment.STANDARD,
+        stub.search_work_units.side_effect = [
+            experiment_state_service_pb2.ListWorkUnitsResponse(
+                work_units=[work_unit_pb2.WorkUnit(name="experiments/123/workUnits/1")],
+                next_page_token="page-2",
             ),
+            experiment_state_service_pb2.ListWorkUnitsResponse(
+                work_units=[work_unit_pb2.WorkUnit(name="experiments/123/workUnits/2")],
+                next_page_token="",
+            ),
+        ]
+        exp = _create_experiment(stub)
+
+        units = exp.list_all_work_units()
+        self.assertEqual(sorted(units.keys()), [1, 2])
+        self.assertEqual(stub.search_work_units.call_count, 2)
+
+        # Repeated token fails closed with RuntimeError.
+        stub.search_work_units.side_effect = [
+            experiment_state_service_pb2.ListWorkUnitsResponse(
+                work_units=[], next_page_token="loop"
+            ),
+            experiment_state_service_pb2.ListWorkUnitsResponse(
+                work_units=[], next_page_token="loop"
+            ),
+        ]
+        with self.assertRaisesRegex(RuntimeError, "repeated next_page_token"):
+            exp.get_work_unit_count()
+
+    def test_update_experiment_uses_injected_stub_not_global_singleton(self) -> None:
+        injected_stub = _create_stub()
+        injected_stub.update_experiment.return_value = _created_experiment()
+        singleton_stub = _create_stub()
+        exp = _create_experiment(injected_stub)
+
+        with mock.patch.object(
+            experiment_state_api, "get_experiment_state_api", return_value=singleton_stub
+        ):
+            exp.set_title("updated")
+
+        injected_stub.update_experiment.assert_called_once()
+        singleton_stub.update_experiment.assert_not_called()
+
+    def test_push_repo_state_skips_none_launch_script_and_empty_command(self) -> None:
+        stub = _create_stub()
+        exp = _create_experiment(stub)
+        with (
+            mock.patch.object(
+                snapshot_code,
+                "push_repo_state",
+                return_value=types.SimpleNamespace(commit_url="https://git/c/1"),
+            ),
+            mock.patch.object(snapshot_code, "find_user_command", return_value=[]),
+            mock.patch.object(
+                snapshot_code,
+                "snapshot_launch_script",
+                return_value=types.SimpleNamespace(
+                    launch_script_url=None,
+                    launch_script_path="launch.py",
+                    launch_script_content=None,
+                ),
+            ),
+            mock.patch.object(exp, "create_artifact") as mock_create_art,
+        ):
+            exp._push_repo_state()
+
+        mock_create_art.assert_called_once()
+        self.assertNotIn("additional_info", mock_create_art.call_args.kwargs)
+
+    def test_print_experiment_link_handles_invalid_ui_url_without_crashing_exit(self) -> None:
+        stub = _create_stub()
+        exp = _create_experiment(stub)
+        buf = io.StringIO()
+        with (
+            mock.patch.dict(
+                os.environ,
+                {"XMANAGER_UI_URL": "https://user:SECRET_PASS@xmc.example.com"},
+                clear=True,
+            ),
+            mock.patch("sys.stdout", buf),
+            self.assertLogs(level="WARNING") as logs,
+        ):
+            with exp:
+                pass
+
+        self.assertNotIn("SECRET_PASS", buf.getvalue())
+        self.assertNotIn("SECRET_PASS", "\n".join(logs.output))
+        stub.update_experiment_launch_state.assert_called_once()
+
+    def test_get_and_list_module_apis_and_id_validation(self) -> None:
+        stub = _create_stub()
+        stub.get_experiment.return_value = _created_experiment()
+        stub.get_work_unit.return_value = work_unit_pb2.WorkUnit(name="experiments/123/workUnits/4")
+        stub.list_experiments.return_value = experiment_state_service_pb2.ListExperimentsResponse(
+            experiments=[_created_experiment()], next_page_token=""
+        )
+        stub.search_experiments.return_value = experiment_state_service_pb2.ListExperimentsResponse(
+            experiments=[_created_experiment()], next_page_token="next"
         )
 
-        self.assertFalse(exp._is_study)
-        with self.assertNoLogs(level="WARNING"):
-            experiment._log_status_warning(experiment_pb2.Experiment(name=_EXPERIMENT_NAME))
+        with mock.patch.object(experiment_state_api, "get_experiment_state_api", return_value=stub):
+            exp = experiment.get_experiment(123)
+            self.assertEqual(exp.id, 123)
+            wu = experiment.get_work_unit(123, 4)
+            self.assertEqual(wu.work_unit_id, 4)
+
+            for bad_id in (0, -5, True, "../admin"):
+                with self.subTest(bad_id=bad_id):
+                    with self.assertRaises(ValueError):
+                        experiment.get_experiment(bad_id)  # type: ignore[arg-type]
+
+        exps_strong, tok_strong = experiment.list_experiments(stub, strongly_consistent=True)
+        self.assertEqual([e.id for e in exps_strong], [123])
+        self.assertEqual(tok_strong, "")
+        exps_search, tok_search = experiment.list_experiments(stub, strongly_consistent=False)
+        self.assertEqual([e.id for e in exps_search], [123])
+        self.assertEqual(tok_search, "next")
+
+    def test_get_current_experiment_and_work_unit_errors_and_happy_path(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "No current experiment found"):
+            experiment.get_current_experiment()
+        with self.assertRaisesRegex(RuntimeError, "No current work unit found"):
+            experiment.get_current_work_unit()
+
+        token_exp = xm.core._current_experiment.set("not-an-experiment")
+        try:
+            with self.assertRaisesRegex(RuntimeError, "not an XManagerCloudExperiment"):
+                experiment.get_current_experiment()
+        finally:
+            xm.core._current_experiment.reset(token_exp)
+
+        token_wu = xm.core._current_experiment_unit.set("not-a-wu")
+        try:
+            with self.assertRaisesRegex(RuntimeError, "not an XManagerCloudWorkUnit"):
+                experiment.get_current_work_unit()
+        finally:
+            xm.core._current_experiment_unit.reset(token_wu)
+
+        stub = _create_stub()
+        stub.get_experiment.return_value = _created_experiment()
+        stub.get_work_unit.return_value = work_unit_pb2.WorkUnit(name="experiments/123/workUnits/1")
+        exp = _create_experiment(stub)
+        wu = _create_work_unit(stub, experiment.WorkUnitSettings())
+        t1 = xm.core._current_experiment.set(exp)
+        t2 = xm.core._current_experiment_unit.set(wu)
+        try:
+            with mock.patch.object(
+                experiment_state_api, "get_experiment_state_api", return_value=stub
+            ):
+                self.assertEqual(experiment.get_current_experiment().id, 123)
+                self.assertEqual(experiment.get_current_work_unit().work_unit_id, 1)
+        finally:
+            xm.core._current_experiment.reset(t1)
+            xm.core._current_experiment_unit.reset(t2)
+
+    def test_parse_resource_and_operation_names_reject_malformed_inputs(self) -> None:
+        for bad_exp in ("", "experiments/0", "experiments/-1", "experiments/1_0", "other/1"):
+            with self.subTest(bad_exp=bad_exp):
+                with self.assertRaises(ValueError):
+                    experiment._parse_experiment_id(bad_exp)
+        for bad_op in ("", "operations/1", "experiments/1/workUnits/2/operations_fake/3"):
+            with self.subTest(bad_op=bad_op):
+                with self.assertRaises(ValueError):
+                    experiment._parse_work_unit_name_from_operation(
+                        operations_pb2.Operation(name=bad_op)
+                    )
+
+    def test_list_status_messages_supports_strongly_consistent(self) -> None:
+        stub = _create_stub()
+        msg = status_message_pb2.StatusMessage(
+            name="experiments/1/workUnits/1/statusMessages/1",
+            content=structured_message_pb2.StructuredMessage(user_facing_text="ok"),
+        )
+        stub.list_status_messages.return_value = (
+            experiment_state_service_pb2.ListStatusMessagesResponse(
+                status_messages=[msg], next_page_token=""
+            )
+        )
+        wu = _create_work_unit(stub, experiment.WorkUnitSettings())
+        msgs, token = wu.list_status_messages(strongly_consistent=True)
+        self.assertEqual(list(msgs), [msg])
+        self.assertEqual(token, "")
+
+    def test_list_dashboards_forwards_filter_query_without_materializing(self) -> None:
+        stub = _create_stub()
+        with (
+            mock.patch.object(experiment_state_api, "get_experiment_state_api", return_value=stub),
+            mock.patch.object(
+                experiment.dashboard, "list_dashboards", return_value=["d1"]
+            ) as mock_list,
+        ):
+            exp = xm_cloud.create_experiment("title")
+            result = exp.list_dashboards(filter_query='title="foo"')
+
+        self.assertEqual(result, ["d1"])
+        mock_list.assert_called_once_with(filter_query='title="foo"')
+        stub.create_experiment.assert_not_called()
 
 
 if __name__ == "__main__":
-    absltest.main()
+    unittest.main()
