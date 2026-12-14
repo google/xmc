@@ -69,3 +69,32 @@ py_test(
     imports = ["."],
     deps = [":verify_image_lib"],
 )
+
+py_library(
+    name = "plan_build_lib",
+    srcs = ["plan_build.py"],
+    imports = ["."],
+)
+
+py_test(
+    name = "plan_build_test",
+    srcs = ["plan_build_test.py"],
+    imports = ["."],
+    deps = [":plan_build_lib"],
+)
+
+py_library(
+    name = "prune_ghcr_digests_lib",
+    srcs = ["prune_ghcr_digests.py"],
+    data = ["versions.json"],
+    imports = ["."],
+    deps = [":render_bake_vars_lib"],
+)
+
+py_test(
+    name = "prune_ghcr_digests_test",
+    srcs = ["prune_ghcr_digests_test.py"],
+    data = ["versions.json"],
+    imports = ["."],
+    deps = [":prune_ghcr_digests_lib"],
+)
