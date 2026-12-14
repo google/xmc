@@ -87,6 +87,9 @@ class ModulesToCheckTest(InstallSmokeCheckTestCase):
                 "xm_cloud.cli",
                 "xm_cloud.cli.login_command",
                 "xm_cloud.dashboard",
+                "xm_cloud.executor",
+                "xm_cloud.packaging",
+                "xm_cloud.packaging.router",
                 "xm_cloud.snapshot_code",
             ),
         )
@@ -177,19 +180,19 @@ class EnvironmentFailuresTest(InstallSmokeCheckTestCase):
         return failures
 
     def test_clean_environment_passes(self) -> None:
-        version = mock.MagicMock(side_effect=metadata.PackageNotFoundError)
+        version = mock.MagicMock(return_value="0.9.0rc1")
 
         self.assertEqual(self._environment_failures(version, [mock.MagicMock()]), {})
 
-    def test_installed_xmanager_fails(self) -> None:
-        version = mock.MagicMock(return_value="0.8.5.post1")
+    def test_missing_xmanager_fails(self) -> None:
+        version = mock.MagicMock(side_effect=metadata.PackageNotFoundError)
 
         failures = self._environment_failures(version, [mock.MagicMock()])
 
-        self.assertEqual(failures, {"xmanager": "must not be installed, found 0.8.5.post1"})
+        self.assertEqual(failures, {"xmanager": "must be installed (>=0.9.0rc1), but is missing"})
 
     def test_missing_console_scripts_fail(self) -> None:
-        version = mock.MagicMock(side_effect=metadata.PackageNotFoundError)
+        version = mock.MagicMock(return_value="0.9.0rc1")
 
         failures = self._environment_failures(version, [])
 
@@ -199,7 +202,7 @@ class EnvironmentFailuresTest(InstallSmokeCheckTestCase):
         )
 
     def test_console_script_load_error_fails(self) -> None:
-        version = mock.MagicMock(side_effect=metadata.PackageNotFoundError)
+        version = mock.MagicMock(return_value="0.9.0rc1")
         script = mock.MagicMock()
         script.load.side_effect = ModuleNotFoundError("No module named 'xm_cloud'")
 
@@ -225,7 +228,7 @@ class EnvironmentFailuresTest(InstallSmokeCheckTestCase):
             mock.patch.object(
                 install_smoke_check.metadata,
                 "version",
-                side_effect=metadata.PackageNotFoundError,
+                return_value="0.9.0rc1",
             ),
             mock.patch.object(install_smoke_check.metadata, "entry_points", entry_points),
         ):
@@ -345,10 +348,14 @@ class MainTest(InstallSmokeCheckTestCase):
         )
 
     def test_environment_failure_exits_one(self) -> None:
-        status, output = self._main({}, {"xmanager": "must not be installed, found 0.8.5"})
+        status, output = self._main(
+            {}, {"xmanager": "must be installed (>=0.9.0rc1), but is missing"}
+        )
 
         self.assertEqual(status, 1)
-        self.assertEqual(output["failures"], {"xmanager": "must not be installed, found 0.8.5"})
+        self.assertEqual(
+            output["failures"], {"xmanager": "must be installed (>=0.9.0rc1), but is missing"}
+        )
 
     def test_packaging_failure_exits_one(self) -> None:
         packaged = {"packaged tests": "xmanager_cloud/_version_guard_test.py"}
