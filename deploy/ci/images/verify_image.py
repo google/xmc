@@ -18,6 +18,8 @@
 from __future__ import annotations
 
 import argparse
+import importlib
+import importlib.metadata
 import json
 import os
 import re
@@ -31,7 +33,7 @@ from typing import Any
 
 import render_bake_vars
 
-VALID_ROLES: tuple[str, ...] = ("base", "lint", "cloud")
+VALID_ROLES: tuple[str, ...] = ("base", "lint", "playwright", "cloud", "e2e")
 _CMD_TIMEOUT_SECONDS = 60
 _MAX_OUTPUT_CHARS = 1000
 
@@ -215,6 +217,74 @@ def _check_cloud_extras(tools_dir: Path = _CLOUD_TOOLS_DIR) -> list[str]:
     return failures
 
 
+def _probe_playwright_python(expected_version: str) -> str | None:
+    """Verifies pinned Playwright Python version, imports, and headless Chromium launch."""
+    try:
+        installed = importlib.metadata.version("playwright")
+        if installed != expected_version:
+            return f"playwright-python: expected version '{expected_version}', got '{installed}'"
+        for mod_name in ("absl", "requests"):
+            importlib.import_module(mod_name)
+        sync_api = importlib.import_module("playwright.sync_api")
+        with sync_api.sync_playwright() as pw:
+            with pw.chromium.launch(headless=True) as browser:
+                page = browser.new_page()
+                page.set_content("<h1>smoke-ok</h1>")
+                heading = page.locator("h1").text_content()
+        if heading != "smoke-ok":
+            return f"playwright-python: unexpected heading text '{heading}'"
+    except Exception as exc:
+        return f"playwright-python: headless Chromium launch failed: {exc}"
+    return None
+
+
+def _probe_karma_chromium(
+    chrome_bin: str,
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+) -> str | None:
+    """Verifies CHROME_BIN points to an executable Chromium binary passing --dump-dom."""
+    if not chrome_bin or not Path(chrome_bin).is_file() or not os.access(chrome_bin, os.X_OK):
+        return f"CHROME_BIN must point to an executable Chromium binary (got '{chrome_bin}')"
+    karma_argv = (
+        chrome_bin,
+        "--headless",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--disable-dev-shm-usage",
+        "--dump-dom",
+        "about:blank",
+    )
+    return _run_command_expectation(
+        CommandExpectation("karma-chromium", karma_argv, ("<html",)),
+        runner,
+    )
+
+
+def _check_playwright_runtime(
+    manifest: Mapping[str, Any],
+    env: Mapping[str, str],
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+) -> list[str]:
+    """Verifies pre-baked Playwright environment, Karma Chromium binary, and headless launch."""
+    pw_py_ver = _tool_version(manifest, "playwright_python")
+    _tool_version(manifest, "playwright_npm")
+    failures: list[str] = []
+    browsers_path = env.get("PLAYWRIGHT_BROWSERS_PATH", "")
+    if browsers_path != "/ms-playwright" or not Path(browsers_path).is_dir():
+        failures.append(
+            f"PLAYWRIGHT_BROWSERS_PATH must point to /ms-playwright (got '{browsers_path}')"
+        )
+    if env.get("XMC_USE_PREBAKED_ENV") != "true":
+        failures.append("XMC_USE_PREBAKED_ENV must be 'true'")
+    karma_err = _probe_karma_chromium(env.get("CHROME_BIN", ""), runner)
+    if karma_err:
+        failures.append(karma_err)
+    pw_err = _probe_playwright_python(pw_py_ver)
+    if pw_err:
+        failures.append(pw_err)
+    return failures
+
+
 def run_smoke_checks(
     role: str,
     manifest: Mapping[str, Any],
@@ -233,14 +303,25 @@ def run_smoke_checks(
     if role == "lint":
         specs.extend(_lint_expectations(manifest))
         failures.extend(_check_lint_extras(manifest, active_env))
-    if role == "cloud":
+    if role in ("cloud", "e2e"):
         specs.extend(_cloud_expectations(manifest))
         failures.extend(_check_cloud_extras(cloud_tools_dir))
+    if role == "e2e":
+        specs.extend(
+            (
+                CommandExpectation("gcc", ("gcc", "--version"), ("gcc",)),
+                CommandExpectation("openssl", ("openssl", "version"), ("OpenSSL",)),
+                CommandExpectation("patch", ("patch", "--version"), ("patch",)),
+            )
+        )
 
     for spec in specs:
         err = _run_command_expectation(spec, runner)
         if err:
             failures.append(err)
+
+    if role in ("playwright", "e2e"):
+        failures.extend(_check_playwright_runtime(manifest, active_env, runner))
     return failures
 
 

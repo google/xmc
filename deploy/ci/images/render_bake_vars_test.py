@@ -90,6 +90,8 @@ class BuildBakeVariablesTest(unittest.TestCase):
                 "DOCKER_CLI_SHA256": {"default": tools["docker_cli"]["sha256"]},
                 "HPC_TOOLKIT_VERSION": {"default": tools["hpc_toolkit"]["version"]},
                 "HPC_TOOLKIT_COMMIT": {"default": tools["hpc_toolkit"]["commit"]},
+                "PLAYWRIGHT_PYTHON_VERSION": {"default": tools["playwright_python"]["version"]},
+                "PLAYWRIGHT_NPM_VERSION": {"default": tools["playwright_npm"]["version"]},
             },
         )
 
