@@ -31,7 +31,7 @@ docker run --rm --shm-size=2g \
 
 ## Publishing Pipeline
 
-[`.github/workflows/ci-images.yml`](../../../.github/workflows/ci-images.yml) builds, smoke-tests, and Trivy-scans images on PRs (`push: false`). On `main` pushes, weekly Sunday 03:00 UTC uncached security rebuilds, and `workflow_dispatch` on `main`, it publishes digest-pinned, provenance/SBOM-attested images to `ghcr.io/google/xmc/ci-*`, attests OCI provenance via `actions/attest-build-provenance`, and runs [`prune_ghcr_digests.py`](prune_ghcr_digests.py) to delete stale (>30d) unreferenced untagged versions.
+[`.github/workflows/ci-images.yml`](../../../.github/workflows/ci-images.yml) builds, smoke-tests, and Trivy-scans images on PRs (`push: false`). On `main` pushes, weekly Sunday 03:00 UTC uncached security rebuilds, and `workflow_dispatch` on `main`, it publishes digest-pinned, provenance/SBOM-attested images to `ghcr.io/google/xmc/ci-*`, parses pushed digests from Buildx's `--metadata-file` via [`collect_digests.py`](collect_digests.py), attests OCI provenance via `actions/attest-build-provenance`, and runs [`prune_ghcr_digests.py`](prune_ghcr_digests.py) to delete stale (>30d) unreferenced untagged versions.
 
 ### Published Tags & Retention Policy
 
