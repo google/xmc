@@ -30,37 +30,60 @@ from xmanager.xm_local.packaging import bazel_tools, cloud as cloud_packaging
 
 from xm_cloud import executor
 
-_CONTROL_OR_SPACE_RE = re.compile(r"[\x00-\x1f\x7f\s]")
-_OCI_TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
+_OCI_HOST_RE = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*",
+    re.ASCII,
+)
+_OCI_PATH_SEGMENT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*", re.ASCII)
+_OCI_TAG_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", re.ASCII)
 _UNSAFE_TAG_CHARS_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 
 
+def _validate_path_segments(segments: Sequence[str], field_name: str) -> None:
+    """Validates OCI slash-separated ASCII path segments without echoing input."""
+    for segment in segments:
+        if segment in {"", ".", ".."} or not _OCI_PATH_SEGMENT_RE.fullmatch(segment):
+            raise ValueError(
+                f"Invalid {field_name}: must contain ASCII OCI path segments without "
+                "whitespace, control characters, traversal, or credentials"
+            )
+
+
 def _validate_registry(registry: str) -> str:
-    """Validates and normalizes a container registry prefix."""
+    """Validates and normalizes an OCI container registry host[:port][/path]."""
     cleaned = registry.rstrip("/")
-    if not cleaned or _CONTROL_OR_SPACE_RE.search(cleaned) or "@" in cleaned:
-        raise ValueError(f"Invalid container_registry: {registry!r}")
+    if not cleaned:
+        raise ValueError("Invalid container_registry: must not be empty")
+    host_port, *path_segments = cleaned.split("/")
+    host, sep, port_str = host_port.partition(":")
+    if not _OCI_HOST_RE.fullmatch(host):
+        raise ValueError(
+            "Invalid container_registry: must start with an ASCII hostname[:port] "
+            "without scheme, credentials, leading '-', or control characters"
+        )
+    if sep and (
+        not port_str.isascii() or not port_str.isdigit() or not (1 <= int(port_str) <= 65535)
+    ):
+        raise ValueError("Invalid container_registry: port must be an integer in 1..65535")
+    _validate_path_segments(path_segments, "container_registry")
     return cleaned
 
 
 def _validate_image_name(image_name: str) -> str:
-    """Validates a container image name component."""
-    if (
-        not image_name
-        or _CONTROL_OR_SPACE_RE.search(image_name)
-        or "@" in image_name
-        or ":" in image_name
-        or image_name.startswith("/")
-        or image_name.endswith("/")
-    ):
-        raise ValueError(f"Invalid image_name: {image_name!r}")
+    """Validates an OCI container image name component."""
+    if not image_name:
+        raise ValueError("Invalid image_name: must not be empty")
+    _validate_path_segments(image_name.split("/"), "image_name")
     return image_name
 
 
 def _validate_image_tag(image_tag: str) -> str:
     """Validates an explicit OCI container image tag."""
-    if not _OCI_TAG_RE.match(image_tag):
-        raise ValueError(f"Invalid image_tag: {image_tag!r}")
+    if not _OCI_TAG_RE.fullmatch(image_tag):
+        raise ValueError(
+            "Invalid image_tag: must be 1-128 ASCII characters matching [A-Za-z0-9_][A-Za-z0-9_.-]*"
+        )
     return image_tag
 
 

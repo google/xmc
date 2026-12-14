@@ -114,7 +114,27 @@ class GetPushImageTagTest(unittest.TestCase):
     def test_rejects_malformed_registry_image_name_or_tag(self) -> None:
         invalid_specs = (
             executor.KubernetesJobExecutorSpec(
-                container_registry="user:secret@us-docker.pkg.dev/proj/repo",
+                container_registry="user:secret_tok@us-docker.pkg.dev/proj/repo",
+                image_name="trainer",
+                image_tag="v1",
+            ),
+            executor.KubernetesJobExecutorSpec(
+                container_registry="--privileged",
+                image_name="trainer",
+                image_tag="v1",
+            ),
+            executor.KubernetesJobExecutorSpec(
+                container_registry="https://us-docker.pkg.dev/proj/repo",
+                image_name="trainer",
+                image_tag="v1",
+            ),
+            executor.KubernetesJobExecutorSpec(
+                container_registry="us-docker.pkg.dev:99999999/proj/repo",
+                image_name="trainer",
+                image_tag="v1",
+            ),
+            executor.KubernetesJobExecutorSpec(
+                container_registry="us-docker.pkg.dev/proj/../other",
                 image_name="trainer",
                 image_tag="v1",
             ),
@@ -125,13 +145,28 @@ class GetPushImageTagTest(unittest.TestCase):
             ),
             executor.KubernetesJobExecutorSpec(
                 container_registry="us-docker.pkg.dev/proj/repo",
-                image_name="trainer:bad",
+                image_name="trainer:bad_secret_tok",
+                image_tag="v1",
+            ),
+            executor.KubernetesJobExecutorSpec(
+                container_registry="us-docker.pkg.dev/proj/repo",
+                image_name="trainer/../other",
+                image_tag="v1",
+            ),
+            executor.KubernetesJobExecutorSpec(
+                container_registry="us-docker.pkg.dev/proj/repo",
+                image_name="trainer\x9b31m",
                 image_tag="v1",
             ),
             executor.KubernetesJobExecutorSpec(
                 container_registry="us-docker.pkg.dev/proj/repo",
                 image_name="trainer",
-                image_tag="bad tag:1",
+                image_tag="v1\n",
+            ),
+            executor.KubernetesJobExecutorSpec(
+                container_registry="us-docker.pkg.dev/proj/repo",
+                image_name="trainer",
+                image_tag="bad tag:secret_tok",
             ),
         )
         for spec in invalid_specs:
@@ -140,8 +175,9 @@ class GetPushImageTagTest(unittest.TestCase):
                     executable_spec=xm.Container(image_path="gcr.io/proj/img:latest"),
                     executor_spec=spec,
                 )
-                with self.assertRaises(ValueError):
+                with self.assertRaises(ValueError) as ctx:
                     router._get_push_image_tag(packageable)
+                self.assertNotIn("secret_tok", str(ctx.exception))
 
 
 class ConvertToLocalExecutorSpecTest(unittest.TestCase):
