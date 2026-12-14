@@ -31,7 +31,7 @@ from typing import Any
 
 import render_bake_vars
 
-VALID_ROLES: tuple[str, ...] = ("base", "lint")
+VALID_ROLES: tuple[str, ...] = ("base", "lint", "cloud")
 _CMD_TIMEOUT_SECONDS = 60
 _MAX_OUTPUT_CHARS = 1000
 
@@ -170,11 +170,57 @@ def _check_lint_extras(manifest: Mapping[str, Any], env: Mapping[str, str]) -> l
     return failures
 
 
+_CLOUD_TOOLS_DIR = Path("/opt/xmc-tools/bin")
+
+
+def _cloud_expectations(manifest: Mapping[str, Any]) -> tuple[CommandExpectation, ...]:
+    """Builds command expectations specific to the ci-cloud image."""
+    gcloud_ver = _tool_version(manifest, "google_cloud_cli")
+    hpc_ver = _tool_version(manifest, "hpc_toolkit")
+    tf_ver = _tool_version(manifest, "terraform")
+    kubectl_ver = _tool_version(manifest, "kubectl")
+    helm_ver = _tool_version(manifest, "helm")
+    kind_ver = _tool_version(manifest, "kind")
+    docker_ver = _tool_version(manifest, "docker_cli")
+    return (
+        CommandExpectation("gcloud", ("gcloud", "version"), (f"Google Cloud SDK {gcloud_ver}",)),
+        # gke-gcloud-auth-plugin reports its own component version distinct from google-cloud-cli.
+        CommandExpectation("gke-gcloud-auth-plugin", ("gke-gcloud-auth-plugin", "--version"), ()),
+        CommandExpectation("docker-cli", ("docker", "--version"), (docker_ver,)),
+        CommandExpectation("gcluster", ("/opt/xmc-tools/bin/gcluster", "--version"), (hpc_ver,)),
+        CommandExpectation(
+            "terraform", ("/opt/xmc-tools/bin/terraform", "version"), (f"v{tf_ver}",)
+        ),
+        CommandExpectation(
+            "kubectl", ("/opt/xmc-tools/bin/kubectl", "version", "--client"), (f"v{kubectl_ver}",)
+        ),
+        CommandExpectation(
+            "helm", ("/opt/xmc-tools/bin/helm", "version", "--short"), (f"v{helm_ver}",)
+        ),
+        CommandExpectation("kind", ("/opt/xmc-tools/bin/kind", "--version"), (kind_ver,)),
+    )
+
+
+def _check_cloud_extras(tools_dir: Path = _CLOUD_TOOLS_DIR) -> list[str]:
+    """Verifies bazelisk executable and bazel symlink under ``tools_dir``."""
+    failures: list[str] = []
+    bazelisk = tools_dir / "bazelisk"
+    bazel = tools_dir / "bazel"
+    if not bazelisk.is_file() or not os.access(bazelisk, os.X_OK):
+        failures.append(f"bazelisk: missing executable at {bazelisk}")
+    if bazel.is_symlink() and not bazel.exists():
+        failures.append(f"bazel: broken symlink -> {os.readlink(bazel)} at {bazel}")
+    elif not bazel.exists() or not os.access(bazel, os.X_OK):
+        failures.append(f"bazel: missing executable/symlink at {bazel}")
+    return failures
+
+
 def run_smoke_checks(
     role: str,
     manifest: Mapping[str, Any],
     env: Mapping[str, str] | None = None,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    cloud_tools_dir: Path = _CLOUD_TOOLS_DIR,
 ) -> list[str]:
     """Executes all smoke assertions for ``role`` and returns any failure messages."""
     if role not in VALID_ROLES:
@@ -187,6 +233,9 @@ def run_smoke_checks(
     if role == "lint":
         specs.extend(_lint_expectations(manifest))
         failures.extend(_check_lint_extras(manifest, active_env))
+    if role == "cloud":
+        specs.extend(_cloud_expectations(manifest))
+        failures.extend(_check_cloud_extras(cloud_tools_dir))
 
     for spec in specs:
         err = _run_command_expectation(spec, runner)
