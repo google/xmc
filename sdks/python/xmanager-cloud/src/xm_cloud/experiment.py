@@ -75,10 +75,13 @@ _MAX_LIST_PAGES = 1000
 _MAX_INT32 = (1 << 31) - 1
 _MAX_INT64 = (1 << 63) - 1
 _QUEUE_NAME_RE = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", re.ASCII)
-_EXPERIMENT_NAME_RE = re.compile(r"experiments/([1-9][0-9]*)", re.ASCII)
-_WORK_UNIT_NAME_RE = re.compile(r"experiments/([1-9][0-9]*)/workUnits/([1-9][0-9]*)", re.ASCII)
+_EXPERIMENT_NAME_RE = re.compile(r"experiments/([1-9][0-9]{0,18})", re.ASCII)
+_WORK_UNIT_NAME_RE = re.compile(
+    r"experiments/([1-9][0-9]{0,18})/workUnits/([1-9][0-9]{0,18})",
+    re.ASCII,
+)
 _WORK_UNIT_OP_NAME_RE = re.compile(
-    r"(experiments/[1-9][0-9]*/workUnits/[1-9][0-9]*)/operations/[^/\s]+",
+    r"(experiments/([1-9][0-9]{0,18})/workUnits/([1-9][0-9]{0,18}))/operations/[!-.\x30-\x7e]+",
     re.ASCII,
 )
 
@@ -106,6 +109,28 @@ def _parse_experiment_id(experiment_name: str) -> int:
     return _validate_positive_id(int(match.group(1)), "experiment_id")
 
 
+def _validate_page_size(page_size: Any) -> int:
+    """Validates `page_size` is a non-negative 32-bit integer (and not a `bool`)."""
+    if isinstance(page_size, bool) or not isinstance(page_size, int):
+        raise TypeError(f"Invalid page_size type: {type(page_size).__name__}")
+    if page_size < 0 or page_size > _MAX_INT32:
+        raise ValueError(f"Invalid page_size: must be between 0 and {_MAX_INT32}.")
+    return page_size
+
+
+def _validate_optional_utf8_str(value: Any, field_name: str) -> str:
+    """Validates an optional UTF-8 string argument, mapping `None` to `""`."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise TypeError(f"{field_name} must be a str or None, got {type(value).__name__}.")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(f"{field_name} must be valid UTF-8.") from None
+    return value
+
+
 def _parse_work_unit_id(work_unit_name: str) -> int:
     """Parses a positive int64 WID from `experiments/{XID}/workUnits/{WID}`."""
     match = _WORK_UNIT_NAME_RE.fullmatch(work_unit_name)
@@ -114,6 +139,7 @@ def _parse_work_unit_id(work_unit_name: str) -> int:
             "Invalid work unit resource name: expected "
             "'experiments/<positive-int>/workUnits/<positive-int>'."
         )
+    _validate_positive_id(int(match.group(1)), "experiment_id")
     return _validate_positive_id(int(match.group(2)), "work_unit_id")
 
 
@@ -405,7 +431,15 @@ class XManagerCloudExperiment(xm.Experiment):
         raise RuntimeError(f"ListWorkUnits exceeded maximum page limit ({_MAX_LIST_PAGES}).")
 
     def get_work_unit_count(self) -> int:
-        """Returns the total number of work units across all pages of the experiment."""
+        """Returns the total number of work units across all pages of the experiment.
+
+        Returns:
+            Total count of work units belonging to this experiment.
+
+        Raises:
+            RuntimeError: If pagination returns a repeated token or exceeds the
+                maximum page limit.
+        """
         return len(self.list_all_work_units())
 
     @overload
@@ -624,11 +658,14 @@ class XManagerCloudExperiment(xm.Experiment):
         page_token: str | None = None,
     ) -> tuple[Sequence[xm.WorkUnit], str | None]:
         """Lists work units for the experiment."""
+        validated_filter = _validate_optional_utf8_str(filter_query, "filter_query")
+        validated_token = _validate_optional_utf8_str(page_token, "page_token")
+        validated_page_size = _validate_page_size(page_size)
         request = experiment_state_service_pb2.ListWorkUnitsRequest(
             parent=self.resource_name,
-            filter=filter_query,
-            page_token=page_token,
-            page_size=page_size,
+            filter=validated_filter,
+            page_token=validated_token,
+            page_size=validated_page_size,
         )
         if strongly_consistent:
             response = self._experiment_state_stub.list_work_units(
@@ -639,13 +676,8 @@ class XManagerCloudExperiment(xm.Experiment):
                 request, timeout=_DEFAULT_RPC_TIMEOUT_SECONDS
             )
 
-        experiment_proto = self._get_experiment_proto()
         work_units = [
-            _convert_ess_proto_to_xm_cloud_work_unit(
-                self._experiment_state_stub,
-                experiment_proto,
-                work_unit_proto,
-            )
+            self._build_work_unit_from_proto(work_unit_proto)
             for work_unit_proto in response.work_units
         ]
         return work_units, response.next_page_token
@@ -785,6 +817,7 @@ class XManagerCloudExperiment(xm.Experiment):
         Returns:
             The created Artifact wrapper.
         """
+        kwargs.setdefault("timeout", _DEFAULT_RPC_TIMEOUT_SECONDS)
         return _create_artifact(
             stub=self._experiment_state_stub,
             parent_resource_name=self.resource_name,
@@ -798,6 +831,7 @@ class XManagerCloudExperiment(xm.Experiment):
         strongly_consistent: bool = False,
         page_size: int = 100,
         page_token: str | None = None,
+        timeout: float | None = _DEFAULT_RPC_TIMEOUT_SECONDS,
     ) -> tuple[Sequence[artifact_pb2.Artifact], str | None]:
         """Lists artifacts for the experiment.
 
@@ -806,6 +840,7 @@ class XManagerCloudExperiment(xm.Experiment):
             strongly_consistent: Whether to use strongly consistent reads.
             page_size: The page size to use for the list operation.
             page_token: The page token to use for the list operation.
+            timeout: Optional gRPC deadline in seconds.
 
         Returns:
             A tuple (artifacts, next_page_token).
@@ -817,6 +852,7 @@ class XManagerCloudExperiment(xm.Experiment):
             strongly_consistent=strongly_consistent,
             page_size=page_size,
             page_token=page_token,
+            timeout=timeout,
         )
 
     # Methods related to dashboards.
@@ -843,6 +879,9 @@ class XManagerCloudExperiment(xm.Experiment):
 
         Returns:
             The created Dashboard wrapper instance.
+
+        Raises:
+            ValueError: If `work_unit_id` is provided and is not a positive int64.
         """
         if not charts:
             default_wid = (
@@ -994,7 +1033,7 @@ class XManagerCloudExperiment(xm.Experiment):
         safe_title = terminal_text.escape_nonprintable(self.title)
         terminal_text.write(sys.stdout, f"\nLaunched experiment {self.id} {safe_title!r}.\n")
         try:
-            ui_url = artifact._get_xmanager_ui_url()  # noqa: SLF001
+            ui_url = artifact.get_xmanager_ui_url()
         except ValueError:
             _logger.warning("Skipping XManager UI link: invalid XMANAGER_UI_URL.")
             return
@@ -1193,6 +1232,8 @@ def _parse_work_unit_name_from_operation(
             "Invalid work unit operation name: expected "
             "'experiments/<id>/workUnits/<id>/operations/<op_id>'."
         )
+    _validate_positive_id(int(match.group(2)), "experiment_id")
+    _validate_positive_id(int(match.group(3)), "work_unit_id")
     return match.group(1)
 
 
@@ -1200,7 +1241,9 @@ def _validate_positive_quantity(value: Any, name: str, max_value: int) -> int:
     """Validates a finite positive numeric resource quantity within bounds."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"Invalid {name} quantity: must be a finite positive number.")
-    if not math.isfinite(value) or value <= 0 or value > max_value:
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"Invalid {name} quantity: must be between 1 and {max_value}.")
+    if value < 1 or value > max_value:
         raise ValueError(f"Invalid {name} quantity: must be between 1 and {max_value}.")
     return int(value)
 
@@ -1220,7 +1263,7 @@ def _convert_requirements_to_resource_set(
             cpu_raw = requirements[xm.ResourceType.CPU]
             if isinstance(cpu_raw, bool) or not isinstance(cpu_raw, (int, float)):
                 raise ValueError("Invalid CPU quantity: must be a finite positive number.")
-            if not math.isfinite(cpu_raw) or cpu_raw <= 0:
+            if (isinstance(cpu_raw, float) and not math.isfinite(cpu_raw)) or cpu_raw <= 0:
                 raise ValueError("Invalid CPU quantity: must be positive and finite.")
             cpu_millicores = _validate_positive_quantity(
                 cpu_raw * 1000, "CPU millicores", _MAX_INT32
@@ -1590,6 +1633,7 @@ class XManagerCloudWorkUnit(xm.WorkUnit):
         Returns:
             The created Artifact wrapper.
         """
+        kwargs.setdefault("timeout", _DEFAULT_RPC_TIMEOUT_SECONDS)
         return _create_artifact(
             stub=self._experiment_state_stub,
             parent_resource_name=self.experiment_unit_name,
@@ -1603,6 +1647,7 @@ class XManagerCloudWorkUnit(xm.WorkUnit):
         strongly_consistent: bool = False,
         page_size: int = 100,
         page_token: str | None = None,
+        timeout: float | None = _DEFAULT_RPC_TIMEOUT_SECONDS,
     ) -> tuple[Sequence[artifact_pb2.Artifact], str | None]:
         """Lists artifacts for the work unit.
 
@@ -1611,6 +1656,7 @@ class XManagerCloudWorkUnit(xm.WorkUnit):
             strongly_consistent: Whether to use strongly consistent reads.
             page_size: The page size to use for the list operation.
             page_token: The page token to use for the list operation.
+            timeout: Optional gRPC deadline in seconds.
 
         Returns:
             A tuple (artifacts, next_page_token).
@@ -1622,6 +1668,7 @@ class XManagerCloudWorkUnit(xm.WorkUnit):
             strongly_consistent=strongly_consistent,
             page_size=page_size,
             page_token=page_token,
+            timeout=timeout,
         )
 
     # Other utility methods.
@@ -1842,10 +1889,13 @@ def list_experiments(
     Returns:
         A tuple (experiments, next_page_token).
     """
+    validated_filter = _validate_optional_utf8_str(filter_query, "filter_query")
+    validated_token = _validate_optional_utf8_str(page_token, "page_token")
+    validated_page_size = _validate_page_size(page_size)
     request = experiment_state_service_pb2.ListExperimentsRequest(
-        filter=filter_query,
-        page_token=page_token,
-        page_size=page_size,
+        filter=validated_filter,
+        page_token=validated_token,
+        page_size=validated_page_size,
     )
     if strongly_consistent:
         response = stub.list_experiments(request, timeout=_DEFAULT_RPC_TIMEOUT_SECONDS)
@@ -1883,11 +1933,14 @@ def _list_status_messages(
     Returns:
         A tuple (messages, next_page_token).
     """
+    validated_filter = _validate_optional_utf8_str(filter_query, "filter_query")
+    validated_token = _validate_optional_utf8_str(page_token, "page_token")
+    validated_page_size = _validate_page_size(page_size)
     request = experiment_state_service_pb2.ListStatusMessagesRequest(
         parent=parent_resource_name,
-        filter=filter_query,
-        page_token=page_token,
-        page_size=page_size,
+        filter=validated_filter,
+        page_token=validated_token,
+        page_size=validated_page_size,
     )
     if strongly_consistent:
         response = stub.list_status_messages(request, timeout=_DEFAULT_RPC_TIMEOUT_SECONDS)

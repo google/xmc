@@ -39,6 +39,7 @@ from xmanager.xm_local import executables
 from xmanager_cloud.experiment_state_server import experiment_state_api
 from xmanager_cloud.experiment_state_server.proto import (
     api_pb2 as experiment_state_service_pb2,
+    artifact_pb2,
     experiment_pb2,
     priority_pb2,
     status_message_pb2,
@@ -89,6 +90,13 @@ def _create_stub(
     stub = mock.create_autospec(experiment_state_api.ExperimentStateGRpcApi, instance=True)
     stub.update_work_unit.side_effect = _FakeUpdateWorkUnit(
         settings or experiment.WorkUnitSettings()
+    )
+    stub.create_artifact.return_value = artifact_pb2.Artifact(name="experiments/123/artifacts/1")
+    stub.search_artifacts.return_value = experiment_state_service_pb2.ListArtifactsResponse(
+        artifacts=[], next_page_token=""
+    )
+    stub.list_artifacts.return_value = experiment_state_service_pb2.ListArtifactsResponse(
+        artifacts=[], next_page_token=""
     )
     return stub
 
@@ -249,19 +257,43 @@ class EnvAndResourceConversionTest(_IsolatedEnvTestCase):
                 xm_cloud_executor.KubernetesJobExecutor()
             )
 
-        # Negative / NaN / Inf CPU/memory fail cleanly with ValueError (never OverflowError).
-        for bad_req in (
+        # Negative / zero / (0, 1) fractional / bool / non-numeric / NaN / Inf / overflow
+        # quantities and invalid requirement combinations all fail cleanly with ValueError.
+        bad_reqs: tuple[dict[Any, Any], ...] = (
             {xm.ResourceType.CPU: -1, xm.ResourceType.MEMORY: xm.GiB},
+            {xm.ResourceType.CPU: 0.0005, xm.ResourceType.MEMORY: xm.GiB},
+            {xm.ResourceType.CPU: 1, xm.ResourceType.MEMORY: 0.5},
+            {xm.ResourceType.CPU: True, xm.ResourceType.MEMORY: xm.GiB},
+            {xm.ResourceType.CPU: "2", xm.ResourceType.MEMORY: xm.GiB},
+            {xm.ResourceType.CPU: 1, xm.ResourceType.MEMORY: False},
             {xm.ResourceType.CPU: float("inf"), xm.ResourceType.MEMORY: xm.GiB},
             {xm.ResourceType.CPU: float("nan"), xm.ResourceType.MEMORY: xm.GiB},
+            {xm.ResourceType.CPU: 3_000_000, xm.ResourceType.MEMORY: xm.GiB},
+            {xm.ResourceType.CPU: 10**400, xm.ResourceType.MEMORY: xm.GiB},
             {xm.ResourceType.CPU: 1, xm.ResourceType.MEMORY: 10**30},
+            {xm.ResourceType.CPU: 1, xm.ResourceType.MEMORY: 10**400},
             {xm.ResourceType.CPU: 1},
-        ):
+            {xm.ResourceType.V100: 0},
+            {xm.ResourceType.V100: -1},
+            {xm.ResourceType.V100: 0.5},
+            {xm.ResourceType.V100: True},
+            {xm.ResourceType.V100: 10**20},
+            {xm.ResourceType.CPU: 1, xm.ResourceType.V100: 1},
+            {xm.ResourceType.CPU: 1, xm.ResourceType.MEMORY: xm.GiB, xm.ResourceType.V100: 1},
+        )
+        for bad_req in bad_reqs:
             with self.subTest(bad_req=bad_req):
                 bad_exec = xm_cloud_executor.KubernetesJobExecutor()
                 bad_exec.requirements.task_requirements = bad_req
                 with self.assertRaises(ValueError):
                     experiment._convert_requirements_to_resource_set(bad_exec)
+
+        # TPU without topology raises ValueError.
+        tpu_no_topo = xm_cloud_executor.KubernetesJobExecutor()
+        tpu_no_topo.requirements.task_requirements = {xm.ResourceType.TPU_V5E: 1}
+        tpu_no_topo.requirements.topology = None
+        with self.assertRaisesRegex(ValueError, "requires a topology"):
+            experiment._convert_requirements_to_resource_set(tpu_no_topo)
 
     def test_convert_xm_job_to_ess_job_and_job_group(self) -> None:
         job = xm.Job(
@@ -614,6 +646,9 @@ class LazyExperimentAndStudyTest(_IsolatedEnvTestCase):
         self.stub.search_work_units.return_value = (
             experiment_state_service_pb2.ListWorkUnitsResponse(work_units=[], next_page_token="")
         )
+        self.stub.create_artifact.return_value = artifact_pb2.Artifact(
+            name="experiments/123/artifacts/1"
+        )
         self.stub.search_status_messages.return_value = (
             experiment_state_service_pb2.ListStatusMessagesResponse(
                 status_messages=[], next_page_token=""
@@ -710,22 +745,26 @@ class LazyExperimentAndStudyTest(_IsolatedEnvTestCase):
             ("add_urls", lambda exp: exp.add_urls([_URL_B])),
             ("remove_urls", lambda exp: exp.remove_urls([_URL_A])),
             ("set_notes", lambda exp: exp.set_notes("notes")),
-            ("create_artifact", lambda exp: exp.create_artifact(title="artifact")),
+            (
+                "create_artifact",
+                lambda exp: exp.create_artifact(
+                    url=url_pb2.Url(url="https://art.example.com", display_name="art")
+                ),
+            ),
             ("list_status_messages", lambda exp: exp.list_status_messages()),
             ("create_dashboard", lambda exp: exp.create_dashboard("dash")),
         )
         for name, access_fn in accessors:
             with self.subTest(accessor=name):
                 self.stub.create_experiment.reset_mock()
+                self.stub.create_artifact.reset_mock()
                 self.push_repo_state.reset_mock()
                 with (
-                    mock.patch.object(experiment, "_create_artifact", return_value="art"),
                     mock.patch.object(experiment.dashboard, "create_plot"),
                     mock.patch.object(experiment.dashboard, "create_chart") as mock_chart,
                     mock.patch.object(
                         experiment.dashboard, "create_dashboard", return_value="dash"
                     ),
-                    mock.patch.object(experiment.dashboard, "list_dashboards", return_value=[]),
                 ):
                     exp = xm_cloud.create_experiment("title", tags=["t"])
                     self.stub.create_experiment.assert_not_called()
@@ -735,6 +774,12 @@ class LazyExperimentAndStudyTest(_IsolatedEnvTestCase):
 
                     if name == "create_dashboard":
                         self.assertEqual(mock_chart.call_args.kwargs["wid"], 1)
+                    if name == "create_artifact":
+                        self.stub.create_artifact.assert_called_once()
+                        self.assertEqual(
+                            self.stub.create_artifact.call_args.kwargs["timeout"],
+                            experiment._DEFAULT_RPC_TIMEOUT_SECONDS,
+                        )
 
                 self.stub.create_experiment.assert_called_once()
                 self.push_repo_state.assert_called_once()
@@ -742,6 +787,7 @@ class LazyExperimentAndStudyTest(_IsolatedEnvTestCase):
                     self._sent_experiment().experiment_type,
                     experiment_pb2.Experiment.EXPERIMENT_TYPE_UNSPECIFIED,
                 )
+                self.assertFalse(self._sent_experiment().HasField("study_config"))
 
     def test_empty_with_block_materializes_standard_experiment_on_exit(self) -> None:
         with self.assertLogs(level="WARNING") as logs:
@@ -749,6 +795,11 @@ class LazyExperimentAndStudyTest(_IsolatedEnvTestCase):
                 self.stub.create_experiment.assert_not_called()
 
         self.stub.create_experiment.assert_called_once()
+        self.assertEqual(
+            self._sent_experiment().experiment_type,
+            experiment_pb2.Experiment.EXPERIMENT_TYPE_UNSPECIFIED,
+        )
+        self.assertFalse(self._sent_experiment().HasField("study_config"))
         self.assertEqual(
             self._sent_launch_states(),
             [status_pb2.ExperimentStatus.LaunchState.COMPLETED],
@@ -764,6 +815,11 @@ class LazyExperimentAndStudyTest(_IsolatedEnvTestCase):
             asyncio.run(_run())
 
         self.stub.create_experiment.assert_called_once()
+        self.assertEqual(
+            self._sent_experiment().experiment_type,
+            experiment_pb2.Experiment.EXPERIMENT_TYPE_UNSPECIFIED,
+        )
+        self.assertFalse(self._sent_experiment().HasField("study_config"))
         self.assertEqual(
             self._sent_launch_states(),
             [status_pb2.ExperimentStatus.LaunchState.COMPLETED],
@@ -935,6 +991,11 @@ class LazyExperimentAndStudyTest(_IsolatedEnvTestCase):
 
         self.assertEqual(work_unit.work_unit_id, 1)
         self.stub.create_experiment.assert_called_once()
+        self.assertEqual(
+            self._sent_experiment().experiment_type,
+            experiment_pb2.Experiment.EXPERIMENT_TYPE_UNSPECIFIED,
+        )
+        self.assertFalse(self._sent_experiment().HasField("study_config"))
         self.assertEqual(
             self._sent_launch_states(),
             [status_pb2.ExperimentStatus.LaunchState.COMPLETED],
@@ -1143,6 +1204,15 @@ class PaginationStubAndTopLevelApisTest(_IsolatedEnvTestCase):
         with self.assertRaisesRegex(RuntimeError, "repeated next_page_token"):
             exp.get_work_unit_count()
 
+        # Exceeding _MAX_LIST_PAGES fails closed with RuntimeError.
+        stub.search_work_units.side_effect = [
+            experiment_state_service_pb2.ListWorkUnitsResponse(work_units=[], next_page_token="p1"),
+            experiment_state_service_pb2.ListWorkUnitsResponse(work_units=[], next_page_token="p2"),
+        ]
+        with mock.patch.object(experiment, "_MAX_LIST_PAGES", 2):
+            with self.assertRaisesRegex(RuntimeError, "exceeded maximum page limit"):
+                exp.list_all_work_units()
+
     def test_update_experiment_uses_injected_stub_not_global_singleton(self) -> None:
         injected_stub = _create_stub()
         injected_stub.update_experiment.return_value = _created_experiment()
@@ -1157,14 +1227,15 @@ class PaginationStubAndTopLevelApisTest(_IsolatedEnvTestCase):
         injected_stub.update_experiment.assert_called_once()
         singleton_stub.update_experiment.assert_not_called()
 
-    def test_push_repo_state_skips_none_launch_script_and_empty_command(self) -> None:
+    def test_push_repo_state_exercises_real_artifact_path_across_branches(self) -> None:
+        # 1) commit_url present, empty command, launch_script_content=None -> 1 artifact, no additional_info.
         stub = _create_stub()
         exp = _create_experiment(stub)
         with (
             mock.patch.object(
                 snapshot_code,
                 "push_repo_state",
-                return_value=types.SimpleNamespace(commit_url="https://git/c/1"),
+                return_value=types.SimpleNamespace(commit_url="https://git.example.com/c/1"),
             ),
             mock.patch.object(snapshot_code, "find_user_command", return_value=[]),
             mock.patch.object(
@@ -1176,16 +1247,77 @@ class PaginationStubAndTopLevelApisTest(_IsolatedEnvTestCase):
                     launch_script_content=None,
                 ),
             ),
-            mock.patch.object(exp, "create_artifact") as mock_create_art,
         ):
             exp._push_repo_state()
 
-        mock_create_art.assert_called_once()
-        self.assertNotIn("additional_info", mock_create_art.call_args.kwargs)
+        stub.create_artifact.assert_called_once()
+        req = stub.create_artifact.call_args.args[0]
+        self.assertEqual(req.artifact.url.url, "https://git.example.com/c/1")
+        self.assertFalse(req.artifact.HasField("additional_info"))
+        self.assertEqual(
+            stub.create_artifact.call_args.kwargs["timeout"],
+            experiment._DEFAULT_RPC_TIMEOUT_SECONDS,
+        )
 
-    def test_print_experiment_link_handles_invalid_ui_url_without_crashing_exit(self) -> None:
+        # 2) commit_url + non-empty command + launch script content -> 2 artifacts with code blocks.
+        stub.create_artifact.reset_mock()
+        with (
+            mock.patch.object(
+                snapshot_code,
+                "push_repo_state",
+                return_value=types.SimpleNamespace(commit_url="https://git.example.com/c/2"),
+            ),
+            mock.patch.object(
+                snapshot_code, "find_user_command", return_value=["python", "run.py"]
+            ),
+            mock.patch.object(
+                snapshot_code,
+                "snapshot_launch_script",
+                return_value=types.SimpleNamespace(
+                    launch_script_url="https://git.example.com/blob/run.py",
+                    launch_script_path="run.py",
+                    launch_script_content="print('hi')",
+                ),
+            ),
+        ):
+            exp._push_repo_state()
+
+        self.assertEqual(stub.create_artifact.call_count, 2)
+        first_req = stub.create_artifact.call_args_list[0].args[0]
+        second_req = stub.create_artifact.call_args_list[1].args[0]
+        self.assertEqual(first_req.artifact.additional_info.code_block, "python run.py")
+        self.assertEqual(second_req.artifact.additional_info.code_block, "print('hi')")
+
+        # 3) commit_url=None and launch_script_content=None -> 0 artifacts.
+        stub.create_artifact.reset_mock()
+        with (
+            mock.patch.object(
+                snapshot_code,
+                "push_repo_state",
+                return_value=types.SimpleNamespace(commit_url=None),
+            ),
+            mock.patch.object(snapshot_code, "find_user_command", return_value=[]),
+            mock.patch.object(
+                snapshot_code,
+                "snapshot_launch_script",
+                return_value=types.SimpleNamespace(
+                    launch_script_url=None,
+                    launch_script_path="run.py",
+                    launch_script_content="",
+                ),
+            ),
+        ):
+            exp._push_repo_state()
+
+        stub.create_artifact.assert_not_called()
+
+    def test_print_experiment_link_handles_invalid_and_valid_ui_url_with_escaping(self) -> None:
         stub = _create_stub()
-        exp = _create_experiment(stub)
+        exp = experiment.XManagerCloudExperiment(
+            experiment_state_stub=stub,
+            experiment_proto=experiment_pb2.Experiment(name=_EXPERIMENT_NAME, title="run\x1b[31m"),
+            id_predictor=xm_id_predictor.Predictor(1),
+        )
         buf = io.StringIO()
         with (
             mock.patch.dict(
@@ -1199,9 +1331,32 @@ class PaginationStubAndTopLevelApisTest(_IsolatedEnvTestCase):
             with exp:
                 pass
 
+        self.assertIn("Launched experiment 123", buf.getvalue())
+        self.assertNotIn("\x1b", buf.getvalue())
+        self.assertNotIn("XManager UI:", buf.getvalue())
         self.assertNotIn("SECRET_PASS", buf.getvalue())
+        self.assertTrue(any("Skipping XManager UI link" in line for line in logs.output))
         self.assertNotIn("SECRET_PASS", "\n".join(logs.output))
         stub.update_experiment_launch_state.assert_called_once()
+        self.assertEqual(
+            stub.update_experiment_launch_state.call_args.args[0].launch_state,
+            status_pb2.ExperimentStatus.LaunchState.COMPLETED,
+        )
+
+        # Valid XMANAGER_UI_URL prints sanitized link.
+        buf_valid = io.StringIO()
+        with (
+            mock.patch.dict(
+                os.environ,
+                {"XMANAGER_UI_URL": "https://xmc.example.com/"},
+                clear=True,
+            ),
+            mock.patch("sys.stdout", buf_valid),
+        ):
+            exp._print_experiment_link()
+
+        self.assertIn("XManager UI: https://xmc.example.com/experiments/123", buf_valid.getvalue())
+        self.assertNotIn("\x1b", buf_valid.getvalue())
 
     def test_get_and_list_module_apis_and_id_validation(self) -> None:
         stub = _create_stub()
@@ -1220,10 +1375,11 @@ class PaginationStubAndTopLevelApisTest(_IsolatedEnvTestCase):
             wu = experiment.get_work_unit(123, 4)
             self.assertEqual(wu.work_unit_id, 4)
 
-            for bad_id in (0, -5, True, "../admin"):
+            bad_ids: tuple[Any, ...] = (0, -5, True, "../admin")
+            for bad_id in bad_ids:
                 with self.subTest(bad_id=bad_id):
                     with self.assertRaises(ValueError):
-                        experiment.get_experiment(bad_id)  # type: ignore[arg-type]
+                        experiment.get_experiment(bad_id)
 
         exps_strong, tok_strong = experiment.list_experiments(stub, strongly_consistent=True)
         self.assertEqual([e.id for e in exps_strong], [123])
@@ -1231,6 +1387,18 @@ class PaginationStubAndTopLevelApisTest(_IsolatedEnvTestCase):
         exps_search, tok_search = experiment.list_experiments(stub, strongly_consistent=False)
         self.assertEqual([e.id for e in exps_search], [123])
         self.assertEqual(tok_search, "next")
+
+        # page_size and UTF-8 surrogate validation on list APIs.
+        for bad_size, exc_cls in ((-1, ValueError), (2**31, ValueError), (True, TypeError)):
+            with self.subTest(bad_size=bad_size):
+                with self.assertRaises(exc_cls):
+                    experiment.list_experiments(stub, page_size=bad_size)
+                with self.assertRaises(exc_cls):
+                    exp.list_status_messages(page_size=bad_size)
+        with self.assertRaisesRegex(ValueError, "valid UTF-8"):
+            experiment.list_experiments(stub, filter_query="\ud800")
+        with self.assertRaisesRegex(ValueError, "valid UTF-8"):
+            exp.list_status_messages(page_token="\ud800")
 
     def test_get_current_experiment_and_work_unit_errors_and_happy_path(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "No current experiment found"):
@@ -1270,16 +1438,93 @@ class PaginationStubAndTopLevelApisTest(_IsolatedEnvTestCase):
             xm.core._current_experiment_unit.reset(t2)
 
     def test_parse_resource_and_operation_names_reject_malformed_inputs(self) -> None:
-        for bad_exp in ("", "experiments/0", "experiments/-1", "experiments/1_0", "other/1"):
+        huge_digits = "9" * 5000
+        for bad_exp in (
+            "",
+            "experiments/0",
+            "experiments/-1",
+            "experiments/1_0",
+            "other/1",
+            f"experiments/{huge_digits}",
+            f"experiments/{(1 << 63)}",
+        ):
             with self.subTest(bad_exp=bad_exp):
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, "Invalid experiment"):
                     experiment._parse_experiment_id(bad_exp)
-        for bad_op in ("", "operations/1", "experiments/1/workUnits/2/operations_fake/3"):
+
+        for bad_wu in (
+            "",
+            "experiments/1/workUnits/0",
+            f"experiments/{(1 << 63)}/workUnits/1",
+            f"experiments/1/workUnits/{(1 << 63)}",
+            "experiments/1/jobs/2",
+        ):
+            with self.subTest(bad_wu=bad_wu):
+                with self.assertRaises(ValueError):
+                    experiment._parse_work_unit_id(bad_wu)
+
+        for bad_op in (
+            "",
+            "operations/1",
+            "experiments/1/workUnits/2/operations_fake/3",
+            f"experiments/{(1 << 63)}/workUnits/2/operations/op",
+            "experiments/1/workUnits/2/operations/op\x1b",
+            "experiments/1/workUnits/2/operations/op\x00",
+        ):
             with self.subTest(bad_op=bad_op):
                 with self.assertRaises(ValueError):
                     experiment._parse_work_unit_name_from_operation(
                         operations_pb2.Operation(name=bad_op)
                     )
+
+    def test_create_dashboard_explicit_work_unit_id_charts_and_validation(self) -> None:
+        stub = _create_stub()
+        exp = _create_experiment(stub)
+        with (
+            mock.patch.object(experiment.dashboard, "create_plot", return_value="plot"),
+            mock.patch.object(
+                experiment.dashboard, "create_chart", return_value="chart"
+            ) as m_chart,
+            mock.patch.object(
+                experiment.dashboard, "create_dashboard", return_value="dash"
+            ) as m_dash,
+        ):
+            exp.create_dashboard("custom", work_unit_id=7)
+            self.assertEqual(m_chart.call_args.kwargs["wid"], 7)
+
+            m_chart.reset_mock()
+            exp.create_dashboard("explicit", charts=["my-chart"])
+            m_chart.assert_not_called()
+            self.assertEqual(m_dash.call_args.kwargs["charts"], ["my-chart"])
+
+            bad_wids: tuple[Any, ...] = (0, -1, True)
+            for bad_wid in bad_wids:
+                with self.subTest(bad_wid=bad_wid):
+                    with self.assertRaises(ValueError):
+                        exp.create_dashboard("bad", work_unit_id=bad_wid)
+
+    def test_artifact_wrappers_forward_default_rpc_timeout(self) -> None:
+        stub = _create_stub()
+        exp = _create_experiment(stub)
+        wu = _create_work_unit(stub, experiment.WorkUnitSettings())
+        art_url = url_pb2.Url(url="https://art.example.com", display_name="art")
+
+        exp.create_artifact(url=art_url)
+        exp.list_artifacts()
+        wu.create_artifact(url=art_url)
+        wu.list_artifacts(strongly_consistent=True)
+
+        self.assertEqual(stub.create_artifact.call_count, 2)
+        for call in stub.create_artifact.call_args_list:
+            self.assertEqual(call.kwargs["timeout"], experiment._DEFAULT_RPC_TIMEOUT_SECONDS)
+        self.assertEqual(
+            stub.search_artifacts.call_args.kwargs["timeout"],
+            experiment._DEFAULT_RPC_TIMEOUT_SECONDS,
+        )
+        self.assertEqual(
+            stub.list_artifacts.call_args.kwargs["timeout"],
+            experiment._DEFAULT_RPC_TIMEOUT_SECONDS,
+        )
 
     def test_list_status_messages_supports_strongly_consistent(self) -> None:
         stub = _create_stub()
