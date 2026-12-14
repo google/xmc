@@ -84,6 +84,20 @@ py_test(
 )
 
 py_library(
+    name = "collect_digests_lib",
+    srcs = ["collect_digests.py"],
+    imports = ["."],
+    deps = [":plan_build_lib"],
+)
+
+py_test(
+    name = "collect_digests_test",
+    srcs = ["collect_digests_test.py"],
+    imports = ["."],
+    deps = [":collect_digests_lib"],
+)
+
+py_library(
     name = "prune_ghcr_digests_lib",
     srcs = ["prune_ghcr_digests.py"],
     data = ["versions.json"],
