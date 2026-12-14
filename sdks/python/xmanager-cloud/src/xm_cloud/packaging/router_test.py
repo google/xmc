@@ -65,6 +65,21 @@ class GetPushImageTagTest(unittest.TestCase):
             "us-docker.pkg.dev/proj/repo/trainer:sha-123",
         )
 
+    def test_accepts_registry_with_valid_port(self) -> None:
+        packageable = xm.Packageable(
+            executable_spec=xm.Container(image_path="gcr.io/proj/img:latest"),
+            executor_spec=executor.KubernetesJobExecutorSpec(
+                container_registry="localhost:5000/proj/repo/",
+                image_name="trainer",
+                image_tag="v1",
+            ),
+        )
+
+        self.assertEqual(
+            router._get_push_image_tag(packageable),
+            "localhost:5000/proj/repo/trainer:v1",
+        )
+
     def test_defaults_image_name_and_tag(self) -> None:
         fixed_now = datetime.datetime(2026, 12, 14, 9, 30, 0)
         packageable = xm.Packageable(
@@ -112,72 +127,116 @@ class GetPushImageTagTest(unittest.TestCase):
                     self.assertEqual(router._get_push_image_tag(packageable), expected)
 
     def test_rejects_malformed_registry_image_name_or_tag(self) -> None:
-        invalid_specs = (
-            executor.KubernetesJobExecutorSpec(
-                container_registry="user:secret_tok@us-docker.pkg.dev/proj/repo",
-                image_name="trainer",
-                image_tag="v1",
+        invalid_cases = (
+            (
+                executor.KubernetesJobExecutorSpec(
+                    container_registry="///",
+                    image_name="trainer",
+                    image_tag="v1",
+                ),
+                "Invalid container_registry",
             ),
-            executor.KubernetesJobExecutorSpec(
-                container_registry="--privileged",
-                image_name="trainer",
-                image_tag="v1",
+            (
+                executor.KubernetesJobExecutorSpec(
+                    container_registry="user:secret_tok@us-docker.pkg.dev/proj/repo",
+                    image_name="trainer",
+                    image_tag="v1",
+                ),
+                "Invalid container_registry",
             ),
-            executor.KubernetesJobExecutorSpec(
-                container_registry="https://us-docker.pkg.dev/proj/repo",
-                image_name="trainer",
-                image_tag="v1",
+            (
+                executor.KubernetesJobExecutorSpec(
+                    container_registry="--privileged",
+                    image_name="trainer",
+                    image_tag="v1",
+                ),
+                "Invalid container_registry",
             ),
-            executor.KubernetesJobExecutorSpec(
-                container_registry="us-docker.pkg.dev:99999999/proj/repo",
-                image_name="trainer",
-                image_tag="v1",
+            (
+                executor.KubernetesJobExecutorSpec(
+                    container_registry="https://us-docker.pkg.dev/proj/repo",
+                    image_name="trainer",
+                    image_tag="v1",
+                ),
+                "Invalid container_registry",
             ),
-            executor.KubernetesJobExecutorSpec(
-                container_registry="us-docker.pkg.dev/proj/../other",
-                image_name="trainer",
-                image_tag="v1",
+            (
+                executor.KubernetesJobExecutorSpec(
+                    container_registry="us-docker.pkg.dev:99999999/proj/repo",
+                    image_name="trainer",
+                    image_tag="v1",
+                ),
+                "Invalid container_registry",
             ),
-            executor.KubernetesJobExecutorSpec(
-                container_registry="us-docker.pkg.dev/proj/repo\nX",
-                image_name="trainer",
-                image_tag="v1",
+            (
+                executor.KubernetesJobExecutorSpec(
+                    container_registry="us-docker.pkg.dev/proj/../other",
+                    image_name="trainer",
+                    image_tag="v1",
+                ),
+                "Invalid container_registry",
             ),
-            executor.KubernetesJobExecutorSpec(
-                container_registry="us-docker.pkg.dev/proj/repo",
-                image_name="trainer:bad_secret_tok",
-                image_tag="v1",
+            (
+                executor.KubernetesJobExecutorSpec(
+                    container_registry="us-docker.pkg.dev/proj/repo\nX",
+                    image_name="trainer",
+                    image_tag="v1",
+                ),
+                "Invalid container_registry",
             ),
-            executor.KubernetesJobExecutorSpec(
-                container_registry="us-docker.pkg.dev/proj/repo",
-                image_name="trainer/../other",
-                image_tag="v1",
+            (
+                executor.KubernetesJobExecutorSpec(
+                    container_registry="us-docker.pkg.dev/proj/repo",
+                    image_name="trainer:bad_secret_tok",
+                    image_tag="v1",
+                ),
+                "Invalid image_name",
             ),
-            executor.KubernetesJobExecutorSpec(
-                container_registry="us-docker.pkg.dev/proj/repo",
-                image_name="trainer\x9b31m",
-                image_tag="v1",
+            (
+                executor.KubernetesJobExecutorSpec(
+                    container_registry="us-docker.pkg.dev/proj/repo",
+                    image_name="trainer/../other",
+                    image_tag="v1",
+                ),
+                "Invalid image_name",
             ),
-            executor.KubernetesJobExecutorSpec(
-                container_registry="us-docker.pkg.dev/proj/repo",
-                image_name="trainer",
-                image_tag="v1\n",
+            (
+                executor.KubernetesJobExecutorSpec(
+                    container_registry="us-docker.pkg.dev/proj/repo",
+                    image_name="trainer\x9b31m",
+                    image_tag="v1",
+                ),
+                "Invalid image_name",
             ),
-            executor.KubernetesJobExecutorSpec(
-                container_registry="us-docker.pkg.dev/proj/repo",
-                image_name="trainer",
-                image_tag="bad tag:secret_tok",
+            (
+                executor.KubernetesJobExecutorSpec(
+                    container_registry="us-docker.pkg.dev/proj/repo",
+                    image_name="trainer",
+                    image_tag="v1\n",
+                ),
+                "Invalid image_tag",
+            ),
+            (
+                executor.KubernetesJobExecutorSpec(
+                    container_registry="us-docker.pkg.dev/proj/repo",
+                    image_name="trainer",
+                    image_tag="bad tag:secret_tok",
+                ),
+                "Invalid image_tag",
             ),
         )
-        for spec in invalid_specs:
+        for spec, expected_prefix in invalid_cases:
             with self.subTest(spec=spec):
                 packageable = xm.Packageable(
                     executable_spec=xm.Container(image_path="gcr.io/proj/img:latest"),
                     executor_spec=spec,
                 )
-                with self.assertRaises(ValueError) as ctx:
+                with self.assertRaisesRegex(ValueError, expected_prefix) as ctx:
                     router._get_push_image_tag(packageable)
                 self.assertNotIn("secret_tok", str(ctx.exception))
+
+        with self.assertRaisesRegex(ValueError, "Invalid image_name"):
+            router._validate_image_name("")
 
 
 class ConvertToLocalExecutorSpecTest(unittest.TestCase):
