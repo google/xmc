@@ -65,6 +65,10 @@ class CollectDigestsTest(unittest.TestCase):
 
     def test_collect_published_images_rejects_missing_target_and_malformed_inputs(self) -> None:
         repos = {"ci-base": "ghcr.io/google/xmc/ci-base"}
+        bad_meta: Any = []
+        with self.assertRaisesRegex(ValueError, "must be a JSON object"):
+            collect_digests.collect_published_images(bad_meta, repos, "sha-abcdef123456")
+
         with self.assertRaisesRegex(ValueError, "Missing Bake metadata"):
             collect_digests.collect_published_images({}, repos, "sha-abcdef123456")
 
@@ -74,8 +78,20 @@ class CollectDigestsTest(unittest.TestCase):
                     {"ci-base": {"containerimage.digest": bad_digest}}, repos, "sha-abcdef123456"
                 )
 
-        with self.assertRaisesRegex(ValueError, "--image-repos-json"):
-            collect_digests.collect_published_images({}, {}, "sha-abcdef123456")
+        bad_repos_cases: tuple[Any, ...] = (
+            {},
+            {"ci-base": 123},
+            {"ci base": "ghcr.io/google/xmc/ci-base"},
+            {"ci-base": "ghcr.io/google/xmc/ci base"},
+            {123: "ghcr.io/google/xmc/ci-base"},
+        )
+        for bad_repos in bad_repos_cases:
+            with self.subTest(repos=bad_repos), self.assertRaises(ValueError):
+                collect_digests.collect_published_images(
+                    {"ci-base": {"containerimage.digest": _digest("a")}},
+                    bad_repos,
+                    "sha-abcdef123456",
+                )
 
         for bad_tag in ("", "sha bad", "sha-123\n"):
             with self.subTest(tag=bad_tag), self.assertRaisesRegex(ValueError, "--primary-tag"):
@@ -94,11 +110,13 @@ class CollectDigestsTest(unittest.TestCase):
                 }
             ]
         )
-        self.assertIn("## Published GHCR CI Runner Images", summary)
-        self.assertIn(
-            f"| `ci-base` | `ghcr.io/google/xmc/ci-base:sha-1234567890ab@{_digest('c')}` |",
-            summary,
+        expected = (
+            "## Published GHCR CI Runner Images\n"
+            "| Image | Immutable Reference |\n"
+            "| :--- | :--- |\n"
+            f"| `ci-base` | `ghcr.io/google/xmc/ci-base:sha-1234567890ab@{_digest('c')}` |\n"
         )
+        self.assertEqual(summary, expected)
 
     def test_main_handles_large_metadata_file_and_writes_outputs(self) -> None:
         # Simulate >200 KB Buildx provenance metadata (exceeds Linux 128 KB MAX_ARG_STRLEN).
@@ -182,6 +200,29 @@ class CollectDigestsTest(unittest.TestCase):
                 )
             self.assertEqual(rc_err, 1)
             self.assertIn("COLLECT DIGESTS ERROR:", err.getvalue())
+
+            out_file = Path(tmp) / "unwritten_output.txt"
+            sum_file = Path(tmp) / "unwritten_summary.md"
+            err_bad_json = io.StringIO()
+            with mock.patch("sys.stderr", err_bad_json):
+                rc_bad_json = collect_digests.main(
+                    [
+                        "--metadata-file",
+                        str(meta_file),
+                        "--primary-tag",
+                        "sha-abcdef123456",
+                        "--image-repos-json",
+                        "{bad",
+                        "--github-output",
+                        str(out_file),
+                        "--step-summary",
+                        str(sum_file),
+                    ]
+                )
+            self.assertEqual(rc_bad_json, 1)
+            self.assertIn("COLLECT DIGESTS ERROR:", err_bad_json.getvalue())
+            self.assertFalse(out_file.exists())
+            self.assertFalse(sum_file.exists())
 
 
 if __name__ == "__main__":

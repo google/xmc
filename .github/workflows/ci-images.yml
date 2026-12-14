@@ -195,7 +195,6 @@ jobs:
           set -euo pipefail
           read -ra targets <<< "${TARGET_LIST}"
           docker buildx bake \
-            --allow "fs.read=${RUNNER_TEMP}" \
             --file deploy/ci/images/docker-bake.hcl \
             --file "${RUNNER_TEMP}/bake-vars.json" \
             --metadata-file "${RUNNER_TEMP}/push-metadata.json" \
