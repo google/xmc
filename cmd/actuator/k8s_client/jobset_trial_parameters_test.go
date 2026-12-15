@@ -15,6 +15,7 @@
 package k8sclient
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -62,6 +63,8 @@ func TestConstructJobSet_TrialParameters(t *testing.T) {
 		modify  func(wu *esspb.WorkUnit)
 		want    map[string][]string
 		wantErr bool
+		// wantErrText is a substring of the expected error, when an error is expected.
+		wantErrText string
 		// wantKeptArg is the first args_list entry the work unit must keep, when set.
 		wantKeptArg string
 	}{
@@ -95,13 +98,15 @@ func TestConstructJobSet_TrialParameters(t *testing.T) {
 					Name:     "rollout",
 					Replicas: 1,
 					Spec:     trialSpec("--max_model_len=${trial.max_len}", "--plain"),
+					Sidecars: []*esspb.ExecutableSpec{trialSpec("--lr=${trial.lr}")},
 				})
 				wu.Executable.GetJobset().Jobs = jobs
 			},
 			want: map[string][]string{
-				"job1":        {"--learning_rate=0.0003", "--max_response_length=1024"},
-				"job1-init-0": {"--opt=adam", "${HOME}"},
-				"rollout":     {"--max_model_len=1024", "--plain"},
+				"job1":              {"--learning_rate=0.0003", "--max_response_length=1024"},
+				"job1-init-0":       {"--opt=adam", "${HOME}"},
+				"rollout":           {"--max_model_len=1024", "--plain"},
+				"rollout-sidecar-0": {"--lr=0.0003"},
 			},
 			wantKeptArg: "--learning_rate=${trial.lr}",
 		},
@@ -111,21 +116,24 @@ func TestConstructJobSet_TrialParameters(t *testing.T) {
 				jobs := wu.Executable.GetJobset().Jobs
 				wu.Executable.GetJobset().Jobs = append(jobs, &esspb.KubernetesJob{Name: "rollout", Replicas: 1, Spec: trialSpec()})
 			},
-			wantErr: true,
+			wantErr:     true,
+			wantErrText: "trial work unit with 2 jobs has no ${trial.<id>} placeholders",
 		},
 		{
 			name: "unknown placeholder fails",
 			modify: func(wu *esspb.WorkUnit) {
 				wu.Executable.GetJobset().Jobs[0].Spec.ArgsList = []string{"--x=${trial.missing}"}
 			},
-			wantErr: true,
+			wantErr:     true,
+			wantErrText: `container "job1" argument 0: placeholder ${trial.missing} references an unknown trial parameter`,
 		},
 		{
 			name: "unsupported value kind fails",
 			modify: func(wu *esspb.WorkUnit) {
 				wu.Parameters.Fields["lr"] = structpb.NewNullValue()
 			},
-			wantErr: true,
+			wantErr:     true,
+			wantErrText: `trial parameter "lr": unsupported parameter value kind`,
 		},
 	}
 	for _, tt := range tests {
@@ -140,6 +148,9 @@ func TestConstructJobSet_TrialParameters(t *testing.T) {
 			if tt.wantErr {
 				if err == nil {
 					t.Fatal("constructJobSet() error = nil, want error")
+				}
+				if !strings.Contains(err.Error(), tt.wantErrText) {
+					t.Errorf("constructJobSet() error = %q, want it to contain %q", err, tt.wantErrText)
 				}
 				return
 			}

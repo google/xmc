@@ -130,6 +130,53 @@ func TestValidateTrialTemplate(t *testing.T) {
 		},
 		{name: "in deprecated args map", req: fieldCase(func(s *essmsgpb.ExecutableSpec) { s.Args = map[string]string{"lr": "${trial.learning_rate}"} }), wantErr: true, wantMessage: ".args cannot contain"},
 		{name: "in deprecated env map", req: fieldCase(func(s *essmsgpb.ExecutableSpec) { s.EnvVars = map[string]string{"${input.x}": "1"} }), wantErr: true, wantMessage: ".env_vars cannot contain"},
+		{
+			name:        "in env var name",
+			req:         fieldCase(func(s *essmsgpb.ExecutableSpec) { s.Env = []*essmsgpb.EnvVar{{Name: "LR_${trial.learning_rate}"}} }),
+			wantErr:     true,
+			wantMessage: ".env cannot contain",
+		},
+		{
+			// batch_size is referenced only by an init container and dropout only by a sidecar, so
+			// the template is valid only if both are scanned.
+			name: "parameters referenced only by init container and sidecar",
+			req: templateCase(func(tmpl *essmsgpb.Executable) {
+				jobs := tmpl.GetJobset().GetJobs()
+				jobs[0].Spec.ArgsList = []string{"--learning_rate=${trial.learning_rate}"}
+				jobs[0].InitContainers = []*essmsgpb.ExecutableSpec{withArgsList(jobs[0].GetSpec(), "--batch_size=${trial.batch_size}")}
+				jobs[1].Spec.ArgsList = []string{"--optimizer=${trial.optimizer}"}
+				jobs[1].Sidecars = []*essmsgpb.ExecutableSpec{withArgsList(jobs[1].GetSpec(), "--dropout=${trial.dropout}")}
+			}),
+		},
+		{
+			name: "unknown parameter in sidecar",
+			req: templateCase(func(tmpl *essmsgpb.Executable) {
+				job := tmpl.GetJobset().GetJobs()[1]
+				job.Sidecars = []*essmsgpb.ExecutableSpec{withArgsList(job.GetSpec(), "--x=${trial.missing}")}
+			}),
+			wantErr:     true,
+			wantMessage: "unknown study parameter ${trial.missing}",
+		},
+		{
+			name: "malformed placeholder in init container",
+			req: templateCase(func(tmpl *essmsgpb.Executable) {
+				job := tmpl.GetJobset().GetJobs()[0]
+				job.InitContainers = []*essmsgpb.ExecutableSpec{withArgsList(job.GetSpec(), "--x=${trial.lr")}
+			}),
+			wantErr:     true,
+			wantMessage: "jobset.jobs[0].init_containers[0].args_list[0]",
+		},
+		{
+			name: "placeholder in sidecar command",
+			req: templateCase(func(tmpl *essmsgpb.Executable) {
+				job := tmpl.GetJobset().GetJobs()[1]
+				sidecar := withArgsList(job.GetSpec())
+				sidecar.Command = []string{"run", "${trial.dropout}"}
+				job.Sidecars = []*essmsgpb.ExecutableSpec{sidecar}
+			}),
+			wantErr:     true,
+			wantMessage: "jobset.jobs[1].sidecars[0].command cannot contain",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
