@@ -75,6 +75,7 @@ HELM_SUITE_PREFIXES: tuple[str, ...] = (
 HELM_SUITE_FILES: set[str] = {
     # The suite also asserts the chart agrees with the deployment blueprint, so a
     # blueprint-only edit can break it just as a chart-only edit can.
+    "deploy/ctk_v2/kueue-values.yaml",
     "deploy/ctk_v2/xmanager-cloud.yaml",
     "deploy/ctk_v2/xmc-deployment-template.yaml",
     ".github/workflows/unit-tests.yml",

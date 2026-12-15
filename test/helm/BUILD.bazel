@@ -320,6 +320,21 @@ py_test(
 )
 
 py_test(
+    name = "kueue_values_test",
+    srcs = ["kueue_values_test.py"],
+    data = [
+        "//deploy/ctk_v2:blueprint",
+        "//deploy/ctk_v2:kueue_values",
+    ],
+    imports = [
+        ".",
+        "../..",
+    ],
+    main = "kueue_values_test.py",
+    deps = [":chart_test_lib"],
+)
+
+py_test(
     name = "postgres_migrations_job_test",
     srcs = ["postgres_migrations_job_test.py"],
     data = ["//deploy/helm:chart"],
