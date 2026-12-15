@@ -37,7 +37,7 @@ const (
 func (h *WorkUnitHandler) ListWorkUnits(ctx context.Context, req *apipb.ListWorkUnitsRequest) (*apipb.ListWorkUnitsResponse, error) {
 	ctx = logging.InjectOperation(ctx, "")
 	logging.Info(ctx, "Fetch work units", "request", req)
-	resp, err := h.listWorkUnitsWithStaleness(ctx, req, 0*time.Second)
+	resp, err := h.listWorkUnitsWithStaleness(ctx, req, 0*time.Second, true /* allowStudyController */)
 	logging.Info(ctx, "Fetched work units", "response", resp)
 	return resp, err
 }
@@ -45,12 +45,15 @@ func (h *WorkUnitHandler) ListWorkUnits(ctx context.Context, req *apipb.ListWork
 func (h *WorkUnitHandler) SearchWorkUnits(ctx context.Context, req *apipb.ListWorkUnitsRequest) (*apipb.ListWorkUnitsResponse, error) {
 	ctx = logging.InjectOperation(ctx, "")
 	logging.Info(ctx, "Search work units", "request", req)
-	resp, err := h.listWorkUnitsWithStaleness(ctx, req, workUnitSearchStaleness)
+	resp, err := h.listWorkUnitsWithStaleness(ctx, req, workUnitSearchStaleness, false /* allowStudyController */)
 	logging.Info(ctx, "Searched work units", "response", resp)
 	return resp, err
 }
 
-func (h *WorkUnitHandler) listWorkUnitsWithStaleness(ctx context.Context, req *apipb.ListWorkUnitsRequest, staleness time.Duration) (*apipb.ListWorkUnitsResponse, error) {
+// listWorkUnitsWithStaleness lists the work units of the request's experiment. When
+// allowStudyController is set, the study controller may list the work units of STUDY experiments
+// that the XID service does not authorize it to read.
+func (h *WorkUnitHandler) listWorkUnitsWithStaleness(ctx context.Context, req *apipb.ListWorkUnitsRequest, staleness time.Duration, allowStudyController bool) (*apipb.ListWorkUnitsResponse, error) {
 	// 1. Authenticate the user.
 	email, _, err := h.auth.AuthenticateUserFromContext(ctx)
 	if err != nil {
@@ -75,10 +78,8 @@ func (h *WorkUnitHandler) listWorkUnitsWithStaleness(ctx context.Context, req *a
 	}
 	ctx = logging.WithExperimentName(ctx, req.GetParent())
 
-	// 3. Authorize the caller to get the work units for this experiment. The study controller may
-	// list the work units of STUDY experiments.
-	denied := fmt.Errorf("user %s is not authorized to list work units for XID %d: %w", email, xid, grpcerr.ErrPermissionDenied)
-	if _, err := h.authorizeUserOrStudyController(ctx, xid, email, xidmsgpb.XidAcls_READER, denied); err != nil {
+	// 3. Authorize the caller to get the work units for this experiment.
+	if err := h.authorizeListWorkUnits(ctx, xid, email, allowStudyController); err != nil {
 		logging.Warn(ctx, "User not authorized to list work units", "user", email, "xid", xid, "error", err)
 		return nil, err
 	}
@@ -106,4 +107,22 @@ func (h *WorkUnitHandler) listWorkUnitsWithStaleness(ctx context.Context, req *a
 		WorkUnits:     workUnits,
 		NextPageToken: nextPageToken,
 	}, nil
+}
+
+// authorizeListWorkUnits requires email to be an XID READER of experiment xid or, when
+// allowStudyController is set, the study controller on a STUDY experiment.
+func (h *WorkUnitHandler) authorizeListWorkUnits(ctx context.Context, xid int64, email string, allowStudyController bool) error {
+	denied := fmt.Errorf("user %s is not authorized to list work units for XID %d: %w", email, xid, grpcerr.ErrPermissionDenied)
+	if allowStudyController {
+		_, err := h.authorizeUserOrStudyController(ctx, xid, email, xidmsgpb.XidAcls_READER, denied)
+		return err
+	}
+	authorized, err := h.checkUserAuthorization(ctx, validator.ConstructXIDName(xid), email, xidmsgpb.XidAcls_READER.Enum())
+	if err != nil {
+		return err
+	}
+	if !authorized {
+		return denied
+	}
+	return nil
 }

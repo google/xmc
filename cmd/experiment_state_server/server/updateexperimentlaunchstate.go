@@ -61,6 +61,11 @@ func (h *ExperimentHandler) UpdateExperimentLaunchState(ctx context.Context, req
 		logging.Warn(ctx, "User not authorized to update experiment", "error", err)
 		return nil, err
 	}
+	if !viaController && req.GetLaunchState() == msgpb.ExperimentStatus_COMPLETED {
+		if err := h.rejectUserStudyCompletion(ctx, xid); err != nil {
+			return nil, err
+		}
+	}
 
 	// 4. Update the experiment status in the storage layer.
 	logging.Debug(ctx, "Updating experiment launch state in storage")

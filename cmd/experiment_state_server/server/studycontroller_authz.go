@@ -54,19 +54,43 @@ func (b *baseHandler) authorizeUserOrStudyController(ctx context.Context, xid in
 	return true, b.requireStudyExperiment(ctx, xid)
 }
 
+// rejectUserStudyCompletion returns FAILED_PRECONDITION when experiment xid is a STUDY: only the
+// study controller completes a study, once its trial budget is used.
+func (b *baseHandler) rejectUserStudyCompletion(ctx context.Context, xid int64) error {
+	expType, err := b.fetchExperimentType(ctx, xid)
+	if err != nil {
+		return err
+	}
+	if expType != msgpb.Experiment_STUDY {
+		return nil
+	}
+	logging.Warn(ctx, "Rejected user completion of a STUDY experiment")
+	return fmt.Errorf("a STUDY experiment is completed by the study controller, not by users: %w", grpcerr.ErrFailedPrecondition)
+}
+
 // requireStudyExperiment returns nil when experiment xid is a STUDY, and PermissionDenied for other
 // experiment types, because the study controller may only act on studies.
 func (b *baseHandler) requireStudyExperiment(ctx context.Context, xid int64) error {
-	exp, err := b.storage.FetchExperiment(ctx, xid)
-	if status.Code(err) == codes.NotFound || errors.Is(err, grpcerr.ErrNotFound) {
-		return fmt.Errorf("experiment %d not found: %w (%v)", xid, grpcerr.ErrNotFound, err)
-	}
+	expType, err := b.fetchExperimentType(ctx, xid)
 	if err != nil {
-		return fmt.Errorf("failed to fetch experiment %d: %w (%v)", xid, grpcerr.ErrInternal, err)
+		return err
 	}
-	if exp.GetExperimentType() != msgpb.Experiment_STUDY {
-		logging.Warn(ctx, "Study controller denied access to non-STUDY experiment", "experiment_type", exp.GetExperimentType())
+	if expType != msgpb.Experiment_STUDY {
+		logging.Warn(ctx, "Study controller denied access to non-STUDY experiment", "experiment_type", expType)
 		return fmt.Errorf("study controller is only authorized on STUDY experiments: %w", grpcerr.ErrPermissionDenied)
 	}
 	return nil
+}
+
+// fetchExperimentType reads the type of experiment xid from storage, mapping a missing experiment
+// to NOT_FOUND and other storage errors to INTERNAL.
+func (b *baseHandler) fetchExperimentType(ctx context.Context, xid int64) (msgpb.Experiment_ExperimentType, error) {
+	exp, err := b.storage.FetchExperiment(ctx, xid)
+	if status.Code(err) == codes.NotFound || errors.Is(err, grpcerr.ErrNotFound) {
+		return 0, fmt.Errorf("experiment %d not found: %w (%v)", xid, grpcerr.ErrNotFound, err)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("failed to fetch experiment %d: %w (%v)", xid, grpcerr.ErrInternal, err)
+	}
+	return exp.GetExperimentType(), nil
 }
