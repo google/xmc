@@ -1,0 +1,210 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//	http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package worker
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	"google.golang.org/protobuf/proto"
+	spb "xmanager_cloud/api/protos/experiment"
+	"xmanager_cloud/internal/logging"
+	"xmanager_cloud/pkg/study"
+)
+
+// terminalWorkUnitStates are the work unit states after which a trial has an outcome.
+var terminalWorkUnitStates = []spb.WorkUnitStatus_WorkUnitState{
+	spb.WorkUnitStatus_STOPPED,
+	spb.WorkUnitStatus_COMPLETED,
+	spb.WorkUnitStatus_FAILED,
+}
+
+// StudyESS is the part of the Experiment State Server that the study controller uses.
+type StudyESS interface {
+	ExperimentReader
+	// ListAllWorkUnits returns every work unit of the named experiment.
+	ListAllWorkUnits(ctx context.Context, parent string) ([]*spb.WorkUnit, error)
+	// BatchCreateWorkUnits atomically creates workUnits in the named experiment.
+	BatchCreateWorkUnits(ctx context.Context, parent string, workUnits []*spb.WorkUnit) error
+	// UpdateExperimentLaunchState sets the launch state of the named experiment.
+	UpdateExperimentLaunchState(ctx context.Context, name string, state spb.ExperimentStatus_LaunchState) error
+}
+
+// trialSnapshot summarizes the trial work units of a study at the start of a reconcile.
+type trialSnapshot struct {
+	created  int
+	running  int
+	withUnit map[string]bool
+}
+
+// reconcileTrials advances the trials of the active study exp, identified by xid. It keeps no
+// state between ticks: work units in ESS and trials in the engine are the source of truth, so a
+// repeated or interrupted reconcile converges. It completes the engine trials of terminal work
+// units, launches suggested trials while parallelism and budget allow, and completes the study
+// once the budget is used and every work unit is terminal. Studies without a trial_template are
+// only registered, as before.
+func reconcileTrials(ctx context.Context, ess StudyESS, engine study.StudyEngine, xid int64, exp *spb.Experiment) error {
+	cfg := exp.GetStudyConfig()
+	if cfg.GetTrialTemplate() == nil {
+		return nil
+	}
+	name := exp.GetName()
+	workUnits, err := ess.ListAllWorkUnits(ctx, name)
+	if err != nil {
+		return err
+	}
+	trials, err := engine.ListTrials(ctx, xid)
+	if err != nil {
+		return err
+	}
+	completed, err := completeFinishedTrials(ctx, engine, xid, cfg, workUnits, trials)
+	if err != nil {
+		return err
+	}
+	snap := snapshotTrials(workUnits)
+	if snap.created >= int(cfg.GetMaxTrialBudget()) {
+		return completeStudyWhenDone(ctx, ess, exp, snap)
+	}
+	return launchTrials(ctx, ess, engine, xid, exp, snap, activeTrialCount(trials, completed))
+}
+
+// launchTrials creates work units for new trials, up to the free parallelism and remaining budget.
+// SuggestTrials returns the client's active trials first, so it asks for those plus the free slots
+// and skips trials that already have a work unit; trials suggested before a crash but never
+// launched are picked up again.
+func launchTrials(ctx context.Context, ess StudyESS, engine study.StudyEngine, xid int64, exp *spb.Experiment, snap trialSnapshot, active int) error {
+	cfg := exp.GetStudyConfig()
+	free := min(int(cfg.GetMaxParallelTrials())-snap.running, int(cfg.GetMaxTrialBudget())-snap.created)
+	if free <= 0 {
+		return nil
+	}
+	suggested, err := engine.SuggestTrials(ctx, xid, active+free, trialClientID(xid))
+	if err != nil {
+		return err
+	}
+	workUnits := newTrialWorkUnits(cfg.GetTrialTemplate(), suggested, snap.withUnit, free)
+	if len(workUnits) == 0 {
+		if snap.running == 0 {
+			// The search space is exhausted (e.g. a finished grid) before the budget is used.
+			logging.Info(ctx, "Study engine suggested no new trials and no trial is running")
+			return completeStudy(ctx, ess, exp)
+		}
+		return nil
+	}
+	if err := ess.BatchCreateWorkUnits(ctx, exp.GetName(), workUnits); err != nil {
+		return err
+	}
+	logging.Info(ctx, "Launched study trials", "count", len(workUnits), "created", snap.created+len(workUnits), "max_trial_budget", cfg.GetMaxTrialBudget())
+	return nil
+}
+
+// completeFinishedTrials reports the outcome of every terminal trial work unit whose engine trial
+// is not completed yet: COMPLETED work units are feasible, STOPPED and FAILED ones infeasible. It
+// returns the IDs of the completed trials.
+func completeFinishedTrials(ctx context.Context, engine study.StudyEngine, xid int64, cfg *spb.StudyConfig, workUnits []*spb.WorkUnit, trials []study.Trial) (map[string]bool, error) {
+	completed := make(map[string]bool, len(trials))
+	for _, t := range trials {
+		completed[t.ID] = t.Completed
+	}
+	objective := cfg.GetMetrics()[0].GetMetricId()
+	for _, wu := range workUnits {
+		id, state := wu.GetTrialId(), workUnitState(wu)
+		if completed[id] || !slices.Contains(terminalWorkUnitStates, state) {
+			continue
+		}
+		if err := engine.CompleteTrial(ctx, xid, id, state != spb.WorkUnitStatus_COMPLETED, objective); err != nil {
+			return nil, err
+		}
+		completed[id] = true
+	}
+	return completed, nil
+}
+
+// completeStudyWhenDone completes the study once every work unit of the used budget is terminal.
+func completeStudyWhenDone(ctx context.Context, ess StudyESS, exp *spb.Experiment, snap trialSnapshot) error {
+	if snap.running > 0 {
+		return nil
+	}
+	return completeStudy(ctx, ess, exp)
+}
+
+// completeStudy sets the launch state of a LAUNCHING study to COMPLETED, which ends the study once
+// all of its work units are terminal.
+func completeStudy(ctx context.Context, ess StudyESS, exp *spb.Experiment) error {
+	if exp.GetStatus().GetLaunchState() != spb.ExperimentStatus_LAUNCHING {
+		return nil
+	}
+	if err := ess.UpdateExperimentLaunchState(ctx, exp.GetName(), spb.ExperimentStatus_COMPLETED); err != nil {
+		return err
+	}
+	logging.Info(ctx, "Completed study")
+	return nil
+}
+
+// snapshotTrials counts the created and running trial work units and records their trial IDs.
+func snapshotTrials(workUnits []*spb.WorkUnit) trialSnapshot {
+	snap := trialSnapshot{created: len(workUnits), withUnit: make(map[string]bool, len(workUnits))}
+	for _, wu := range workUnits {
+		snap.withUnit[wu.GetTrialId()] = true
+		if !slices.Contains(terminalWorkUnitStates, workUnitState(wu)) {
+			snap.running++
+		}
+	}
+	return snap
+}
+
+// activeTrialCount counts the trials that are not completed, which SuggestTrials returns again.
+func activeTrialCount(trials []study.Trial, completed map[string]bool) int {
+	active := 0
+	for _, t := range trials {
+		if !completed[t.ID] {
+			active++
+		}
+	}
+	return active
+}
+
+// newTrialWorkUnits builds up to limit work units from the suggested trials that have no work unit
+// yet. Each runs a copy of tmpl with the trial ID and parameters; the actuator substitutes the
+// parameters when it builds the JobSet.
+func newTrialWorkUnits(tmpl *spb.Executable, suggested []study.Trial, withUnit map[string]bool, limit int) []*spb.WorkUnit {
+	var workUnits []*spb.WorkUnit
+	for _, t := range suggested {
+		if len(workUnits) == limit {
+			break
+		}
+		if withUnit[t.ID] {
+			continue
+		}
+		workUnits = append(workUnits, &spb.WorkUnit{
+			WorkUnitType: spb.WorkUnit_STANDARD,
+			Executable:   proto.Clone(tmpl).(*spb.Executable),
+			TrialId:      t.ID,
+			Parameters:   t.Parameters,
+		})
+	}
+	return workUnits
+}
+
+// workUnitState returns the state of the current execution of wu.
+func workUnitState(wu *spb.WorkUnit) spb.WorkUnitStatus_WorkUnitState {
+	return wu.GetCurrentWorkUnitExecution().GetStatus().GetState()
+}
+
+// trialClientID is the engine client ID of the study controller for study xid.
+func trialClientID(xid int64) string {
+	return fmt.Sprintf("study-%d", xid)
+}

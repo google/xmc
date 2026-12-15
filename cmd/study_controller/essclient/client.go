@@ -74,6 +74,56 @@ func (c *Client) GetExperiment(ctx context.Context, name string) (*spb.Experimen
 	return c.ess.GetExperiment(ctx, &spb.GetExperimentRequest{Name: name})
 }
 
+// workUnitPageSize is the page size of ListAllWorkUnits requests.
+const workUnitPageSize = 500
+
+// ListAllWorkUnits returns every work unit of the named experiment ("experiments/{xid}"),
+// following all pages of ListWorkUnits.
+func (c *Client) ListAllWorkUnits(ctx context.Context, parent string) ([]*spb.WorkUnit, error) {
+	if c == nil || c.ess == nil {
+		return nil, errors.New("ess client is not initialized")
+	}
+	var workUnits []*spb.WorkUnit
+	req := &spb.ListWorkUnitsRequest{Parent: parent, PageSize: workUnitPageSize}
+	for {
+		resp, err := c.ess.ListWorkUnits(ctx, req)
+		if err != nil {
+			return nil, fmt.Errorf("list work units of %s: %w", parent, err)
+		}
+		workUnits = append(workUnits, resp.GetWorkUnits()...)
+		if resp.GetNextPageToken() == "" {
+			return workUnits, nil
+		}
+		req.PageToken = resp.GetNextPageToken()
+	}
+}
+
+// BatchCreateWorkUnits creates workUnits in the named experiment in one atomic batch.
+func (c *Client) BatchCreateWorkUnits(ctx context.Context, parent string, workUnits []*spb.WorkUnit) error {
+	if c == nil || c.ess == nil {
+		return errors.New("ess client is not initialized")
+	}
+	reqs := make([]*spb.CreateWorkUnitRequest, 0, len(workUnits))
+	for _, wu := range workUnits {
+		reqs = append(reqs, &spb.CreateWorkUnitRequest{Parent: parent, WorkUnit: wu})
+	}
+	if _, err := c.ess.BatchCreateWorkUnits(ctx, &spb.BatchCreateWorkUnitsRequest{Parent: parent, Requests: reqs}); err != nil {
+		return fmt.Errorf("batch create work units in %s: %w", parent, err)
+	}
+	return nil
+}
+
+// UpdateExperimentLaunchState sets the launch state of the named experiment.
+func (c *Client) UpdateExperimentLaunchState(ctx context.Context, name string, state spb.ExperimentStatus_LaunchState) error {
+	if c == nil || c.ess == nil {
+		return errors.New("ess client is not initialized")
+	}
+	if _, err := c.ess.UpdateExperimentLaunchState(ctx, &spb.UpdateExperimentLaunchStateRequest{Name: name, LaunchState: state}); err != nil {
+		return fmt.Errorf("update launch state of %s: %w", name, err)
+	}
+	return nil
+}
+
 // Close closes the underlying gRPC connection.
 func (c *Client) Close() error {
 	if c == nil || c.conn == nil {

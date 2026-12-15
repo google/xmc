@@ -75,6 +75,18 @@ func (f *fakeExperimentReader) GetExperiment(_ context.Context, name string) (*s
 	return f.exp, nil
 }
 
+func (f *fakeExperimentReader) ListAllWorkUnits(context.Context, string) ([]*spb.WorkUnit, error) {
+	return nil, nil
+}
+
+func (f *fakeExperimentReader) BatchCreateWorkUnits(context.Context, string, []*spb.WorkUnit) error {
+	return nil
+}
+
+func (f *fakeExperimentReader) UpdateExperimentLaunchState(context.Context, string, spb.ExperimentStatus_LaunchState) error {
+	return nil
+}
+
 type fakeStudyEngine struct {
 	calls    int
 	xid      int64
@@ -94,6 +106,16 @@ func (f *fakeStudyEngine) CreateStudy(_ context.Context, xid int64, cfg *spb.Stu
 		return "", f.err
 	}
 	return fmt.Sprintf("owners/xmc/studies/study-%d", xid), nil
+}
+
+func (f *fakeStudyEngine) ListTrials(context.Context, int64) ([]study.Trial, error) { return nil, nil }
+
+func (f *fakeStudyEngine) SuggestTrials(context.Context, int64, int, string) ([]study.Trial, error) {
+	return nil, nil
+}
+
+func (f *fakeStudyEngine) CompleteTrial(context.Context, int64, string, bool, string) error {
+	return nil
 }
 
 func TestNewESSReconciler_RejectsNilDependencies(t *testing.T) {

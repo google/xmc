@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 
+	structpb "google.golang.org/protobuf/types/known/structpb"
 	spb "xmanager_cloud/api/protos/experiment"
 )
 
@@ -26,9 +27,27 @@ import (
 // be retried across reconcile ticks.
 var ErrInvalidStudyConfig = errors.New("invalid study config")
 
+// Trial is a trial of a study as seen by the engine.
+type Trial struct {
+	// ID identifies the trial in its study. It is stored as the work unit trial_id.
+	ID string
+	// Parameters holds one value per study parameter, keyed by parameter ID.
+	Parameters *structpb.Struct
+	// Completed reports whether the engine has recorded the outcome of the trial.
+	Completed bool
+}
+
 // StudyEngine registers and orchestrates hyperparameter optimization studies in an external engine.
 type StudyEngine interface {
 	// CreateStudy idempotently registers the study identified by xid with cfg and returns the
 	// backend study resource name.
 	CreateStudy(ctx context.Context, xid int64, cfg *spb.StudyConfig) (string, error)
+	// ListTrials returns every trial of the study identified by xid.
+	ListTrials(ctx context.Context, xid int64) ([]Trial, error)
+	// SuggestTrials returns up to count trials for clientID. Trials already suggested to clientID
+	// that are not completed are returned first, so a repeated call returns them again.
+	SuggestTrials(ctx context.Context, xid int64, count int, clientID string) ([]Trial, error)
+	// CompleteTrial records the outcome of trial trialID. An infeasible trial failed to run;
+	// otherwise objectiveMetricID is reported. Completing a completed trial is not an error.
+	CompleteTrial(ctx context.Context, xid int64, trialID string, infeasible bool, objectiveMetricID string) error
 }

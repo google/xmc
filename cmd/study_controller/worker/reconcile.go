@@ -51,10 +51,11 @@ type StudyReconcileScheduler interface {
 }
 
 // NewESSReconciler returns a ReconcileFunc that re-reads each ticked experiment from ESS using
-// reader, gates reconciliation on experiment_type == STUDY and status.active_state == ACTIVE,
-// schedules the next periodic reconcile tick, and idempotently registers active studies in engine.
-func NewESSReconciler(reader ExperimentReader, engine study.StudyEngine, scheduler StudyReconcileScheduler) (ReconcileFunc, error) {
-	if reader == nil {
+// ess, gates reconciliation on experiment_type == STUDY and status.active_state == ACTIVE,
+// schedules the next periodic reconcile tick, idempotently registers active studies in engine, and
+// advances the trials of studies that have a trial_template.
+func NewESSReconciler(ess StudyESS, engine study.StudyEngine, scheduler StudyReconcileScheduler) (ReconcileFunc, error) {
+	if ess == nil {
 		return nil, errors.New("experiment reader must not be nil")
 	}
 	if engine == nil {
@@ -65,7 +66,7 @@ func NewESSReconciler(reader ExperimentReader, engine study.StudyEngine, schedul
 	}
 	return func(ctx context.Context, xid int64) (time.Duration, error) {
 		name := validator.ConstructExperimentName(xid)
-		exp, err := reader.GetExperiment(ctx, name)
+		exp, err := ess.GetExperiment(ctx, name)
 		if s, ok := status.FromError(err); ok && s.Code() == codes.NotFound {
 			logging.Info(ctx, "Skipping study reconcile tick: experiment not found")
 			return 0, nil
@@ -98,6 +99,9 @@ func NewESSReconciler(reader ExperimentReader, engine study.StudyEngine, schedul
 			"vizier_study", studyName,
 			"launch_state", exp.GetStatus().GetLaunchState().String(),
 			"max_trial_budget", exp.GetStudyConfig().GetMaxTrialBudget())
+		if err := reconcileTrials(ctx, ess, engine, xid, exp); err != nil {
+			return defaultReconcileTickDelay, fmt.Errorf("reconcile trials of %s: %w", name, err)
+		}
 		return defaultReconcileTickDelay, nil
 	}, nil
 }

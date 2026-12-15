@@ -1,0 +1,262 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//	http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package vizier
+
+import (
+	"context"
+	"sync"
+	"testing"
+
+	"cloud.google.com/go/longrunning/autogen/longrunningpb"
+	"github.com/google/go-cmp/cmp"
+	rpcstatuspb "google.golang.org/genproto/googleapis/rpc/status"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/testing/protocmp"
+	anypb "google.golang.org/protobuf/types/known/anypb"
+	structpb "google.golang.org/protobuf/types/known/structpb"
+	"xmanager_cloud/pkg/study"
+	"xmanager_cloud/pkg/study/vizierpb"
+)
+
+// fakeTrialServer serves the Vizier trial RPCs from canned responses and records requests.
+type fakeTrialServer struct {
+	vizierpb.UnimplementedVizierServiceServer
+	mu           sync.Mutex
+	listPages    []*vizierpb.ListTrialsResponse
+	listReqs     []*vizierpb.ListTrialsRequest
+	suggestOp    *longrunningpb.Operation
+	suggestErr   error
+	suggestReqs  []*vizierpb.SuggestTrialsRequest
+	completeErr  error
+	completeReqs []*vizierpb.CompleteTrialRequest
+}
+
+func (s *fakeTrialServer) ListTrials(_ context.Context, req *vizierpb.ListTrialsRequest) (*vizierpb.ListTrialsResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listReqs = append(s.listReqs, proto.Clone(req).(*vizierpb.ListTrialsRequest))
+	return s.listPages[len(s.listReqs)-1], nil
+}
+
+func (s *fakeTrialServer) SuggestTrials(_ context.Context, req *vizierpb.SuggestTrialsRequest) (*longrunningpb.Operation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.suggestReqs = append(s.suggestReqs, proto.Clone(req).(*vizierpb.SuggestTrialsRequest))
+	return s.suggestOp, s.suggestErr
+}
+
+func (s *fakeTrialServer) CompleteTrial(_ context.Context, req *vizierpb.CompleteTrialRequest) (*vizierpb.Trial, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.completeReqs = append(s.completeReqs, proto.Clone(req).(*vizierpb.CompleteTrialRequest))
+	if s.completeErr != nil {
+		return nil, s.completeErr
+	}
+	return &vizierpb.Trial{}, nil
+}
+
+func newTrialEngine(t *testing.T, srv *fakeTrialServer) *Engine {
+	t.Helper()
+	c, _ := dialBufconn(t, func(gs *grpc.Server) { vizierpb.RegisterVizierServiceServer(gs, srv) })
+	engine, err := NewEngine(c)
+	if err != nil {
+		t.Fatalf("NewEngine() error = %v", err)
+	}
+	return engine
+}
+
+func vizierTrial(id string, state vizierpb.Trial_State, lr float64) *vizierpb.Trial {
+	return &vizierpb.Trial{
+		Id:    id,
+		State: state,
+		Parameters: []*vizierpb.Trial_Parameter{
+			{ParameterId: "lr", Value: structpb.NewNumberValue(lr)},
+			{ParameterId: "opt", Value: structpb.NewStringValue("adam")},
+		},
+	}
+}
+
+func engineTrial(id string, completed bool, lr float64) study.Trial {
+	return study.Trial{
+		ID:         id,
+		Completed:  completed,
+		Parameters: &structpb.Struct{Fields: map[string]*structpb.Value{"lr": structpb.NewNumberValue(lr), "opt": structpb.NewStringValue("adam")}},
+	}
+}
+
+// suggestOperation returns a done operation holding resp serialized without a type URL, as OSS
+// Vizier returns it.
+func suggestOperation(t *testing.T, resp *vizierpb.SuggestTrialsResponse) *longrunningpb.Operation {
+	t.Helper()
+	b, err := proto.Marshal(resp)
+	if err != nil {
+		t.Fatalf("proto.Marshal() error = %v", err)
+	}
+	return &longrunningpb.Operation{Name: "op", Done: true, Result: &longrunningpb.Operation_Response{Response: &anypb.Any{Value: b}}}
+}
+
+func TestEngine_ListTrials_Paginates(t *testing.T) {
+	t.Parallel()
+	srv := &fakeTrialServer{listPages: []*vizierpb.ListTrialsResponse{
+		{Trials: []*vizierpb.Trial{vizierTrial("1", vizierpb.Trial_SUCCEEDED, 0.1)}, NextPageToken: "p2"},
+		{Trials: []*vizierpb.Trial{vizierTrial("2", vizierpb.Trial_ACTIVE, 0.2), vizierTrial("3", vizierpb.Trial_INFEASIBLE, 0.3)}},
+	}}
+	got, err := newTrialEngine(t, srv).ListTrials(context.Background(), 42)
+	if err != nil {
+		t.Fatalf("ListTrials() error = %v", err)
+	}
+	want := []study.Trial{engineTrial("1", true, 0.1), engineTrial("2", false, 0.2), engineTrial("3", true, 0.3)}
+	if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
+		t.Errorf("ListTrials() mismatch (-want +got):\n%s", diff)
+	}
+	wantReqs := []*vizierpb.ListTrialsRequest{
+		{Parent: "owners/xmc/studies/study-42"},
+		{Parent: "owners/xmc/studies/study-42", PageToken: "p2"},
+	}
+	if diff := cmp.Diff(wantReqs, srv.listReqs, protocmp.Transform()); diff != "" {
+		t.Errorf("ListTrials requests mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestEngine_SuggestTrials(t *testing.T) {
+	t.Parallel()
+	okResp := &vizierpb.SuggestTrialsResponse{Trials: []*vizierpb.Trial{vizierTrial("7", vizierpb.Trial_ACTIVE, 0.01)}}
+	tests := []struct {
+		name    string
+		count   int
+		op      func(t *testing.T) *longrunningpb.Operation
+		rpcErr  error
+		want    []study.Trial
+		wantErr bool
+		wantRPC bool
+	}{
+		{
+			name:    "decodes untyped response",
+			count:   2,
+			op:      func(t *testing.T) *longrunningpb.Operation { return suggestOperation(t, okResp) },
+			want:    []study.Trial{engineTrial("7", false, 0.01)},
+			wantRPC: true,
+		},
+		{name: "zero count skips rpc", count: 0},
+		{
+			name:  "operation error",
+			count: 1,
+			op: func(*testing.T) *longrunningpb.Operation {
+				return &longrunningpb.Operation{Done: true, Result: &longrunningpb.Operation_Error{Error: &rpcstatuspb.Status{Code: 13, Message: "pythia failed"}}}
+			},
+			wantErr: true,
+			wantRPC: true,
+		},
+		{
+			name:    "operation not done",
+			count:   1,
+			op:      func(*testing.T) *longrunningpb.Operation { return &longrunningpb.Operation{Name: "op"} },
+			wantErr: true,
+			wantRPC: true,
+		},
+		{
+			name:  "undecodable response",
+			count: 1,
+			op: func(*testing.T) *longrunningpb.Operation {
+				return &longrunningpb.Operation{Done: true, Result: &longrunningpb.Operation_Response{Response: &anypb.Any{Value: []byte{0xff}}}}
+			},
+			wantErr: true,
+			wantRPC: true,
+		},
+		{name: "rpc error", count: 1, rpcErr: status.Error(codes.Unavailable, "down"), wantErr: true, wantRPC: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			srv := &fakeTrialServer{suggestErr: tt.rpcErr}
+			if tt.op != nil {
+				srv.suggestOp = tt.op(t)
+			}
+			got, err := newTrialEngine(t, srv).SuggestTrials(context.Background(), 42, tt.count, "study-42")
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("SuggestTrials() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if diff := cmp.Diff(tt.want, got, protocmp.Transform()); diff != "" {
+				t.Errorf("SuggestTrials() mismatch (-want +got):\n%s", diff)
+			}
+			if gotRPC := len(srv.suggestReqs) == 1; gotRPC != tt.wantRPC {
+				t.Fatalf("SuggestTrials RPC sent = %v, want %v", gotRPC, tt.wantRPC)
+			}
+			if !tt.wantRPC {
+				return
+			}
+			wantReq := &vizierpb.SuggestTrialsRequest{Parent: "owners/xmc/studies/study-42", SuggestionCount: int32(tt.count), ClientId: "study-42"}
+			if diff := cmp.Diff(wantReq, srv.suggestReqs[0], protocmp.Transform()); diff != "" {
+				t.Errorf("SuggestTrials request mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestEngine_CompleteTrial(t *testing.T) {
+	t.Parallel()
+	feasibleReq := &vizierpb.CompleteTrialRequest{
+		Name:             "owners/xmc/studies/study-42/trials/3",
+		FinalMeasurement: &vizierpb.Measurement{Metrics: []*vizierpb.Measurement_Metric{{MetricId: "accuracy"}}},
+	}
+	infeasibleReq := &vizierpb.CompleteTrialRequest{
+		Name:             "owners/xmc/studies/study-42/trials/3",
+		TrialInfeasible:  true,
+		InfeasibleReason: infeasibleReason,
+	}
+	tests := []struct {
+		name       string
+		infeasible bool
+		rpcErr     error
+		wantReq    *vizierpb.CompleteTrialRequest
+		wantErr    bool
+	}{
+		{name: "feasible reports placeholder objective", wantReq: feasibleReq},
+		{name: "infeasible", infeasible: true, wantReq: infeasibleReq},
+		{name: "already completed", rpcErr: status.Error(codes.FailedPrecondition, "completed"), wantReq: feasibleReq},
+		{name: "rpc error", rpcErr: status.Error(codes.Unavailable, "down"), wantReq: feasibleReq, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			srv := &fakeTrialServer{completeErr: tt.rpcErr}
+			err := newTrialEngine(t, srv).CompleteTrial(context.Background(), 42, "3", tt.infeasible, "accuracy")
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("CompleteTrial() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if diff := cmp.Diff([]*vizierpb.CompleteTrialRequest{tt.wantReq}, srv.completeReqs, protocmp.Transform()); diff != "" {
+				t.Errorf("CompleteTrial requests mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestEngine_TrialMethodsRejectNilEngine(t *testing.T) {
+	t.Parallel()
+	var e *Engine
+	ctx := context.Background()
+	if _, err := e.ListTrials(ctx, 1); err == nil {
+		t.Error("(*Engine)(nil).ListTrials() = nil, want error")
+	}
+	if _, err := e.SuggestTrials(ctx, 1, 1, "c"); err == nil {
+		t.Error("(*Engine)(nil).SuggestTrials() = nil, want error")
+	}
+	if err := e.CompleteTrial(ctx, 1, "1", false, "m"); err == nil {
+		t.Error("(*Engine)(nil).CompleteTrial() = nil, want error")
+	}
+}
