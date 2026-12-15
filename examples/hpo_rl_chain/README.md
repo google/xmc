@@ -3,7 +3,7 @@
 This example launches a hyperparameter optimization **study** whose trials each run a three-job chain modeled on an RL post-training pipeline. It shows how one trial parameter reaches several jobs under different flag names through `${trial.<parameter_id>}` placeholders.
 
 > [!WARNING]
-> This is a prototype. The trial loop reports a placeholder objective value of `0` for every completed trial, so the search does not learn from results yet. Only PostgreSQL storage is supported: Spanner stores `StudyConfig.trial_template` as unknown fields until its proto bundle is updated.
+> This is a prototype. The trial loop reports a placeholder objective value of `0` for every completed trial, so the search does not learn from results yet. PostgreSQL and Spanner both work; on Spanner, `StudyConfig.trial_template` is stored as unknown fields until the proto bundle is updated, but it round-trips through `GetExperiment`.
 
 ## What the Study Runs
 
@@ -30,7 +30,7 @@ The study uses `RANDOM_SEARCH` with `max_trial_budget=4` and `max_parallel_trial
 
 ## Prerequisites
 
-1. An XMC deployment with the `hpo`, `vizier` and `clickhouse` components active and PostgreSQL storage.
+1. An XMC deployment with the `hpo`, `vizier` and `clickhouse` components active.
 2. A virtual environment with the compiled XMC protos:
 
    ```bash
