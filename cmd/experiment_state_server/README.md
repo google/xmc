@@ -180,8 +180,11 @@ the parameter is empty, the XID error is returned (fail closed).
 `UpdateExperimentLaunchState` ([`server/updateexperimentlaunchstate.go`](server/updateexperimentlaunchstate.go))
 fall back to the same study controller check when the XID service does not authorize the caller
 (`READER` and `WRITER` respectively), so the controller can read a study's trial work units and
-complete the study. The fallback applies only to `STUDY` experiments; `UpdateExperimentLaunchState`
-returns the experiment to the controller with `acls` unset. Other callers keep the XID result.
+complete the study. `SearchWorkUnits` does not fall back. The fallback applies only to `STUDY`
+experiments (`NOT_FOUND` if the experiment does not exist, `INTERNAL` on other storage errors);
+`UpdateExperimentLaunchState` returns the experiment to the controller with `acls` unset. Other
+callers keep the XID result, and their `UpdateExperimentLaunchState` to `COMPLETED` on a `STUDY`
+experiment returns `FAILED_PRECONDITION`.
 
 #### Creating Trials: `BatchCreateWorkUnits`
 
@@ -225,9 +228,13 @@ every other user, calls with their own identity. The email comes from the Google
 that ESS verifies (the `x-goog-user-email` header is not trusted), so it never matches the
 configured study controller, and `BatchCreateWorkUnits` fails with `PERMISSION_DENIED`. XID ACLs
 grant nothing there. Conversely, the configured `parameters.studyControllerServiceAccount` identity
-bypasses deployment admission and XID ACLs to call `GetExperiment` and `BatchCreateWorkUnits` on all
-`STUDY` experiments (on non-`STUDY` experiments, `GetExperiment` returns `PERMISSION_DENIED` and
-`BatchCreateWorkUnits` returns `UNIMPLEMENTED`).
+bypasses deployment admission and XID ACLs to call `GetExperiment`, `BatchCreateWorkUnits`,
+`ListWorkUnits` and `UpdateExperimentLaunchState` on all `STUDY` experiments (on non-`STUDY`
+experiments, `GetExperiment`, `ListWorkUnits` and `UpdateExperimentLaunchState` return
+`PERMISSION_DENIED` and `BatchCreateWorkUnits` returns `UNIMPLEMENTED`). `SearchWorkUnits` keeps the
+plain XID check. Only the study controller completes a study: `UpdateExperimentLaunchState` to
+`COMPLETED` on a `STUDY` experiment returns `FAILED_PRECONDITION` for every other caller, while
+`FAILED` stays allowed for XID writers.
 
 The check is only as strong as control over the configured identity. These principals can pass it:
 

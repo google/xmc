@@ -78,7 +78,9 @@ flowchart LR
     Delayed -.->|"XADD due tick"| Stream
     SC <-->|"SET NX PX 70s / Lua DEL<br/>& /readyz PING"| Lock
     SC -->|"GetExperiment(experiments/{xid})<br/>(WI GSA Google ID token)"| ESS
+    SC -->|"Trial loop (trial_template set):<br/>ListWorkUnits, BatchCreateWorkUnits,<br/>UpdateExperimentLaunchState(COMPLETED)"| ESS
     SC -->|"CreateStudy(owners/xmc, study-{xid})<br/>& /readyz Health/Check"| Viz
+    SC -->|"Trial loop: ListTrials, SuggestTrials<br/>(client study-{xid}), CompleteTrial"| Viz
     SC -.->|"Invalid payload / invalid study /<br/>exhausted retries"| DLQ
 
     Client -->|"ListCharts / getData<br/>(experiments/{xid}/charts/...)"| DS
@@ -132,7 +134,12 @@ flowchart TD
     Read -->|"Other ESS error or nil exp"| Fallback["release lease (2s detached)<br/>AddDelayedMessage 30s (Postpone 75s on release err)<br/>outcome=retry_error + re-enqueue"]
     Read -->|"STUDY & ACTIVE"| Sched["AddDelayedMessage(10s, 2s detached ctx)<br/>(first-wins; error -> retry_error)"]
     Sched -->|"Scheduled or already pending"| VizCreate["VizierService.CreateStudy<br/>(owners/xmc, display_name=study-{xid})"]
-    VizCreate -->|"OK (created or existing)"| Ok["Log registered study<br/>release lease (2s detached)<br/>schedule 10s (Postpone 75s on release err) -> reconciled + XACK"]
+    VizCreate -->|"OK (created or existing)"| Trials{"trial_template set?"}
+    Trials -->|"No"| Ok["Log registered study<br/>release lease (2s detached)<br/>schedule 10s (Postpone 75s on release err) -> reconciled + XACK"]
+    Trials -->|"Yes"| Loop["reconcileTrials: ListWorkUnits + ListTrials,<br/>CompleteTrial for terminal work units,<br/>SuggestTrials + BatchCreateWorkUnits while LAUNCHING"]
+    Loop -->|"Trials launched or waiting"| Ok
+    Loop -->|"Budget used and all terminal,<br/>or engine exhausted"| Done["UpdateExperimentLaunchState(COMPLETED)<br/>cancel pending tick (2s detached), no re-arm<br/>release lease -> reconciled + XACK"]
+    Loop -->|"ESS or Vizier error"| RetryRun
     VizCreate -->|"ErrInvalidStudyConfig (not cancelled)"| InvStudy["release lease -> cancel pending tick (2s detached)<br/>(no re-arm) -> outcome=invalid_study + move to DLQ + XACK"]
     VizCreate -->|"Transient gRPC error or SIGTERM"| RetryRun["release lease -> schedule 10s (Postpone 75s on release err)<br/>outcome=retry_error + re-enqueue (up to 5 retries -> DLQ)"]
 ```
@@ -187,20 +194,26 @@ Vizier are the source of truth, so a repeated or interrupted pass converges:
 2. For each terminal work unit whose trial is not completed in Vizier, call `CompleteTrial`:
    `COMPLETED` reports the objective metric with a placeholder value of `0` (OSS Vizier rejects a
    completion without a measurement; reporting real metrics is out of scope), and `FAILED` or
-   `STOPPED` marks the trial infeasible.
+   `STOPPED` marks the trial infeasible. This step runs whatever the launch state; the remaining
+   steps run only while the study is `LAUNCHING`.
 3. If the created work units reach `max_trial_budget`, set the launch state to `COMPLETED` once
-   every work unit is terminal (`UpdateExperimentLaunchState`), which ends the study.
-4. Otherwise compute `free = min(max_parallel_trials - running, max_trial_budget - created)`. If
-   `free > 0`, call `SuggestTrials` with client ID `study-{xid}` and a count of the trials not yet
-   completed plus `free`. Vizier returns the client's active trials first, so the controller skips
-   trials that already have a work unit and batch-creates up to `free` new ones
-   (`BatchCreateWorkUnits`, `trial_id` = Vizier trial ID, `parameters` = trial values, `executable`
-   = the template). Trials suggested before a crash but never launched are picked up again. If
-   Vizier suggests nothing new and no trial runs (e.g. an exhausted grid), the study is completed.
+   every work unit is terminal (`UpdateExperimentLaunchState`), which ends the study. The controller
+   then cancels the pending reconcile tick and does not re-arm it.
+4. Otherwise compute `free = min(max_parallel_trials - running, max_trial_budget - created, 500)`
+   (500 is the `BatchCreateWorkUnits` request limit). If `free > 0`, call `SuggestTrials` with
+   client ID `study-{xid}` and a count of the Vizier `ACTIVE` trials whose work unit is still
+   running plus `free`. Vizier returns the client's active trials first, so active trials without a
+   work unit (suggested before a crash but never launched) fill the free slots before Vizier
+   suggests new ones. The controller skips trials that already have a work unit and batch-creates
+   up to `free` work units (`BatchCreateWorkUnits`, `trial_id` = Vizier trial ID, `parameters` =
+   trial values, `executable` = the template). If Vizier suggests nothing new and no trial runs
+   (e.g. an exhausted grid), the study is completed as in step 3.
 
 The controller reaches `ListWorkUnits` and `UpdateExperimentLaunchState` through the ESS study
 controller fallback (see
 [STUDY Experiments](../../cmd/experiment_state_server/README.md#reading-studies--deployment-admission-getexperiment)).
+Users cannot complete a study: ESS rejects their `UpdateExperimentLaunchState` to `COMPLETED` on a
+`STUDY` experiment with `FAILED_PRECONDITION`.
 
 **Placeholder merge rule.** The stored work unit keeps the template. When the actuator builds the
 trial's JobSet ([`jobset_trial_parameters.go`](../../cmd/actuator/k8s_client/jobset_trial_parameters.go)),
