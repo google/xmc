@@ -24,6 +24,7 @@ exports_files([
     "change_detector.py",
     "chart_fingerprint.py",
     "chart_sanitizer.py",
+    "cleanup_gateway_rules.py",
     "cluster_diagnostics.py",
     "config.py",
     "deploy_dev_env.py",
@@ -108,6 +109,27 @@ py_test(
     imports = ["../.."],
     deps = [
         ":chart_sanitizer_lib",
+        "//tools/common:tool_utils",
+    ],
+)
+
+py_library(
+    name = "cleanup_gateway_rules_lib",
+    srcs = ["cleanup_gateway_rules.py"],
+    imports = ["../.."],
+    deps = [
+        ":config_lib",
+        "//tools/common:tool_utils",
+    ],
+)
+
+py_test(
+    name = "cleanup_gateway_rules_test",
+    srcs = ["cleanup_gateway_rules_test.py"],
+    imports = ["../.."],
+    deps = [
+        ":cleanup_gateway_rules_lib",
+        ":config_lib",
         "//tools/common:tool_utils",
     ],
 )
@@ -314,6 +336,7 @@ py_library(
     imports = ["../.."],
     deps = [
         ":change_detector_lib",
+        ":cleanup_gateway_rules_lib",
         ":config_lib",
         ":deploy_dev_env_lib",
         ":helm_deployer_lib",

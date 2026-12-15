@@ -44,6 +44,7 @@ class DevEnvCliTest(unittest.TestCase):
         self.assertIn("reload", output)
         self.assertIn("gke-deploy", output)
         self.assertIn("gke-upgrade", output)
+        self.assertIn("cleanup-gateway", output)
         self.assertIn("deploy", output)
         self.assertIn("upgrade", output)
         self.assertIn("cluster", output)
@@ -629,6 +630,22 @@ class DevEnvCliTest(unittest.TestCase):
             interval=1.5,
             base_ref=None,
         )
+
+    @patch("tools.dev_env.cleanup_gateway_rules.cleanup_gateway_forwarding_rules")
+    @patch(
+        "tools.dev_env.config.load_config",
+        return_value=LocalDevConfig(project_id="my-proj", environment="staging"),
+    )
+    def test_cleanup_gateway_action(
+        self, mock_load_config: MagicMock, mock_cleanup: MagicMock
+    ) -> None:
+        """Verifies 'dev_env cleanup-gateway' loads config and calls domain cleanup."""
+        args = self.parser.parse_args(
+            ["cleanup-gateway", "-p", "my-proj", "-e", "staging", "--dry-run"]
+        )
+        args.func(args)
+        mock_load_config.assert_called_once_with(args)
+        mock_cleanup.assert_called_once_with("my-proj", "staging", dry_run=True)
 
     @patch("tools.dev_env.local_runner.LocalRunner.reload")
     @patch("tools.dev_env.config.load_config")

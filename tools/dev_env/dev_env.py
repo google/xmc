@@ -77,10 +77,12 @@ def handle_upgrade(args: argparse.Namespace) -> None:
 
 def handle_cleanup_gateway(args: argparse.Namespace) -> None:
     """Handler for cleaning up orphaned Gateway forwarding rules."""
-    cleanup_argv = ["--config", args.config]
-    if getattr(args, "dry_run", False):
-        cleanup_argv.append("--dry-run")
-    cleanup_gateway_rules.main(cleanup_argv)
+    cfg = config.load_config(args)
+    cleanup_gateway_rules.cleanup_gateway_forwarding_rules(
+        cfg.project_id,
+        cfg.environment,
+        dry_run=getattr(args, "dry_run", False),
+    )
 
 
 def handle_spanner(args: argparse.Namespace) -> None:
@@ -368,7 +370,9 @@ def _add_cleanup_gateway_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Cleanup orphaned GKE Gateway global forwarding rules.",
         description="Identifies and deletes stale global forwarding rules created by GKE Gateway.",
     )
-    p.add_argument("-c", "--config", required=True, help="Path to deployment YAML config.")
+    p.add_argument("-c", "--config", help="Path to deployment YAML config.")
+    p.add_argument("-p", "--project-id", help="Google Cloud project ID override.")
+    p.add_argument("-e", "--environment", help="Target environment override.")
     p.add_argument(
         "--dry-run",
         action="store_true",
@@ -580,6 +584,7 @@ def create_parser() -> argparse.ArgumentParser:
   python3 tools/dev_env/dev_env.py gke-deploy --config deploy/ctk_v2/xmanager-cloud-deployment.yaml \\
       --dns-project my-dns-proj --dns-zone my-zone
   python3 tools/dev_env/dev_env.py gke-upgrade --config deploy/ctk_v2/xmanager-cloud-deployment.yaml
+  python3 tools/dev_env/dev_env.py cleanup-gateway --config deploy/ctk_v2/xmanager-cloud-deployment.yaml --dry-run
   python3 tools/dev_env/dev_env.py cluster create --cluster-name my-kind
   python3 tools/dev_env/dev_env.py cluster delete --cluster-name my-kind
   python3 tools/dev_env/dev_env.py status --cluster-name my-kind
