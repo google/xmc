@@ -342,15 +342,16 @@ class XManagerCloudExperiment(xm.Experiment):
             self._is_study = study_config is not None
             if study_config is not None:
                 _log_status_warning(experiment_proto)
-            try:
-                self._push_repo_state()
-            except Exception:
-                _logger.warning(
-                    "Failed to push repo state for experiment %d.",
-                    self.id,
-                    exc_info=True,
-                )
-            return experiment_proto
+
+        try:
+            self._push_repo_state()
+        except Exception:
+            _logger.warning(
+                "Failed to push repo state for experiment %d.",
+                self.id,
+                exc_info=True,
+            )
+        return experiment_proto
 
     @property
     def id(self) -> int:
@@ -694,14 +695,18 @@ class XManagerCloudExperiment(xm.Experiment):
     ) -> None:
         """Updates the experiment in the Experiment State Server database."""
         kwargs: dict[str, Any] = {
-            "title": title,
-            "priority": priority,
-            "urls": urls,
-            "tags": tags,
-            "notes": notes,
-            "acls": acls,
+            name: value
+            for name, value in (
+                ("title", title),
+                ("priority", priority),
+                ("urls", urls),
+                ("tags", tags),
+                ("notes", notes),
+                ("acls", acls),
+            )
+            if value is not None
         }
-        paths = [name for name, value in kwargs.items() if value is not None]
+        paths = list(kwargs.keys())
         updated_proto = self._experiment_state_stub.update_experiment(
             experiment_state_service_pb2.UpdateExperimentRequest(
                 experiment=experiment_pb2.Experiment(
@@ -1066,20 +1071,29 @@ class XManagerCloudExperiment(xm.Experiment):
     def _finalize_experiment_launch(self, exc_type: Any) -> None:
         """Materializes or updates launch state when exiting an experiment block."""
         created_on_exit = False
-        with self._creation_lock:
-            if self._experiment_proto is None:
+        try:
+            with self._creation_lock:
+                needs_create = self._experiment_proto is None
+            if needs_create:
                 if exc_type is not None:
                     return
                 self._ensure_experiment_created()
                 created_on_exit = True
-        if created_on_exit:
-            self._validate_added_roles()
-        self._print_experiment_link()
-        if self._is_study:
-            if exc_type is not None:
-                self._update_experiment_launch_state(False)
-            return
-        self._update_experiment_launch_state(exc_type is None)
+            if created_on_exit:
+                self._validate_added_roles()
+            self._print_experiment_link()
+            if self._is_study:
+                if exc_type is not None:
+                    self._update_experiment_launch_state(False)
+                return
+            self._update_experiment_launch_state(exc_type is None)
+        except Exception:
+            if exc_type is None:
+                raise
+            _logger.error(
+                "Failed to finalize experiment launch after an active exception.",
+                exc_info=True,
+            )
 
     def _stop_event_loop_thread(self) -> None:
         """Stops the background event loop thread if `_wait_for_tasks` aborted."""
@@ -1504,12 +1518,16 @@ class XManagerCloudWorkUnit(xm.WorkUnit):
     ) -> None:
         """Updates the work unit."""
         kwargs: dict[str, Any] = {
-            "priority": priority,
-            "urls": urls,
-            "tags": tags,
-            "notes": notes,
+            name: value
+            for name, value in (
+                ("priority", priority),
+                ("urls", urls),
+                ("tags", tags),
+                ("notes", notes),
+            )
+            if value is not None
         }
-        paths = [name for name, value in kwargs.items() if value is not None]
+        paths = list(kwargs.keys())
         updated_proto = self._experiment_state_stub.update_work_unit(
             experiment_state_service_pb2.UpdateWorkUnitRequest(
                 work_unit=work_unit_pb2.WorkUnit(
@@ -1684,26 +1702,28 @@ class XManagerCloudWorkUnit(xm.WorkUnit):
         # Create a work unit in the XManager backend.
         # TODO: call WaitOperation once implemented and get the full
         # work unit or handle errors.
-        self._work_unit_operation = self._experiment_state_stub.create_work_unit(
-            experiment_state_service_pb2.CreateWorkUnitRequest(
-                parent=self._experiment.resource_name,
-                work_unit_id=self._work_unit_id,
-                work_unit=work_unit_pb2.WorkUnit(
-                    executable=work_unit_pb2.Executable(
-                        scheduling_constraints=self._settings.scheduling_constraints,
-                        jobset=work_unit_pb2.JobSetExecutable(
-                            jobs=_convert_job_group_to_ess_job_set(job_group, args_view)
-                        ),
+        request = experiment_state_service_pb2.CreateWorkUnitRequest(
+            parent=self._experiment.resource_name,
+            work_unit_id=self._work_unit_id,
+            work_unit=work_unit_pb2.WorkUnit(
+                executable=work_unit_pb2.Executable(
+                    scheduling_constraints=self._settings.scheduling_constraints,
+                    jobset=work_unit_pb2.JobSetExecutable(
+                        jobs=_convert_job_group_to_ess_job_set(job_group, args_view)
                     ),
-                    priority=self._settings.priority
-                    if self._settings.priority is not None
-                    else self._experiment.priority,
-                    work_unit_type=self._settings.work_unit_type,
-                    tags=self._settings.tags,
-                    notes=self._settings.notes,
-                    urls=self._settings.urls,
                 ),
+                priority=self._settings.priority
+                if self._settings.priority is not None
+                else self._experiment.priority,
+                work_unit_type=self._settings.work_unit_type,
+                tags=self._settings.tags,
+                notes=self._settings.notes,
+                urls=self._settings.urls,
             ),
+        )
+        self._work_unit_operation = await asyncio.to_thread(
+            self._experiment_state_stub.create_work_unit,
+            request,
             timeout=_DEFAULT_RPC_TIMEOUT_SECONDS,
         )
         self._resource_name = _parse_work_unit_name_from_operation(self._work_unit_operation)

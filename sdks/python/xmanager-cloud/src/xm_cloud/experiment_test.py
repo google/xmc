@@ -26,6 +26,7 @@ import datetime
 import importlib
 import io
 import os
+import threading
 import types
 import unittest
 from typing import Any
@@ -1009,6 +1010,36 @@ class LazyExperimentAndStudyTest(_IsolatedEnvTestCase):
             self.assertEqual(exp.id, 123)
 
         self.assertTrue(any("Failed to push repo state" in line for line in logs.output))
+
+    def test_push_repo_state_runs_outside_creation_lock(self) -> None:
+        lock_held_in_other_thread: list[bool] = []
+
+        def _probe_lock() -> None:
+            acquired = exp._creation_lock.acquire(blocking=False)
+            if acquired:
+                exp._creation_lock.release()
+            lock_held_in_other_thread.append(not acquired)
+
+        def _push_repo_probe() -> None:
+            t = threading.Thread(target=_probe_lock)
+            t.start()
+            t.join(timeout=5)
+
+        self.push_repo_state.side_effect = _push_repo_probe
+        exp = xm_cloud.create_experiment("title")
+        self.assertEqual(exp.id, 123)
+        self.assertEqual(lock_held_in_other_thread, [False])
+
+    def test_finalize_error_does_not_mask_active_exception(self) -> None:
+        self.stub.update_experiment_launch_state.side_effect = RuntimeError("rpc unavailable")
+
+        with self.assertLogs(level="ERROR") as logs:
+            with self.assertRaisesRegex(ValueError, "original user failure"):
+                with xm_cloud.create_experiment("title") as exp:
+                    _ = exp.id
+                    raise ValueError("original user failure")
+
+        self.assertTrue(any("Failed to finalize experiment launch" in line for line in logs.output))
 
     def test_add_study_creates_study_and_leaves_launch_state_launching(self) -> None:
         with self.assertNoLogs(level="WARNING"):
