@@ -17,17 +17,11 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"database/sql"
-	"encoding/pem"
 	"errors"
 	"io"
-	"math/big"
 	"net"
 	"os"
 	"path/filepath"
@@ -624,55 +618,6 @@ func TestPingWithRetry(t *testing.T) {
 	})
 }
 
-func writeTestTLSBundle(t *testing.T, commonName string) (string, tls.Certificate) {
-	t.Helper()
-	now := time.Now()
-	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate CA key: %v", err)
-	}
-	caTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: commonName},
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(time.Hour),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatalf("create CA cert: %v", err)
-	}
-	caCert, err := x509.ParseCertificate(caDER)
-	if err != nil {
-		t.Fatalf("parse CA cert: %v", err)
-	}
-	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate server key: %v", err)
-	}
-	srvTmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: "127.0.0.1"},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-		NotBefore:    now.Add(-time.Hour),
-		NotAfter:     now.Add(time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	srvDER, err := x509.CreateCertificate(rand.Reader, srvTmpl, caCert, &srvKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatalf("create server cert: %v", err)
-	}
-	caPath := filepath.Join(t.TempDir(), "ca.crt")
-	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
-	if err := os.WriteFile(caPath, caPEM, 0o600); err != nil {
-		t.Fatalf("write CA file: %v", err)
-	}
-	return caPath, tls.Certificate{Certificate: [][]byte{srvDER}, PrivateKey: srvKey}
-}
-
 func startPostgresTLSStub(t *testing.T, cert tls.Certificate) (string, int, *atomic.Int32) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -725,9 +670,9 @@ func startPostgresTLSStub(t *testing.T, cert tls.Certificate) (string, int, *ato
 }
 
 func TestLibPQ_PGSSLROOTCERT(t *testing.T) {
-	caPath, srvCert := writeTestTLSBundle(t, "test-pg-ca")
-	otherCAPath, _ := writeTestTLSBundle(t, "untrusted-pg-ca")
-	host, port, handshakes := startPostgresTLSStub(t, srvCert)
+	bundle := postgrestest.WriteTLSBundle(t, "test-pg-ca", "127.0.0.1")
+	untrusted := postgrestest.WriteTLSBundle(t, "untrusted-pg-ca", "127.0.0.1")
+	host, port, handshakes := startPostgresTLSStub(t, bundle.ServerCert)
 
 	dsn, err := (dbconfig.Postgres{
 		Host:        host,
@@ -742,7 +687,7 @@ func TestLibPQ_PGSSLROOTCERT(t *testing.T) {
 
 	t.Run("matching CA verifies server certificate", func(t *testing.T) {
 		handshakes.Store(0)
-		t.Setenv("PGSSLROOTCERT", caPath)
+		t.Setenv("PGSSLROOTCERT", bundle.CAPath)
 		db, err := sql.Open("postgres", dsn)
 		if err != nil {
 			t.Fatalf("sql.Open: %v", err)
@@ -763,7 +708,7 @@ func TestLibPQ_PGSSLROOTCERT(t *testing.T) {
 
 	t.Run("untrusted CA rejects server certificate", func(t *testing.T) {
 		handshakes.Store(0)
-		t.Setenv("PGSSLROOTCERT", otherCAPath)
+		t.Setenv("PGSSLROOTCERT", untrusted.CAPath)
 		db, err := sql.Open("postgres", dsn)
 		if err != nil {
 			t.Fatalf("sql.Open: %v", err)

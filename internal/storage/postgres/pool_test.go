@@ -16,27 +16,21 @@ package postgres
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
 	"errors"
 	"fmt"
-	"math/big"
 	"net"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"xmanager_cloud/internal/grpcerr"
 	"xmanager_cloud/internal/storage/dbconfig"
+	postgrestest "xmanager_cloud/internal/storage/postgres/testing"
 )
 
 func TestParsePoolConfig(t *testing.T) {
@@ -173,62 +167,9 @@ func TestNewPoolValidationAndPingFailure(t *testing.T) {
 	})
 }
 
-func writeTestCAAndLeaf(t *testing.T, dnsName string) (string, *x509.Certificate) {
-	t.Helper()
-	now := time.Now()
-	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate CA key: %v", err)
-	}
-	caTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "test-pg-ca"},
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(time.Hour),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatalf("create CA cert: %v", err)
-	}
-	caCert, err := x509.ParseCertificate(caDER)
-	if err != nil {
-		t.Fatalf("parse CA cert: %v", err)
-	}
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate leaf key: %v", err)
-	}
-	leafTmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: dnsName},
-		DNSNames:     []string{dnsName},
-		NotBefore:    now.Add(-time.Hour),
-		NotAfter:     now.Add(time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatalf("create leaf cert: %v", err)
-	}
-	leafCert, err := x509.ParseCertificate(leafDER)
-	if err != nil {
-		t.Fatalf("parse leaf cert: %v", err)
-	}
-	caPath := filepath.Join(t.TempDir(), "ca.crt")
-	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
-	if err := os.WriteFile(caPath, caPEM, 0o600); err != nil {
-		t.Fatalf("write CA file: %v", err)
-	}
-	return caPath, leafCert
-}
-
 func TestParsePoolConfig_PGSSLROOTCERT(t *testing.T) {
 	const pgHost = "pg.internal"
-	caPath, leafCert := writeTestCAAndLeaf(t, pgHost)
+	bundle := postgrestest.WriteTLSBundle(t, "test-pg-ca", pgHost)
 	invalidPEMPath := filepath.Join(t.TempDir(), "invalid.crt")
 	if err := os.WriteFile(invalidPEMPath, []byte("not-a-pem-certificate"), 0o600); err != nil {
 		t.Fatalf("write invalid PEM file: %v", err)
@@ -244,13 +185,13 @@ func TestParsePoolConfig_PGSSLROOTCERT(t *testing.T) {
 		{
 			name:        "verify-full loads custom CA from PGSSLROOTCERT",
 			sslMode:     "verify-full",
-			rootCertEnv: caPath,
+			rootCertEnv: bundle.CAPath,
 			wantServer:  pgHost,
 		},
 		{
 			name:        "verify-ca loads custom CA from PGSSLROOTCERT",
 			sslMode:     "verify-ca",
-			rootCertEnv: caPath,
+			rootCertEnv: bundle.CAPath,
 		},
 		{
 			name:        "missing PGSSLROOTCERT file fails parsing",
@@ -300,7 +241,7 @@ func TestParsePoolConfig_PGSSLROOTCERT(t *testing.T) {
 			if tt.wantServer != "" && tlsCfg.ServerName != tt.wantServer {
 				t.Errorf("TLSConfig.ServerName = %q, want %q", tlsCfg.ServerName, tt.wantServer)
 			}
-			if _, err := leafCert.Verify(x509.VerifyOptions{DNSName: pgHost, Roots: tlsCfg.RootCAs}); err != nil {
+			if _, err := bundle.LeafCert.Verify(x509.VerifyOptions{DNSName: pgHost, Roots: tlsCfg.RootCAs}); err != nil {
 				t.Errorf("leaf certificate did not verify against loaded PGSSLROOTCERT RootCAs: %v", err)
 			}
 		})

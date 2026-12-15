@@ -352,6 +352,7 @@ database:
     # Name of an existing ConfigMap in the release namespace containing a PEM CA certificate
     # bundle for PostgreSQL TLS verification (mounted read-only at /etc/postgres-ca/ca.crt and
     # exposed via PGSSLROOTCERT). Empty (default) uses the image's system root CAs.
+    # Requires sslMode to be "verify-full" or "verify-ca" and must exist before helm upgrade.
     caCertConfigMap: ""
     # Key inside caCertConfigMap holding the PEM CA certificate bundle.
     caCertKey: "ca.crt"

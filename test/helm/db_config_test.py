@@ -550,9 +550,14 @@ class DbConfigChartTest(unittest.TestCase):
                 with self.subTest(case=label, template=template):
                     baseline = render_template(template, baseline_values)
                     manifest = render_template(template, values)
-                    self.assertIn("name: postgres-ca", manifest)
-                    self.assertIn("mountPath: /etc/postgres-ca", manifest)
-                    self.assertIn("readOnly: true", manifest)
+                    self.assertRegex(
+                        manifest,
+                        re.compile(
+                            r"(?m)^(?P<indent>[ \t]+)- name: postgres-ca\n"
+                            r"(?P=indent)  mountPath: /etc/postgres-ca\n"
+                            r"(?P=indent)  readOnly: true$",
+                        ),
+                    )
                     self.assertRegex(
                         manifest,
                         re.compile(
@@ -565,8 +570,45 @@ class DbConfigChartTest(unittest.TestCase):
                         db_config_checksum(manifest),
                     )
 
-    def test_postgres_ca_cert_rejects_empty_key_and_disable_ssl_mode(self) -> None:
-        """Setting caCertConfigMap rejects empty caCertKey or sslMode=disable."""
+    def test_postgres_ssl_mode_normalized_in_db_config(self) -> None:
+        """POSTGRES_SSLMODE is trimmed and lowercased, defaulting empty/whitespace to verify-full."""
+        cases = (
+            ("empty", "", "verify-full"),
+            ("whitespace", "   ", "verify-full"),
+            ("uppercase-verify-full", "VERIFY-FULL", "verify-full"),
+            ("mixed-verify-ca", " Verify-CA ", "verify-ca"),
+            ("uppercase-require", " REQUIRE ", "require"),
+        )
+        for label, raw_mode, expected in cases:
+            with self.subTest(case=label):
+                manifest = render_template(
+                    DB_CONFIG_TEMPLATE,
+                    {**POSTGRES_REQUIRED_VALUES, "database.postgres.sslMode": raw_mode},
+                )
+                self.assertIn(f'POSTGRES_SSLMODE: "{expected}"', manifest)
+
+    def test_postgres_ca_cert_allows_verify_ca_and_normalized_verify_modes(self) -> None:
+        """caCertConfigMap succeeds when sslMode normalizes to verify-full or verify-ca."""
+        for raw_mode, expected in (
+            ("verify-ca", "verify-ca"),
+            (" VERIFY-CA ", "verify-ca"),
+            ("VERIFY-FULL", "verify-full"),
+            ("   ", "verify-full"),
+        ):
+            with self.subTest(sslMode=raw_mode):
+                db_cfg = render_template(
+                    DB_CONFIG_TEMPLATE,
+                    {
+                        **POSTGRES_REQUIRED_VALUES,
+                        "database.postgres.caCertConfigMap": "postgres-ca",
+                        "database.postgres.sslMode": raw_mode,
+                    },
+                )
+                self.assertIn(f'POSTGRES_SSLMODE: "{expected}"', db_cfg)
+                self.assertIn('PGSSLROOTCERT: "/etc/postgres-ca/ca.crt"', db_cfg)
+
+    def test_postgres_ca_cert_rejects_empty_key_and_non_verify_ssl_modes(self) -> None:
+        """Setting caCertConfigMap rejects empty caCertKey or sslMode outside verify-full/verify-ca."""
         for bad_key in ("", "   ", "null"):
             values = {
                 **POSTGRES_REQUIRED_VALUES,
@@ -579,17 +621,25 @@ class DbConfigChartTest(unittest.TestCase):
                         render_template(template, values)
                     self.assertIn("caCertKey must be non-empty", str(raised.exception))
 
-        for disable_mode in ("disable", "DISABLE", " disable "):
+        for rejected_mode in (
+            "disable",
+            "DISABLE",
+            " disable ",
+            "allow",
+            "prefer",
+            "require",
+            "invalid-mode",
+        ):
             values = {
                 **POSTGRES_REQUIRED_VALUES,
                 "database.postgres.caCertConfigMap": "postgres-ca",
-                "database.postgres.sslMode": disable_mode,
+                "database.postgres.sslMode": rejected_mode,
             }
             for template in (DB_CONFIG_TEMPLATE, WORKLOAD_DEPLOYMENTS[0]):
-                with self.subTest(sslMode=disable_mode, template=template):
+                with self.subTest(sslMode=rejected_mode, template=template):
                     with self.assertRaises(RuntimeError) as raised:
                         render_template(template, values)
-                    self.assertIn('sslMode="disable"', str(raised.exception))
+                    self.assertIn('"verify-full" or "verify-ca"', str(raised.exception))
 
 
 if __name__ == "__main__":

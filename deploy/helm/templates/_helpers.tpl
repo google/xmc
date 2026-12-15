@@ -483,16 +483,10 @@ Reports whether a custom PostgreSQL CA certificate ConfigMap is enabled (databas
 {{- end -}}
 
 {{/*
-Validates PostgreSQL custom CA certificate configuration when enabled:
-- Rejects an empty database.postgres.caCertKey.
-- Rejects database.postgres.sslMode == "disable" because pgx/v5 eagerly parses PGSSLROOTCERT even
-  when sslmode=disable while lib/pq ignores it.
+Normalized database.postgres.sslMode (trimmed and lowercased), defaulting to "verify-full" when
+unset, null, or whitespace so Helm validation matches the case-sensitive pgx/v5 and lib/pq drivers.
 */}}
-{{- define "xmanager-cloud.validatePostgresCaCert" -}}
-{{- if include "xmanager-cloud.postgresCaCertEnabled" . -}}
-{{- if eq (include "xmanager-cloud.postgresCaCertKey" .) "" -}}
-{{- fail "database.postgres.caCertKey must be non-empty when database.postgres.caCertConfigMap is set" -}}
-{{- end -}}
+{{- define "xmanager-cloud.postgresSslMode" -}}
 {{- $pg := default (dict) (default (dict) .Values.database).postgres -}}
 {{- $sslMode := "verify-full" -}}
 {{- if and (hasKey $pg "sslMode") (not (kindIs "invalid" $pg.sslMode)) -}}
@@ -501,8 +495,23 @@ Validates PostgreSQL custom CA certificate configuration when enabled:
 {{- $sslMode = lower $trimmed -}}
 {{- end -}}
 {{- end -}}
-{{- if eq $sslMode "disable" -}}
-{{- fail `database.postgres.caCertConfigMap cannot be used with database.postgres.sslMode="disable"; set sslMode to "verify-full" or "verify-ca", or unset caCertConfigMap` -}}
+{{- $sslMode -}}
+{{- end -}}
+
+{{/*
+Validates PostgreSQL custom CA certificate configuration when enabled:
+- Rejects an empty database.postgres.caCertKey.
+- Requires database.postgres.sslMode to be "verify-full" or "verify-ca" because pgx/v5 and lib/pq
+  handle PGSSLROOTCERT inconsistently under disable, allow, prefer, and require.
+*/}}
+{{- define "xmanager-cloud.validatePostgresCaCert" -}}
+{{- if include "xmanager-cloud.postgresCaCertEnabled" . -}}
+{{- if eq (include "xmanager-cloud.postgresCaCertKey" .) "" -}}
+{{- fail "database.postgres.caCertKey must be non-empty when database.postgres.caCertConfigMap is set" -}}
+{{- end -}}
+{{- $sslMode := include "xmanager-cloud.postgresSslMode" . -}}
+{{- if not (has $sslMode (list "verify-full" "verify-ca")) -}}
+{{- fail (printf `database.postgres.caCertConfigMap requires database.postgres.sslMode to be "verify-full" or "verify-ca" (got %q); set sslMode accordingly or unset caCertConfigMap` $sslMode) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
