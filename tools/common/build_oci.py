@@ -138,8 +138,7 @@ def resolve_ca_bundle_path(
     searched = ", ".join(candidates)
     raise HandledError(
         f"No valid non-empty root CA bundle found in host paths: [{searched}]",
-        "Install system CA certificates (e.g. the ca-certificates package) on the"
-        " build host or pass an explicit bundle with --ca-bundle.",
+        "Install system CA certificates (e.g. the ca-certificates package) on the build host.",
     )
 
 
@@ -206,7 +205,7 @@ def build_oci(args: argparse.Namespace) -> dict[str, str]:
             " --platforms=@io_bazel_rules_go//go/toolchain:linux_amd64).",
         )
 
-    real_ca_path = resolve_ca_bundle_path(getattr(args, "ca_bundle", None))
+    real_ca_path = resolve_ca_bundle_path(args.ca_bundle)
 
     with tempfile.TemporaryDirectory() as tmpdir:
         layer_tar_path = os.path.join(tmpdir, "layer.tar")

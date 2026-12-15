@@ -292,7 +292,8 @@ class TestBuildOci(unittest.TestCase):
 
         self.assertIn("No valid non-empty root CA bundle found", ctx.exception.message)
         self.assertIn(missing_a, ctx.exception.message)
-        self.assertIn("--ca-bundle", ctx.exception.instruction)
+        self.assertIn("ca-certificates", ctx.exception.instruction)
+        self.assertNotIn("--ca-bundle", ctx.exception.instruction)
 
     def test_build_oci_fails_when_only_empty_or_dangling_ca_bundles_exist(self):
         """Test build_oci raises HandledError when candidates are empty or dangling symlinks."""
