@@ -168,6 +168,22 @@ func TestNewPoolValidationAndPingFailure(t *testing.T) {
 	})
 }
 
+func assertPoolConfigError(t *testing.T, err, wantErrIs error, wantErrSubstr string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("parsePoolConfig() = nil, want error")
+	}
+	if !errors.Is(err, grpcerr.ErrInvalidArgument) {
+		t.Errorf("errors.Is(%v, grpcerr.ErrInvalidArgument) = false, want true", err)
+	}
+	if wantErrIs != nil && !errors.Is(err, wantErrIs) {
+		t.Errorf("errors.Is(%v, %v) = false, want true", err, wantErrIs)
+	}
+	if wantErrSubstr != "" && !strings.Contains(err.Error(), wantErrSubstr) {
+		t.Errorf("error = %q, want substring %q", err.Error(), wantErrSubstr)
+	}
+}
+
 func TestParsePoolConfig_PGSSLROOTCERT(t *testing.T) {
 	const pgHost = "pg.internal"
 	bundle := postgrestest.WriteTLSBundle(t, "test-pg-ca", pgHost)
@@ -228,18 +244,7 @@ func TestParsePoolConfig_PGSSLROOTCERT(t *testing.T) {
 
 			cfg, err := parsePoolConfig(dsn, 0)
 			if tt.wantErr {
-				if err == nil {
-					t.Fatal("parsePoolConfig() = nil, want error")
-				}
-				if !errors.Is(err, grpcerr.ErrInvalidArgument) {
-					t.Errorf("errors.Is(%v, grpcerr.ErrInvalidArgument) = false, want true", err)
-				}
-				if tt.wantErrIs != nil && !errors.Is(err, tt.wantErrIs) {
-					t.Errorf("errors.Is(%v, %v) = false, want true", err, tt.wantErrIs)
-				}
-				if tt.wantErrSubstr != "" && !strings.Contains(err.Error(), tt.wantErrSubstr) {
-					t.Errorf("error = %q, want substring %q", err.Error(), tt.wantErrSubstr)
-				}
+				assertPoolConfigError(t, err, tt.wantErrIs, tt.wantErrSubstr)
 				return
 			}
 			if err != nil {
