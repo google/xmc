@@ -102,6 +102,32 @@ class BlueprintParsingTest(unittest.TestCase):
             set_values.get("database.postgres.maxConns"),
         )
 
+    def test_blueprint_and_template_wire_postgres_ca_cert(self) -> None:
+        """Verifies CTK v2 blueprint and deployment template expose and forward PostgreSQL CA vars."""
+        with open(find_repo_file(BLUEPRINT_PATH), encoding="utf-8") as blueprint_file:
+            blueprint = blueprint_file.read()
+        with open(find_repo_file(DEPLOYMENT_TEMPLATE_PATH), encoding="utf-8") as template_file:
+            template = template_file.read()
+
+        expected_vars = (
+            r'^  postgres_ca_cert_configmap:\s*""',
+            r'^  postgres_ca_cert_key:\s*"ca\.crt"',
+        )
+        for pattern in expected_vars:
+            with self.subTest(pattern=pattern):
+                self.assertRegex(blueprint, re.compile(pattern, re.MULTILINE))
+                self.assertRegex(template, re.compile(pattern, re.MULTILINE))
+
+        set_values = parse_set_values(extract_module_block(blueprint, "xmc_app_helm"))
+        self.assertEqual(
+            "$(vars.postgres_ca_cert_configmap)",
+            set_values.get("database.postgres.caCertConfigMap"),
+        )
+        self.assertEqual(
+            "$(vars.postgres_ca_cert_key)",
+            set_values.get("database.postgres.caCertKey"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

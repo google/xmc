@@ -118,6 +118,9 @@ spec:
           mountPath: /etc/remote-k8s
           readOnly: true
         {{- end }}
+        {{- with (include "xmanager-cloud.postgresCaVolumeMount" .) }}
+        {{- . | nindent 8 }}
+        {{- end }}
       volumes:
       - name: validation-public-key-volume
         secret:
@@ -140,4 +143,7 @@ spec:
           items:
           - key: kubeconfig
             path: kubeconfig
+      {{- end }}
+      {{- with (include "xmanager-cloud.postgresCaVolume" .) }}
+      {{- . | nindent 6 }}
       {{- end }}

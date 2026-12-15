@@ -121,6 +121,68 @@ class PostgresMigrationsJobChartTest(unittest.TestCase):
             )
         self.assertIn("mutually exclusive", str(raised.exception))
 
+    def test_migrations_job_omits_ca_cert_volume_by_default(self) -> None:
+        """Migration Job omits postgres-ca volume and volumeMounts when caCertConfigMap is empty."""
+        job = render_template(POSTGRES_MIGRATIONS_JOB_TEMPLATE, POSTGRES_REQUIRED_VALUES)
+        self.assertNotIn("postgres-ca", job)
+        self.assertNotIn("/etc/postgres-ca", job)
+        self.assertNotIn("volumes:", job)
+
+    def test_migrations_job_mounts_ca_cert_on_both_containers(self) -> None:
+        """Both migrate-xid and migrate-ess mount caCertConfigMap read-only while preserving hardening."""
+        cases = (
+            ("default-key", {"database.postgres.caCertConfigMap": "postgres-ca"}, "ca.crt"),
+            (
+                "custom-key",
+                {
+                    "database.postgres.caCertConfigMap": "postgres-ca",
+                    "database.postgres.caCertKey": "server-ca.pem",
+                },
+                "server-ca.pem",
+            ),
+        )
+        for label, extra, expected_key in cases:
+            with self.subTest(case=label):
+                job = render_template(
+                    POSTGRES_MIGRATIONS_JOB_TEMPLATE,
+                    {**POSTGRES_REQUIRED_VALUES, **extra},
+                )
+                self.assertIn("automountServiceAccountToken: false", job)
+                self.assertEqual(job.count("readOnlyRootFilesystem: true"), 2)
+                self.assertEqual(job.count("mountPath: /etc/postgres-ca"), 2)
+                self.assertEqual(job.count("readOnly: true"), 2)
+                self.assertIn('name: "postgres-ca"', job)
+                self.assertIn(f'key: "{expected_key}"', job)
+                self.assertIn("path: ca.crt", job)
+
+                init_section, main_section = job.split("      containers:\n", 1)
+                self.assertIn("mountPath: /etc/postgres-ca", init_section)
+                self.assertIn("mountPath: /etc/postgres-ca", main_section)
+
+    def test_migrations_job_rejects_invalid_ca_cert_config(self) -> None:
+        """Migration Job fails rendering on empty caCertKey or sslMode=disable with caCertConfigMap."""
+        with self.assertRaises(RuntimeError) as empty_key:
+            render_template(
+                POSTGRES_MIGRATIONS_JOB_TEMPLATE,
+                {
+                    **POSTGRES_REQUIRED_VALUES,
+                    "database.postgres.caCertConfigMap": "postgres-ca",
+                    "database.postgres.caCertKey": "",
+                },
+            )
+        self.assertIn("caCertKey must be non-empty", str(empty_key.exception))
+
+        with self.assertRaises(RuntimeError) as disabled_ssl:
+            render_template(
+                POSTGRES_MIGRATIONS_JOB_TEMPLATE,
+                {
+                    **POSTGRES_REQUIRED_VALUES,
+                    "database.postgres.caCertConfigMap": "postgres-ca",
+                    "database.postgres.sslMode": "disable",
+                },
+            )
+        self.assertIn('sslMode="disable"', str(disabled_ssl.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

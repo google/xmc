@@ -280,6 +280,14 @@ When `database.backend: "postgres"` and `database.experimentalPostgres: true` ar
 - **Connection pool limit (`database.postgres.maxConns`)**:
   - Set `database.postgres.maxConns` to a positive integer (`1..2147483647`) to render `POSTGRES_MAX_CONNS` into `db-config` (triggering a rollout via `checksum/db-config`). Leaving it at `0` (default) omits `POSTGRES_MAX_CONNS` so `pgxpool` uses its default of `max(4, runtime.NumCPU())` per pool.
   - **Sizing guidance**: With default HPAs (`ess` 3–10 replicas, `xid` 3–10 replicas) plus 6 single-replica services (with `health-service` opening 2 pools for ESS and XID), XMC runs **13–27 connection pools** concurrently. Size `maxConns` so `max_pools * maxConns` stays safely below your PostgreSQL instance's `max_connections` (leaving headroom for admin and migration connections; for example, `maxConns: 5` keeps 27 pools at `<= 135` connections).
+- **Custom PostgreSQL CA bundle (`caCertConfigMap` & `caCertKey`)**:
+  - For PostgreSQL instances whose server certificate is signed by a CA outside the container's default trust store (such as Cloud SQL direct private-IP TLS, AWS RDS/Aurora, AlloyDB, or an internal enterprise CA), create a ConfigMap in the release namespace holding the PEM CA bundle:
+    ```bash
+    kubectl create configmap postgres-ca --from-file=ca.crt=server-ca.pem -n xmc
+    ```
+  - Set `database.postgres.caCertConfigMap: "postgres-ca"` (and optionally `database.postgres.caCertKey`, default `"ca.crt"`). The chart mounts the projected `ca.crt` read-only at `/etc/postgres-ca` on all 8 DB-backed Deployments and both containers of `postgres-migrations-r<revision>`, and renders `PGSSLROOTCERT: "/etc/postgres-ca/ca.crt"` into `db-config`.
+  - Using `PGSSLROOTCERT` (rather than `SSL_CERT_FILE`) scopes the custom CA exclusively to PostgreSQL connections (`pgx/v5` and `lib/pq`) so outbound HTTPS calls to Google APIs and OAuth2 continue using `/etc/ssl/certs/ca-certificates.crt`.
+  - Setting `caCertConfigMap` with `database.postgres.sslMode: "disable"` or an empty `caCertKey` fails Helm rendering. Because `pgxpool` reads `PGSSLROOTCERT` once at startup, in-place updates to the ConfigMap's PEM data require an operator rollout (`kubectl rollout restart`) or a controller such as Reloader.
 
 ### PostgreSQL Schema Migrations (`database.postgres.runMigrations`)
 

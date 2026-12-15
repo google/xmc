@@ -453,3 +453,83 @@ Reports whether the PostgreSQL schema migration Job should be rendered (database
 {{- end -}}
 {{- if and (eq (include "xmanager-cloud.dbBackend" .) "postgres") (include "xmanager-cloud.authFlagEnabled" $raw) -}}true{{- end -}}
 {{- end -}}
+
+{{/*
+Trimmed database.postgres.caCertConfigMap value (empty string when unset or whitespace).
+*/}}
+{{- define "xmanager-cloud.postgresCaCertConfigMap" -}}
+{{- $pg := default (dict) (default (dict) .Values.database).postgres -}}
+{{- if and (hasKey $pg "caCertConfigMap") (not (kindIs "invalid" $pg.caCertConfigMap)) -}}
+{{- toString $pg.caCertConfigMap | trim -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Trimmed database.postgres.caCertKey value (empty string when unset or whitespace).
+*/}}
+{{- define "xmanager-cloud.postgresCaCertKey" -}}
+{{- $pg := default (dict) (default (dict) .Values.database).postgres -}}
+{{- if and (hasKey $pg "caCertKey") (not (kindIs "invalid" $pg.caCertKey)) -}}
+{{- toString $pg.caCertKey | trim -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Reports whether a custom PostgreSQL CA certificate ConfigMap is enabled (database.backend is
+"postgres" and database.postgres.caCertConfigMap is non-empty).
+*/}}
+{{- define "xmanager-cloud.postgresCaCertEnabled" -}}
+{{- if and (eq (include "xmanager-cloud.dbBackend" .) "postgres") (ne (include "xmanager-cloud.postgresCaCertConfigMap" .) "") -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Validates PostgreSQL custom CA certificate configuration when enabled:
+- Rejects an empty database.postgres.caCertKey.
+- Rejects database.postgres.sslMode == "disable" because pgx/v5 eagerly parses PGSSLROOTCERT even
+  when sslmode=disable while lib/pq ignores it.
+*/}}
+{{- define "xmanager-cloud.validatePostgresCaCert" -}}
+{{- if include "xmanager-cloud.postgresCaCertEnabled" . -}}
+{{- if eq (include "xmanager-cloud.postgresCaCertKey" .) "" -}}
+{{- fail "database.postgres.caCertKey must be non-empty when database.postgres.caCertConfigMap is set" -}}
+{{- end -}}
+{{- $pg := default (dict) (default (dict) .Values.database).postgres -}}
+{{- $sslMode := "verify-full" -}}
+{{- if and (hasKey $pg "sslMode") (not (kindIs "invalid" $pg.sslMode)) -}}
+{{- $trimmed := toString $pg.sslMode | trim -}}
+{{- if ne $trimmed "" -}}
+{{- $sslMode = lower $trimmed -}}
+{{- end -}}
+{{- end -}}
+{{- if eq $sslMode "disable" -}}
+{{- fail `database.postgres.caCertConfigMap cannot be used with database.postgres.sslMode="disable"; set sslMode to "verify-full" or "verify-ca", or unset caCertConfigMap` -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+ConfigMap volume projecting database.postgres.caCertKey to ca.crt when a custom PostgreSQL CA
+bundle is configured.
+*/}}
+{{- define "xmanager-cloud.postgresCaVolume" -}}
+{{- if include "xmanager-cloud.postgresCaCertEnabled" . -}}
+{{- include "xmanager-cloud.validatePostgresCaCert" . -}}
+- name: postgres-ca
+  configMap:
+    name: {{ include "xmanager-cloud.postgresCaCertConfigMap" . | quote }}
+    items:
+    - key: {{ include "xmanager-cloud.postgresCaCertKey" . | quote }}
+      path: ca.crt
+{{- end -}}
+{{- end -}}
+
+{{/*
+Read-only volumeMount exposing the projected custom PostgreSQL CA bundle at /etc/postgres-ca.
+*/}}
+{{- define "xmanager-cloud.postgresCaVolumeMount" -}}
+{{- if include "xmanager-cloud.postgresCaCertEnabled" . -}}
+- name: postgres-ca
+  mountPath: /etc/postgres-ca
+  readOnly: true
+{{- end -}}
+{{- end -}}

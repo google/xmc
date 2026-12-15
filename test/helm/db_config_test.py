@@ -490,6 +490,107 @@ class DbConfigChartTest(unittest.TestCase):
                     )
                 self.assertIn("database.postgres.maxConns must be", str(raised.exception))
 
+    def test_postgres_ca_cert_omitted_by_default_and_for_spanner(self) -> None:
+        """PGSSLROOTCERT and postgres-ca mounts are omitted when unset or on Spanner."""
+        scenarios = (
+            ("postgres-default", {**ENABLE_OPTIONAL_DEPLOYMENTS, **POSTGRES_REQUIRED_VALUES}),
+            (
+                "postgres-whitespace",
+                {
+                    **ENABLE_OPTIONAL_DEPLOYMENTS,
+                    **POSTGRES_REQUIRED_VALUES,
+                    "database.postgres.caCertConfigMap": "   ",
+                },
+            ),
+            (
+                "spanner-ignores-ca-cert",
+                {
+                    **ENABLE_OPTIONAL_DEPLOYMENTS,
+                    "database.postgres.caCertConfigMap": "postgres-ca",
+                    "database.postgres.sslMode": "disable",
+                },
+            ),
+        )
+        for label, values in scenarios:
+            with self.subTest(scenario=label, template=DB_CONFIG_TEMPLATE):
+                db_cfg = render_template(DB_CONFIG_TEMPLATE, values)
+                self.assertNotIn("PGSSLROOTCERT", db_cfg)
+            for template in WORKLOAD_DEPLOYMENTS:
+                with self.subTest(scenario=label, template=template):
+                    manifest = render_template(template, values)
+                    self.assertNotIn("postgres-ca", manifest)
+                    self.assertNotIn("/etc/postgres-ca", manifest)
+
+    def test_postgres_ca_cert_wired_into_db_config_and_all_workloads(self) -> None:
+        """caCertConfigMap wires PGSSLROOTCERT, mounts, and checksum rollouts on all 8 workloads."""
+        cases = (
+            (
+                "default-key",
+                {"database.postgres.caCertConfigMap": "postgres-ca"},
+                "postgres-ca",
+                "ca.crt",
+            ),
+            (
+                "custom-key-trimmed",
+                {
+                    "database.postgres.caCertConfigMap": " custom-ca ",
+                    "database.postgres.caCertKey": " server-ca.pem ",
+                },
+                "custom-ca",
+                "server-ca.pem",
+            ),
+        )
+        baseline_values = {**ENABLE_OPTIONAL_DEPLOYMENTS, **POSTGRES_REQUIRED_VALUES}
+        for label, extra, expected_cm, expected_key in cases:
+            values = {**baseline_values, **extra}
+            db_cfg = render_template(DB_CONFIG_TEMPLATE, values)
+            self.assertIn('PGSSLROOTCERT: "/etc/postgres-ca/ca.crt"', db_cfg)
+
+            for template in WORKLOAD_DEPLOYMENTS:
+                with self.subTest(case=label, template=template):
+                    baseline = render_template(template, baseline_values)
+                    manifest = render_template(template, values)
+                    self.assertIn("name: postgres-ca", manifest)
+                    self.assertIn("mountPath: /etc/postgres-ca", manifest)
+                    self.assertIn("readOnly: true", manifest)
+                    self.assertRegex(
+                        manifest,
+                        re.compile(
+                            rf"name: postgres-ca\n\s+configMap:\n\s+name: \"{re.escape(expected_cm)}\"\n"
+                            rf"\s+items:\n\s+- key: \"{re.escape(expected_key)}\"\n\s+path: ca\.crt",
+                        ),
+                    )
+                    self.assertNotEqual(
+                        db_config_checksum(baseline),
+                        db_config_checksum(manifest),
+                    )
+
+    def test_postgres_ca_cert_rejects_empty_key_and_disable_ssl_mode(self) -> None:
+        """Setting caCertConfigMap rejects empty caCertKey or sslMode=disable."""
+        for bad_key in ("", "   ", "null"):
+            values = {
+                **POSTGRES_REQUIRED_VALUES,
+                "database.postgres.caCertConfigMap": "postgres-ca",
+                "database.postgres.caCertKey": bad_key,
+            }
+            for template in (DB_CONFIG_TEMPLATE, WORKLOAD_DEPLOYMENTS[0]):
+                with self.subTest(caCertKey=bad_key, template=template):
+                    with self.assertRaises(RuntimeError) as raised:
+                        render_template(template, values)
+                    self.assertIn("caCertKey must be non-empty", str(raised.exception))
+
+        for disable_mode in ("disable", "DISABLE", " disable "):
+            values = {
+                **POSTGRES_REQUIRED_VALUES,
+                "database.postgres.caCertConfigMap": "postgres-ca",
+                "database.postgres.sslMode": disable_mode,
+            }
+            for template in (DB_CONFIG_TEMPLATE, WORKLOAD_DEPLOYMENTS[0]):
+                with self.subTest(sslMode=disable_mode, template=template):
+                    with self.assertRaises(RuntimeError) as raised:
+                        render_template(template, values)
+                    self.assertIn('sslMode="disable"', str(raised.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

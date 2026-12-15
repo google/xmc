@@ -17,16 +17,30 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"database/sql"
+	"encoding/pem"
 	"errors"
+	"io"
+	"math/big"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/google/go-cmp/cmp"
+	"xmanager_cloud/internal/storage/dbconfig"
 	"xmanager_cloud/internal/storage/migrations"
 	postgrestest "xmanager_cloud/internal/storage/postgres/testing"
 )
@@ -606,6 +620,178 @@ func TestPingWithRetry(t *testing.T) {
 		}, time.Minute)
 		if !errors.Is(err, boom) || calls != 1 {
 			t.Fatalf("pingWithRetry(canceled) = %v (calls=%d), want %v (calls=1)", err, calls, boom)
+		}
+	})
+}
+
+func writeTestTLSBundle(t *testing.T, commonName string) (string, tls.Certificate) {
+	t.Helper()
+	now := time.Now()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate CA key: %v", err)
+	}
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: commonName},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("create CA cert: %v", err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatalf("parse CA cert: %v", err)
+	}
+	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate server key: %v", err)
+	}
+	srvTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	srvDER, err := x509.CreateCertificate(rand.Reader, srvTmpl, caCert, &srvKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("create server cert: %v", err)
+	}
+	caPath := filepath.Join(t.TempDir(), "ca.crt")
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+	if err := os.WriteFile(caPath, caPEM, 0o600); err != nil {
+		t.Fatalf("write CA file: %v", err)
+	}
+	return caPath, tls.Certificate{Certificate: [][]byte{srvDER}, PrivateKey: srvKey}
+}
+
+func startPostgresTLSStub(t *testing.T, cert tls.Certificate) (string, int, *atomic.Int32) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	var handshakes atomic.Int32
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			wg.Add(1)
+			go func(c net.Conn) {
+				defer wg.Done()
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+				var sslReq [8]byte
+				if _, err := io.ReadFull(c, sslReq[:]); err != nil {
+					return
+				}
+				if _, err := c.Write([]byte{'S'}); err != nil {
+					return
+				}
+				tlsConn := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{cert}})
+				if err := tlsConn.Handshake(); err == nil {
+					handshakes.Add(1)
+				}
+				_ = tlsConn.Close()
+			}(conn)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		wg.Wait()
+	})
+	host, portStr, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatalf("net.SplitHostPort: %v", err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatalf("strconv.Atoi: %v", err)
+	}
+	return host, port, &handshakes
+}
+
+func TestLibPQ_PGSSLROOTCERT(t *testing.T) {
+	caPath, srvCert := writeTestTLSBundle(t, "test-pg-ca")
+	otherCAPath, _ := writeTestTLSBundle(t, "untrusted-pg-ca")
+	host, port, handshakes := startPostgresTLSStub(t, srvCert)
+
+	dsn, err := (dbconfig.Postgres{
+		Host:        host,
+		Port:        port,
+		User:        "xmc",
+		EssDatabase: "ess",
+		SSLMode:     "verify-full",
+	}).EssDSN()
+	if err != nil {
+		t.Fatalf("EssDSN() unexpected error: %v", err)
+	}
+
+	t.Run("matching CA verifies server certificate", func(t *testing.T) {
+		handshakes.Store(0)
+		t.Setenv("PGSSLROOTCERT", caPath)
+		db, err := sql.Open("postgres", dsn)
+		if err != nil {
+			t.Fatalf("sql.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		pingErr := db.PingContext(ctx)
+		var unknownAuth x509.UnknownAuthorityError
+		if errors.As(pingErr, &unknownAuth) {
+			t.Fatalf("PingContext failed TLS verification despite matching PGSSLROOTCERT: %v", pingErr)
+		}
+		if handshakes.Load() == 0 {
+			t.Fatalf("expected completed TLS handshake against stub server, got 0 (pingErr=%v)", pingErr)
+		}
+	})
+
+	t.Run("untrusted CA rejects server certificate", func(t *testing.T) {
+		handshakes.Store(0)
+		t.Setenv("PGSSLROOTCERT", otherCAPath)
+		db, err := sql.Open("postgres", dsn)
+		if err != nil {
+			t.Fatalf("sql.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		pingErr := db.PingContext(ctx)
+		var unknownAuth x509.UnknownAuthorityError
+		if !errors.As(pingErr, &unknownAuth) {
+			t.Fatalf("PingContext error = %v, want x509.UnknownAuthorityError", pingErr)
+		}
+	})
+
+	t.Run("missing CA file fails", func(t *testing.T) {
+		t.Setenv("PGSSLROOTCERT", filepath.Join(t.TempDir(), "missing.crt"))
+		db, err := sql.Open("postgres", dsn)
+		if err != nil {
+			t.Fatalf("sql.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		pingErr := db.PingContext(ctx)
+		if !errors.Is(pingErr, os.ErrNotExist) {
+			t.Fatalf("PingContext error = %v, want os.ErrNotExist", pingErr)
 		}
 	})
 }

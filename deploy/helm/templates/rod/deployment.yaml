@@ -40,6 +40,9 @@ spec:
           type: RuntimeDefault
       volumes:
         {{- include "xmanager-cloud.gcpSecretsVolume" . | nindent 8 }}
+        {{- with (include "xmanager-cloud.postgresCaVolume" .) }}
+        {{- . | nindent 8 }}
+        {{- end }}
       containers:
       - name: rod-data-provider
         image: {{ .Values.rod_custom_image | quote }}
@@ -57,6 +60,9 @@ spec:
           - name: gcp-secrets-volume
             mountPath: /etc/gcp-secrets
             readOnly: true
+          {{- with (include "xmanager-cloud.postgresCaVolumeMount" .) }}
+          {{- . | nindent 10 }}
+          {{- end }}
         ports:
         - containerPort: 8080
           name: http-port

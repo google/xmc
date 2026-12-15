@@ -50,6 +50,9 @@ spec:
           secret:
             secretName: backend-oauth-secrets
         {{- end }}
+        {{- with (include "xmanager-cloud.postgresCaVolume" .) }}
+        {{- . | nindent 8 }}
+        {{- end }}
       containers:
       - name: xid-service
         image: {{ .Values.xid_custom_image | quote }}
@@ -67,6 +70,9 @@ spec:
           - name: gcp-secrets-volume
             mountPath: /etc/gcp-secrets
             readOnly: true
+          {{- with (include "xmanager-cloud.postgresCaVolumeMount" .) }}
+          {{- . | nindent 10 }}
+          {{- end }}
         ports:
         - containerPort: 50051
           name: grpc-port

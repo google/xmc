@@ -99,7 +99,8 @@ spec:
             port: 8080
           initialDelaySeconds: 15
           periodSeconds: 20
-        {{- if or $gac $remoteK8s.enabled }}
+        {{- $pgCaCert := include "xmanager-cloud.postgresCaCertEnabled" . }}
+        {{- if or $gac $remoteK8s.enabled $pgCaCert }}
         volumeMounts:
         {{- if $gac }}
         - name: gcp-secrets-fallback
@@ -111,8 +112,11 @@ spec:
           mountPath: /etc/remote-k8s
           readOnly: true
         {{- end }}
+        {{- with (include "xmanager-cloud.postgresCaVolumeMount" .) }}
+        {{- . | nindent 8 }}
         {{- end }}
-      {{- if or $gac $remoteK8s.enabled }}
+        {{- end }}
+      {{- if or $gac $remoteK8s.enabled $pgCaCert }}
       volumes:
       {{- if $gac }}
       - name: gcp-secrets-fallback
@@ -129,5 +133,8 @@ spec:
           items:
           - key: kubeconfig
             path: kubeconfig
+      {{- end }}
+      {{- with (include "xmanager-cloud.postgresCaVolume" .) }}
+      {{- . | nindent 6 }}
       {{- end }}
       {{- end }}

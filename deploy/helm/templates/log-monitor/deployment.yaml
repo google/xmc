@@ -92,7 +92,13 @@ spec:
         volumeMounts:
         - name: tmp
           mountPath: /tmp
+        {{- with (include "xmanager-cloud.postgresCaVolumeMount" .) }}
+        {{- . | nindent 8 }}
+        {{- end }}
       volumes:
       - name: tmp
         emptyDir: {}
+      {{- with (include "xmanager-cloud.postgresCaVolume" .) }}
+      {{- . | nindent 6 }}
+      {{- end }}
 {{- end }}
