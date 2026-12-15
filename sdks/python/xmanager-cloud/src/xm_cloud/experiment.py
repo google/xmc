@@ -1399,9 +1399,10 @@ def _convert_xm_job_to_ess_job(
 
 def _collect_args_for_job(job: xm.Job, args_view: Mapping[str, Any]) -> Mapping[str, Any]:
     """Collects the args for a job from the job itself and the job group args."""
+    job_args = args_view.get(job.name) or {}
     return {
         **job.args.to_dict(),
-        **args_view.get(job.name, {}),
+        **job_args,
     }
 
 
