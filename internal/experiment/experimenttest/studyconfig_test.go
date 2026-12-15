@@ -34,6 +34,20 @@ func TestStudyConfig_IsValid(t *testing.T) {
 	}
 }
 
+func TestTrialTemplate_IsValid(t *testing.T) {
+	cfg := StudyConfig()
+	cfg.TrialTemplate = TrialTemplate()
+	req := &essmsgpb.CreateExperimentRequest{Experiment: &essmsgpb.Experiment{
+		Title:          "study",
+		Acls:           &xidmessagespb.XidAcls{},
+		ExperimentType: essmsgpb.Experiment_STUDY,
+		TypeConfig:     &essmsgpb.Experiment_StudyConfig{StudyConfig: cfg},
+	}}
+	if err := validator.ValidateCreateExperimentRequest(req); err != nil {
+		t.Errorf("ValidateCreateExperimentRequest(StudyConfig() with TrialTemplate()) = %v, want nil", err)
+	}
+}
+
 func TestTrialParameters_IsValid(t *testing.T) {
 	wu := &essmsgpb.WorkUnit{Parameters: TrialParameters(), TrialId: "1"}
 	if err := validator.ValidateWorkUnitTrialFields(wu, StudyConfig()); err != nil {
