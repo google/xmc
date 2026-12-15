@@ -26,6 +26,34 @@ from chart_test_lib import (
 
 DEPLOYMENT_TEMPLATE_PATH = "deploy/ctk_v2/xmc-deployment-template.yaml"
 
+POSTGRES_CTK_WIRING: tuple[tuple[str, str, str], ...] = (
+    (
+        r'^  postgres_existing_secret:\s*""',
+        "database.postgres.existingSecret",
+        "$(vars.postgres_existing_secret)",
+    ),
+    (
+        r'^  postgres_existing_secret_password_key:\s*"postgres-password"',
+        "database.postgres.existingSecretPasswordKey",
+        "$(vars.postgres_existing_secret_password_key)",
+    ),
+    (
+        r"^  postgres_max_conns:\s*0\b",
+        "database.postgres.maxConns",
+        "$(vars.postgres_max_conns)",
+    ),
+    (
+        r'^  postgres_ca_cert_configmap:\s*""',
+        "database.postgres.caCertConfigMap",
+        "$(vars.postgres_ca_cert_configmap)",
+    ),
+    (
+        r'^  postgres_ca_cert_key:\s*"ca\.crt"',
+        "database.postgres.caCertKey",
+        "$(vars.postgres_ca_cert_key)",
+    ),
+)
+
 
 class BlueprintParsingTest(unittest.TestCase):
     """Covers blueprint module extraction and set_values parsing without requiring helm."""
@@ -71,36 +99,19 @@ class BlueprintParsingTest(unittest.TestCase):
         set_values = parse_set_values(block)
         self.assertEqual("true", set_values.get("essDeployment.enabled"))
 
-    def test_blueprint_and_template_wire_postgres_secret_and_max_conns(self) -> None:
+    def test_blueprint_and_template_wire_postgres_settings(self) -> None:
         """Verifies CTK v2 blueprint and deployment template expose and forward PostgreSQL settings."""
         with open(find_repo_file(BLUEPRINT_PATH), encoding="utf-8") as blueprint_file:
             blueprint = blueprint_file.read()
         with open(find_repo_file(DEPLOYMENT_TEMPLATE_PATH), encoding="utf-8") as template_file:
             template = template_file.read()
 
-        expected_vars = (
-            r'^  postgres_existing_secret:\s*""',
-            r'^  postgres_existing_secret_password_key:\s*"postgres-password"',
-            r"^  postgres_max_conns:\s*0\b",
-        )
-        for pattern in expected_vars:
-            with self.subTest(pattern=pattern):
-                self.assertRegex(blueprint, re.compile(pattern, re.MULTILINE))
-                self.assertRegex(template, re.compile(pattern, re.MULTILINE))
-
         set_values = parse_set_values(extract_module_block(blueprint, "xmc_app_helm"))
-        self.assertEqual(
-            "$(vars.postgres_existing_secret)",
-            set_values.get("database.postgres.existingSecret"),
-        )
-        self.assertEqual(
-            "$(vars.postgres_existing_secret_password_key)",
-            set_values.get("database.postgres.existingSecretPasswordKey"),
-        )
-        self.assertEqual(
-            "$(vars.postgres_max_conns)",
-            set_values.get("database.postgres.maxConns"),
-        )
+        for var_pattern, helm_key, var_ref in POSTGRES_CTK_WIRING:
+            with self.subTest(helm_key=helm_key):
+                self.assertRegex(blueprint, re.compile(var_pattern, re.MULTILINE))
+                self.assertRegex(template, re.compile(var_pattern, re.MULTILINE))
+                self.assertEqual(var_ref, set_values.get(helm_key))
 
 
 if __name__ == "__main__":

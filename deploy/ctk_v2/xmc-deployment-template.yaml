@@ -111,6 +111,8 @@ vars:
   postgres_ess_database: ""
   postgres_xid_database: ""
   postgres_ssl_mode: ""
+  postgres_ca_cert_configmap: ""
+  postgres_ca_cert_key: "ca.crt"
   postgres_max_conns: 0
   run_postgres_migrations: true
 

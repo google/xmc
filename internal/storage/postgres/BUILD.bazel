@@ -56,6 +56,7 @@ go_test(
     deps = [
         "//internal/grpcerr",
         "//internal/storage",
+        "//internal/storage/dbconfig",
         "//internal/storage/postgres/testing",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@org_golang_google_grpc//codes",

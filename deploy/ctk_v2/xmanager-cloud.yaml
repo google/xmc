@@ -68,6 +68,8 @@ vars:
   postgres_ess_database: ""
   postgres_xid_database: ""
   postgres_ssl_mode: ""
+  postgres_ca_cert_configmap: ""
+  postgres_ca_cert_key: "ca.crt"
   postgres_max_conns: 0
   run_postgres_migrations: true
   # Enable Google Cloud Managed ML Diagnostics (Hypercompute Cluster ML Runs & GKE Connection Operator)
@@ -607,6 +609,12 @@ deployment_groups:
         value: $(vars.postgres_xid_database)
       - name: database.postgres.sslMode
         value: $(vars.postgres_ssl_mode)
+      - name: database.postgres.caCertConfigMap
+        value: $(vars.postgres_ca_cert_configmap)
+        type: string
+      - name: database.postgres.caCertKey
+        value: $(vars.postgres_ca_cert_key)
+        type: string
       - name: database.postgres.maxConns
         value: $(vars.postgres_max_conns)
         type: auto

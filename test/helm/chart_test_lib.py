@@ -27,6 +27,37 @@ import unittest
 from typing import NoReturn
 
 BLUEPRINT_PATH = os.path.join("deploy", "ctk_v2", "xmanager-cloud.yaml")
+
+# Shared PostgreSQL Helm test fixtures and custom CA assertions used across chart suites.
+POSTGRES_REQUIRED_VALUES: dict[str, str] = {
+    "database.backend": "postgres",
+    "database.experimentalPostgres": "true",
+    "database.postgres.host": "pg.internal",
+    "database.postgres.user": "xmc_user",
+    "database.postgres.essDatabase": "ess_db",
+    "database.postgres.xidDatabase": "xid_db",
+}
+POSTGRES_CA_VALUES: dict[str, str] = {
+    **POSTGRES_REQUIRED_VALUES,
+    "database.postgres.caCertConfigMap": "postgres-ca",
+}
+PGSSLROOTCERT_LINE = 'PGSSLROOTCERT: "/etc/postgres-ca/ca.crt"'
+CA_KEY_REQUIRED_ERROR = "caCertKey must be non-empty"
+CA_SSL_MODE_ERROR = '"verify-full" or "verify-ca"'
+REJECTED_CA_SSL_MODES: tuple[str, ...] = (
+    "disable",
+    "DISABLE",
+    " disable ",
+    "allow",
+    "prefer",
+    "require",
+    "invalid-mode",
+)
+POSTGRES_CA_MOUNT_RE = re.compile(
+    r"(?m)^(?P<indent>[ \t]+)- name: postgres-ca\n"
+    r"(?P=indent)  mountPath: /etc/postgres-ca\n"
+    r"(?P=indent)  readOnly: true$",
+)
 _MODULE_HEADER = re.compile(r"^\s*-\s+id:\s*([^\s#]+)", re.MULTILINE)
 _GROUP_HEADER = re.compile(r"^-\s+group:\s*([^\s#]+)", re.MULTILINE)
 _SET_VALUE_PAIR = re.compile(

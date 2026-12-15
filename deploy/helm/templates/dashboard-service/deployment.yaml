@@ -41,6 +41,7 @@ spec:
           type: RuntimeDefault
       volumes:
         {{- include "xmanager-cloud.gcpSecretsVolume" . | nindent 8 }}
+        {{- include "xmanager-cloud.postgresCaVolume" . | nindent 8 }}
       containers:
       - name: dashboard-service
         image: {{ .Values.dashboard_service_custom_image | quote }}
@@ -58,6 +59,7 @@ spec:
           - name: gcp-secrets-volume
             mountPath: /etc/gcp-secrets
             readOnly: true
+          {{- include "xmanager-cloud.postgresCaVolumeMount" . | nindent 10 }}
         ports:
         - containerPort: 8080
           name: http-port
