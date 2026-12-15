@@ -34,7 +34,7 @@ func (m mockSpannerHealthClient) QuerySchemaVersion(ctx context.Context) (int64,
 }
 
 type mockDiscovery struct {
-	discovery.DiscoveryInterface
+	discovery.DiscoveryInterfaces
 	serverVersionFunc func() (*version.Info, error)
 }
 
@@ -45,12 +45,16 @@ func (m mockDiscovery) ServerVersion() (*version.Info, error) {
 	return nil, nil
 }
 
-type mockClientset struct {
-	kubernetes.Interface
-	discoveryFunc func() discovery.DiscoveryInterface
+func (m mockDiscovery) ServerVersionWithContext(_ context.Context) (*version.Info, error) {
+	return m.ServerVersion()
 }
 
-func (m mockClientset) Discovery() discovery.DiscoveryInterface {
+type mockClientset struct {
+	kubernetes.Interface
+	discoveryFunc func() discovery.DiscoveryInterfaces
+}
+
+func (m mockClientset) Discovery() discovery.DiscoveryInterfaces {
 	if m.discoveryFunc != nil {
 		return m.discoveryFunc()
 	}
@@ -66,7 +70,7 @@ func TestCheckKubernetes(t *testing.T) {
 
 	t.Run("nil discovery returns ErrNilClient", func(t *testing.T) {
 		mockCS := mockClientset{
-			discoveryFunc: func() discovery.DiscoveryInterface {
+			discoveryFunc: func() discovery.DiscoveryInterfaces {
 				return nil
 			},
 		}
@@ -78,7 +82,7 @@ func TestCheckKubernetes(t *testing.T) {
 	t.Run("discovery error returns error", func(t *testing.T) {
 		expectedErr := errors.New("server version error")
 		mockCS := mockClientset{
-			discoveryFunc: func() discovery.DiscoveryInterface {
+			discoveryFunc: func() discovery.DiscoveryInterfaces {
 				return mockDiscovery{
 					serverVersionFunc: func() (*version.Info, error) {
 						return nil, expectedErr
@@ -93,7 +97,7 @@ func TestCheckKubernetes(t *testing.T) {
 
 	t.Run("healthy returns no error", func(t *testing.T) {
 		mockCS := mockClientset{
-			discoveryFunc: func() discovery.DiscoveryInterface {
+			discoveryFunc: func() discovery.DiscoveryInterfaces {
 				return mockDiscovery{
 					serverVersionFunc: func() (*version.Info, error) {
 						return &version.Info{}, nil
