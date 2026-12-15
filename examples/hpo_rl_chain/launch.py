@@ -158,8 +158,8 @@ def main(argv: Sequence[str]) -> None:
             study_config=study_config,
         )
     )
-    with experiment_state_api.ExperimentStateGRpcApi() as ess:
-        experiment = ess.create_experiment(request)
+    # No `acls`: XMC makes you (the creator) the owner. See docs/authentication.md.
+    experiment = experiment_state_api.get_experiment_state_api().create_experiment(request)
     print(f"Created study {experiment.name}.")
     print(
         f"The study controller launches {FLAGS.max_trial_budget} trials, "

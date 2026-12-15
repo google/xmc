@@ -48,6 +48,7 @@ python3 launch.py --queue=<your-queue>
 
 Flags:
 
+- `--experiment_title` (default `HPO RL chain example`): title of the study in XMC.
 - `--queue` (default `$QUEUE_NAME` or `cpu-queue`): Kueue queue for every trial job.
 - `--image` (default `python:3.12-slim`): public image of the trial jobs.
 - `--max_trial_budget` (default `4`) and `--max_parallel_trials` (default `2`).
