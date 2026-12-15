@@ -75,14 +75,12 @@ func (h *WorkUnitHandler) listWorkUnitsWithStaleness(ctx context.Context, req *a
 	}
 	ctx = logging.WithExperimentName(ctx, req.GetParent())
 
-	// 3. Authorize the caller to get the work units for this experiment.
-	authorized, err := h.checkUserAuthorization(ctx, validator.ConstructXIDName(xid), email, xidmsgpb.XidAcls_READER.Enum())
-	if err != nil {
+	// 3. Authorize the caller to get the work units for this experiment. The study controller may
+	// list the work units of STUDY experiments.
+	denied := fmt.Errorf("user %s is not authorized to list work units for XID %d: %w", email, xid, grpcerr.ErrPermissionDenied)
+	if _, err := h.authorizeUserOrStudyController(ctx, xid, email, xidmsgpb.XidAcls_READER, denied); err != nil {
+		logging.Warn(ctx, "User not authorized to list work units", "user", email, "xid", xid, "error", err)
 		return nil, err
-	}
-	if !authorized {
-		logging.Warn(ctx, "User not authorized to list work units", "user", email, "xid", xid)
-		return nil, fmt.Errorf("user %s is not authorized to list work units for XID %d: %w", email, xid, grpcerr.ErrPermissionDenied)
 	}
 
 	// 3. Get the list of WorkUnits from the storage layer.
