@@ -56,10 +56,10 @@ class CheckExamplesCoverageTest(unittest.TestCase):
     """Tests for example E2E verification coverage gate."""
 
     def test_default_exempt_registry_is_valid(self) -> None:
-        """EXEMPT_EXAMPLES contains only the expected non-GKE example directories."""
+        """EXEMPT_EXAMPLES contains only the expected examples the nightly cluster cannot run."""
         self.assertEqual(
             check_examples_coverage.EXEMPT_EXAMPLES,
-            ("components", "xmc_lite_job"),
+            ("components", "xmc_lite_job", "hpo_rl_chain"),
         )
 
     def test_covered_example_passes(self) -> None:
