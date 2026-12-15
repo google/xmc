@@ -35,6 +35,9 @@ type Trial struct {
 	Parameters *structpb.Struct
 	// Completed reports whether the engine has recorded the outcome of the trial.
 	Completed bool
+	// Active reports whether the trial is suggested and running in the engine, neither requested,
+	// stopping, nor completed. SuggestTrials returns a client's active trials first.
+	Active bool
 }
 
 // StudyEngine registers and orchestrates hyperparameter optimization studies in an external engine.

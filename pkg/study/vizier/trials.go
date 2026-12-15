@@ -135,5 +135,6 @@ func fromVizierTrial(t *vizierpb.Trial) study.Trial {
 		ID:         t.GetId(),
 		Parameters: params,
 		Completed:  state == vizierpb.Trial_SUCCEEDED || state == vizierpb.Trial_INFEASIBLE,
+		Active:     state == vizierpb.Trial_ACTIVE,
 	}
 }

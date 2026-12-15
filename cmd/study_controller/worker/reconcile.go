@@ -99,8 +99,15 @@ func NewESSReconciler(ess StudyESS, engine study.StudyEngine, scheduler StudyRec
 			"vizier_study", studyName,
 			"launch_state", exp.GetStatus().GetLaunchState().String(),
 			"max_trial_budget", exp.GetStudyConfig().GetMaxTrialBudget())
-		if err := reconcileTrials(ctx, ess, engine, xid, exp); err != nil {
+		studyCompleted, err := reconcileTrials(ctx, ess, engine, xid, exp)
+		if err != nil {
 			return defaultReconcileTickDelay, fmt.Errorf("reconcile trials of %s: %w", name, err)
+		}
+		if studyCompleted {
+			// The study ends once its work units are terminal, which they are; drop the tick armed
+			// above so the next one does not re-read a finished study.
+			cancelReconcileTick(ctx, scheduler, xid)
+			return 0, nil
 		}
 		return defaultReconcileTickDelay, nil
 	}, nil

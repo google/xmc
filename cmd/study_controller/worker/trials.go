@@ -16,21 +16,20 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
 	"google.golang.org/protobuf/proto"
 	spb "xmanager_cloud/api/protos/experiment"
 	"xmanager_cloud/internal/logging"
+	"xmanager_cloud/internal/storage/state"
 	"xmanager_cloud/pkg/study"
 )
 
-// terminalWorkUnitStates are the work unit states after which a trial has an outcome.
-var terminalWorkUnitStates = []spb.WorkUnitStatus_WorkUnitState{
-	spb.WorkUnitStatus_STOPPED,
-	spb.WorkUnitStatus_COMPLETED,
-	spb.WorkUnitStatus_FAILED,
-}
+// maxTrialLaunchesPerTick caps the work units created per reconcile at the BatchCreateWorkUnits
+// request limit of ESS.
+const maxTrialLaunchesPerTick = 500
 
 // StudyESS is the part of the Experiment State Server that the study controller uses.
 type StudyESS interface {
@@ -45,108 +44,104 @@ type StudyESS interface {
 
 // trialSnapshot summarizes the trial work units of a study at the start of a reconcile.
 type trialSnapshot struct {
-	created  int
-	running  int
-	withUnit map[string]bool
+	created     int
+	running     int
+	withUnit    map[string]bool
+	runningUnit map[string]bool
 }
 
-// reconcileTrials advances the trials of the active study exp, identified by xid. It keeps no
-// state between ticks: work units in ESS and trials in the engine are the source of truth, so a
-// repeated or interrupted reconcile converges. It completes the engine trials of terminal work
-// units, launches suggested trials while parallelism and budget allow, and completes the study
-// once the budget is used and every work unit is terminal. Studies without a trial_template are
-// only registered, as before.
-func reconcileTrials(ctx context.Context, ess StudyESS, engine study.StudyEngine, xid int64, exp *spb.Experiment) error {
+// reconcileTrials advances the trials of the active study exp, identified by xid, and reports
+// whether it completed the study. It keeps no state between ticks: work units in ESS and trials
+// in the engine are the source of truth, so a repeated or interrupted reconcile converges. It
+// completes the engine trials of terminal work units and, while the study is LAUNCHING, launches
+// suggested trials as parallelism and budget allow and completes the study once the budget is
+// used and every work unit is terminal. Studies without a trial_template are only registered.
+func reconcileTrials(ctx context.Context, ess StudyESS, engine study.StudyEngine, xid int64, exp *spb.Experiment) (bool, error) {
 	cfg := exp.GetStudyConfig()
 	if cfg.GetTrialTemplate() == nil {
-		return nil
+		return false, nil
 	}
-	name := exp.GetName()
-	workUnits, err := ess.ListAllWorkUnits(ctx, name)
+	workUnits, err := ess.ListAllWorkUnits(ctx, exp.GetName())
 	if err != nil {
-		return err
+		return false, err
 	}
 	trials, err := engine.ListTrials(ctx, xid)
 	if err != nil {
-		return err
+		return false, err
 	}
-	completed, err := completeFinishedTrials(ctx, engine, xid, cfg, workUnits, trials)
-	if err != nil {
-		return err
+	if err := completeFinishedTrials(ctx, engine, xid, cfg, workUnits, trials); err != nil {
+		return false, err
+	}
+	if exp.GetStatus().GetLaunchState() != spb.ExperimentStatus_LAUNCHING {
+		return false, nil
 	}
 	snap := snapshotTrials(workUnits)
 	if snap.created >= int(cfg.GetMaxTrialBudget()) {
-		return completeStudyWhenDone(ctx, ess, exp, snap)
+		if snap.running > 0 {
+			return false, nil
+		}
+		return true, completeStudy(ctx, ess, exp)
 	}
-	return launchTrials(ctx, ess, engine, xid, exp, snap, activeTrialCount(trials, completed))
+	return launchTrials(ctx, ess, engine, xid, exp, snap, activeTrialsWithUnit(trials, snap))
 }
 
-// launchTrials creates work units for new trials, up to the free parallelism and remaining budget.
-// SuggestTrials returns the client's active trials first, so it asks for those plus the free slots
-// and skips trials that already have a work unit; trials suggested before a crash but never
-// launched are picked up again.
-func launchTrials(ctx context.Context, ess StudyESS, engine study.StudyEngine, xid int64, exp *spb.Experiment, snap trialSnapshot, active int) error {
+// launchTrials creates work units for new trials, up to the free parallelism, the remaining budget
+// and maxTrialLaunchesPerTick, and reports whether it completed the study instead. SuggestTrials
+// returns the client's active trials first, so it asks for the active trials that have a work unit
+// plus the free slots: active trials without a work unit (suggested before a crash but never
+// launched) fill the free slots before the engine suggests new ones.
+func launchTrials(ctx context.Context, ess StudyESS, engine study.StudyEngine, xid int64, exp *spb.Experiment, snap trialSnapshot, activeWithUnit int) (bool, error) {
 	cfg := exp.GetStudyConfig()
-	free := min(int(cfg.GetMaxParallelTrials())-snap.running, int(cfg.GetMaxTrialBudget())-snap.created)
+	free := min(int(cfg.GetMaxParallelTrials())-snap.running, int(cfg.GetMaxTrialBudget())-snap.created, maxTrialLaunchesPerTick)
 	if free <= 0 {
-		return nil
+		return false, nil
 	}
-	suggested, err := engine.SuggestTrials(ctx, xid, active+free, trialClientID(xid))
+	suggested, err := engine.SuggestTrials(ctx, xid, activeWithUnit+free, trialClientID(xid))
 	if err != nil {
-		return err
+		return false, err
 	}
 	workUnits := newTrialWorkUnits(cfg.GetTrialTemplate(), suggested, snap.withUnit, free)
 	if len(workUnits) == 0 {
-		if snap.running == 0 {
-			// The search space is exhausted (e.g. a finished grid) before the budget is used.
-			logging.Info(ctx, "Study engine suggested no new trials and no trial is running")
-			return completeStudy(ctx, ess, exp)
+		if snap.running > 0 {
+			return false, nil
 		}
-		return nil
+		// The search space is exhausted (e.g. a finished grid) before the budget is used.
+		logging.Info(ctx, "Study engine suggested no new trials and no trial is running")
+		return true, completeStudy(ctx, ess, exp)
 	}
 	if err := ess.BatchCreateWorkUnits(ctx, exp.GetName(), workUnits); err != nil {
-		return err
+		return false, err
 	}
 	logging.Info(ctx, "Launched study trials", "count", len(workUnits), "created", snap.created+len(workUnits), "max_trial_budget", cfg.GetMaxTrialBudget())
-	return nil
+	return false, nil
 }
 
 // completeFinishedTrials reports the outcome of every terminal trial work unit whose engine trial
-// is not completed yet: COMPLETED work units are feasible, STOPPED and FAILED ones infeasible. It
-// returns the IDs of the completed trials.
-func completeFinishedTrials(ctx context.Context, engine study.StudyEngine, xid int64, cfg *spb.StudyConfig, workUnits []*spb.WorkUnit, trials []study.Trial) (map[string]bool, error) {
+// is not completed yet: COMPLETED work units are feasible, STOPPED and FAILED ones infeasible.
+func completeFinishedTrials(ctx context.Context, engine study.StudyEngine, xid int64, cfg *spb.StudyConfig, workUnits []*spb.WorkUnit, trials []study.Trial) error {
+	if len(cfg.GetMetrics()) == 0 {
+		return errors.New("study config has no objective metric")
+	}
+	objective := cfg.GetMetrics()[0].GetMetricId()
 	completed := make(map[string]bool, len(trials))
 	for _, t := range trials {
 		completed[t.ID] = t.Completed
 	}
-	objective := cfg.GetMetrics()[0].GetMetricId()
 	for _, wu := range workUnits {
-		id, state := wu.GetTrialId(), workUnitState(wu)
-		if completed[id] || !slices.Contains(terminalWorkUnitStates, state) {
+		id, wuState := wu.GetTrialId(), workUnitState(wu)
+		if completed[id] || !slices.Contains(state.WorkUnitTerminalStates, wuState) {
 			continue
 		}
-		if err := engine.CompleteTrial(ctx, xid, id, state != spb.WorkUnitStatus_COMPLETED, objective); err != nil {
-			return nil, err
+		if err := engine.CompleteTrial(ctx, xid, id, wuState != spb.WorkUnitStatus_COMPLETED, objective); err != nil {
+			return err
 		}
-		completed[id] = true
 	}
-	return completed, nil
-}
-
-// completeStudyWhenDone completes the study once every work unit of the used budget is terminal.
-func completeStudyWhenDone(ctx context.Context, ess StudyESS, exp *spb.Experiment, snap trialSnapshot) error {
-	if snap.running > 0 {
-		return nil
-	}
-	return completeStudy(ctx, ess, exp)
+	return nil
 }
 
 // completeStudy sets the launch state of a LAUNCHING study to COMPLETED, which ends the study once
 // all of its work units are terminal.
 func completeStudy(ctx context.Context, ess StudyESS, exp *spb.Experiment) error {
-	if exp.GetStatus().GetLaunchState() != spb.ExperimentStatus_LAUNCHING {
-		return nil
-	}
 	if err := ess.UpdateExperimentLaunchState(ctx, exp.GetName(), spb.ExperimentStatus_COMPLETED); err != nil {
 		return err
 	}
@@ -156,25 +151,32 @@ func completeStudy(ctx context.Context, ess StudyESS, exp *spb.Experiment) error
 
 // snapshotTrials counts the created and running trial work units and records their trial IDs.
 func snapshotTrials(workUnits []*spb.WorkUnit) trialSnapshot {
-	snap := trialSnapshot{created: len(workUnits), withUnit: make(map[string]bool, len(workUnits))}
+	snap := trialSnapshot{
+		created:     len(workUnits),
+		withUnit:    make(map[string]bool, len(workUnits)),
+		runningUnit: make(map[string]bool, len(workUnits)),
+	}
 	for _, wu := range workUnits {
 		snap.withUnit[wu.GetTrialId()] = true
-		if !slices.Contains(terminalWorkUnitStates, workUnitState(wu)) {
+		if !slices.Contains(state.WorkUnitTerminalStates, workUnitState(wu)) {
 			snap.running++
+			snap.runningUnit[wu.GetTrialId()] = true
 		}
 	}
 	return snap
 }
 
-// activeTrialCount counts the trials that are not completed, which SuggestTrials returns again.
-func activeTrialCount(trials []study.Trial, completed map[string]bool) int {
-	active := 0
+// activeTrialsWithUnit counts the engine trials in the ACTIVE state whose work unit is running.
+// SuggestTrials returns them again before any other trial. Trials of terminal work units were
+// completed in this reconcile even if the listing still shows them active.
+func activeTrialsWithUnit(trials []study.Trial, snap trialSnapshot) int {
+	count := 0
 	for _, t := range trials {
-		if !completed[t.ID] {
-			active++
+		if t.Active && snap.runningUnit[t.ID] {
+			count++
 		}
 	}
-	return active
+	return count
 }
 
 // newTrialWorkUnits builds up to limit work units from the suggested trials that have no work unit

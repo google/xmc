@@ -38,6 +38,7 @@ type fakeTrialServer struct {
 	vizierpb.UnimplementedVizierServiceServer
 	mu           sync.Mutex
 	listPages    []*vizierpb.ListTrialsResponse
+	listErr      error
 	listReqs     []*vizierpb.ListTrialsRequest
 	suggestOp    *longrunningpb.Operation
 	suggestErr   error
@@ -50,6 +51,9 @@ func (s *fakeTrialServer) ListTrials(_ context.Context, req *vizierpb.ListTrials
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.listReqs = append(s.listReqs, proto.Clone(req).(*vizierpb.ListTrialsRequest))
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
 	return s.listPages[len(s.listReqs)-1], nil
 }
 
@@ -91,10 +95,11 @@ func vizierTrial(id string, state vizierpb.Trial_State, lr float64) *vizierpb.Tr
 	}
 }
 
-func engineTrial(id string, completed bool, lr float64) study.Trial {
+func engineTrial(id string, state vizierpb.Trial_State, lr float64) study.Trial {
 	return study.Trial{
 		ID:         id,
-		Completed:  completed,
+		Completed:  state == vizierpb.Trial_SUCCEEDED || state == vizierpb.Trial_INFEASIBLE,
+		Active:     state == vizierpb.Trial_ACTIVE,
 		Parameters: &structpb.Struct{Fields: map[string]*structpb.Value{"lr": structpb.NewNumberValue(lr), "opt": structpb.NewStringValue("adam")}},
 	}
 }
@@ -120,7 +125,7 @@ func TestEngine_ListTrials_Paginates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTrials() error = %v", err)
 	}
-	want := []study.Trial{engineTrial("1", true, 0.1), engineTrial("2", false, 0.2), engineTrial("3", true, 0.3)}
+	want := []study.Trial{engineTrial("1", vizierpb.Trial_SUCCEEDED, 0.1), engineTrial("2", vizierpb.Trial_ACTIVE, 0.2), engineTrial("3", vizierpb.Trial_INFEASIBLE, 0.3)}
 	if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
 		t.Errorf("ListTrials() mismatch (-want +got):\n%s", diff)
 	}
@@ -130,6 +135,15 @@ func TestEngine_ListTrials_Paginates(t *testing.T) {
 	}
 	if diff := cmp.Diff(wantReqs, srv.listReqs, protocmp.Transform()); diff != "" {
 		t.Errorf("ListTrials requests mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestEngine_ListTrials_PropagatesError(t *testing.T) {
+	t.Parallel()
+	srv := &fakeTrialServer{listErr: status.Error(codes.Unavailable, "down")}
+	_, err := newTrialEngine(t, srv).ListTrials(context.Background(), 42)
+	if status.Code(err) != codes.Unavailable {
+		t.Errorf("ListTrials() error = %v, want code Unavailable", err)
 	}
 }
 
@@ -144,12 +158,14 @@ func TestEngine_SuggestTrials(t *testing.T) {
 		want    []study.Trial
 		wantErr bool
 		wantRPC bool
+		// wantCode is the expected gRPC code of an RPC error, when set.
+		wantCode codes.Code
 	}{
 		{
 			name:    "decodes untyped response",
 			count:   2,
 			op:      func(t *testing.T) *longrunningpb.Operation { return suggestOperation(t, okResp) },
-			want:    []study.Trial{engineTrial("7", false, 0.01)},
+			want:    []study.Trial{engineTrial("7", vizierpb.Trial_ACTIVE, 0.01)},
 			wantRPC: true,
 		},
 		{name: "zero count skips rpc", count: 0},
@@ -178,7 +194,7 @@ func TestEngine_SuggestTrials(t *testing.T) {
 			wantErr: true,
 			wantRPC: true,
 		},
-		{name: "rpc error", count: 1, rpcErr: status.Error(codes.Unavailable, "down"), wantErr: true, wantRPC: true},
+		{name: "rpc error", count: 1, rpcErr: status.Error(codes.Unavailable, "down"), wantErr: true, wantRPC: true, wantCode: codes.Unavailable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -190,6 +206,9 @@ func TestEngine_SuggestTrials(t *testing.T) {
 			got, err := newTrialEngine(t, srv).SuggestTrials(context.Background(), 42, tt.count, "study-42")
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("SuggestTrials() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantCode != codes.OK && status.Code(err) != tt.wantCode {
+				t.Errorf("SuggestTrials() error code = %v, want %v", status.Code(err), tt.wantCode)
 			}
 			if diff := cmp.Diff(tt.want, got, protocmp.Transform()); diff != "" {
 				t.Errorf("SuggestTrials() mismatch (-want +got):\n%s", diff)
@@ -229,6 +248,7 @@ func TestEngine_CompleteTrial(t *testing.T) {
 		{name: "feasible reports placeholder objective", wantReq: feasibleReq},
 		{name: "infeasible", infeasible: true, wantReq: infeasibleReq},
 		{name: "already completed", rpcErr: status.Error(codes.FailedPrecondition, "completed"), wantReq: feasibleReq},
+		{name: "already exists", infeasible: true, rpcErr: status.Error(codes.AlreadyExists, "completed"), wantReq: infeasibleReq},
 		{name: "rpc error", rpcErr: status.Error(codes.Unavailable, "down"), wantReq: feasibleReq, wantErr: true},
 	}
 	for _, tt := range tests {
@@ -238,6 +258,9 @@ func TestEngine_CompleteTrial(t *testing.T) {
 			err := newTrialEngine(t, srv).CompleteTrial(context.Background(), 42, "3", tt.infeasible, "accuracy")
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("CompleteTrial() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantErr && status.Code(err) != codes.Unavailable {
+				t.Errorf("CompleteTrial() error code = %v, want Unavailable", status.Code(err))
 			}
 			if diff := cmp.Diff([]*vizierpb.CompleteTrialRequest{tt.wantReq}, srv.completeReqs, protocmp.Transform()); diff != "" {
 				t.Errorf("CompleteTrial requests mismatch (-want +got):\n%s", diff)
