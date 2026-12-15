@@ -45,6 +45,10 @@ func (m mockDiscovery) ServerVersion() (*version.Info, error) {
 	return nil, nil
 }
 
+func (m mockDiscovery) ServerVersionWithContext(_ context.Context) (*version.Info, error) {
+	return m.ServerVersion()
+}
+
 type mockClientset struct {
 	kubernetes.Interface
 	discoveryFunc func() discovery.DiscoveryInterfaces
