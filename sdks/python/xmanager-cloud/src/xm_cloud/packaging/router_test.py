@@ -81,7 +81,7 @@ class GetPushImageTagTest(unittest.TestCase):
         )
 
     def test_defaults_image_name_and_tag(self) -> None:
-        fixed_now = datetime.datetime(2026, 12, 14, 9, 30, 0)
+        fixed_now = datetime.datetime(2026, 12, 14, 9, 30, 0, tzinfo=datetime.UTC)
         packageable = xm.Packageable(
             executable_spec=xm.Container(image_path="gcr.io/proj/img:latest"),
             executor_spec=executor.KubernetesJobExecutorSpec(
@@ -96,13 +96,14 @@ class GetPushImageTagTest(unittest.TestCase):
             mock_dt.now.return_value = fixed_now
             tag = router._get_push_image_tag(packageable)
 
+        mock_dt.now.assert_called_once_with(datetime.UTC)
         self.assertEqual(
             tag,
             f"us-docker.pkg.dev/proj/repo/{packageable.executable_spec.name}:20261214-093000-alice",
         )
 
     def test_sanitizes_unset_empty_and_hostile_user_env(self) -> None:
-        fixed_now = datetime.datetime(2026, 12, 14, 9, 30, 0)
+        fixed_now = datetime.datetime(2026, 12, 14, 9, 30, 0, tzinfo=datetime.UTC)
         packageable = xm.Packageable(
             executable_spec=xm.Container(image_path="gcr.io/proj/img:latest"),
             executor_spec=executor.KubernetesJobExecutorSpec(

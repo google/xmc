@@ -88,8 +88,8 @@ def _validate_image_tag(image_tag: str) -> str:
 
 
 def _default_image_tag() -> str:
-    """Builds a safe OCI image tag from the current timestamp and sanitized USER."""
-    timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    """Builds a safe OCI image tag from the current UTC timestamp and sanitized USER."""
+    timestamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%d-%H%M%S")
     raw_user = os.environ.get("USER") or ""
     sanitized_user = _UNSAFE_TAG_CHARS_RE.sub("-", raw_user).strip(".-")
     if not sanitized_user:
