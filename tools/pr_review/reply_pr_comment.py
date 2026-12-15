@@ -124,8 +124,9 @@ def reply_comment(args: argparse.Namespace) -> dict[str, Any]:
     owner = parsed["owner"]
     repo = parsed["repo"]
     pull_number = parsed["pull_number"]
-    endpoint = f"/repos/{owner}/{repo}/pulls/{pull_number}/comments"
-    payload = {"body": full_message, "in_reply_to": parsed["comment_id"]}
+    comment_id = parsed["comment_id"]
+    endpoint = f"/repos/{owner}/{repo}/pulls/{pull_number}/comments/{comment_id}/replies"
+    payload = {"body": full_message}
 
     try:
         response = call_github_api(

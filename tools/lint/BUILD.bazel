@@ -38,6 +38,27 @@ py_test(
 )
 
 py_library(
+    name = "check_doc_links_lib",
+    srcs = ["check_doc_links.py"],
+    imports = ["../.."],
+    deps = [
+        ":check_agent_doc_paths_lib",
+        "//tools/common:tool_utils",
+    ],
+)
+
+py_test(
+    name = "check_doc_links_test",
+    srcs = ["check_doc_links_test.py"],
+    imports = ["../.."],
+    deps = [
+        ":check_agent_doc_paths_lib",
+        ":check_doc_links_lib",
+        "//tools/common:tool_utils",
+    ],
+)
+
+py_library(
     name = "check_file_naming_lib",
     srcs = ["check_file_naming.py"],
     imports = ["../.."],
@@ -73,6 +94,23 @@ py_test(
 )
 
 py_library(
+    name = "check_migration_order_lib",
+    srcs = ["check_migration_order.py"],
+    imports = ["../.."],
+    deps = ["//tools/common:tool_utils"],
+)
+
+py_test(
+    name = "check_migration_order_test",
+    srcs = ["check_migration_order_test.py"],
+    imports = ["../.."],
+    deps = [
+        ":check_migration_order_lib",
+        "//tools/common:tool_utils",
+    ],
+)
+
+py_library(
     name = "check_ui_selector_contract_lib",
     srcs = ["check_ui_selector_contract.py"],
     imports = ["../.."],
@@ -85,6 +123,36 @@ py_test(
     imports = ["../.."],
     deps = [
         ":check_ui_selector_contract_lib",
+        "//tools/common:tool_utils",
+    ],
+)
+
+py_library(
+    name = "check_codeowners_alignment_lib",
+    srcs = ["check_codeowners_alignment.py"],
+    data = [
+        "//:CODEOWNERS",
+        "//:OWNERS",
+        "//deploy/profiles:locked_profiles",
+    ],
+    imports = ["../.."],
+    deps = [
+        "//tools/common:tool_utils",
+        "//tools/components:check_profile_lock_lib",
+    ],
+)
+
+py_test(
+    name = "check_codeowners_alignment_test",
+    srcs = ["check_codeowners_alignment_test.py"],
+    data = [
+        "//:CODEOWNERS",
+        "//:OWNERS",
+        "//deploy/profiles:locked_profiles",
+    ],
+    imports = ["../.."],
+    deps = [
+        ":check_codeowners_alignment_lib",
         "//tools/common:tool_utils",
     ],
 )

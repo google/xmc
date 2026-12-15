@@ -20,6 +20,7 @@ export interface FeatureFlags {
   isNonProdAuth?: boolean;
   performanceDashboardEnabled?: boolean;
   pauseSchedulingEnabled?: boolean;
+  rodResourceAvailabilityScreen?: boolean;
 }
 
 declare global {

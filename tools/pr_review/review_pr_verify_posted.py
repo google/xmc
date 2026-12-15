@@ -94,7 +94,7 @@ def _split_table_row(line: str) -> list[str]:
     unescaped pipes, so a `\\|` inside a cell (including at its end) stays part
     of the cell text for `_normalize_body` to unescape.
     """
-    inner = line[1:] if line.startswith("|") else line
+    inner = line.removeprefix("|")
     if inner.endswith("|") and not inner.endswith("\\|"):
         inner = inner[:-1]
     return [cell.strip() for cell in _UNESCAPED_PIPE.split(inner)]

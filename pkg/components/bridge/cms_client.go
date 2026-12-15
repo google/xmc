@@ -230,10 +230,20 @@ func (r *Reconciler) syncReadyToCMS(ctx context.Context, in ReconcileComponentIn
 	return r.syncObservedToCMS(ctx, in, canonicalName, res, readyStatus, false)
 }
 
+// hasExistingHealthStatus reports whether the CR already carries reconciled health status rather
+// than being a brand-new or recreated CR with empty status. Settled disabled CRs omit Ready for
+// kstatus compatibility, so a settled disabled state also counts when targeting DISABLED.
+func hasExistingHealthStatus(in ReconcileComponentInput, targetState componentspb.ComponentState) bool {
+	if findCondition(in.ExistingConditions, ConditionTypeReady) != nil {
+		return true
+	}
+	return targetState == componentspb.ComponentState_COMPONENT_STATE_DISABLED && isDisabledAtGeneration(in)
+}
+
 func (r *Reconciler) syncObservedToCMS(ctx context.Context, in ReconcileComponentInput, canonicalName string, res *ReconcileResult, readyStatus string, ignoreNotFound bool) error {
 	key := componentKey(in.Namespace, canonicalName)
-	// A CR without a Ready condition is new (possibly recreated under the same name), so it always syncs.
-	if isCMSSynced(in.ExistingConditions) && findCondition(in.ExistingConditions, ConditionTypeReady) != nil && !r.syncTracker.shouldSync(key, res.State, readyStatus, in.Generation) && !r.syncTracker.sourceChanged(key, in.UID, res.ComponentGeneration) && !componentGenerationChanged(in, res) {
+	// A CR without prior health status is new (possibly recreated under the same name), so it always syncs.
+	if isCMSSynced(in.ExistingConditions) && hasExistingHealthStatus(in, res.State) && !r.syncTracker.shouldSync(key, res.State, readyStatus, in.Generation) && !r.syncTracker.sourceChanged(key, in.UID, res.ComponentGeneration) && !componentGenerationChanged(in, res) {
 		setSynced(res, in, ConditionStatusTrue, ReasonCMSSynced, cmsSyncedMessage)
 		return nil
 	}

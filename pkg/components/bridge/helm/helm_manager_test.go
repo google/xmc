@@ -905,7 +905,7 @@ func TestK8sHelmManager_ForgetComponentEvictsAllIncarnations(t *testing.T) {
 	for _, key := range []string{componentStateKey(ghost), componentStateKey(live), base, componentStateKey(keep)} {
 		seedIncarnationState(mgr, key)
 	}
-	mgr.recordChartSelection(live, "/charts/ingestion", "stable-test")
+	mgr.recordChartSelection(live, "/charts/ingestion", "stable-test", "sha256:test")
 
 	mgr.ForgetComponent(live.Namespace, live.Name)
 
@@ -915,9 +915,10 @@ func TestK8sHelmManager_ForgetComponentEvictsAllIncarnations(t *testing.T) {
 	mgr.mu.RLock()
 	_, hasChartPath := mgr.componentChartPaths[base]
 	_, hasProfile := mgr.persistedProfiles[base]
+	_, hasChartDigest := mgr.persistedChartDigests[base]
 	_, hasBaseErr := mgr.upgradeErrs[base]
 	mgr.mu.RUnlock()
-	if hasChartPath || hasProfile || hasBaseErr {
+	if hasChartPath || hasProfile || hasChartDigest || hasBaseErr {
 		t.Errorf("ForgetComponent kept base state: chartPath=%v profile=%v upgradeErr=%v, want none", hasChartPath, hasProfile, hasBaseErr)
 	}
 	if got := incarnationStateKeys(mgr, keep.Namespace, keep.Name); len(got) != 1 {
@@ -1057,6 +1058,71 @@ func storedProfile(ctx context.Context, t *testing.T, client *fake.Clientset, re
 		t.Fatalf("failed to get values ConfigMap: %v", err)
 	}
 	return extractProfileFromValuesJSON(cm.Data[componentValuesKey(ref.Name)])
+}
+
+func TestK8sHelmManager_ChartDrifted(t *testing.T) {
+	ctx := context.Background()
+	ref := ComponentRef{Namespace: "xmc", Name: "ingestion-gateway"}
+	chartsV1 := testProfileCharts("ingestion-gateway-v1")
+	chartsV2 := testProfileCharts("ingestion-gateway-v2")
+	digestV1, err := chartsV1.componentChartDigest("stable-test", ref.Name)
+	if err != nil {
+		t.Fatalf("componentChartDigest failed: %v", err)
+	}
+
+	tests := []struct {
+		name         string
+		storedValues string
+		ensure       bool
+		charts       ProfileCharts
+		chartPath    string
+		want         bool
+		wantStored   string
+	}{
+		{name: "same chart after Ensure", ensure: true, charts: chartsV1, want: false, wantStored: digestV1},
+		{name: "chart changed across restart", storedValues: `{"ingestionGatewayDeployment":{"enabled":true},"xmc.dev/profile":"stable-test","xmc.dev/chart-digest":"` + digestV1 + `"}`, charts: chartsV2, want: true},
+		{name: "missing stored digest backfills without drift", storedValues: `{"ingestionGatewayDeployment":{"enabled":true},"xmc.dev/profile":"stable-test"}`, charts: chartsV1, want: false, wantStored: digestV1},
+		{name: "external chart path ignores embedded digest", storedValues: `{"ingestionGatewayDeployment":{"enabled":true},"xmc.dev/profile":"stable-test","xmc.dev/chart-digest":"sha256:old"}`, charts: chartsV2, chartPath: "/tmp/custom-chart", want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := fake.NewClientset()
+			if tc.storedValues != "" {
+				seedComponentValues(ctx, t, client, ref, tc.storedValues)
+			}
+			opts := []HelmManagerOption{WithActionRunner(&mockHelmActionRunner{}), WithSyncExecution(true), WithProfileCharts(tc.charts)}
+			if tc.chartPath != "" {
+				opts = append(opts, WithChartPath(tc.chartPath))
+			}
+			mgr := NewK8sHelmManager(client, "xmc", "xmanager-cloud", opts...)
+			defer mgr.Close()
+			if err := mgr.HydrateFromCluster(ctx); err != nil {
+				t.Fatalf("HydrateFromCluster failed: %v", err)
+			}
+			if tc.ensure {
+				if err := mgr.Ensure1PComponent(ctx, ref, HelmComponentOptions{Ref: ref, Enabled: true, Profile: "stable-test"}); err != nil {
+					t.Fatalf("Ensure1PComponent failed: %v", err)
+				}
+			}
+			var logs bytes.Buffer
+			driftCtx := logging.WithLogger(ctx, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+			if got := mgr.ChartDrifted(driftCtx, ref, "stable-test"); got != tc.want {
+				t.Errorf("ChartDrifted() = %v, want %v", got, tc.want)
+			}
+			if logs.Len() != 0 {
+				t.Errorf("ChartDrifted() logged %q, want no logs on the per-pass drift check", logs.String())
+			}
+			if tc.wantStored != "" {
+				cm, err := client.CoreV1().ConfigMaps(ref.Namespace).Get(ctx, ComponentValuesConfigMapName, metav1.GetOptions{})
+				if err != nil {
+					t.Fatalf("Get ConfigMap failed: %v", err)
+				}
+				if got := extractChartDigestFromValuesJSON(cm.Data[componentValuesKey(ref.Name)]); got != tc.wantStored {
+					t.Errorf("stored chart digest = %q, want %q", got, tc.wantStored)
+				}
+			}
+		})
+	}
 }
 
 // seedComponentValues creates the values ConfigMap holding rawJSON for ref, as a previous bridge would have left it.

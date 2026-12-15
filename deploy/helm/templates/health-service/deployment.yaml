@@ -29,6 +29,9 @@ spec:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/health-service/configmap.yaml") . | sha256sum }}
         checksum/db-config: {{ include (print $.Template.BasePath "/db-config.yaml") . | sha256sum }}
+        {{- with (include "xmanager-cloud.postgresSecretChecksumAnnotation" .) }}
+        {{ . }}
+        {{- end }}
       labels:
         app: health-service
     spec:
@@ -62,6 +65,7 @@ spec:
           configMap:
             name: db-config
             optional: true
+        {{- include "xmanager-cloud.postgresCaVolume" . | nindent 8 }}
       containers:
       - name: health-service
         image: {{ .Values.health_service_custom_image | quote }}
@@ -97,6 +101,7 @@ spec:
           - name: db-config-volume
             mountPath: /config/db
             readOnly: true
+          {{- include "xmanager-cloud.postgresCaVolumeMount" . | nindent 10 }}
         ports:
         - containerPort: 8080
           name: http-port

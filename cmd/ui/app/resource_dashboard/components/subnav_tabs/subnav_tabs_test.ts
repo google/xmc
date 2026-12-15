@@ -35,11 +35,16 @@ import { RodSubnavTabsHarness } from './subnav_tabs_harness';
   standalone: true,
   imports: [SubnavTabsComponent],
   template: `
-    <xmc-rod-subnav-tabs [activeTab]="activeTab()" (activeTabChange)="activeTab.set($event)" />
+    <xmc-rod-subnav-tabs
+      [activeTab]="activeTab()"
+      [showResourceAvailability]="showResourceAvailability()"
+      (activeTabChange)="activeTab.set($event)"
+    />
   `,
 })
 class TestHostComponent {
   readonly activeTab = signal<DashboardTab>(TAB_SMART_FINDER);
+  readonly showResourceAvailability = signal<boolean>(true);
 }
 
 describe('SubnavTabsComponent', () => {
@@ -68,5 +73,15 @@ describe('SubnavTabsComponent', () => {
     expect(host.activeTab()).toBe(TAB_RESOURCE_AVAILABILITY);
     expect(await harness.isTabActive(0)).toBeFalse();
     expect(await harness.isTabActive(1)).toBeTrue();
+  });
+
+  it('should hide resource availability tab when showResourceAvailability is false', async () => {
+    const host = bootstrap(TestHostComponent);
+    host.showResourceAvailability.set(false);
+    await flush();
+
+    const harness = await getHarness(RodSubnavTabsHarness);
+    const tabTexts = await harness.getTabTexts();
+    expect(tabTexts).toEqual(['Smart resource finder']);
   });
 });

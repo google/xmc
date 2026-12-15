@@ -21,10 +21,19 @@ on:
   workflow_dispatch:
     inputs:
       custom_environment:
-        description: 'Custom environment name override (leave empty for auto-generated timestamped name)'
+        description: 'Custom environment name override (leave empty for default nightly name)'
         type: string
         required: false
         default: ''
+      database_backend:
+        description: 'Nightly database backend(s) to deploy'
+        type: choice
+        required: false
+        default: 'all'
+        options:
+          - all
+          - spanner
+          - postgres
 
 permissions:
   contents: read
@@ -41,20 +50,30 @@ jobs:
       contents: write
     outputs:
       environment_name: ${{ steps.gen-env.outputs.environment_name }}
+      pg_environment_name: ${{ steps.gen-env.outputs.pg_environment_name }}
       tag_name: ${{ steps.gen-tag.outputs.tag_name }}
     steps:
       - name: 'Compute Environment Name'
         id: gen-env
         env:
           CUSTOM_ENV: ${{ inputs.custom_environment }}
+          DB_BACKEND: ${{ inputs.database_backend }}
         run: |
           if [ -n "${CUSTOM_ENV}" ]; then
             ENV_NAME="${CUSTOM_ENV}"
+            if [ "${DB_BACKEND}" = "postgres" ]; then
+              PG_ENV_NAME="${CUSTOM_ENV}"
+            else
+              PG_ENV_NAME="${CUSTOM_ENV}-pg"
+            fi
           else
             ENV_NAME="xmc-nightly"
+            PG_ENV_NAME="xmc-nightly-pg"
           fi
           echo "environment_name=${ENV_NAME}" >> "$GITHUB_OUTPUT"
-          echo "Selected Nightly Environment Name: ${ENV_NAME}"
+          echo "pg_environment_name=${PG_ENV_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Selected Nightly Environment Name (Spanner): ${ENV_NAME}"
+          echo "Selected Nightly Environment Name (PostgreSQL): ${PG_ENV_NAME}"
 
       - name: 'Compute Nightly Tag'
         id: gen-tag
@@ -103,8 +122,9 @@ jobs:
             }
 
   deploy-nightly:
-    name: 'Trigger GKE Deployment'
+    name: 'Trigger GKE Deployment (Spanner)'
     needs: prepare-environment
+    if: github.event_name != 'workflow_dispatch' || inputs.database_backend == '' || inputs.database_backend == 'all' || inputs.database_backend == 'spanner'
     permissions:
       contents: read
       id-token: write
@@ -113,6 +133,8 @@ jobs:
       environment: ${{ needs.prepare-environment.outputs.environment_name }}
       image_tag: ${{ needs.prepare-environment.outputs.tag_name }}
       deployment_name: 'xmc-nightly'
+      github_environment: 'xmc-nightly'
+      database_backend: 'spanner'
       region: 'us-central1'
       health_service_deployment_enabled: true
       dashboard_service_deployment_enabled: true
@@ -135,4 +157,51 @@ jobs:
       GCP_JWT_SECRET: ${{ secrets.GCP_JWT_SECRET }}
       GCP_GTS_KEY_ID: ${{ secrets.GCP_GTS_KEY_ID }}
       GCP_GTS_HMAC_KEY: ${{ secrets.GCP_GTS_HMAC_KEY }}
+
+  deploy-nightly-postgres:
+    name: 'Trigger GKE Deployment (PostgreSQL)'
+    needs: prepare-environment
+    # Scheduled runs stay opt-in via repo variable ENABLE_NIGHTLY_POSTGRES=true until the
+    # xmc-nightly-pg GitHub Environment and PostgreSQL instance secrets are provisioned.
+    if: (github.event_name == 'workflow_dispatch' && (inputs.database_backend == 'postgres' || inputs.database_backend == 'all')) || (github.event_name != 'workflow_dispatch' && vars.ENABLE_NIGHTLY_POSTGRES == 'true')
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/deploy-gke.yml
+    with:
+      environment: ${{ needs.prepare-environment.outputs.pg_environment_name }}
+      image_tag: ${{ needs.prepare-environment.outputs.tag_name }}
+      deployment_name: 'xmc-nightly-pg'
+      github_environment: 'xmc-nightly-pg'
+      database_backend: 'postgres'
+      region: 'us-central1'
+      health_service_deployment_enabled: true
+      dashboard_service_deployment_enabled: true
+      rod_deployment_enabled: true
+      skip_verification: false
+      enable_metrics: true
+      enable_multikueue: true
+      enable_in_cluster_postgres: true
+    secrets:
+      GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      GCP_REGION: ${{ secrets.GCP_REGION }}
+      GCP_DOMAIN_NAME: ${{ secrets.GCP_DOMAIN_NAME }}
+      GCP_DNS_PROJECT_ID: ${{ secrets.GCP_DNS_PROJECT_ID }}
+      GCP_DNS_ZONE_NAME: ${{ secrets.GCP_DNS_ZONE_NAME }}
+      GCP_ALLOWED_EMAILS: ${{ secrets.GCP_ALLOWED_EMAILS }}
+      GCP_CERTS_EMAIL: ${{ secrets.GCP_CERTS_EMAIL }}
+      GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      GCP_IAP_CLIENT_ID: ${{ secrets.GCP_IAP_CLIENT_ID }}
+      GCP_IAP_CLIENT_SECRET: ${{ secrets.GCP_IAP_CLIENT_SECRET }}
+      GCP_JWT_SECRET: ${{ secrets.GCP_JWT_SECRET }}
+      GCP_GTS_KEY_ID: ${{ secrets.GCP_GTS_KEY_ID }}
+      GCP_GTS_HMAC_KEY: ${{ secrets.GCP_GTS_HMAC_KEY }}
+      GCP_POSTGRES_HOST: ${{ secrets.GCP_POSTGRES_HOST }}
+      GCP_POSTGRES_PORT: ${{ secrets.GCP_POSTGRES_PORT }}
+      GCP_POSTGRES_USER: ${{ secrets.GCP_POSTGRES_USER }}
+      GCP_POSTGRES_PASSWORD: ${{ secrets.GCP_POSTGRES_PASSWORD }}
+      GCP_POSTGRES_ESS_DATABASE: ${{ secrets.GCP_POSTGRES_ESS_DATABASE }}
+      GCP_POSTGRES_XID_DATABASE: ${{ secrets.GCP_POSTGRES_XID_DATABASE }}
+      GCP_POSTGRES_SSL_MODE: ${{ secrets.GCP_POSTGRES_SSL_MODE }}
 

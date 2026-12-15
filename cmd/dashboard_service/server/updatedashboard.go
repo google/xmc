@@ -19,6 +19,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	dpb "xmanager_cloud/api/protos/dashboard"
 	"xmanager_cloud/internal/auth"
@@ -61,6 +62,12 @@ func (s *Server) UpdateDashboard(ctx context.Context, req *dpb.UpdateDashboardRe
 		return nil, status.Errorf(codes.PermissionDenied, "user %q is not authorized to update dashboard %q", user, req.GetDashboard().GetName())
 	}
 
+	if updatesChartIDs(req.GetUpdateMask()) {
+		if err := s.authorizeChartReferences(ctx, user, newChartReferences(existing.GetChartIds(), req.GetDashboard().GetChartIds())); err != nil {
+			return nil, err
+		}
+	}
+
 	// Prevent unauthorized ownership modification
 	req.GetDashboard().Owner = existing.GetOwner()
 
@@ -73,4 +80,39 @@ func (s *Server) UpdateDashboard(ctx context.Context, req *dpb.UpdateDashboardRe
 	}
 
 	return updated, nil
+}
+
+// updatesChartIDs reports whether the update mask modifies chart_ids.
+// An empty or nil mask performs a full update covering all mutable fields including chart_ids.
+func updatesChartIDs(mask *fieldmaskpb.FieldMask) bool {
+	if len(mask.GetPaths()) == 0 {
+		return true
+	}
+	for _, path := range mask.GetPaths() {
+		if path == "chart_ids" || path == "chartIds" {
+			return true
+		}
+	}
+	return false
+}
+
+// newChartReferences returns chart IDs in requestedIDs that are not already linked in existingIDs.
+// Authorizing only newly added references preserves a co-writer's ability to reorder or remove charts
+// or update other fields in a full update without being blocked by an existing chart from an
+// unreadable experiment, while preventing unauthorized linking or existence probing of new chart IDs.
+func newChartReferences(existingIDs, requestedIDs []string) []string {
+	if len(requestedIDs) == 0 {
+		return nil
+	}
+	existingSet := make(map[string]struct{}, len(existingIDs))
+	for _, id := range existingIDs {
+		existingSet[id] = struct{}{}
+	}
+	var added []string
+	for _, id := range requestedIDs {
+		if _, ok := existingSet[id]; !ok {
+			added = append(added, id)
+		}
+	}
+	return added
 }

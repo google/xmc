@@ -23,9 +23,32 @@ import angularTemplateParser from '@angular-eslint/template-parser';
 
 import eslintConfigPrettier from 'eslint-config-prettier';
 
+const SIGNAL_DECORATOR_SELECTORS = [
+  {
+    selector: 'Decorator[expression.callee.name="Input"], Decorator[expression.name="Input"]',
+    message: 'Use signal primitives `input()` instead of `@Input`.',
+  },
+  {
+    selector: 'Decorator[expression.callee.name="Output"], Decorator[expression.name="Output"]',
+    message: 'Use signal primitives `output()` instead of `@Output`.',
+  },
+  {
+    selector:
+      'Decorator[expression.callee.name="ViewChild"], Decorator[expression.name="ViewChild"]',
+    message: 'Use signal primitives `viewChild()` instead of `@ViewChild`.',
+  },
+];
+
 export default tseslint.config(
   {
-    ignores: ['dist/**', 'node_modules/**', 'coverage/**', '**/*.scss', '**/*.css'],
+    ignores: [
+      '**/dist/**',
+      '**/node_modules/**',
+      '**/coverage/**',
+      '**/out-tsc/**',
+      '**/*.scss',
+      '**/*.css',
+    ],
   },
   {
     files: ['**/*.ts'],
@@ -102,6 +125,7 @@ export default tseslint.config(
           ],
         },
       ],
+      'max-lines': ['error', { max: 300, skipBlankLines: true, skipComments: true }],
       'max-lines-per-function': ['error', { max: 35, skipComments: true }],
       complexity: ['error', { max: 10, variant: 'modified' }],
       'max-depth': ['error', 3],
@@ -122,23 +146,7 @@ export default tseslint.config(
       '@angular-eslint/no-pipe-impure': 'error',
       '@angular-eslint/directive-class-suffix': 'error',
 
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector: 'Decorator[expression.callee.name="Input"], Decorator[expression.name="Input"]',
-          message: 'Use signal primitives `input()` instead of `@Input`.',
-        },
-        {
-          selector:
-            'Decorator[expression.callee.name="Output"], Decorator[expression.name="Output"]',
-          message: 'Use signal primitives `output()` instead of `@Output`.',
-        },
-        {
-          selector:
-            'Decorator[expression.callee.name="ViewChild"], Decorator[expression.name="ViewChild"]',
-          message: 'Use signal primitives `viewChild()` instead of `@ViewChild`.',
-        },
-      ],
+      'no-restricted-syntax': ['error', ...SIGNAL_DECORATOR_SELECTORS],
     },
   },
   {
@@ -151,12 +159,36 @@ export default tseslint.config(
       '**/screenshot_tests/**',
     ],
     rules: {
-      'unused-imports/no-unused-imports': 'off',
-      '@typescript-eslint/no-explicit-any': 'off',
-      '@typescript-eslint/no-unused-vars': 'off',
       '@angular-eslint/prefer-standalone': 'off',
+      'max-lines': ['error', { max: 600, skipBlankLines: true, skipComments: true }],
       'max-lines-per-function': 'off',
       complexity: 'off',
+      'no-restricted-syntax': [
+        'error',
+        ...SIGNAL_DECORATOR_SELECTORS,
+        {
+          selector: 'CallExpression[callee.name=/^(fdescribe|fit|xdescribe|xit|pending)$/]',
+          message:
+            'Focused (fdescribe, fit) and skipped (xdescribe, xit, pending) tests are forbidden.',
+        },
+        {
+          selector:
+            'CallExpression[callee.object.name=/^(describe|it|test|context|suite)$/][callee.property.name=/^(only|skip|fixme)$/], CallExpression[callee.object.object.name="test"][callee.object.property.name="describe"][callee.property.name=/^(only|skip|fixme)$/]',
+          message: 'Focused (.only) and skipped (.skip, .fixme) tests are forbidden in CI.',
+        },
+      ],
+    },
+  },
+  {
+    files: ['**/app/testing/test.ts', '**/app/protos/*.d.ts'],
+    rules: {
+      '@typescript-eslint/no-explicit-any': 'off',
+    },
+  },
+  {
+    files: ['**/*.d.ts'],
+    rules: {
+      '@typescript-eslint/no-unused-vars': 'off',
     },
   },
   {
@@ -173,20 +205,7 @@ export default tseslint.config(
     rules: {
       'no-restricted-syntax': [
         'error',
-        {
-          selector: 'Decorator[expression.callee.name="Input"], Decorator[expression.name="Input"]',
-          message: 'Use signal primitives `input()` instead of `@Input`.',
-        },
-        {
-          selector:
-            'Decorator[expression.callee.name="Output"], Decorator[expression.name="Output"]',
-          message: 'Use signal primitives `output()` instead of `@Output`.',
-        },
-        {
-          selector:
-            'Decorator[expression.callee.name="ViewChild"], Decorator[expression.name="ViewChild"]',
-          message: 'Use signal primitives `viewChild()` instead of `@ViewChild`.',
-        },
+        ...SIGNAL_DECORATOR_SELECTORS,
         {
           selector:
             'Identifier[name=/^(Mock[A-Z]|mock[A-Z]|mock$)/]:not(MemberExpression > .property):not(ObjectExpression > Property > .key):not(MethodDefinition > .key):not(PropertyDefinition > .key):not(TSPropertySignature > .key):not(TSMethodSignature > .key)',
@@ -198,7 +217,7 @@ export default tseslint.config(
   },
   {
     files: ['**/*.html'],
-    ignores: ['index.html'],
+    ignores: ['**/index.html'],
     languageOptions: {
       parser: angularTemplateParser,
     },
@@ -220,6 +239,13 @@ export default tseslint.config(
       '@angular-eslint/template/valid-aria': 'error',
       '@angular-eslint/template/elements-content': 'error',
       '@angular-eslint/template/no-positive-tabindex': 'error',
+      'max-lines': ['error', { max: 300, skipBlankLines: true, skipComments: true }],
+      '@angular-eslint/template/cyclomatic-complexity': ['error', { maxComplexity: 10 }],
+      '@angular-eslint/template/conditional-complexity': ['error', { maxComplexity: 4 }],
+      '@angular-eslint/template/no-inline-styles': ['error', { allowBindToStyle: true }],
+      '@angular-eslint/template/no-any': 'error',
+      '@angular-eslint/template/prefer-at-else': 'error',
+      '@angular-eslint/template/no-interpolation-in-attributes': 'error',
     },
   },
   eslintConfigPrettier,

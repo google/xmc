@@ -30,6 +30,9 @@ spec:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/ess/configmap.yaml") . | sha256sum }}
         checksum/db-config: {{ include (print $.Template.BasePath "/db-config.yaml") . | sha256sum }}
+        {{- with (include "xmanager-cloud.postgresSecretChecksumAnnotation" .) }}
+        {{ . }}
+        {{- end }}
       labels:
         app: experiment-state-server
     spec:
@@ -45,6 +48,7 @@ spec:
             - key: tls.key
               path: tls.key
         {{- include "xmanager-cloud.gcpSecretsVolume" . | nindent 8 }}
+        {{- include "xmanager-cloud.postgresCaVolume" . | nindent 8 }}
       containers:
       - name: experiment-state-server
         image: {{ .Values.ess_custom_image | quote }}
@@ -65,6 +69,7 @@ spec:
           - name: gcp-secrets-volume
             mountPath: /etc/gcp-secrets
             readOnly: true
+          {{- include "xmanager-cloud.postgresCaVolumeMount" . | nindent 10 }}
         ports:
         - containerPort: 50051
           name: grpc-port

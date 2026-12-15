@@ -19,6 +19,7 @@ import tempfile
 import unittest
 from unittest.mock import mock_open, patch
 
+from test.e2e.lib.config import DatabaseBackend
 from test.e2e.lib.outcome import AttemptResult, HarnessResult, Outcome
 from test.e2e.lib.phases import Phase
 from test.e2e.lib.step_summary import append_step_summary, render_step_summary
@@ -58,6 +59,15 @@ class TestRenderStepSummary(unittest.TestCase):
 
                 self.assertTrue(summary.startswith("### XMC Headless E2E Summary\n"))
                 self.assertIn(expected_row, summary.splitlines())
+
+    def test_includes_db_backend_in_heading_when_provided(self):
+        summary = render_step_summary(
+            HarnessResult(attempts=(_PASSED,), duration_seconds=12.0),
+            db_backend=DatabaseBackend.POSTGRES,
+        )
+
+        self.assertTrue(summary.startswith("### XMC Headless E2E Summary (postgres)\n"))
+        self.assertIn("| passed | 1 | none | 12 s |", summary.splitlines())
 
 
 class TestAppendStepSummary(unittest.TestCase):

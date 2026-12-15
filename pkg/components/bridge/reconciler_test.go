@@ -2430,6 +2430,8 @@ func TestReconcileComponent_DisabledLogLevelAndCMSFailure(t *testing.T) {
 	}
 
 	in.ExistingConditions = res1.Conditions
+	in.ExistingState = res1.State
+	in.ExistingObservedGeneration = res1.ObservedGeneration
 	ctx2, logs2 := recordLogs()
 	if _, err := r.ReconcileComponent(ctx2, in); err != nil {
 		t.Fatalf("second pass error = %v", err)

@@ -18,13 +18,13 @@ Emails, domains, and IAM members match the same way as [ACL principals](#experim
 
 ## Interactive Use: `xmanager login`
 
-Sign in as yourself with the `xmanager` CLI (requires `xmanager >= 0.8.5.post1` and XMC `>= 0.16.0`), installed via `pip install "xmanager>=0.8.5.post1"` or [`install_xmanager.py`](../deploy/cli/README.md):
+Sign in as yourself with the `xmanager` CLI (requires `xmanager >= 0.8.5.post1, < 0.9.0` and XMC `>= 0.16.0`), installed via `pip install "xmanager>=0.8.5.post1,<0.9.0"` or [`install_xmanager.py`](../deploy/cli/README.md):
 
 ```bash
 xmanager login   # Reads XMANAGER_ENDPOINT, XMC_API_URL, XMANAGER_UI_URL, or XMC_DOMAIN from the environment.
 ```
 
-`xmanager login` caches a per-deployment session token in `$XMC_CREDENTIALS_FILE` or `$XDG_CONFIG_HOME/xmc/credentials.json` (default `~/.config/xmc/credentials.json`, mode `0600`). The XManager CLI (`xm_cloud`), [`xdash`](../sdks/python/xdash/README.md), the dashboard-creating examples ([`chart_artifact_job`](../examples/chart_artifact_job/), [`clickhouse_metrics_job`](../examples/clickhouse_metrics_job/), [`metrics_dashboard_job`](../examples/metrics_dashboard_job/)), and the [nightly verification tools](../tools/nightly_tests/README.md) load this cached token automatically — once you're signed in, experiment, work unit, and `DashboardService` calls don't need `XMC_AUTH_TOKEN`, `IAP_CLIENT_ID`, or `XMC_CLIENT_SA`, and experiments you create are attributed to you.
+`xmanager login` caches a per-deployment session token in `$XMC_CREDENTIALS_FILE` or `$XDG_CONFIG_HOME/xmc/credentials.json` (default `~/.config/xmc/credentials.json`, mode `0600`). The XManager CLI (`xm_cloud`), the `xmanager_cloud` Experiment State gRPC client (`create_grpc_channel`, for `grpc.`-prefixed or `https://` endpoints; scheme-less, `dns:///`, or `dns://<authority>/` loopback targets use the token of the deployment named by `XMC_API_URL`, `XMANAGER_UI_URL`, or `XMC_DOMAIN`, over TLS with a certificate valid for that loopback host; `http://` loopback endpoints use only a token cached for their own `http://` origin), [`xdash`](../sdks/python/xdash/README.md), the dashboard-creating examples ([`chart_artifact_job`](../examples/chart_artifact_job/), [`clickhouse_metrics_job`](../examples/clickhouse_metrics_job/), [`metrics_dashboard_job`](../examples/metrics_dashboard_job/)), and the [nightly verification tools](../tools/nightly_tests/README.md) load this cached token automatically — once you're signed in, experiment, work unit, and `DashboardService` calls don't need `XMC_AUTH_TOKEN`, `IAP_CLIENT_ID`, or `XMC_CLIENT_SA`, and experiments you create are attributed to you.
 
 - Tokens last 12 hours by default. When yours expires, run `xmanager login` again.
 - Run `xmanager login --status` to see your account and expiry. `xmanager logout` removes the cached token for the current deployment (`xmanager logout --all` clears all deployments).
@@ -44,6 +44,8 @@ export XMC_AUTH_TOKEN="$(gcloud auth print-identity-token \
 ```
 
 If `XMC_AUTH_TOKEN` is unset, the XManager CLI impersonates `XMC_CLIENT_SA` itself and uses `IAP_CLIENT_ID` as the audience. Either way, the caller needs permission to mint tokens for the service account, for example `roles/iam.serviceAccountTokenCreator` on it.
+
+The `xmanager_cloud` Experiment State gRPC client (`create_grpc_channel`) does the same when it has neither `XMC_AUTH_TOKEN` nor a cached `xmanager login` token, and prompts for a missing `IAP_CLIENT_ID` or `XMC_CLIENT_SA` only on an interactive terminal. For local development it also accepts `http://` endpoints, which connect in plaintext and send only `XMC_AUTH_TOKEN` or a token cached for that loopback `http://` origin, never an impersonated IAP token. Setting `XMANAGER_INSECURE_GRPC` or `XMC_INSECURE_GRPC` to a truthy value makes a failed TLS setup for any endpoint without an explicit `https://` scheme — including scheme-less and `dns:///` targets — (missing IAP settings, an ADC failure while resolving the audit email, or a failed connection) fall back to plaintext without prompting (explicit `https://` endpoints never fall back); anyone on the network path can force that downgrade on non-`https://` endpoints, so set it only for loopback or trusted development networks.
 
 > [!IMPORTANT]
 > - **The service account must be admitted.** Add its email to `allowed_emails`, or grant it the `authorized_iam_role` through a direct binding. Otherwise every request is rejected.

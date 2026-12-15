@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn, TextIO
 
+from tools.versioning.semver import parse_semver
+
 DEFAULT_BACKEND = "spanner"
 _LOGGER = logging.getLogger(__name__)
 
@@ -52,7 +54,6 @@ class DeploymentConfig:
     image_tag: str
     namespace: str = "xmc"
     domain_name: str | None = None
-    log_monitor_deployment_enabled: bool = True
     database_backend: str = DEFAULT_BACKEND
     profile_values: str | None = None
     # None keeps the installed xmc-profile release's profile (DEFAULT_COMPONENT_PROFILE on a fresh install).
@@ -216,7 +217,7 @@ CONFIG_VALIDATION_SCHEMAS = {
     "environment": r"^[a-zA-Z0-9_-]+$",
     "region": r"^[a-z0-9-]+$",
     "domain_name": r"^[a-zA-Z0-9.-]+$",
-    "image_registry": r"^[a-zA-Z0-9./:-]+$",
+    "image_registry": r"^[a-z0-9-]+-docker\.pkg\.dev/[^/]+/[^/]+(/.*)?$",
     "image_tag": r"^[a-zA-Z0-9_.-]+$",
 }
 
@@ -231,7 +232,6 @@ ENV_VAR_MAPPING = {
     "IMAGE_REGISTRY": "image_registry",  # Primary, processed second (wins)
     "BUILD_TAG": "image_tag",
     "XMC_BASE_DOMAIN": "domain_name",
-    "LOG_MONITOR_DEPLOYMENT_ENABLED": "log_monitor_deployment_enabled",
     "DB_BACKEND": "database_backend",
 }
 
@@ -430,9 +430,6 @@ def load_and_validate_config(
         image_tag=config["image_tag"],
         domain_name=config.get("domain_name"),
         namespace=config.get("namespace", "xmc"),
-        log_monitor_deployment_enabled=parse_bool_flag(
-            config.get("log_monitor_deployment_enabled", True)
-        ),
         database_backend=_resolve_database_backend(config.get("database_backend", DEFAULT_BACKEND)),
     )
 
@@ -614,6 +611,10 @@ def build_and_push_images(config: DeploymentConfig) -> None:
         ("study_controller", "//cmd/study_controller:study_controller_image_push"),
         ("xmc_bridge", "//cmd/xmc_bridge:xmc_bridge_image_push"),
         ("rod_data_provider", "//cmd/rod_data_provider:rod_data_provider_image_push"),
+        (
+            "postgres_migrator",
+            "//internal/storage/postgres/migrations:postgres_migrator_image_push",
+        ),
     ]
 
     for name, target in targets:
@@ -624,27 +625,6 @@ def build_and_push_images(config: DeploymentConfig) -> None:
 
 
 MIN_HELM_VERSION = "3.14.0"
-
-
-def parse_semver_prefix(raw: str) -> tuple[int, int, int]:
-    """Extracts a (major, minor, patch) integer tuple from a version string.
-
-    Args:
-        raw: Version string to parse (e.g. 'v3.14.2+g0a1b2c' or 'v3.14').
-
-    Returns:
-        Tuple of (major, minor, patch) integers, zero-padded if fewer than 3 parts.
-
-    Raises:
-        ValueError: If raw contains no numeric version segments.
-    """
-    version_part = raw.split("+")[0].split("-")[0]
-    parts = [int(p) for p in re.findall(r"\d+", version_part)[:3]]
-    if not parts:
-        raise ValueError(f"Could not parse semantic version from '{raw}'.")
-    while len(parts) < 3:
-        parts.append(0)
-    return parts[0], parts[1], parts[2]
 
 
 def verify_helm_min_version(min_version: str = MIN_HELM_VERSION) -> str:
@@ -666,7 +646,9 @@ def verify_helm_min_version(min_version: str = MIN_HELM_VERSION) -> str:
         log_cmd=False,
         log_on_error=False,
     ).stdout.strip()
-    if parse_semver_prefix(out) < parse_semver_prefix(min_version):
+    if parse_semver(out, allow_partial=True, default=None) < parse_semver(
+        min_version, allow_partial=True, default=None
+    ):
         raise RuntimeError(f"Helm version must be >= {min_version} (found: {out}).")
     return out
 
@@ -1034,6 +1016,9 @@ def deploy_component_profile(config: DeploymentConfig) -> None:
             extra_files.extend(["-f", str(prev_path)])
         if config.profile_values:
             extra_files.extend(["-f", config.profile_values])
+        # Profile charts render only Component CRs (reconciled asynchronously by xmc-bridge,
+        # and verified post-restart by verify_xmc.py). Passing --wait breaks under Helm v4's
+        # kstatus watcher on disabled CRs, pre-restart upgrades, and pre-addon 3P wrappers.
         cmd = [
             "helm",
             "upgrade",
@@ -1044,7 +1029,6 @@ def deploy_component_profile(config: DeploymentConfig) -> None:
             *extra_files,
             "-n",
             ns,
-            "--wait",
         ]
         log_info(f"Deploying component profile ({profile}) into namespace '{ns}'...")
         run_command(cmd)

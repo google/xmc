@@ -177,3 +177,25 @@ export class QueueStatusBadgePipe implements PipeTransform {
     return { label: 'Resources available', isHealthy: true };
   }
 }
+
+const COMPACT_NUMBER_FORMATTER = new Intl.NumberFormat('en-US', {
+  notation: 'compact',
+  maximumFractionDigits: 1,
+});
+
+/**
+ * Pure Angular pipe to format large quota counts compactly (e.g. 100000000 -> "100M").
+ */
+@Pipe({
+  name: 'compactNumber',
+  standalone: true,
+  pure: true,
+})
+export class CompactNumberPipe implements PipeTransform {
+  transform(value: number | null | undefined): string {
+    if (value == null || !Number.isFinite(value)) {
+      return '';
+    }
+    return COMPACT_NUMBER_FORMATTER.format(value);
+  }
+}

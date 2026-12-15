@@ -10,15 +10,15 @@ The chart orchestrates the following backend and frontend microservices:
 
 | Microservice | Role & Responsibility | Primary Dependencies |
 | :--- | :--- | :--- |
-| **`ess`** | Experiment State Server exposing gRPC and HTTP APIs for experiment/work unit lifecycle management. | Cloud Spanner (`experiment-db`), Redis |
+| **`ess`** | Experiment State Server exposing gRPC and HTTP APIs for experiment/work unit lifecycle management. | Cloud Spanner (`experiment-db`), Redis, Dashboard Service (optional, `dashboardServiceDeployment.enabled`, for chart artifact and `STUDY` chart provisioning) |
 | **`actuator`** | Workload creation engine translating pending work units into Kubernetes `JobSet` resources. | Cloud Spanner, Kubernetes API (In-Cluster or Remote), Redis |
 | **`reconciler`** | Workload status watcher observing Kubernetes `JobSet` pod events and synchronizing state back to the database. | Cloud Spanner, Kubernetes API (In-Cluster or Remote) |
 | **`xid_service`** | Unique distributed identifier generator for experiments and work units. | Cloud Spanner (`xids-db`) |
 | **`ui`** | Angular-based web management console. | ESS, Dex / OAuth2 Gateway |
 | **`xmc_bridge`** | Mandatory Component controller reconciling `components.xmc.dev` CRs (`xmc-profile`), probing 3P backing services, and actuating 1P component charts (e.g., `ingestion-gateway`). | ESS (Component Manager Service, CMS), Kubernetes API |
-| **`dashboard_service`** | Optional dashboard & chart data service (`dashboardServiceDeployment.enabled`) resolving ClickHouse/BigQuery coordinates from `Component` CRs (falling back to static configuration). | Cloud Spanner / PostgreSQL, XID, ClickHouse / BigQuery, Kubernetes API (`Component` CRs, Secrets), Cloud Identity |
+| **`dashboard_service`** | Optional dashboard & chart data service (`dashboardServiceDeployment.enabled`) resolving ClickHouse/BigQuery coordinates from `Component` CRs (falling back to static configuration). When enabled, Helm also sets `ess_dashboard_service_addr` in `ess-config`; when disabled, ESS skips `STUDY` chart auto-provisioning and marks client work-unit `ChartArtifact` payloads `FAILED`. | Cloud Spanner / PostgreSQL, XID, ClickHouse / BigQuery, Kubernetes API (`Component` CRs, Secrets), Cloud Identity |
 | **`rod`** | Resource Observability Dashboard (ROD) data provider serving Kueue ClusterQueue capacity, running/pending jobs, and queue-velocity APIs (`rodDeployment.enabled`, default `true`). | Kubernetes API (Kueue `clusterqueues`/`localqueues`/`resourceflavors`/`workloads`), Cloud Spanner / PostgreSQL (`experiment-db`) |
-| **`health_service`** | Platform health diagnostics, runtime configuration inspection, and global workload scheduling pause/resume controls. | Cloud Spanner (`experiment-db`, `xids-db`), Redis, ESS, XID, Cloud Run, Cloud Identity |
+| **`health_service`** | Platform health diagnostics, runtime configuration inspection, and global workload scheduling pause/resume controls. | Cloud Spanner (`experiment-db`, `xids-db`), Redis, ESS, XID, Log Monitor, Cloud Identity |
 | **`log_monitor`** | Pub/Sub subscriber turning filtered workload log entries into work unit status messages. Needs the subscription from `deploy/ctk_v2/modules/log_monitor`. | Pub/Sub, Cloud Spanner (`experiment-db`) |
 
 ---
@@ -37,6 +37,7 @@ isDevEnvironment: false    # Set to true for local development / KinD clusters
 
 featureFlags:
   pause_scheduling_enabled: true  # Enable global workload scheduling pause (XMC_PAUSE_SCHEDULING_ENABLED)
+  rod_resource_availability_screen: false  # Enable ROD Resource Availability tab (XMC_ROD_RESOURCE_AVAILABILITY_SCREEN)
 ```
 
 ### 2. Microservice Deployment Settings
@@ -265,3 +266,30 @@ helm upgrade --install xmc deploy/helm \
 ### Production GKE Deployment
 
 Production installations typically deploy via HPC Cluster Toolkit blueprints (`deploy/ctk_v2/`) which render values dynamically from `xmanager-cloud-deployment.yaml`.
+
+### PostgreSQL Credentials, Rollouts & Pool Sizing
+
+When `database.backend: "postgres"` and `database.experimentalPostgres: true` are set:
+
+- **Secret management (`existingSecret` & `existingSecretPasswordKey`)**:
+  - By default (`database.postgres.existingSecret: ""`), the chart renders `Secret/postgres-secret` from `database.postgres.password` (`key: postgres-password`) and wires `POSTGRES_PASSWORD` into all 8 DB-backed Deployments and the migration Job (`postgres-migrations-r<revision>`).
+  - For externally managed credentials (External Secrets Operator, Vault, Sealed Secrets, or `kubectl create secret`), set `database.postgres.existingSecret` to the Secret name in the release namespace and leave `database.postgres.password: ""`. Setting both `existingSecret` and a non-empty `password` fails template rendering to prevent silent misconfiguration. Use `database.postgres.existingSecretPasswordKey` (default: `"postgres-password"`, must be non-empty when `existingSecret` is set) to select the password key inside `existingSecret`; when `existingSecret` is set, the chart skips rendering `postgres-secret.yaml`.
+- **Password rotation rollouts (`checksum/postgres-secret`)**:
+  - When `database.backend: "postgres"` and `database.postgres.existingSecret` is empty (chart-managed `postgres-secret`), all 8 DB-backed Deployments carry a `checksum/postgres-secret` pod annotation derived from `templates/postgres-secret.yaml`, so rotating `database.postgres.password` in Helm triggers a rolling restart across all services. The annotation is omitted for Spanner and `existingSecret` deployments.
+  - When using `database.postgres.existingSecret`, in-place out-of-band Secret rotations do not change Helm-rendered manifests and require an operator rollout (`kubectl rollout restart`) or a controller such as Reloader.
+- **Connection pool limit (`database.postgres.maxConns`)**:
+  - Set `database.postgres.maxConns` to a positive integer (`1..2147483647`) to render `POSTGRES_MAX_CONNS` into `db-config` (triggering a rollout via `checksum/db-config`). Leaving it at `0` (default) omits `POSTGRES_MAX_CONNS` so `pgxpool` uses its default of `max(4, runtime.NumCPU())` per pool.
+  - **Sizing guidance**: With default HPAs (`ess` 3–10 replicas, `xid` 3–10 replicas) plus 6 single-replica services (with `health-service` opening 2 pools for ESS and XID), XMC runs **13–27 connection pools** concurrently. Size `maxConns` so `max_pools * maxConns` stays safely below your PostgreSQL instance's `max_connections` (leaving headroom for admin and migration connections; for example, `maxConns: 5` keeps 27 pools at `<= 135` connections).
+- **Custom PostgreSQL CA bundle (`caCertConfigMap` & `caCertKey`)**:
+  - For PostgreSQL instances whose server certificate is signed by a CA outside the container's default trust store (such as Cloud SQL direct private-IP TLS, AWS RDS/Aurora, AlloyDB, or an internal enterprise CA), create a ConfigMap in the release namespace **before** running `helm upgrade`:
+    ```bash
+    kubectl create configmap postgres-ca --from-file=ca.crt=server-ca.pem -n xmc
+    ```
+  - Set `database.postgres.caCertConfigMap: "postgres-ca"` (and optionally `database.postgres.caCertKey`, default `"ca.crt"`). The chart mounts the projected `ca.crt` read-only at `/etc/postgres-ca` on all 8 DB-backed Deployments and both containers of `postgres-migrations-r<revision>`, and renders `PGSSLROOTCERT: "/etc/postgres-ca/ca.crt"` into `db-config`.
+  - Using `PGSSLROOTCERT` (rather than `SSL_CERT_FILE`) scopes the custom CA exclusively to PostgreSQL connections (`pgx/v5` and `lib/pq`) so outbound HTTPS calls to Google APIs and OAuth2 continue using `/etc/ssl/certs/ca-certificates.crt`. Note that `PGSSLROOTCERT` **replaces** (does not append to) the container's system root CAs for PostgreSQL connections, so include both old and new CAs in the PEM bundle during rotation.
+  - **`sslMode` requirements**: Setting `caCertConfigMap` requires `database.postgres.sslMode` to be `"verify-full"` (default) or `"verify-ca"` and a non-empty `caCertKey` (other `sslMode` values fail Helm rendering). Use `sslMode: "verify-ca"` when connecting by raw private IP to a server whose certificate lacks IP SANs (such as Cloud SQL's default `GOOGLE_MANAGED_INTERNAL_CA` or AlloyDB raw private IP); use `sslMode: "verify-full"` when connecting via a hostname present in the certificate's SAN (such as Cloud SQL managed DNS or an AWS RDS endpoint).
+  - Because `pgxpool` reads `PGSSLROOTCERT` once at startup, in-place updates to the ConfigMap's PEM data require an operator rollout (`kubectl rollout restart`) or a controller such as Reloader.
+
+### PostgreSQL Schema Migrations (`database.postgres.runMigrations`)
+
+When `database.backend: "postgres"` and `database.experimentalPostgres: true` are set, the chart renders a `batch/v1` `Job` (`templates/postgres/migrations-job.yaml`, named `postgres-migrations-r<revision>`) by default (`database.postgres.runMigrations: true`). The Job sequentially runs `--command=up --connect_timeout=90s` for `xid` (via `initContainers`) and `ess` (via `containers`) using the `db-config` ConfigMap and the configured PostgreSQL password Secret (`database.postgres.existingSecret` or `postgres-secret`). When running `helm upgrade --install` manually against PostgreSQL, pass `--wait --wait-for-jobs --timeout 10m` so Helm blocks until the migration Job completes (matching Cluster Toolkit's `wait: true`, `wait_for_jobs: true`, and `timeout: 600`). Set `database.postgres.runMigrations: false` to skip the Job when managing PostgreSQL DDL out-of-band.

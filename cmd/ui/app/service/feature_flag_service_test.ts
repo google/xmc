@@ -146,5 +146,32 @@ describe('FeatureFlagService', () => {
         expect(state.service.isFeatureEnabled('pauseSchedulingEnabled')).toBeFalse();
       });
     });
+
+    describe('when rodResourceAvailabilityScreen is true', () => {
+      const state = setup({ rodResourceAvailabilityScreen: true });
+
+      it('isRodResourceAvailabilityScreenEnabled should be true if rodResourceAvailabilityScreen is true', () => {
+        expect(state.service.isRodResourceAvailabilityScreenEnabled).toBeTrue();
+        expect(state.service.isFeatureEnabled('rodResourceAvailabilityScreen')).toBeTrue();
+      });
+    });
+
+    describe('when rodResourceAvailabilityScreen is false', () => {
+      const state = setup({ rodResourceAvailabilityScreen: false });
+
+      it('isRodResourceAvailabilityScreenEnabled should be false if rodResourceAvailabilityScreen is false', () => {
+        expect(state.service.isRodResourceAvailabilityScreenEnabled).toBeFalse();
+        expect(state.service.isFeatureEnabled('rodResourceAvailabilityScreen')).toBeFalse();
+      });
+    });
+
+    describe('when rodResourceAvailabilityScreen is omitted', () => {
+      const state = setup({});
+
+      it('isRodResourceAvailabilityScreenEnabled should be false when omitted', () => {
+        expect(state.service.isRodResourceAvailabilityScreenEnabled).toBeFalse();
+        expect(state.service.isFeatureEnabled('rodResourceAvailabilityScreen')).toBeFalse();
+      });
+    });
   });
 });

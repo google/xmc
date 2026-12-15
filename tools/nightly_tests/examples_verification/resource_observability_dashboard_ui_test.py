@@ -178,8 +178,25 @@ def assert_smart_resource_finder_and_predictability(
     return resource_name
 
 
+def _is_resource_availability_enabled(session: Session) -> bool:
+    """Returns whether the rodResourceAvailabilityScreen feature flag is enabled."""
+    return bool(
+        session.page.evaluate(
+            "() => Boolean(window.XMC_FEATURE_FLAGS?.rodResourceAvailabilityScreen)"
+        )
+    )
+
+
 def assert_subnav_tabs_switching(session: Session, timeout_ms: int = 15000) -> None:
-    """Switches between ROD subnavigation tabs and verifies view transitions."""
+    """Verifies ROD subnavigation tabs based on the rodResourceAvailabilityScreen flag."""
+    if not _is_resource_availability_enabled(session):
+        if session.page.locator(sel.AVAILABILITY_TAB_SEL).count() != 0:
+            raise UIError("Resource availability tab should be hidden when flag is disabled.")
+        session.page.locator(sel.SMART_FINDER_TAB_SEL).first.wait_for(
+            state="visible", timeout=timeout_ms
+        )
+        print("  [✓] Verified Resource availability tab is hidden when flag is disabled")
+        return
     session.page.locator(sel.AVAILABILITY_TAB_SEL).first.click()
     session.page.wait_for_selector(sel.WIP_BANNER_SEL, timeout=timeout_ms)
     session.take_screenshot("ui_rod_step4_resource_availability.png")

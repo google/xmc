@@ -23,7 +23,7 @@ from unittest.mock import MagicMock, patch
 
 from test.e2e.lib import cancellation
 from test.e2e.lib.cancellation import HarnessStoppedError
-from test.e2e.lib.config import E2EConfig
+from test.e2e.lib.config import DatabaseBackend, E2EConfig
 from test.e2e.lib.orchestrator import E2EOrchestrator
 from test.e2e.lib.phases import Phase, PhaseError
 
@@ -203,6 +203,34 @@ class TestE2EOrchestrator(unittest.TestCase):
 
         self.assertEqual(logs.output, ["WARNING:xmc_e2e_runner:Stopped by signal 2; tearing down."])
         self.kind.teardown.assert_called_once()
+
+    def test_run_postgres_skips_spanner_and_waits_for_postgres(self):
+        self.cfg.db_backend = DatabaseBackend.POSTGRES
+        self._mock_components()
+
+        self.orch.run()
+
+        self.spanner.setup.assert_not_called()
+        self.spanner.teardown.assert_not_called()
+        self.kind.setup.assert_called_once()
+        self.kind.wait_for_postgres.assert_called_once()
+        self.kind.load_images.assert_called_once_with(["img:latest"])
+        self.helm.deploy.assert_called_once()
+        self.tester.execute.assert_called_once()
+        self.kind.teardown.assert_called_once()
+
+    def test_run_postgres_tags_wait_failure_as_postgres_setup(self):
+        self.cfg.db_backend = DatabaseBackend.POSTGRES
+        self._mock_components()
+        self.kind.wait_for_postgres.side_effect = RuntimeError("postgres not ready")
+
+        with self.assertRaises(PhaseError) as ctx:
+            self.orch.run()
+
+        self.assertIs(ctx.exception.phase, Phase.POSTGRES_SETUP)
+        self.assertIn("postgres not ready", str(ctx.exception.__cause__))
+        self.kind.teardown.assert_called_once()
+        self.spanner.teardown.assert_not_called()
 
 
 if __name__ == "__main__":

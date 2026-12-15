@@ -18,6 +18,8 @@ load("@rules_python//python:py_test.bzl", "py_test")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "admin_panel_health.py",
+    "admin_panel_health_test.py",
     "endpoint_resolution.py",
     "endpoint_resolution_test.py",
     "ess_session.py",
@@ -87,6 +89,12 @@ py_library(
         ":endpoint_resolution",
         ":xmc_entities_validator_lib",
     ],
+)
+
+py_library(
+    name = "admin_panel_health",
+    srcs = ["admin_panel_health.py"],
+    imports = ["../../.."],
 )
 
 py_library(
@@ -161,6 +169,16 @@ py_test(
     imports = ["../../.."],
     deps = [
         ":ess_session",
+    ],
+)
+
+py_test(
+    name = "admin_panel_health_test",
+    size = "small",
+    srcs = ["admin_panel_health_test.py"],
+    imports = ["../../.."],
+    deps = [
+        ":admin_panel_health",
     ],
 )
 

@@ -8,10 +8,11 @@ Every runnable example under [`examples/`](../../examples/) is executed nightly 
 
 ## 1. Architecture & Execution Lifecycle
 
-`tools/nightly_tests/` is organized into two primary packages:
+`tools/nightly_tests/` is organized into three packages:
 
 - **[`verification/`](verification/) ([`BUILD.bazel`](verification/BUILD.bazel))**: Shared verification primitives, session managers, backend entity pollers, Playwright Web UI helpers, and pure parsing/decision modules, where logic modules are each paired with a `*_test.py` unit test suite.
 - **[`examples_verification/`](examples_verification/) ([`README.md`](examples_verification/README.md), [`BUILD.bazel`](examples_verification/BUILD.bazel))**: Concrete post-launch E2E verification test entrypoints (`*_test.py`, registered as `py_binary` targets) that run after launching the corresponding workload in [`examples/`](../../examples/). These modules stay thin: they compose [`verification/`](verification/) primitives with workload-specific DOM/RPC assertions and constants, and are exercised only by the nightly E2E run (they have no hermetic unit tests of their own). Any pure parsing, normalization, or decision logic that runs without a live cluster or browser (e.g., extracting numbers from UI text, mapping queue names, validating ID or position formats) MUST live in a [`verification/`](verification/) module with a paired `*_test.py` unit test, because the nightly run cannot detect a bug that makes a verifier silently pass.
+- **[`postgres/`](postgres/) ([`README.md`](postgres/README.md), [`BUILD.bazel`](postgres/BUILD.bazel))**: CI/nightly test-only in-cluster PostgreSQL 16 fallback manifest and idempotent setup script (`setup_nightly_postgres.py`) used by [`.github/workflows/deploy-gke.yml`](../../.github/workflows/deploy-gke.yml) when `enable_in_cluster_postgres=true` and no external `GCP_POSTGRES_HOST` is configured. Never used by production BYO PostgreSQL deployments.
 
 The Nightly Examples E2E workflow ([`.github/workflows/nightly-examples-e2e.yml`](../../.github/workflows/nightly-examples-e2e.yml)) runs in three stages:
 
@@ -29,6 +30,7 @@ The Nightly Examples E2E workflow ([`.github/workflows/nightly-examples-e2e.yml`
 - [`verification/xmc_entities_validator.py`](verification/xmc_entities_validator.py): Polling and assertions for ESS gRPC entities (Experiments, WorkUnits, JobSets, Artifacts, MultiKueue), ClickHouse metrics, and Dashboard Service charts.
 - [`verification/ui_entities_validator.py`](verification/ui_entities_validator.py) & [`verification/ui_css_selectors.py`](verification/ui_css_selectors.py): Authenticated Playwright Chromium browser sessions, route navigation, shared Angular CSS selectors, screenshot capture, and runtime/network error assertions. Selectors are statically checked against `cmd/ui/app` templates by [`check_ui_selector_contract.py`](../lint/check_ui_selector_contract.py); prefer `data-testid` attributes over `:has-text(...)` copy matches, which require a `# ui-contract: <reason>` comment.
 - [`verification/resource_observability_parsing.py`](verification/resource_observability_parsing.py): Pure queue-name normalization, velocity rate extraction, and queue position predicates for Resource Observability Dashboard checks.
+- [`verification/admin_panel_health.py`](verification/admin_panel_health.py): Pure required-component validation for Admin Panel Services Health checks across Spanner and PostgreSQL backends.
 
 ### Out-of-the-Box Verification Capabilities
 

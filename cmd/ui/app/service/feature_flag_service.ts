@@ -65,4 +65,11 @@ export class FeatureFlagService {
   get isPauseSchedulingEnabled(): boolean {
     return this.isFeatureEnabled('pauseSchedulingEnabled');
   }
+
+  /**
+   * Returns whether the ROD Resource Availability screen is enabled.
+   */
+  get isRodResourceAvailabilityScreenEnabled(): boolean {
+    return this.isFeatureEnabled('rodResourceAvailabilityScreen');
+  }
 }

@@ -18,9 +18,10 @@ from __future__ import annotations
 
 import logging
 import os
+import string
 
 from test.e2e.lib.command import TEARDOWN_TIMEOUT_SECONDS, run_cmd
-from test.e2e.lib.config import E2EConfig
+from test.e2e.lib.config import DatabaseBackend, E2EConfig
 
 logger = logging.getLogger("xmc_e2e_runner")
 
@@ -120,7 +121,10 @@ class KindClusterManager:
             os.path.expanduser("~/.config/gcloud/application_default_credentials.json"),
         )
         if not os.path.isfile(adc_file):
-            if "SPANNER_EMULATOR_HOST" in os.environ:
+            if (
+                "SPANNER_EMULATOR_HOST" in os.environ
+                or self.cfg.db_backend == DatabaseBackend.POSTGRES
+            ):
                 os.makedirs(self.cfg.temp_dir, exist_ok=True)
                 dummy_path = os.path.join(self.cfg.temp_dir, "dummy-credentials.json")
                 if not os.path.exists(dummy_path):
@@ -212,15 +216,56 @@ class KindClusterManager:
             ]
         )
 
+    def _render_postgres_manifest(self, manifests_dir: str) -> str:
+        """Renders postgres.yaml with the configured PostgreSQL settings into temp_dir."""
+        template_path = os.path.join(manifests_dir, "postgres.yaml")
+        with open(template_path, encoding="utf-8") as f:
+            rendered = string.Template(f.read()).substitute(
+                POSTGRES_PORT=str(self.cfg.postgres.port),
+                POSTGRES_USER=self.cfg.postgres.user,
+                POSTGRES_PASSWORD=self.cfg.postgres.password,
+                POSTGRES_ESS_DATABASE=self.cfg.ess_db,
+                POSTGRES_XID_DATABASE=self.cfg.xid_db,
+            )
+        os.makedirs(self.cfg.temp_dir, exist_ok=True)
+        output_path = os.path.join(self.cfg.temp_dir, "postgres.yaml")
+        with open(output_path, "w", encoding="utf-8") as f:
+            f.write(rendered)
+        return output_path
+
     def _apply_manifests(self) -> None:
-        """Applies Redis, Dex OIDC, and Gateway Proxy manifests."""
-        logger.info("Applying Redis, Dex, and Gateway Proxy...")
+        """Applies Redis, Dex OIDC, Gateway Proxy, and optional Postgres manifests."""
         manifests_dir = os.path.join(self.cfg.workspace_root, "test", "e2e", "manifests")
-        manifests = ["redis.yaml", "dex.yaml", "gateway_proxy.yaml"]
+        manifest_paths = [
+            os.path.join(manifests_dir, name)
+            for name in ("redis.yaml", "dex.yaml", "gateway_proxy.yaml")
+        ]
+        if self.cfg.db_backend == DatabaseBackend.POSTGRES:
+            manifest_paths.append(self._render_postgres_manifest(manifests_dir))
+        logger.info(
+            "Applying manifests: %s...", ", ".join(os.path.basename(p) for p in manifest_paths)
+        )
         cmd = ["kubectl", "apply"]
-        for manifest in manifests:
-            cmd.extend(["-f", os.path.join(manifests_dir, manifest)])
+        for path in manifest_paths:
+            cmd.extend(["-f", path])
         run_cmd(cmd)
+
+    def wait_for_postgres(self) -> None:
+        """Waits for the in-KinD PostgreSQL deployment to finish rolling out."""
+        logger.info("=== [Postgres] Waiting for in-KinD PostgreSQL to become Ready ===")
+        run_cmd(
+            [
+                "kubectl",
+                "--context",
+                self.cfg.kube_context,
+                "rollout",
+                "status",
+                "deployment/postgres",
+                "-n",
+                "xmc",
+                "--timeout=180s",
+            ]
+        )
 
     def load_images(self, images: list[str]) -> None:
         """Loads Docker images into KinD nodes in a single batch."""

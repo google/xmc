@@ -203,6 +203,7 @@ func (m *K8sHelmManager) ForgetComponent(namespace, name string) {
 	m.dropIncarnationStateLocked(baseKey)
 	delete(m.componentChartPaths, baseKey)
 	delete(m.persistedProfiles, baseKey)
+	delete(m.persistedChartDigests, baseKey)
 }
 
 // incarnationKeysLocked returns the distinct UID-scoped keys with the given namespace/name@ prefix that hold any
@@ -255,6 +256,7 @@ func (m *K8sHelmManager) forgetComponentLocked(ref ComponentRef, keepInactive bo
 	if !keepInactive {
 		delete(m.componentChartPaths, baseKey)
 		delete(m.persistedProfiles, baseKey)
+		delete(m.persistedChartDigests, baseKey)
 	}
 }
 
@@ -306,6 +308,9 @@ func (m *K8sHelmManager) hydrateNamespaceFromConfigMap(ctx context.Context, name
 		stateKey := componentKey(namespace, compName)
 		if _, exists := m.persistedProfiles[stateKey]; !exists {
 			m.persistedProfiles[stateKey] = extractProfileFromValuesJSON(rawJSON)
+		}
+		if _, exists := m.persistedChartDigests[stateKey]; !exists {
+			m.persistedChartDigests[stateKey] = extractChartDigestFromValuesJSON(rawJSON)
 		}
 		if _, exists := m.activeState[stateKey]; exists {
 			continue

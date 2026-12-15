@@ -335,10 +335,9 @@ func TestListConfigEntries(t *testing.T) {
 		ConfigDir: tempDir,
 	}
 	checker, err := NewHealthChecker(HealthCheckerParams{
-		Config:          cfg,
-		LazyDB:          nil,
-		RedisClient:     nil,
-		CloudRunService: nil,
+		Config:      cfg,
+		LazyDB:      nil,
+		RedisClient: nil,
 	})
 	if err != nil {
 		t.Fatalf("failed to create health checker: %v", err)

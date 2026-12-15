@@ -43,7 +43,7 @@ Before running any upgrade step, verify that the required CLI tools are installe
 | :--- | :--- | :--- |
 | **`gcloud`** | `gcloud --version` | Prints Google Cloud SDK version info |
 | **`kubectl`** | `kubectl version --client` | Prints Kubernetes client version |
-| **`helm`** | `helm version` | Prints Helm client version (minimum 3.14.0) |
+| **`helm`** | `helm version` | Prints Helm client version (minimum 3.14.0; Helm v4 supported — omit `--wait` on `xmc-profile` commands) |
 | **`bazel`** | `bazel --version` | Prints Bazel version |
 
 > [!CAUTION]
@@ -130,7 +130,7 @@ If the upgrade fails at a specific phase, or if you need to rerun a specific par
 Ensure the Python virtual environment is activated, then run the verification script from the repository root to verify that all upgraded pods are running and endpoints respond correctly:
 
 ```bash
-ENVIRONMENT="${XMANAGER_ENV:-dev}" REGION="${GCP_REGION:-us-central1}" PROJECT_ID="$PROJECT_ID" python3 ./deploy/ctk_v2/verify_xmc.py
+python3 ./deploy/ctk_v2/verify_xmc.py
 ```
 
 > [!TIP]

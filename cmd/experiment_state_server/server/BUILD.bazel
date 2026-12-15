@@ -17,6 +17,7 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "server",
     srcs = [
+        "batchcreateworkunits.go",
         "batchrestartworkunits.go",
         "batchstopworkunits.go",
         "createartifact.go",
@@ -39,6 +40,8 @@ go_library(
         "restartworkunitexecutions.go",
         "server.go",
         "stopworkunit.go",
+        "studychart.go",
+        "studycontroller_admission.go",
         "studyreconcile.go",
         "updateartifact.go",
         "updateexperiment.go",
@@ -104,6 +107,7 @@ go_library(
 go_test(
     name = "server_test",
     srcs = [
+        "batchcreateworkunits_test.go",
         "batchrestartworkunits_test.go",
         "batchstopworkunits_test.go",
         "createartifact_test.go",
@@ -122,11 +126,15 @@ go_test(
         "listworkunitexecutions_test.go",
         "listworkunits_test.go",
         "mock_dashboard_test.go",
+        "mock_xid_test.go",
         "prod_test.go",
+        "recording_storage_test.go",
         "restartworkunit_test.go",
         "restartworkunitexecutions_test.go",
         "server_test.go",
         "stopworkunit_test.go",
+        "studychart_test.go",
+        "studycontroller_admission_test.go",
         "studyreconcile_test.go",
         "updateartifact_test.go",
         "updateexperiment_test.go",
@@ -155,6 +163,7 @@ go_test(
         "//internal/storage",
         "//internal/storage/spanner",
         "//internal/storage/spanner/emulator",
+        "//internal/storage/testing",
         "//internal/task_queue",
         "//internal/task_queue_redis/redisclient",
         "//internal/validator",

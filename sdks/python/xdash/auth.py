@@ -68,7 +68,7 @@ def get_credentials_file_path() -> pathlib.Path:
 def _strip_grpc_host_prefix(host: str) -> str:
     if host.startswith("grpc.api."):
         return host[len("grpc.api.") :]
-    return host[len("grpc.") :] if host.startswith("grpc.") else host
+    return host.removeprefix("grpc.")
 
 
 def _parse_url_origin(raw_url: str, *, allow_path: bool = True) -> str | None:

@@ -19,6 +19,7 @@ import {
   COHORT_STATE_BORROWING,
   COHORT_STATE_SQUEEZED,
   CohortStateInfoPipe,
+  CompactNumberPipe,
   FreeTotalDisplayPipe,
   MaxSchedulableDisplayPipe,
   PredictabilityMessagePipe,
@@ -185,6 +186,28 @@ describe('Resource Dashboard Pipes', () => {
         label: 'Resources available',
         isHealthy: true,
       });
+    });
+  });
+
+  describe('CompactNumberPipe', () => {
+    let pipe: CompactNumberPipe;
+
+    beforeEach(() => {
+      pipe = new CompactNumberPipe();
+    });
+
+    it('should return empty string for null, undefined, or non-finite values', () => {
+      expect(pipe.transform(null)).toBe('');
+      expect(pipe.transform(undefined)).toBe('');
+      expect(pipe.transform(Number.NaN)).toBe('');
+      expect(pipe.transform(Number.POSITIVE_INFINITY)).toBe('');
+    });
+
+    it('should format small and large numbers compactly', () => {
+      expect(pipe.transform(0)).toBe('0');
+      expect(pipe.transform(42)).toBe('42');
+      expect(pipe.transform(1_500)).toBe('1.5K');
+      expect(pipe.transform(100_000_000)).toBe('100M');
     });
   });
 });

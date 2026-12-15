@@ -41,8 +41,21 @@ _LICENSE_IGNORE_PATTERNS = (
 )
 
 
+_BAZEL_PATHSPECS = (
+    "BUILD",
+    ":(glob)**/BUILD",
+    "BUILD.bazel",
+    ":(glob)**/BUILD.bazel",
+    "*.bzl",
+    ":(glob)**/*.bzl",
+    "WORKSPACE",
+    "MODULE.bazel",
+)
+_GOOGLE_BUILDIFIER_WARNINGS = "-LANG_proto_library-single-deps,-inline-deps"
+
+
 def check_bazel(ctx: gates.RunContext) -> None:
-    """Formats or validates Bazel files via `buildifier`."""
+    """Formats and validates Bazel files via `buildifier`."""
     buildifier = gates.resolve_go_tool(
         ctx,
         "buildifier",
@@ -51,17 +64,35 @@ def check_bazel(ctx: gates.RunContext) -> None:
     if not buildifier:
         return
     print("--> Running Bazel Formatter & Linter (Buildifier)...")
-    files = gates.walk_repo_files(
-        ["."], suffixes=(".bzl",), exact_names=("BUILD", "BUILD.bazel", "WORKSPACE", "MODULE.bazel")
+    files = gates.git_ls_files(_BAZEL_PATHSPECS, include_untracked=True)
+    if not files:
+        return
+    probe = [
+        buildifier,
+        "-lint=warn",
+        f"-warnings={_GOOGLE_BUILDIFIER_WARNINGS}",
+        "-mode=check",
+        "-type=build",
+    ]
+    warn_args = (
+        [f"-warnings={_GOOGLE_BUILDIFIER_WARNINGS}"]
+        if gates.exec_cmd(probe, quiet_out=True, quiet_err=True, stdin_devnull=True).returncode == 0
+        else []
     )
-    gates.run_mode_command(
-        ctx,
-        [buildifier],
-        check_args=["-lint=warn", "-warnings=unused-variable", "-mode=check"],
-        fix_args=["-lint=fix", "-warnings=unused-variable", "-mode=fix"],
-        failure_msg="Bazel buildifier check failed.",
-        files=files,
-    )
+    for batch in gates.chunked(files, 500):
+        if (
+            ctx.mode == "fix"
+            and gates.exec_cmd(
+                [buildifier, "-lint=fix", *warn_args, "-mode=fix", *batch]
+            ).returncode
+            != 0
+        ):
+            ctx.failed = True
+        if (
+            gates.exec_cmd([buildifier, "-lint=warn", *warn_args, "-mode=check", *batch]).returncode
+            != 0
+        ):
+            ctx.fail("Bazel buildifier check failed.")
 
 
 def _check_gofmt(ctx: gates.RunContext) -> None:
@@ -119,31 +150,73 @@ def check_go(ctx: gates.RunContext) -> None:
     )
 
 
-def check_ui(ctx: gates.RunContext) -> None:
-    """Runs Prettier and ESLint on Angular UI sources."""
-    files = gates.collect_target_files(
-        ctx.mode,
-        staged_regex=r"^cmd/ui/.*\.(ts|html|scss)$",
-        roots=("cmd/ui",),
-        suffixes=(".ts", ".html", ".scss"),
-    )
-    if not files:
+_UI_EXCLUDES = gates.COMMON_EXCLUDES | frozenset({"dist", "coverage", "out-tsc"})
+_UI_TYPECHECK_PATTERN = (
+    r"^cmd/ui/(.*\.ts|([^/]+/)*tsconfig[^/]*\.json|([^/]+/)*package(-lock)?\.json)$"
+)
+
+
+def _run_ui_eslint(ctx: gates.RunContext, ui_files: Sequence[str], *, run_all_eslint: bool) -> None:
+    ui_lint_files = [
+        f.removeprefix("cmd/ui/")
+        for f in ui_files
+        if f != "cmd/ui/index.html" and f.endswith((".ts", ".html"))
+    ]
+    if not run_all_eslint and not ui_lint_files:
         return
-    for tool, cfg, chk, fx, title in (
-        ("prettier", "cmd/ui/.prettierrc", ["--check"], ["--write"], "Formatter (Prettier)"),
-        ("eslint", "cmd/ui/eslint.config.js", [], ["--fix"], "Linter (ESLint)"),
-    ):
-        if binary := gates.resolve_ui_binary(ctx, tool):
-            print(f"--> Running UI {title}...")
-            gates.run_mode_command(
-                ctx,
-                [binary, "--config", cfg],
-                check_args=chk,
-                fix_args=fx,
-                failure_msg=f"{tool.capitalize()} check failed.",
-                files=files,
-                chunk_size=200,
-            )
+    eslint = gates.resolve_ui_binary(ctx, "eslint")
+    if not eslint:
+        return
+    print("--> Running UI Linter (ESLint)...")
+    targets = ["."] if run_all_eslint else ui_lint_files
+    gates.run_mode_command(
+        ctx,
+        [eslint],
+        check_args=[],
+        fix_args=["--fix"],
+        failure_msg="ESLint check failed.",
+        cwd=gates.REPO_ROOT / "cmd/ui",
+        files=targets,
+        chunk_size=200,
+    )
+
+
+def check_ui(ctx: gates.RunContext) -> None:
+    """Runs Prettier, ESLint (cwd=`cmd/ui`), and `tsc` typecheck on Angular UI sources."""
+    if ctx.mode == "check":
+        ui_files = gates.walk_repo_files(
+            ("cmd/ui",), suffixes=(".ts", ".html", ".scss"), excluded_dirs=_UI_EXCLUDES
+        )
+    else:
+        regex = re.compile(r"^cmd/ui/.*\.(ts|html|scss)$")
+        ui_files = [p for p in gates.git_staged_paths("ACMR") if regex.search(p)]
+    run_all_eslint = ctx.mode == "check" or gates.staged_paths_match(
+        "AM", r"^cmd/ui/eslint\.config\.js$"
+    )
+    run_typecheck = ctx.mode == "check" or gates.staged_paths_match("AMD", _UI_TYPECHECK_PATTERN)
+    if not ui_files and not run_all_eslint and not run_typecheck:
+        return
+    if ui_files and (prettier := gates.resolve_ui_binary(ctx, "prettier")):
+        print("--> Running UI Formatter (Prettier)...")
+        gates.run_mode_command(
+            ctx,
+            [prettier, "--config", "cmd/ui/.prettierrc"],
+            check_args=["--check"],
+            fix_args=["--write"],
+            failure_msg="Prettier check failed.",
+            files=ui_files,
+            chunk_size=200,
+        )
+    _run_ui_eslint(ctx, ui_files, run_all_eslint=run_all_eslint)
+    if run_typecheck and gates.resolve_ui_binary(ctx, "tsc"):
+        print("--> Running UI Typechecker (tsc)...")
+        if (
+            gates.exec_cmd(
+                ["npm", "run", "--silent", "typecheck"], cwd=gates.REPO_ROOT / "cmd/ui"
+            ).returncode
+            != 0
+        ):
+            ctx.fail("UI TypeScript typecheck failed.")
 
 
 def check_license(ctx: gates.RunContext) -> None:
@@ -327,6 +400,21 @@ def _autostage(subcommand: str, state_path: str) -> bool:
     return gates.exec_cmd(cmd, quiet_out=True).returncode == 0
 
 
+def check_codeowners_alignment(ctx: gates.RunContext) -> None:
+    print("--> Checking CODEOWNERS Alignment...")
+    if gates.exec_cmd([sys.executable, "tools/lint/check_codeowners_alignment.py"]).returncode != 0:
+        ctx.fail("CODEOWNERS alignment check failed (see JSON error above).")
+
+
+def check_profile_lock(ctx: gates.RunContext) -> None:
+    print("--> Checking Component Profile Release Locks...")
+    args = [sys.executable, "tools/components/check_profile_lock.py"]
+    if ctx.mode != "check":
+        args.append("--staged")
+    if gates.exec_cmd(args).returncode != 0:
+        ctx.fail("GA-locked component profile check failed (see JSON error above).")
+
+
 def _run_linter_phase(mode: str) -> bool:
     ctx = gates.RunContext(mode=mode)
     autostage = mode == "fix" and os.environ.get("XMC_PRECOMMIT_NO_AUTOSTAGE", "0") != "1"
@@ -339,6 +427,8 @@ def _run_linter_phase(mode: str) -> bool:
             fn(ctx)
         for gate in gates.PYTHON_GATES:
             gates.run_python_gate(ctx, gate)
+        for fn in (check_codeowners_alignment, check_profile_lock):
+            fn(ctx)
         for fn in (
             check_ui,
             check_license,

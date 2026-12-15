@@ -23,6 +23,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/engine"
 
@@ -145,7 +146,14 @@ func TestDefaultProfileCharts_Stable2026bHPORendersWorkload(t *testing.T) {
 		t.Fatalf("componentChart(stable-2026b, hpo) = %v, %v; want the embedded hpo chart", ch, err)
 	}
 	releaseOpts := chartutil.ReleaseOptions{Name: "xmc-cmp-hpo", Namespace: "xmc", Revision: 1, IsInstall: true}
-	vals, err := chartutil.ToRenderValues(ch, map[string]any{"hpoDeployment": map[string]any{"enabled": true, "redisAddr": "redis-service:6379"}}, releaseOpts, nil)
+	vals, err := chartutil.ToRenderValues(ch, map[string]any{
+		"hpoDeployment": map[string]any{
+			"enabled":     true,
+			"redisAddr":   "redis-service:6379",
+			"essAddr":     "grpc-service:50051",
+			"essAudience": "test-ess-audience",
+		},
+	}, releaseOpts, nil)
 	if err != nil {
 		t.Fatalf("ToRenderValues(xmc-cmp-hpo) failed: %v", err)
 	}
@@ -158,6 +166,9 @@ func TestDefaultProfileCharts_Stable2026bHPORendersWorkload(t *testing.T) {
 	}
 	if got := rendered["hpo/templates/deployment.yaml"]; !strings.Contains(got, "name: xmc-study-controller") {
 		t.Errorf("xmc-cmp-hpo rendered deployment.yaml = %q, want the xmc-study-controller Deployment", got)
+	}
+	if got := rendered["hpo/templates/rbac.yaml"]; !strings.Contains(got, "name: xmc-study-controller-components-reader") {
+		t.Errorf("xmc-cmp-hpo rendered rbac.yaml = %q, want xmc-study-controller-components-reader Role", got)
 	}
 }
 
@@ -198,5 +209,47 @@ func TestLoadEmbeddedChart(t *testing.T) {
 				t.Errorf("loadEmbeddedChart() chart = %q, want %q", got, tc.wantChart)
 			}
 		})
+	}
+}
+
+func TestComponentChartDigest(t *testing.T) {
+	baseFS := func(tpl string) fstest.MapFS {
+		return fstest.MapFS{
+			"components/hpo/Chart.yaml":            {Data: []byte("apiVersion: v2\nname: hpo\nversion: 0.1.0\n")},
+			"components/hpo/values.yaml":           {Data: []byte("replicaCount: 1\n")},
+			"components/hpo/templates/deploy.yaml": {Data: []byte(tpl)},
+		}
+	}
+	chartsA := ProfileCharts{DefaultProfile: baseFS("args: [-a]\n"), "stable-metadata-only": fstest.MapFS{}}
+	chartsB := ProfileCharts{DefaultProfile: baseFS("args: [-b]\n")}
+
+	d1, err := chartsA.componentChartDigest(DefaultProfile, "hpo")
+	if err != nil || !strings.HasPrefix(d1, "sha256:") {
+		t.Fatalf("componentChartDigest() = (%q, %v), want sha256:... and nil err", d1, err)
+	}
+	d2, err := chartsA.componentChartDigest(DefaultProfile, "hpo")
+	if err != nil || d2 != d1 {
+		t.Fatalf("componentChartDigest() repeat = (%q, %v), want %q", d2, err, d1)
+	}
+	dFallback, err := chartsA.componentChartDigest("stable-metadata-only", "hpo")
+	if err != nil || dFallback != d1 {
+		t.Errorf("metadata-only fallback digest = (%q, %v), want %q", dFallback, err, d1)
+	}
+	dChanged, err := chartsB.componentChartDigest(DefaultProfile, "hpo")
+	if err != nil || dChanged == d1 {
+		t.Errorf("changed template digest = (%q, %v), want different from %q", dChanged, err, d1)
+	}
+	if dMissing, err := chartsA.componentChartDigest(DefaultProfile, "unknown"); err != nil || dMissing != "" {
+		t.Errorf("missing component digest = (%q, %v), want (\"\", nil)", dMissing, err)
+	}
+	if dUnsafe, err := chartsA.componentChartDigest(DefaultProfile, "../hpo"); err != nil || dUnsafe != "" {
+		t.Errorf("unsafe component digest = (%q, %v), want (\"\", nil)", dUnsafe, err)
+	}
+
+	// Verify digestChartFiles is independent of input slice order.
+	f1 := &loader.BufferedFile{Name: "Chart.yaml", Data: []byte("name: hpo\n")}
+	f2 := &loader.BufferedFile{Name: "templates/deploy.yaml", Data: []byte("kind: Deployment\n")}
+	if got1, got2 := digestChartFiles([]*loader.BufferedFile{f1, f2}), digestChartFiles([]*loader.BufferedFile{f2, f1}); got1 != got2 {
+		t.Errorf("digestChartFiles order sensitivity: %q != %q", got1, got2)
 	}
 }

@@ -182,6 +182,7 @@ class BuildersTest(unittest.TestCase):
         with self.assertRaises(ValueError) as cm:
             DashboardBuilder().set_title("D1").add_chart(messages_pb2.Chart(title="No name"))
         self.assertIn("chart.name", str(cm.exception))
+        self.assertIn("create_charts()", str(cm.exception))
 
     def test_add_chart_id_rejects_resource_names_and_blanks(self) -> None:
         builder = DashboardBuilder().set_title("D1")
@@ -205,10 +206,11 @@ class BuildersTest(unittest.TestCase):
                 chart_id_from_name(blank)
 
     def test_chart_id_from_name_accepts_every_chart_pattern(self) -> None:
-        # All three patterns the Chart resource declares, including the top-level one
-        # that has no parent collection before "charts".
+        # All four patterns the Chart resource declares, including the experiment-level
+        # pattern and the top-level one that has no parent collection before "charts".
         for name in (
             "experiments/1001/workUnits/1/charts/c1",
+            "experiments/1001/charts/c1",
             "charts/c1",
             "dashboards/d1/charts/c1",
         ):

@@ -99,9 +99,10 @@ class GitDiscoveryTest(unittest.TestCase):
                 [], 0, stdout="b.sh\0a.sh\0b.sh\0deleted.sh\0dir.sh\0\0", stderr=""
             )
             with mock.patch.object(gates, "exec_cmd", return_value=ok_proc) as run_mock:
-                files = gates.git_ls_files(["*.sh"], base_dir=root)
+                files = gates.git_ls_files(["*.sh"], include_untracked=True, base_dir=root)
         self.assertEqual(files, ["a.sh", "b.sh"])
         self.assertIn("-z", run_mock.call_args.args[0])
+        self.assertIn("--exclude-standard", run_mock.call_args.args[0])
         self.assertIn("core.quotePath=false", run_mock.call_args.args[0])
         self.assertEqual(run_mock.call_args.kwargs["cwd"], root)
 
@@ -475,6 +476,25 @@ class PythonGateTest(unittest.TestCase):
             mock.patch("sys.stdout", new_callable=io.StringIO),
         ):
             self.assertEqual(gates.main(["--mode", "fix"]), 1)
+
+    def test_python_gates_include_doc_link_and_agent_doc_triggers(self):
+        by_script = {g.script: g for g in gates.PYTHON_GATES}
+        self.assertIn("tools/lint/check_doc_links.py", by_script)
+        self.assertEqual(
+            by_script["tools/lint/check_doc_links.py"].staged_am_pattern,
+            r"\.md$|^tools/lint/check_(doc_links|agent_doc_paths)\.py$",
+        )
+        self.assertTrue(by_script["tools/lint/check_doc_links.py"].check_deletes)
+        self.assertEqual(
+            by_script["tools/lint/check_agent_doc_paths.py"].staged_am_pattern,
+            r"^\.agents/.*\.md$|(^|/)AGENTS\.md$|^tools/lint/check_agent_doc_paths\.py$",
+        )
+        self.assertIn("tools/lint/check_migration_order.py", by_script)
+        self.assertEqual(
+            by_script["tools/lint/check_migration_order.py"].staged_am_pattern,
+            r"^internal/storage/(spanner|postgres)/migrations/ess/.*\.sql$"
+            r"|^tools/lint/check_migration_order\.py$",
+        )
 
 
 if __name__ == "__main__":

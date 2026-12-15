@@ -1145,11 +1145,11 @@ image_tag: latest
     def test_step_images_default(self, mock_docker_auth, mock_run):
         bazel_res = MagicMock()
 
-        mock_run.side_effect = [bazel_res] * 12
+        mock_run.side_effect = [bazel_res] * 13
 
         deploy_dev_env.step_images(self.valid_config)
 
-        self.assertEqual(mock_run.call_count, 12)
+        self.assertEqual(mock_run.call_count, 13)
         mock_docker_auth.assert_called_once_with(self.valid_config)
         mock_run.assert_any_call(
             ["bazel", "run", "//cmd/actuator:actuator_image_push"],
@@ -1163,21 +1163,6 @@ image_tag: latest
             ["bazel", "run", "//cmd/xmc_bridge:xmc_bridge_image_push"],
             env=ANY,
         )
-
-    def test_build_verify_env(self):
-        env = deploy_dev_env._build_verify_env(self.valid_config)
-        self.assertEqual(
-            env,
-            {
-                "ENVIRONMENT": "dev",
-                "REGION": "us-central1",
-                "PROJECT_ID": "my-project",
-                "LOG_MONITOR_DEPLOYMENT_ENABLED": "true",
-            },
-        )
-        cfg_without_lm = replace(self.valid_config, log_monitor_deployment_enabled=False)
-        env_lm = deploy_dev_env._build_verify_env(cfg_without_lm)
-        self.assertEqual(env_lm["LOG_MONITOR_DEPLOYMENT_ENABLED"], "false")
 
     @patch("tools.dev_env.deploy_dev_env.wait_for_deployments_ready")
     @patch("tools.dev_env.deploy_dev_env.run_command")
@@ -1221,12 +1206,6 @@ image_tag: latest
                 ),
                 call(
                     [sys.executable, "./deploy/ctk_v2/verify_xmc.py"],
-                    env={
-                        "ENVIRONMENT": "dev",
-                        "REGION": "us-central1",
-                        "PROJECT_ID": "my-project",
-                        "LOG_MONITOR_DEPLOYMENT_ENABLED": "true",
-                    },
                     log_on_error=False,
                 ),
                 call(
@@ -1498,6 +1477,36 @@ image_tag: latest
                 )
             self.assertEqual(cm.exception.code, 2)
             self.assertIn("unrecognized arguments", err_stream.getvalue())
+
+    def test_stop_after_step_resolution_and_validation(self):
+        self.assertEqual(
+            deploy_dev_env._resolve_execution_steps(None, "prereqs", None),
+            deploy_dev_env.STEPS[: deploy_dev_env.STEPS.index("prereqs") + 1],
+        )
+        self.assertEqual(
+            deploy_dev_env._resolve_execution_steps("compute", "prereqs", None),
+            ["compute", "gateway-api", "prereqs"],
+        )
+        with self.assertRaises(ValueError):
+            deploy_dev_env._resolve_execution_steps(None, "prereqs", "app")
+        with self.assertRaises(ValueError):
+            deploy_dev_env._resolve_execution_steps("app", "prereqs", None)
+
+    def test_build_resume_cmd_preserves_stop_after(self):
+        parsed = deploy_dev_env.parse_args(
+            [
+                "--config",
+                "cfg.yaml",
+                "--dns-project",
+                "dns-proj",
+                "--dns-zone",
+                "dns-zone",
+                "--stop-after",
+                "prereqs",
+            ]
+        )
+        cmd = deploy_dev_env._build_resume_cmd(parsed, "compute")
+        self.assertTrue(cmd.endswith("--start-from compute --stop-after prereqs"))
 
 
 if __name__ == "__main__":

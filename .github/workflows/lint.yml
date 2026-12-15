@@ -89,7 +89,7 @@ jobs:
       - name: 'Install Ruff'
         run: |
           if ! command -v ruff &>/dev/null; then
-            pip install --no-cache-dir ruff
+            pip install --no-cache-dir ruff==0.16.4
           fi
 
       - name: 'Run Ruff Lint Check'
@@ -101,7 +101,7 @@ jobs:
       - name: 'Install Mypy'
         run: |
           if ! command -v mypy &>/dev/null; then
-            pip install --no-cache-dir mypy
+            pip install --no-cache-dir mypy==2.4.1
           fi
 
       - name: 'Run Mypy Static Type Check'
@@ -169,6 +169,12 @@ jobs:
         run: |
           python3 tools/lint/check_agent_doc_paths.py
 
+      - name: 'Check Documentation Links & OSS URLs'
+        env:
+          XMC_BYPASS_VENV: '1'
+        run: |
+          python3 tools/lint/check_doc_links.py
+
       - name: 'Check UI & Workflow File Naming'
         env:
           XMC_BYPASS_VENV: '1'
@@ -180,6 +186,27 @@ jobs:
           XMC_BYPASS_VENV: '1'
         run: |
           python3 tools/lint/check_ui_selector_contract.py
+
+      - name: 'Check CODEOWNERS Alignment'
+        env:
+          XMC_BYPASS_VENV: '1'
+        run: |
+          python3 tools/lint/check_codeowners_alignment.py
+
+      - name: 'Check Component Profile Release Locks'
+        env:
+          XMC_BYPASS_VENV: '1'
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'origin/main' }}
+          HEAD_REF: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha || 'HEAD' }}
+        run: |
+          python3 tools/components/check_profile_lock.py --base-ref "${BASE_REF}" --head-ref "${HEAD_REF}"
+
+      - name: 'Check ESS Migration Ordering'
+        env:
+          XMC_BYPASS_VENV: '1'
+          BASE_REF: ${{ github.base_ref || 'main' }}
+        run: |
+          python3 tools/lint/check_migration_order.py --base-ref "origin/${BASE_REF}"
 
       - name: 'Verify Go Dependencies (go mod tidy)'
         run: |
@@ -194,10 +221,19 @@ jobs:
             curl -sSfL https://github.com/bazelbuild/buildtools/releases/download/v8.0.3/buildifier-linux-amd64 -o "$GOPATH_BIN/buildifier"
             chmod +x "$GOPATH_BIN/buildifier"
           fi
-          mapfile -d '' -t BAZEL_FILES < <(find . -type f \( -name "BUILD" -o -name "BUILD.bazel" -o -name "*.bzl" -o -name "WORKSPACE" -o -name "MODULE.bazel" \) -not -path "*/node_modules/*" -print0 | sort -z)
+          mapfile -d '' -t BAZEL_FILES < <(git -c core.quotePath=false ls-files -z --cached --others --exclude-standard -- \
+            'BUILD' ':(glob)**/BUILD' 'BUILD.bazel' ':(glob)**/BUILD.bazel' '*.bzl' ':(glob)**/*.bzl' 'WORKSPACE' 'MODULE.bazel' \
+            | sort -zu)
           wait "$!"
+          # LANG_proto_library-single-deps and inline-deps are Google-internal buildifier warnings
+          # (unrecognized by upstream OSS buildifier, e.g., CI v8.0.3), so only exclude them when supported.
+          BUILDIFIER_WARN_ARGS=()
+          GOOGLE_WARNINGS="-LANG_proto_library-single-deps,-inline-deps"
+          if buildifier -lint=warn -warnings="${GOOGLE_WARNINGS}" -mode=check -type=build </dev/null >/dev/null 2>&1; then
+            BUILDIFIER_WARN_ARGS=(-warnings="${GOOGLE_WARNINGS}")
+          fi
           if [ "${#BAZEL_FILES[@]}" -gt 0 ]; then
-            buildifier -lint=warn -warnings=unused-variable -mode=check "${BAZEL_FILES[@]}"
+            buildifier -lint=warn ${BUILDIFIER_WARN_ARGS[@]+"${BUILDIFIER_WARN_ARGS[@]}"} -mode=check "${BAZEL_FILES[@]}"
           fi
 
       - name: 'Install & Run addlicense'
@@ -271,6 +307,11 @@ jobs:
         run: npm run lint
         working-directory: 'cmd/ui'
 
+      - name: 'Run TypeScript Typecheck'
+        if: steps.changes.outputs.ui == 'true'
+        run: npm run typecheck
+        working-directory: 'cmd/ui'
+
       - name: 'Run ESLint on Non-UI JS Scripts'
         if: github.event_name == 'workflow_dispatch' || steps.changes.outputs.nonui_js == 'true'
         run: |
@@ -342,9 +383,9 @@ jobs:
       - name: 'Install Helm'
         if: steps.changes.outputs.helm == 'true'
         run: |
-          if ! command -v helm &>/dev/null; then
+          if ! helm version --short 2>/dev/null | grep -q '^v3\.'; then
             mkdir -p "${RUNNER_TEMP}/helm"
-            curl -sSfL "https://get.helm.sh/helm-v3.15.2-linux-amd64.tar.gz" \
+            curl -sSfL "https://get.helm.sh/helm-v3.20.1-linux-amd64.tar.gz" \
               | tar -xz -C "${RUNNER_TEMP}/helm" --strip-components=1 linux-amd64/helm
             chmod +x "${RUNNER_TEMP}/helm/helm"
             echo "${RUNNER_TEMP}/helm" >> "${GITHUB_PATH}"
@@ -367,3 +408,17 @@ jobs:
           severity: 'HIGH,CRITICAL'
           scan-ref: 'deploy/'
           trivyignores: '.trivyignore'
+
+      # 8. PR Diff Size Telemetry
+      - name: 'Check PR Diff Size'
+        if: github.event_name == 'pull_request'
+        env:
+          XMC_BYPASS_VENV: '1'
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          DIFF_JSON="$(python3 tools/analyze_diff_size.py --base-ref "origin/${BASE_REF}...")"
+          echo "${DIFF_JSON}"
+          if [ "$(echo "${DIFF_JSON}" | jq -r '.result.threshold_exceeded')" = 'true' ]; then
+            REASONS="$(echo "${DIFF_JSON}" | jq -r '.result.exceeded_reasons | join("; ")')"
+            echo "::warning::PR diff size exceeds review threshold: ${REASONS}"
+          fi

@@ -49,8 +49,7 @@ gcloud container clusters get-credentials <CLUSTER_NAME> \
 helm upgrade --install --reset-then-reuse-values xmc-profile ./deploy/profiles/stable-2026a -n xmc \
     --set components.redpanda.enabled=true \
     --set components.clickhouse.enabled=true \
-    --set components.ingestion-gateway.enabled=true \
-    --wait
+    --set components.ingestion-gateway.enabled=true
 
 # 3b. Wait for xmc-bridge to actuate the ingestion-gateway component release
 kubectl wait --for=condition=Ready components.xmc.dev/ingestion-gateway -n xmc --timeout=5m
@@ -218,7 +217,7 @@ Foundational XMC Components (`components.xmc.dev` CRD and `xmc-bridge-deployment
 python3 tools/dev_env/dev_env.py up
 
 # Optional: install the stable-2026a Component CR profile into local KinD
-helm upgrade --install --reset-then-reuse-values xmc-profile ./deploy/profiles/stable-2026a -n xmc --wait
+helm upgrade --install --reset-then-reuse-values xmc-profile ./deploy/profiles/stable-2026a -n xmc
 
 # Hot-reload xmc_bridge after modifying cmd/xmc_bridge/ or pkg/components/
 python3 tools/dev_env/dev_env.py reload xmc_bridge

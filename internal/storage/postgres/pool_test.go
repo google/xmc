@@ -16,9 +16,13 @@ package postgres
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -26,6 +30,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"xmanager_cloud/internal/grpcerr"
+	"xmanager_cloud/internal/storage/dbconfig"
+	postgrestest "xmanager_cloud/internal/storage/postgres/testing"
 )
 
 func TestParsePoolConfig(t *testing.T) {
@@ -160,4 +166,100 @@ func TestNewPoolValidationAndPingFailure(t *testing.T) {
 			t.Error("expected pool.Ping() to dial listener after initCtx cancel, got 0 dials")
 		}
 	})
+}
+
+func assertPoolConfigError(t *testing.T, err, wantErrIs error, wantErrSubstr string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("parsePoolConfig() = nil, want error")
+	}
+	if !errors.Is(err, grpcerr.ErrInvalidArgument) {
+		t.Errorf("errors.Is(%v, grpcerr.ErrInvalidArgument) = false, want true", err)
+	}
+	if wantErrIs != nil && !errors.Is(err, wantErrIs) {
+		t.Errorf("errors.Is(%v, %v) = false, want true", err, wantErrIs)
+	}
+	if wantErrSubstr != "" && !strings.Contains(err.Error(), wantErrSubstr) {
+		t.Errorf("error = %q, want substring %q", err.Error(), wantErrSubstr)
+	}
+}
+
+func TestParsePoolConfig_PGSSLROOTCERT(t *testing.T) {
+	const pgHost = "pg.internal"
+	bundle := postgrestest.WriteTLSBundle(t, "test-pg-ca", pgHost)
+	invalidPEMPath := filepath.Join(t.TempDir(), "invalid.crt")
+	if err := os.WriteFile(invalidPEMPath, []byte("not-a-pem-certificate"), 0o600); err != nil {
+		t.Fatalf("write invalid PEM file: %v", err)
+	}
+
+	tests := []struct {
+		name          string
+		sslMode       string
+		rootCertEnv   string
+		wantErr       bool
+		wantErrIs     error
+		wantErrSubstr string
+		wantServer    string
+	}{
+		{
+			name:        "verify-full loads custom CA from PGSSLROOTCERT",
+			sslMode:     "verify-full",
+			rootCertEnv: bundle.CAPath,
+			wantServer:  pgHost,
+		},
+		{
+			name:        "verify-ca loads custom CA from PGSSLROOTCERT",
+			sslMode:     "verify-ca",
+			rootCertEnv: bundle.CAPath,
+		},
+		{
+			name:        "missing PGSSLROOTCERT file fails parsing",
+			sslMode:     "verify-full",
+			rootCertEnv: filepath.Join(t.TempDir(), "does-not-exist.crt"),
+			wantErr:     true,
+			wantErrIs:   os.ErrNotExist,
+		},
+		{
+			name:          "invalid PEM in PGSSLROOTCERT fails parsing",
+			sslMode:       "verify-full",
+			rootCertEnv:   invalidPEMPath,
+			wantErr:       true,
+			wantErrSubstr: "unable to add CA to cert pool",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PGSSLROOTCERT", tt.rootCertEnv)
+			dsn, err := (dbconfig.Postgres{
+				Host:        pgHost,
+				Port:        5432,
+				User:        "xmc",
+				EssDatabase: "ess",
+				SSLMode:     tt.sslMode,
+			}).EssDSN()
+			if err != nil {
+				t.Fatalf("EssDSN() unexpected error: %v", err)
+			}
+
+			cfg, err := parsePoolConfig(dsn, 0)
+			if tt.wantErr {
+				assertPoolConfigError(t, err, tt.wantErrIs, tt.wantErrSubstr)
+				return
+			}
+			if err != nil {
+				t.Fatalf("parsePoolConfig() unexpected error: %v", err)
+			}
+			tlsCfg := cfg.ConnConfig.TLSConfig
+			if tlsCfg == nil || tlsCfg.RootCAs == nil {
+				t.Fatalf("expected non-nil TLSConfig.RootCAs, got %+v", tlsCfg)
+			}
+			if tt.wantServer != "" && tlsCfg.ServerName != tt.wantServer {
+				t.Errorf("TLSConfig.ServerName = %q, want %q", tlsCfg.ServerName, tt.wantServer)
+			}
+			if _, err := bundle.LeafCert.Verify(x509.VerifyOptions{DNSName: pgHost, Roots: tlsCfg.RootCAs}); err != nil {
+				t.Errorf("leaf certificate did not verify against loaded PGSSLROOTCERT RootCAs: %v", err)
+			}
+		})
+	}
 }

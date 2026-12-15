@@ -221,8 +221,7 @@ def get_git_remote_url(repo_dir: Path | None = None, remote: str = "origin") -> 
 def parse_remote_url(remote_url: str) -> tuple[str, str]:
     """Parses owner and repo name from git remote url."""
     clean = str(remote_url).strip().rstrip("/")
-    if clean.endswith(".git"):
-        clean = clean[:-4]
+    clean = clean.removesuffix(".git")
     match = re.search(r"[:/]([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)$", clean)
     if match:
         return match.group(1), match.group(2)

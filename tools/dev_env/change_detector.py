@@ -55,6 +55,7 @@ SHARED_ROOT_FILES: frozenset[str] = frozenset(
     }
 )
 HELM_MANIFEST_PREFIXES: tuple[str, ...] = ("deploy/helm/", "deploy/local/", "test/e2e/manifests/")
+POSTGRES_MIGRATIONS_PREFIX: str = "internal/storage/postgres/migrations/"
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -158,9 +159,10 @@ class ChangeDetector:
             if not clean_f:
                 continue
 
-            if any(clean_f.startswith(p) for p in HELM_MANIFEST_PREFIXES) and clean_f.endswith(
-                (".yaml", ".yml", ".tpl", ".json")
-            ):
+            if (
+                any(clean_f.startswith(p) for p in HELM_MANIFEST_PREFIXES)
+                and clean_f.endswith((".yaml", ".yml", ".tpl", ".json"))
+            ) or clean_f.startswith(POSTGRES_MIGRATIONS_PREFIX):
                 helm_upgrade_needed = True
 
             matched_service = self._match_service_for_file(clean_f)

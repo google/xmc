@@ -21,3 +21,4 @@ metadata:
     {{- include "xmanager-cloud.labels" . | nindent 4 }}
 data:
   XMC_PAUSE_SCHEDULING_ENABLED: {{ .Values.featureFlags.pause_scheduling_enabled | quote }}
+  XMC_ROD_RESOURCE_AVAILABILITY_SCREEN: {{ .Values.featureFlags.rod_resource_availability_screen | quote }}

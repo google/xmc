@@ -145,12 +145,13 @@ def post_inline_comment(args: argparse.Namespace) -> dict[str, Any]:
     }
     comment_body = f"{raw_message}\n\n<!-- xmc-telemetry: {json.dumps(telemetry)} -->"
 
-    endpoint = f"/repos/{args.owner}/{args.repo}/pulls/{args.pr_number}/comments"
-
     if args.in_reply_to:
+        endpoint = (
+            f"/repos/{args.owner}/{args.repo}/pulls/{args.pr_number}"
+            f"/comments/{int(args.in_reply_to)}/replies"
+        )
         payload: dict[str, Any] = {
             "body": comment_body,
-            "in_reply_to": int(args.in_reply_to),
         }
     else:
         if not (args.commit_id and args.path and args.line is not None):
@@ -158,6 +159,7 @@ def post_inline_comment(args: argparse.Namespace) -> dict[str, Any]:
                 "When posting a new inline diff comment (not a thread reply), --commit-id, --path, and --line are required.",
                 "Provide --commit-id <sha>, --path <file_path>, and --line <line_number>.",
             )
+        endpoint = f"/repos/{args.owner}/{args.repo}/pulls/{args.pr_number}/comments"
         payload = {
             "body": comment_body,
             "commit_id": args.commit_id,

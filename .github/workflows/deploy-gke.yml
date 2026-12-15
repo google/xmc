@@ -66,6 +66,26 @@ on:
         type: boolean
         required: false
         default: false
+      github_environment:
+        description: 'GitHub Actions environment providing deployment secrets'
+        type: string
+        required: false
+        default: 'xmc-nightly'
+      database_backend:
+        description: 'Database backend to deploy (spanner or postgres)'
+        type: string
+        required: false
+        default: 'spanner'
+      postgres_ssl_mode:
+        description: 'libpq sslmode for PostgreSQL connections (used when database_backend is postgres)'
+        type: string
+        required: false
+        default: 'require'
+      enable_in_cluster_postgres:
+        description: 'Test-only CI fallback: deploy in-cluster PostgreSQL in xmc-postgres (overrides postgres_ssl_mode to disable) when database_backend is postgres and no external GCP_POSTGRES_HOST is set'
+        type: boolean
+        required: false
+        default: false
     secrets:
       GCP_PROJECT_ID:
         required: false
@@ -94,6 +114,20 @@ on:
       GCP_GTS_KEY_ID:
         required: false
       GCP_GTS_HMAC_KEY:
+        required: false
+      GCP_POSTGRES_HOST:
+        required: false
+      GCP_POSTGRES_PORT:
+        required: false
+      GCP_POSTGRES_USER:
+        required: false
+      GCP_POSTGRES_PASSWORD:
+        required: false
+      GCP_POSTGRES_ESS_DATABASE:
+        required: false
+      GCP_POSTGRES_XID_DATABASE:
+        required: false
+      GCP_POSTGRES_SSL_MODE:
         required: false
 
   workflow_dispatch:
@@ -173,6 +207,54 @@ on:
         type: boolean
         required: false
         default: false
+      github_environment:
+        description: 'GitHub Actions environment providing deployment secrets'
+        type: string
+        required: false
+        default: 'xmc-nightly'
+      database_backend:
+        description: 'Database backend to deploy'
+        type: choice
+        required: false
+        default: 'spanner'
+        options:
+          - spanner
+          - postgres
+      postgres_host:
+        description: 'PostgreSQL host (optional override for GCP_POSTGRES_HOST secret)'
+        type: string
+        required: false
+        default: ''
+      postgres_port:
+        description: 'PostgreSQL port (default: 5432)'
+        type: string
+        required: false
+        default: '5432'
+      postgres_user:
+        description: 'PostgreSQL user (optional override for GCP_POSTGRES_USER secret)'
+        type: string
+        required: false
+        default: ''
+      postgres_ess_database:
+        description: 'PostgreSQL ESS database name (optional override for GCP_POSTGRES_ESS_DATABASE secret)'
+        type: string
+        required: false
+        default: ''
+      postgres_xid_database:
+        description: 'PostgreSQL XID database name (optional override for GCP_POSTGRES_XID_DATABASE secret)'
+        type: string
+        required: false
+        default: ''
+      postgres_ssl_mode:
+        description: 'libpq sslmode for PostgreSQL connections'
+        type: string
+        required: false
+        default: 'require'
+      enable_in_cluster_postgres:
+        description: 'Test-only CI fallback: deploy in-cluster PostgreSQL in xmc-postgres (overrides postgres_ssl_mode to disable) when database_backend is postgres and no external GCP_POSTGRES_HOST is set'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -182,7 +264,7 @@ jobs:
   deploy-to-gke:
     name: 'Deploy XMC to GKE'
     runs-on: 'ubuntu-latest'
-    environment: xmc-nightly
+    environment: ${{ inputs.github_environment || 'xmc-nightly' }}
     permissions:
       contents: read
       id-token: write
@@ -318,7 +400,21 @@ jobs:
           DASHBOARD_SERVICE_ENABLED: '${{ inputs.dashboard_service_deployment_enabled }}'
           ROD_ENABLED: '${{ inputs.rod_deployment_enabled }}'
           ENABLE_METRICS: '${{ inputs.enable_metrics }}'
+          DATABASE_BACKEND: "${{ inputs.database_backend || 'spanner' }}"
+          POSTGRES_HOST: '${{ inputs.postgres_host || secrets.GCP_POSTGRES_HOST }}'
+          POSTGRES_PORT: "${{ inputs.postgres_port || secrets.GCP_POSTGRES_PORT || '5432' }}"
+          POSTGRES_USER: '${{ inputs.postgres_user || secrets.GCP_POSTGRES_USER }}'
+          POSTGRES_PASSWORD: '${{ secrets.GCP_POSTGRES_PASSWORD }}'
+          POSTGRES_ESS_DATABASE: '${{ inputs.postgres_ess_database || secrets.GCP_POSTGRES_ESS_DATABASE }}'
+          POSTGRES_XID_DATABASE: '${{ inputs.postgres_xid_database || secrets.GCP_POSTGRES_XID_DATABASE }}'
+          POSTGRES_SSL_MODE: "${{ secrets.GCP_POSTGRES_SSL_MODE || inputs.postgres_ssl_mode || 'require' }}"
+          ENABLE_IN_CLUSTER_POSTGRES: '${{ inputs.enable_in_cluster_postgres }}'
         run: |
+          if [ "${DATABASE_BACKEND}" != "spanner" ] && [ "${DATABASE_BACKEND}" != "postgres" ]; then
+            echo "::error::Invalid database_backend '${DATABASE_BACKEND}'. Expected 'spanner' or 'postgres'."
+            exit 1
+          fi
+
           cat << EOF_YAML > deploy/ctk_v2/xmanager-cloud-deployment.yaml
           terraform_backend_defaults:
             type: gcs
@@ -351,7 +447,55 @@ jobs:
             health_service_deployment_enabled: ${HEALTH_SERVICE_ENABLED}
             dashboard_service_deployment_enabled: ${DASHBOARD_SERVICE_ENABLED}
             rod_deployment_enabled: ${ROD_ENABLED}
+            database_backend: "${DATABASE_BACKEND}"
           EOF_YAML
+
+          USE_IN_CLUSTER_POSTGRES="false"
+          if [ "${DATABASE_BACKEND}" = "postgres" ]; then
+            if [ -z "${POSTGRES_HOST}" ] && [ "${ENABLE_IN_CLUSTER_POSTGRES}" = "true" ]; then
+              USE_IN_CLUSTER_POSTGRES="true"
+              POSTGRES_HOST="postgres.xmc-postgres.svc.cluster.local"
+              POSTGRES_USER="${POSTGRES_USER:-xmc}"
+              POSTGRES_ESS_DATABASE="${POSTGRES_ESS_DATABASE:-xmc_ess}"
+              POSTGRES_XID_DATABASE="${POSTGRES_XID_DATABASE:-xmc_xid}"
+              # In-cluster postgres:16-alpine has no TLS configured; force disable
+              # regardless of any leftover GCP_POSTGRES_SSL_MODE secret or default input.
+              POSTGRES_SSL_MODE="disable"
+            fi
+            if [ -z "${POSTGRES_HOST}" ] || [ -z "${POSTGRES_USER}" ] || [ -z "${POSTGRES_PASSWORD}" ] || [ -z "${POSTGRES_ESS_DATABASE}" ] || [ -z "${POSTGRES_XID_DATABASE}" ]; then
+              echo "::error::PostgreSQL deployment requires GCP_POSTGRES_HOST, GCP_POSTGRES_USER, GCP_POSTGRES_PASSWORD, GCP_POSTGRES_ESS_DATABASE, and GCP_POSTGRES_XID_DATABASE (or enable_in_cluster_postgres=true with GCP_POSTGRES_PASSWORD)."
+              exit 1
+            fi
+            for pg_var in POSTGRES_USER POSTGRES_ESS_DATABASE POSTGRES_XID_DATABASE; do
+              pg_val="${!pg_var}"
+              if [[ "${pg_val}" == *$'\n'* ]] || ! [[ "${pg_val}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+                echo "::error::Invalid PostgreSQL identifier for ${pg_var}: expected ^[A-Za-z_][A-Za-z0-9_]*$."
+                exit 1
+              fi
+            done
+            if [ "${USE_IN_CLUSTER_POSTGRES}" = "true" ]; then
+              {
+                echo "NIGHTLY_POSTGRES_USER=${POSTGRES_USER}"
+                echo "NIGHTLY_POSTGRES_ESS_DATABASE=${POSTGRES_ESS_DATABASE}"
+                echo "NIGHTLY_POSTGRES_XID_DATABASE=${POSTGRES_XID_DATABASE}"
+              } >> "$GITHUB_ENV"
+            fi
+            if ! [[ "${POSTGRES_PORT}" =~ ^[0-9]+$ ]]; then
+              echo "::error::Invalid POSTGRES_PORT '${POSTGRES_PORT}'; expected a positive integer."
+              exit 1
+            fi
+            cat << EOF_PG >> deploy/ctk_v2/xmanager-cloud-deployment.yaml
+            postgres_host: "${POSTGRES_HOST}"
+            postgres_port: ${POSTGRES_PORT}
+            postgres_user: "${POSTGRES_USER}"
+            postgres_password: "${POSTGRES_PASSWORD}"
+            postgres_ess_database: "${POSTGRES_ESS_DATABASE}"
+            postgres_xid_database: "${POSTGRES_XID_DATABASE}"
+            postgres_ssl_mode: "${POSTGRES_SSL_MODE}"
+            run_postgres_migrations: true
+          EOF_PG
+          fi
+          echo "USE_IN_CLUSTER_POSTGRES=${USE_IN_CLUSTER_POSTGRES}" >> "$GITHUB_ENV"
 
           cat << EOF_PROFILE > "${RUNNER_TEMP}/xmc-profile-values.yaml"
           components:
@@ -364,6 +508,25 @@ jobs:
               parameters:
                 hpaMinReplicas: 1
           EOF_PROFILE
+
+      - name: 'Pre-Deploy In-Cluster Nightly PostgreSQL on Existing Cluster'
+        if: ${{ env.USE_IN_CLUSTER_POSTGRES == 'true' }}
+        env:
+          POSTGRES_USER: '${{ env.NIGHTLY_POSTGRES_USER }}'
+          POSTGRES_PASSWORD: '${{ secrets.GCP_POSTGRES_PASSWORD }}'
+          POSTGRES_ESS_DATABASE: '${{ env.NIGHTLY_POSTGRES_ESS_DATABASE }}'
+          POSTGRES_XID_DATABASE: '${{ env.NIGHTLY_POSTGRES_XID_DATABASE }}'
+        run: |
+          if describe_err="$(gcloud container clusters describe "xmc-${DEPLOYMENT_NAME}-${ENVIRONMENT}" --region="${REGION}" --project="${PROJECT_ID}" 2>&1 >/dev/null)"; then
+            gcloud container clusters get-credentials "xmc-${DEPLOYMENT_NAME}-${ENVIRONMENT}" --region="${REGION}" --project="${PROJECT_ID}"
+            python3 tools/nightly_tests/postgres/setup_nightly_postgres.py
+            echo "IN_CLUSTER_POSTGRES_READY=true" >> "$GITHUB_ENV"
+          elif printf '%s' "${describe_err}" | grep -qiE 'NOT_FOUND|404|not found'; then
+            echo "IN_CLUSTER_POSTGRES_READY=false" >> "$GITHUB_ENV"
+          else
+            echo "::error::Failed to inspect existing GKE cluster: ${describe_err}"
+            exit 1
+          fi
 
       - name: 'Pre-Deploy Metrics Addons on Existing Cluster'
         if: ${{ inputs.enable_metrics == true }}
@@ -378,15 +541,32 @@ jobs:
           fi
 
       - name: 'Execute GKE Deployment Pipeline'
+        env:
+          POSTGRES_USER: '${{ env.NIGHTLY_POSTGRES_USER }}'
+          POSTGRES_PASSWORD: '${{ secrets.GCP_POSTGRES_PASSWORD }}'
+          POSTGRES_ESS_DATABASE: '${{ env.NIGHTLY_POSTGRES_ESS_DATABASE }}'
+          POSTGRES_XID_DATABASE: '${{ env.NIGHTLY_POSTGRES_XID_DATABASE }}'
         run: |
           # Defer verification to the downstream 'Run Environment Health Verification'
           # step so that metrics addons (when enabled) are provisioned before health checks run.
-          python3 tools/dev_env/dev_env.py gke-deploy \
-            --config deploy/ctk_v2/xmanager-cloud-deployment.yaml \
-            --dns-project "${DNS_PROJECT_ID}" \
-            --dns-zone "${DNS_ZONE_NAME}" \
-            --profile-values "${RUNNER_TEMP}/xmc-profile-values.yaml" \
+          gke_deploy_args=(
+            --config deploy/ctk_v2/xmanager-cloud-deployment.yaml
+            --dns-project "${DNS_PROJECT_ID}"
+            --dns-zone "${DNS_ZONE_NAME}"
+            --profile-values "${RUNNER_TEMP}/xmc-profile-values.yaml"
             --skip-verification
+          )
+          if [ "${USE_IN_CLUSTER_POSTGRES}" = "true" ] && [ "${IN_CLUSTER_POSTGRES_READY:-false}" != "true" ]; then
+            # On first-time cluster creation, deploy infra + prereqs first so the
+            # test-only in-cluster PostgreSQL instance is ready before Helm installs
+            # xmc_app and runs PostgreSQL schema migrations.
+            python3 tools/dev_env/dev_env.py gke-deploy "${gke_deploy_args[@]}" --stop-after prereqs
+            gcloud container clusters get-credentials "xmc-${DEPLOYMENT_NAME}-${ENVIRONMENT}" --region="${REGION}" --project="${PROJECT_ID}"
+            python3 tools/nightly_tests/postgres/setup_nightly_postgres.py
+            python3 tools/dev_env/dev_env.py gke-deploy "${gke_deploy_args[@]}" --start-from app
+          else
+            python3 tools/dev_env/dev_env.py gke-deploy "${gke_deploy_args[@]}"
+          fi
 
       - name: 'Deploy Metrics Addons (ClickHouse & Redpanda)'
         if: ${{ inputs.enable_metrics == true }}
@@ -416,11 +596,14 @@ jobs:
           if gcloud container clusters describe "xmc-${DEPLOYMENT_NAME}-${ENVIRONMENT}" --region="${REGION}" --project="${PROJECT_ID}" &>/dev/null; then
             gcloud container clusters get-credentials "xmc-${DEPLOYMENT_NAME}-${ENVIRONMENT}" --region="${REGION}" --project="${PROJECT_ID}" || true
             kubectl get pods -n xmc -o wide > diagnostics/pods.txt || true
+            kubectl get jobs -n xmc -o wide > diagnostics/jobs.txt || true
             kubectl get pods -n xmc-metrics -o wide > diagnostics/pods-metrics.txt || true
+            kubectl get pods -n xmc-postgres -o wide > diagnostics/pods-postgres.txt || true
             kubectl describe pods -n xmc > diagnostics/describe-pods.txt || true
             kubectl describe pods -n xmc-metrics > diagnostics/describe-pods-metrics.txt || true
+            kubectl describe pods -n xmc-postgres > diagnostics/describe-pods-postgres.txt || true
             kubectl get gateway,httproute -n xmc -o yaml > diagnostics/gateway.txt || true
-            for ns in xmc xmc-metrics; do
+            for ns in xmc xmc-metrics xmc-postgres; do
               for pod in $(kubectl get pods -n "${ns}" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
                 {
                   echo "=== ${ns}/${pod} (current) ==="
@@ -438,6 +621,6 @@ jobs:
         if: failure()
         uses: 'actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1' # v4.6.1
         with:
-          name: 'deploy-gke-diagnostics'
+          name: 'deploy-gke-diagnostics-${{ inputs.environment }}'
           path: diagnostics/
           retention-days: 7

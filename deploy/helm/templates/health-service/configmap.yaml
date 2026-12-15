@@ -25,8 +25,6 @@ data:
   health_reconciler_url: "http://reconciler-svc:8080"
   {{- if .Values.logMonitorDeployment.enabled }}
   health_log_monitor_url: "http://log-monitor-service:8080"
-  {{- else }}
-  health_log_monitor_resource_name: {{ .Values.healthService.logMonitorResourceName | quote }}
   {{- end }}
   health_redis_addr: {{ .Values.redisAddr | quote }}
   health_observability_url: {{ .Values.healthService.observabilityUrl | quote }}

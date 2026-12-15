@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import os
 
+from test.e2e.lib.config import DatabaseBackend
 from test.e2e.lib.outcome import AttemptResult, HarnessResult, Outcome
 
 logger = logging.getLogger("xmc_e2e_runner")
@@ -27,11 +28,12 @@ logger = logging.getLogger("xmc_e2e_runner")
 _STEP_SUMMARY_ENV = "GITHUB_STEP_SUMMARY"
 
 
-def render_step_summary(result: HarnessResult) -> str:
+def render_step_summary(result: HarnessResult, db_backend: DatabaseBackend | None = None) -> str:
     """Renders the outcome, attempt count, failures, and duration as a markdown table.
 
     Args:
         result: Aggregate result of all harness attempts.
+        db_backend: Optional database backend to display in the summary heading.
 
     Returns:
         The markdown summary.
@@ -42,8 +44,13 @@ def render_step_summary(result: HarnessResult) -> str:
         if attempt.outcome is not Outcome.PASSED
     )
     outcome = result.outcome.name.lower().replace("_", " ")
+    heading = (
+        f"### XMC Headless E2E Summary ({db_backend.value})"
+        if db_backend is not None
+        else "### XMC Headless E2E Summary"
+    )
     return (
-        "### XMC Headless E2E Summary\n\n"
+        f"{heading}\n\n"
         "| Outcome | Attempts | Failed phase | Harness duration |\n"
         "| :--- | :--- | :--- | :--- |\n"
         f"| {outcome} | {len(result.attempts)} | {failures or 'none'} | "
@@ -51,20 +58,21 @@ def render_step_summary(result: HarnessResult) -> str:
     )
 
 
-def append_step_summary(result: HarnessResult) -> None:
+def append_step_summary(result: HarnessResult, db_backend: DatabaseBackend | None = None) -> None:
     """Appends the summary to the job summary file; does nothing outside GitHub Actions.
 
     Any error is logged rather than raised, so that reporting never changes the exit code.
 
     Args:
         result: Aggregate result of all harness attempts.
+        db_backend: Optional database backend to display in the summary heading.
     """
     path = os.environ.get(_STEP_SUMMARY_ENV)
     if not path:
         return
     try:
         with open(path, "a", encoding="utf-8") as summary_file:
-            summary_file.write(render_step_summary(result))
+            summary_file.write(render_step_summary(result, db_backend=db_backend))
     except Exception as exc:
         # Deliberately broad: the runner calls this outside any try block, and an unexpected
         # rendering or I/O error must not fail a run whose tests passed.

@@ -49,7 +49,6 @@ from tools.common.tool_utils import (
     log_info,
     parse_bool_flag,
     parse_positive_int,
-    parse_semver_prefix,
     parse_yaml_vars,
     positive_int_arg,
     run_command,
@@ -580,6 +579,26 @@ class TestConfigLoader(unittest.TestCase):
             load_and_validate_config(str(self.config_path))
         self.assertIn("value 'xmc-dev!' is invalid", str(cm.exception))
 
+    def test_load_and_validate_config_rejects_non_artifact_registry_uri(self):
+        gcr_yaml = self.valid_yaml.replace(
+            "us-central1-docker.pkg.dev/my-project/xmc",
+            "gcr.io/my-project/xmc",
+        )
+        self.config_path.write_text(gcr_yaml, encoding="utf-8")
+        with self.assertRaises(ValueError) as cm:
+            load_and_validate_config(str(self.config_path))
+        self.assertIn(
+            "Field 'image_registry' value 'gcr.io/my-project/xmc' is invalid", str(cm.exception)
+        )
+
+        subpath_yaml = self.valid_yaml.replace(
+            "us-central1-docker.pkg.dev/my-project/xmc",
+            "us-central1-docker.pkg.dev/my-project/xmc/subpath",
+        )
+        self.config_path.write_text(subpath_yaml, encoding="utf-8")
+        config = load_and_validate_config(str(self.config_path))
+        self.assertEqual(config.image_registry, "us-central1-docker.pkg.dev/my-project/xmc/subpath")
+
     @patch.dict(os.environ, {"PROJECT_ID": "env-project", "XMC_DEPLOYMENT_NAME": "env-deploy"})
     def test_load_and_validate_config_env_overrides(self):
         self.config_path.write_text(self.valid_yaml, encoding="utf-8")
@@ -587,22 +606,6 @@ class TestConfigLoader(unittest.TestCase):
         self.assertEqual(config.project_id, "env-project")
         self.assertEqual(config.deployment_name, "env-deploy")
         self.assertEqual(config.environment, "dev")
-
-    def test_load_and_validate_config_log_monitor_flag_yaml(self):
-        self.config_path.write_text(self.valid_yaml, encoding="utf-8")
-        default_config = load_and_validate_config(str(self.config_path))
-        self.assertTrue(default_config.log_monitor_deployment_enabled)
-
-        yaml_without_log_monitor = self.valid_yaml + "\n  log_monitor_deployment_enabled: false\n"
-        self.config_path.write_text(yaml_without_log_monitor, encoding="utf-8")
-        config = load_and_validate_config(str(self.config_path))
-        self.assertFalse(config.log_monitor_deployment_enabled)
-
-    @patch.dict(os.environ, {"LOG_MONITOR_DEPLOYMENT_ENABLED": "false"})
-    def test_load_and_validate_config_log_monitor_flag_env(self):
-        self.config_path.write_text(self.valid_yaml, encoding="utf-8")
-        config = load_and_validate_config(str(self.config_path))
-        self.assertFalse(config.log_monitor_deployment_enabled)
 
     def test_load_and_validate_config_database_backend_yaml_and_validation(self):
         self.config_path.write_text(self.valid_yaml, encoding="utf-8")
@@ -746,7 +749,7 @@ class TestBuildAndPushImages(unittest.TestCase):
     @patch("tools.common.tool_utils.run_command")
     def test_build_and_push_images_default(self, mock_run):
         build_and_push_images(self.valid_config)
-        self.assertEqual(mock_run.call_count, 12)
+        self.assertEqual(mock_run.call_count, 13)
         mock_run.assert_any_call(
             ["bazel", "run", "//cmd/actuator:actuator_image_push"],
             env={
@@ -765,6 +768,14 @@ class TestBuildAndPushImages(unittest.TestCase):
         )
         mock_run.assert_any_call(
             ["bazel", "run", "//cmd/rod_data_provider:rod_data_provider_image_push"],
+            env=ANY,
+        )
+        mock_run.assert_any_call(
+            [
+                "bazel",
+                "run",
+                "//internal/storage/postgres/migrations:postgres_migrator_image_push",
+            ],
             env=ANY,
         )
 
@@ -838,7 +849,8 @@ class TestComponentProfileAndFlags(unittest.TestCase):
             ["helm", "upgrade", "--install", "--reset-then-reuse-values", "xmc-profile"],
         )
         self.assertTrue(cmd[5].endswith("deploy/profiles/stable-2026a"))
-        self.assertEqual(cmd[6:], ["-n", "xmc", "--wait"])
+        self.assertEqual(cmd[6:], ["-n", "xmc"])
+        self.assertNotIn("--wait", cmd)
 
     @patch("tools.common.tool_utils.run_command")
     def test_deploy_component_profile_selected_profile(self, mock_run: MagicMock) -> None:
@@ -909,7 +921,7 @@ class TestComponentProfileAndFlags(unittest.TestCase):
             )
             deploy_component_profile(cfg)
             cmd = mock_run.call_args[0][0]
-            self.assertEqual(cmd[6:], ["-f", str(values_file), "-n", "tenant-a", "--wait"])
+            self.assertEqual(cmd[6:], ["-f", str(values_file), "-n", "tenant-a"])
 
     @patch("tools.common.tool_utils.run_command")
     def test_deploy_component_profile_unprotects_only_retired_disabled_crs(self, mock_run):
@@ -1265,7 +1277,7 @@ class TestComponentProfileAndFlags(unittest.TestCase):
             self.assertTrue(flag_files[0].endswith("/sanitized-values.json"))
             self.assertEqual(
                 upgrade_cmd[6:],
-                ["-f", flag_files[0], "-f", str(values_file), "-n", "tenant-a", "--wait"],
+                ["-f", flag_files[0], "-f", str(values_file), "-n", "tenant-a"],
             )
             self.assertEqual(captured_sanitized, {"components": {"clickhouse": {"enabled": True}}})
 
@@ -1315,15 +1327,6 @@ class TestComponentProfileAndFlags(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 deploy_component_profile(cfg)
             mock_run.assert_not_called()
-
-    def test_parse_semver_prefix(self):
-        self.assertEqual(parse_semver_prefix("v3.14.2+g0a1b2c"), (3, 14, 2))
-        self.assertEqual(parse_semver_prefix("v3.14"), (3, 14, 0))
-        self.assertEqual(parse_semver_prefix("3"), (3, 0, 0))
-        self.assertEqual(parse_semver_prefix("v3.14-rc1"), (3, 14, 0))
-        self.assertEqual(parse_semver_prefix("v3.14+build2"), (3, 14, 0))
-        with self.assertRaises(ValueError):
-            parse_semver_prefix("invalid")
 
     @patch("tools.common.tool_utils.run_command")
     def test_verify_helm_min_version(self, mock_run):

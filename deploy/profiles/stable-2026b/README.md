@@ -34,16 +34,16 @@ The meta-chart works exactly like [`stable-2026a`](../stable-2026a/README.md): t
 | `clickhouse` | `STABLE` | Metadata-only; same as [`stable-2026a`](../stable-2026a/components/clickhouse/README.md). |
 | `ingestion-gateway` | `STABLE` | Metadata-only; same as [`stable-2026a`](../stable-2026a/components/ingestion-gateway/README.md). |
 | `vizier` | `EXPERIMENTAL` | [`components/vizier`](components/vizier/README.md): 3P wrapper for a bring-your-own Open Source Vizier endpoint. |
-| `hpo` | `EXPERIMENTAL` | [`components/hpo`](components/hpo/README.md): `xmc-study-controller`, embedded in `xmc-bridge`. Requires `vizier` and `clickhouse`. |
+| `hpo` | `EXPERIMENTAL` | [`components/hpo`](components/hpo/README.md): `xmc-study-controller`, embedded in `xmc-bridge`. Requires `vizier` and `clickhouse` (and `dashboardServiceDeployment.enabled=true` for automatic `STUDY` parallel-coordinates chart provisioning). |
 
-[`rules.yaml`](rules.yaml) sets `staticChecks.allowExperimental: true`, so the `EXPERIMENTAL` components are allowed but ship disabled, and enabling one requires `acknowledgeExperimental: true`. Its compatibility matrix also requires `vizier` and `clickhouse` for `hpo`. `hpo` additionally accepts `imageTag` and `parameters.maxTrialBudget` (a positive int32).
+[`rules.yaml`](rules.yaml) sets `staticChecks.allowExperimental: true`, so the `EXPERIMENTAL` components are allowed but ship disabled, and enabling one requires `acknowledgeExperimental: true`. Its compatibility matrix also requires `vizier` and `clickhouse` for `hpo`. `hpo` additionally accepts `imageTag`, `parameters.maxTrialBudget` (a positive int32), and `parameters.studyControllerServiceAccount` (a Google service account email, or empty).
 
 A metadata-only component directory holds only `Chart.yaml`, `values.yaml` and `templates/component.yaml`, which labels the CR `xmc.dev/profile: stable-2026b`. For a 1P component (today `ingestion-gateway`), `xmc-bridge` installs the `xmc-cmp-<name>` workload from the `stable-2026a` chart of the same name, because [`charts.go`](charts.go) embeds only the charts this profile changes; it fails the upgrade if that chart's version differs from the Component's `spec.chartVersion`. `redpanda` and `clickhouse` are 3P wrappers with no `xmc-cmp-<name>` release, so only their CR differs. A test keeps the name and version of each metadata-only 1P `Chart.yaml` equal to its `stable-2026a` counterpart; to change a component, ship and embed its full chart here instead.
 
 ## Selecting the Profile
 
 - **dev_env:** pass `--profile stable-2026b --allow-preview-profile` to `dev_env.py gke-deploy` or `gke-upgrade` (see [`tools/dev_env/README.md`](../../../tools/dev_env/README.md)). Without `--allow-preview-profile`, dev_env refuses to install or switch to this preview profile before changing anything; once installed, it is kept (with a warning) without the flag. Without `--profile`, dev_env keeps the profile of the installed `xmc-profile` release (read from its chart name) and installs `stable-2026a` only when there is none, so switching always needs an explicit `--profile`.
-- **Helm:** install or upgrade the `xmc-profile` release from this directory, for example `helm upgrade --install --reset-then-reuse-values xmc-profile deploy/profiles/stable-2026b -n xmc -f profile-values.yaml --wait`.
+- **Helm:** install or upgrade the `xmc-profile` release from this directory, for example `helm upgrade --install --reset-then-reuse-values xmc-profile deploy/profiles/stable-2026b -n xmc -f profile-values.yaml` (then wait on enabled components with `kubectl wait --for=condition=Ready components.xmc.dev/<name> -n xmc`).
 
 ## Switching Between `stable-2026a` and `stable-2026b`
 

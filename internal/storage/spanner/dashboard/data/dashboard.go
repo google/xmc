@@ -161,15 +161,21 @@ type dashboardRow struct {
 }
 
 type chartRow struct {
-	ID          string    `spanner:"ChartId"`
-	Title       string    `spanner:"Title"`
-	Description string    `spanner:"Description"`
-	Xid         int64     `spanner:"Xid"`
-	Wid         int64     `spanner:"Wid"`
-	PlotLayout  []byte    `spanner:"PlotLayout"`
-	Owner       string    `spanner:"Owner"`
-	CreatedAt   time.Time `spanner:"CreatedAt"`
-	UpdatedAt   time.Time `spanner:"UpdatedAt"`
+	ID          string            `spanner:"ChartId"`
+	Title       string            `spanner:"Title"`
+	Description string            `spanner:"Description"`
+	Xid         int64             `spanner:"Xid"`
+	Wid         spanner.NullInt64 `spanner:"Wid"`
+	PlotLayout  []byte            `spanner:"PlotLayout"`
+	Owner       string            `spanner:"Owner"`
+	CreatedAt   time.Time         `spanner:"CreatedAt"`
+	UpdatedAt   time.Time         `spanner:"UpdatedAt"`
+}
+
+// widToNullInt64 maps Chart.wid to the Charts.Wid column, which is NULL for experiment-level charts
+// (wid 0).
+func widToNullInt64(wid int64) spanner.NullInt64 {
+	return spanner.NullInt64{Int64: wid, Valid: wid != 0}
 }
 
 type artifactChartRow struct {
@@ -249,9 +255,14 @@ func DashboardRowToProto(row *spanner.Row, chartIDs []string) (*dpb.Dashboard, e
 }
 
 // ChartProtoToInsertMutations creates Spanner mutations to insert a Chart and its PlotSpecs.
+//
+// The Charts row uses a strict Insert, so applying the mutations for an existing chart ID fails
+// with codes.AlreadyExists and, because all mutations commit together, writes no plot rows. Plot
+// rows reuse PlotSpecsToInsertMutations; the request validators reject duplicate PlotIds, so each
+// (ChartId, PlotId) row is written once.
 func ChartProtoToInsertMutations(chart *dpb.Chart) ([]*spanner.Mutation, error) {
 	if chart == nil {
-		return nil, fmt.Errorf("chart proto must not be nil")
+		return nil, fmt.Errorf("chart proto must not be nil: %w", grpcerr.ErrInvalidArgument)
 	}
 
 	xid, wid, chartID, err := validator.ValidateChartName(chart.GetName())
@@ -263,42 +274,27 @@ func ChartProtoToInsertMutations(chart *dpb.Chart) ([]*spanner.Mutation, error) 
 	if chartXid == 0 && xid > 0 {
 		chartXid = xid
 	}
-	chartWid := chart.GetWid()
-	if chartWid == 0 && wid > 0 {
-		chartWid = wid
-	}
+	chartWid := storagedata.ResolveChartWid(chart, wid)
 
 	var layoutBytes []byte
-	if chart.PlotLayout != nil {
+	if plotLayout := chart.GetPlotLayout(); plotLayout != nil {
 		var err error
-		layoutBytes, err = proto.Marshal(chart.PlotLayout)
+		layoutBytes, err = proto.Marshal(plotLayout)
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal plot layout: %w", err)
 		}
 	}
 
-	var mutations []*spanner.Mutation
-	m := spanner.InsertOrUpdate(dashboardschema.ChartsTableName, []string{
+	chartMut := spanner.Insert(dashboardschema.ChartsTableName, []string{
 		"ChartId", "Title", "Description", "Xid", "Wid", "PlotLayout", "Owner", "CreatedAt", "UpdatedAt",
 	}, []interface{}{
-		chartID, chart.GetTitle(), chart.GetDescription(), chartXid, chartWid, layoutBytes, "", spanner.CommitTimestamp, spanner.CommitTimestamp,
+		chartID, chart.GetTitle(), chart.GetDescription(), chartXid, widToNullInt64(chartWid), layoutBytes, "", spanner.CommitTimestamp, spanner.CommitTimestamp,
 	})
-	mutations = append(mutations, m)
-
-	for _, plot := range chart.Plots {
-		plotSpecBytes, err := proto.Marshal(plot)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal plot spec: %w", err)
-		}
-		mPlot := spanner.InsertOrUpdate(dashboardschema.ChartPlotsTableName, []string{
-			"ChartId", "PlotId", "Title", "PlotType", "PlotSpec",
-		}, []interface{}{
-			chartID, plot.PlotId, plot.Title, int64(plot.Type), plotSpecBytes,
-		})
-		mutations = append(mutations, mPlot)
+	plotMuts, err := PlotSpecsToInsertMutations(chartID, chart.GetPlots())
+	if err != nil {
+		return nil, err
 	}
-
-	return mutations, nil
+	return append([]*spanner.Mutation{chartMut}, plotMuts...), nil
 }
 
 // ChartRowToProto converts a Spanner Row into a Chart protobuf message.
@@ -353,17 +349,13 @@ func ChartRowToProto(row *spanner.Row, plots []*dpb.PlotSpec) (*dpb.Chart, error
 		}
 	}
 
-	name := validator.ConstructRootChartName(data.ID)
-	if data.Xid > 0 {
-		name = validator.ConstructWorkUnitChartName(data.Xid, data.Wid, data.ID)
-	}
-
+	wid := data.Wid.Int64 // 0 for a NULL Wid (experiment-level chart).
 	return &dpb.Chart{
-		Name:        name,
+		Name:        storagedata.ChartName(data.ID, data.Xid, wid),
 		Title:       data.Title,
 		Description: data.Description,
 		Xid:         data.Xid,
-		Wid:         data.Wid,
+		Wid:         wid,
 		Plots:       plots,
 		PlotLayout:  layout,
 		CreateTime:  timestamppb.New(data.CreatedAt),
@@ -397,7 +389,7 @@ func ChartProtoToUpdateMutation(chart *dpb.Chart) (*spanner.Mutation, error) {
 	return spanner.Update(dashboardschema.ChartsTableName, []string{
 		"ChartId", "Title", "Description", "Wid", "PlotLayout", "UpdatedAt",
 	}, []interface{}{
-		chartID, chart.GetTitle(), chart.GetDescription(), chart.GetWid(), layoutBytes, spanner.CommitTimestamp,
+		chartID, chart.GetTitle(), chart.GetDescription(), widToNullInt64(chart.GetWid()), layoutBytes, spanner.CommitTimestamp,
 	}), nil
 }
 

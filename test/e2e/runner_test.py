@@ -52,7 +52,7 @@ class TestMain(unittest.TestCase):
 
                 self.assertEqual(exit_code, expected_exit_code)
                 retry.assert_called_once_with(self.cfg, runner.run_attempt)
-                self.append_step_summary.assert_called_with(result)
+                self.append_step_summary.assert_called_with(result, db_backend=self.cfg.db_backend)
         self.controller.install_signal_handlers.assert_called()
 
     def test_returns_harness_error_for_unexpected_exception(self):

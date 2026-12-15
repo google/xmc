@@ -170,7 +170,7 @@ python3 tools/release/publish_release.py \
 | `--remote` | | `origin` | Git remote name |
 | `--dry-run` | | `false` | Validate inputs, commit resolution, and tag availability without creating tags or publishing |
 | `--skip-push` | | `false` | Skip pushing local tag to remote (passes `--verify-tag` to `gh release create`, requiring the tag to already exist on remote) |
-| `--draft` | | `false` | Create release as draft on GitHub |
+| `--draft` | | `false` | Create release as draft on GitHub (note: without `--skip-push`, pushing a bare SemVer tag still triggers `.github/workflows/release-pypi.yml`, which publishes immutable versions to PyPI via OSS Exit Gate) |
 | `--prerelease` | | `false` | Mark release as prerelease on GitHub |
 | `--force` | | `false` | Overwrite existing local or remote tag |
 
@@ -238,6 +238,7 @@ python3 tools/release/dispatch_and_watch.py \
 - [`github_release_client.py`](github_release_client.py): GitHub release creation client transports (`publish_via_gh_cli` and headless REST API fallback `publish_via_rest_api`).
 - [`models.py`](models.py): Strongly-typed dataclasses and TypedDicts for release metadata, commits, flag transitions, and publication results.
 - [`publish_release.py`](publish_release.py): CLI entrypoint orchestrating pre-flight validation, git tag lifecycle, and GitHub release publication.
+- [`pypi_release.py`](pypi_release.py): Pure-stdlib helper for `.github/workflows/release-pypi.yml` (canonical PEP 440 tag validation, `_version.py` stamping, built wheel/sdist verification, and explicit version-pinned OSS Exit Gate `manifest.json` generation).
 - [`semver_engine.py`](semver_engine.py): Semantic version calculation and release increment recommendation engine.
 - [`yaml_parser.py`](yaml_parser.py): Robust YAML AST parsing and indentation fallback scanner for extracting nested boolean configurations.
 
@@ -260,6 +261,7 @@ bazel test //tools/release:dispatch_and_watch_test \
   //tools/release:git_ops_test \
   //tools/release:github_release_client_test \
   //tools/release:publish_release_test \
+  //tools/release:pypi_release_test \
   //tools/release:semver_engine_test \
   //tools/release:yaml_parser_test
 ```

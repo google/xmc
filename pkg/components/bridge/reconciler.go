@@ -218,6 +218,8 @@ type ReconcileComponentInput struct {
 	Enabled bool
 	// ExistingObservedGeneration is the status.observedGeneration previously reported on the custom resource.
 	ExistingObservedGeneration int64
+	// ExistingState is the status.state previously reported on the custom resource.
+	ExistingState componentspb.ComponentState
 	// ExistingConditions contains conditions previously reported on the custom resource.
 	ExistingConditions []Condition
 	// ExistingAccess contains status.access previously reported on the custom resource.
@@ -783,8 +785,8 @@ func (r *Reconciler) ensure1PComponent(ctx context.Context, in ReconcileComponen
 		logging.Warn(ctx, "Failed to hydrate Helm state from cluster; continuing with CR status fallback", "name", in.Name, "namespace", in.Namespace, "err", err)
 	}
 	repair := r.helmManager.NeedsRepair(ref, in.Generation)
-	// A profile label change does not bump the generation, so it is checked separately.
-	if !repair && r.helmManager.IsComponentActuated(ref, in.Generation) && !r.helmManager.ProfileDrifted(ctx, ref, in.HelmOpts.Profile) {
+	// Profile label edits and embedded chart updates in new bridge images do not bump metadata.generation.
+	if !repair && r.helmManager.IsComponentActuated(ref, in.Generation) && !r.helmManager.ProfileDrifted(ctx, ref, in.HelmOpts.Profile) && !r.helmManager.ChartDrifted(ctx, ref, in.HelmOpts.Profile) {
 		logging.Debug(ctx, "1P component already actuated at current generation, skipping Helm upgrade", "name", in.Name, "generation", in.Generation)
 		return false, nil
 	}
@@ -959,6 +961,7 @@ func (r *Reconciler) ReconcileWithDependencies(ctx context.Context, obj *unstruc
 		IsDeleting:                 obj.GetDeletionTimestamp() != nil,
 		Enabled:                    enabled,
 		ExistingObservedGeneration: ParseObservedGenerationFromUnstructured(obj.Object["status"]),
+		ExistingState:              ParseStateFromUnstructured(obj.Object["status"]),
 		ExistingConditions:         ParseConditionsFromUnstructured(obj.Object["status"]),
 		ExistingAccess:             ParseAccessFromUnstructured(obj.Object["status"]),
 		HelmOpts:                   opts,

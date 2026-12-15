@@ -26,16 +26,18 @@
     >
       Smart resource finder
     </button>
-    <button
-      type="button"
-      class="subnav-tab"
-      data-testid="subnav-tab-resource-availability"
-      role="tab"
-      [attr.aria-selected]="activeTab() === TAB_RESOURCE_AVAILABILITY"
-      [class.active]="activeTab() === TAB_RESOURCE_AVAILABILITY"
-      (click)="setTab(TAB_RESOURCE_AVAILABILITY)"
-    >
-      Resource availability
-    </button>
+    @if (showResourceAvailability()) {
+      <button
+        type="button"
+        class="subnav-tab"
+        data-testid="subnav-tab-resource-availability"
+        role="tab"
+        [attr.aria-selected]="activeTab() === TAB_RESOURCE_AVAILABILITY"
+        [class.active]="activeTab() === TAB_RESOURCE_AVAILABILITY"
+        (click)="setTab(TAB_RESOURCE_AVAILABILITY)"
+      >
+        Resource availability
+      </button>
+    }
   </div>
 </div>

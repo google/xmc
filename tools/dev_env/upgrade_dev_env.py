@@ -534,17 +534,7 @@ def step_verify(config: UpgradeConfig) -> None:
     )
     wait_for_deployments_ready(config)
     log_info("Running verification script...")
-
-    env = {
-        "ENVIRONMENT": config.environment,
-        "REGION": config.region,
-        "PROJECT_ID": config.project_id,
-        "LOG_MONITOR_DEPLOYMENT_ENABLED": (
-            "true" if config.log_monitor_deployment_enabled else "false"
-        ),
-    }
-
-    run_command([sys.executable, "./deploy/ctk_v2/verify_xmc.py"], env=env)
+    run_command([sys.executable, "./deploy/ctk_v2/verify_xmc.py"])
     log_success("XMC environment upgrade to current repository branch state verified successfully.")
 
 
