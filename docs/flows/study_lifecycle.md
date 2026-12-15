@@ -16,8 +16,9 @@ profile values and actuation details.
 > `Health/Check`), serializes per-study execution under an advisory Redis lease lock,
 > authenticates to ESS with its Workload Identity Google ID token to re-read each ticked
 > experiment (`STUDY` + `ACTIVE` gate), and idempotently registers active studies in OSS Vizier via
-> `VizierService.CreateStudy`; trial suggestion/dispatch and ClickHouse orchestration are not yet
-> wired.
+> `VizierService.CreateStudy`. For studies with a `trial_template`, a prototype trial loop then
+> suggests, launches, and completes trials (see [Trial Loop (Prototype)](#trial-loop-prototype));
+> real objective measurement and ClickHouse orchestration are not yet wired.
 
 ---
 
@@ -173,6 +174,47 @@ flowchart TD
   returning `ErrInvalidStudyConfig`, `DelayedPromoter` may have already promoted the pre-armed
   tick (`cancelled == false`), causing that promoted tick to run once more after lease release
   (contended skip or one duplicate DLQ).
+
+### Trial Loop (Prototype)
+
+After `CreateStudy`, a study whose `study_config.trial_template` is set runs one stateless pass of
+the trial loop ([`worker/trials.go`](../../cmd/study_controller/worker/trials.go)) inside the same
+`60s` reconcile; studies without a template are only registered. Work units in ESS and trials in
+Vizier are the source of truth, so a repeated or interrupted pass converges:
+
+1. List every work unit of the study (`ListWorkUnits`, all pages) and every Vizier trial
+   (`ListTrials`).
+2. For each terminal work unit whose trial is not completed in Vizier, call `CompleteTrial`:
+   `COMPLETED` reports the objective metric with a placeholder value of `0` (OSS Vizier rejects a
+   completion without a measurement; reporting real metrics is out of scope), and `FAILED` or
+   `STOPPED` marks the trial infeasible.
+3. If the created work units reach `max_trial_budget`, set the launch state to `COMPLETED` once
+   every work unit is terminal (`UpdateExperimentLaunchState`), which ends the study.
+4. Otherwise compute `free = min(max_parallel_trials - running, max_trial_budget - created)`. If
+   `free > 0`, call `SuggestTrials` with client ID `study-{xid}` and a count of the trials not yet
+   completed plus `free`. Vizier returns the client's active trials first, so the controller skips
+   trials that already have a work unit and batch-creates up to `free` new ones
+   (`BatchCreateWorkUnits`, `trial_id` = Vizier trial ID, `parameters` = trial values, `executable`
+   = the template). Trials suggested before a crash but never launched are picked up again. If
+   Vizier suggests nothing new and no trial runs (e.g. an exhausted grid), the study is completed.
+
+The controller reaches `ListWorkUnits` and `UpdateExperimentLaunchState` through the ESS study
+controller fallback (see
+[STUDY Experiments](../../cmd/experiment_state_server/README.md#reading-studies--deployment-admission-getexperiment)).
+
+**Placeholder merge rule.** The stored work unit keeps the template. When the actuator builds the
+trial's JobSet ([`jobset_trial_parameters.go`](../../cmd/actuator/k8s_client/jobset_trial_parameters.go)),
+it substitutes every `${trial.<parameter_id>}` in the arguments of every container (primary, init,
+and sidecar) of every job if any argument has a placeholder; integral values render without a
+fractional part or exponent (`1024`, `1000000`). Otherwise a single-job template gets
+`--<parameter_id>=<value>` appended to its primary container, sorted by parameter ID. ESS rejects
+multi-job templates without placeholders at study creation. See the
+[HPO RL chain example](../../examples/hpo_rl_chain/README.md).
+
+> [!WARNING]
+> Prototype gaps: only PostgreSQL is supported end to end. Spanner stores `trial_template` as
+> unknown fields until the `StudyConfig` proto bundle is updated with the JobSet messages. Nothing
+> checks that a trial's executable matches the template, and the objective value is a placeholder.
 
 ---
 

@@ -95,6 +95,13 @@ unless:
   double bounds are finite. Categorical and discrete parameters have 1 to 1000 unique values.
   `LOG` and `REVERSE_LOG` scales require positive values, and categorical parameters take no scale.
 - `max_trial_budget` and `max_parallel_trials` are positive.
+- `trial_template`, when set, is a valid JobSet executable, as for `CreateWorkUnit`. Its container
+  `args_list` entries may reference parameters as `${trial.<parameter_id>}`; other `${...}` text is
+  passed through. A placeholder must name a study parameter, and once any placeholder is used every
+  parameter must be referenced. `${input.<name>}` is reserved and rejected. Placeholders in
+  `command`, `env`, `env_vars`, `docker_image`, or the deprecated `args` map are rejected. A template
+  with more than one job must use placeholders; a single-job template without placeholders gets
+  every parameter appended to its primary container as `--<parameter_id>=<value>`.
 
 A study requires the `hpo` component, which depends on `vizier` and `clickhouse`; `hpo` and `vizier`
 ship, disabled by default, in the [`stable-2026b` profile](../../deploy/profiles/stable-2026b/README.md). `CreateExperiment`
@@ -168,6 +175,13 @@ the experiment from storage directly and returns it (with `acls` unset) only whe
 `experiment_type == STUDY`, rejecting non-`STUDY` experiments with `PERMISSION_DENIED` (`NOT_FOUND`
 if the experiment does not exist). When the `hpo` component is missing, disabled, unacknowledged, or
 the parameter is empty, the XID error is returned (fail closed).
+
+`ListWorkUnits` ([`server/listworkunits.go`](server/listworkunits.go)) and
+`UpdateExperimentLaunchState` ([`server/updateexperimentlaunchstate.go`](server/updateexperimentlaunchstate.go))
+fall back to the same study controller check when the XID service does not authorize the caller
+(`READER` and `WRITER` respectively), so the controller can read a study's trial work units and
+complete the study. The fallback applies only to `STUDY` experiments; `UpdateExperimentLaunchState`
+returns the experiment to the controller with `acls` unset. Other callers keep the XID result.
 
 #### Creating Trials: `BatchCreateWorkUnits`
 
