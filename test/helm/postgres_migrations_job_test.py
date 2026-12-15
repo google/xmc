@@ -14,20 +14,21 @@
 
 """Helm template tests for the PostgreSQL schema migrations Job."""
 
+import re
 import unittest
 
-from chart_test_lib import render_template, require_helm
+from chart_test_lib import (
+    CA_KEY_REQUIRED_ERROR,
+    CA_SSL_MODE_ERROR,
+    POSTGRES_CA_MOUNT_RE,
+    POSTGRES_CA_VALUES,
+    POSTGRES_REQUIRED_VALUES,
+    REJECTED_CA_SSL_MODES,
+    render_template,
+    require_helm,
+)
 
 POSTGRES_MIGRATIONS_JOB_TEMPLATE = "templates/postgres/migrations-job.yaml"
-
-POSTGRES_REQUIRED_VALUES: dict[str, str] = {
-    "database.backend": "postgres",
-    "database.experimentalPostgres": "true",
-    "database.postgres.host": "pg.internal",
-    "database.postgres.user": "xmc_user",
-    "database.postgres.essDatabase": "ess_db",
-    "database.postgres.xidDatabase": "xid_db",
-}
 
 
 class PostgresMigrationsJobChartTest(unittest.TestCase):
@@ -149,41 +150,32 @@ class PostgresMigrationsJobChartTest(unittest.TestCase):
                 )
                 self.assertIn("automountServiceAccountToken: false", job)
                 self.assertEqual(job.count("readOnlyRootFilesystem: true"), 2)
-                self.assertEqual(job.count("mountPath: /etc/postgres-ca"), 2)
-                self.assertEqual(job.count("readOnly: true"), 2)
+                self.assertEqual(len(POSTGRES_CA_MOUNT_RE.findall(job)), 2)
                 self.assertIn('name: "postgres-ca"', job)
                 self.assertIn(f'key: "{expected_key}"', job)
                 self.assertIn("path: ca.crt", job)
 
-                init_section, main_section = job.split("      containers:\n", 1)
-                self.assertIn("mountPath: /etc/postgres-ca", init_section)
-                self.assertIn("mountPath: /etc/postgres-ca", main_section)
+                init_section, main_section = re.split(r"(?m)^\s+containers:\s*$", job, maxsplit=1)
+                self.assertRegex(init_section, POSTGRES_CA_MOUNT_RE)
+                self.assertRegex(main_section, POSTGRES_CA_MOUNT_RE)
 
     def test_migrations_job_rejects_invalid_ca_cert_config(self) -> None:
         """Migration Job fails rendering on empty caCertKey or non-verify sslMode with caCertConfigMap."""
         with self.assertRaises(RuntimeError) as empty_key:
             render_template(
                 POSTGRES_MIGRATIONS_JOB_TEMPLATE,
-                {
-                    **POSTGRES_REQUIRED_VALUES,
-                    "database.postgres.caCertConfigMap": "postgres-ca",
-                    "database.postgres.caCertKey": "",
-                },
+                {**POSTGRES_CA_VALUES, "database.postgres.caCertKey": ""},
             )
-        self.assertIn("caCertKey must be non-empty", str(empty_key.exception))
+        self.assertIn(CA_KEY_REQUIRED_ERROR, str(empty_key.exception))
 
-        for rejected_mode in ("disable", "allow", "prefer", "require", "invalid-mode"):
+        for rejected_mode in REJECTED_CA_SSL_MODES:
             with self.subTest(sslMode=rejected_mode):
                 with self.assertRaises(RuntimeError) as rejected:
                     render_template(
                         POSTGRES_MIGRATIONS_JOB_TEMPLATE,
-                        {
-                            **POSTGRES_REQUIRED_VALUES,
-                            "database.postgres.caCertConfigMap": "postgres-ca",
-                            "database.postgres.sslMode": rejected_mode,
-                        },
+                        {**POSTGRES_CA_VALUES, "database.postgres.sslMode": rejected_mode},
                     )
-                self.assertIn('"verify-full" or "verify-ca"', str(rejected.exception))
+                self.assertIn(CA_SSL_MODE_ERROR, str(rejected.exception))
 
 
 if __name__ == "__main__":

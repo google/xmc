@@ -48,9 +48,7 @@ spec:
             - key: tls.key
               path: tls.key
         {{- include "xmanager-cloud.gcpSecretsVolume" . | nindent 8 }}
-        {{- with (include "xmanager-cloud.postgresCaVolume" .) }}
-        {{- . | nindent 8 }}
-        {{- end }}
+        {{- include "xmanager-cloud.postgresCaVolume" . | nindent 8 }}
       containers:
       - name: experiment-state-server
         image: {{ .Values.ess_custom_image | quote }}
@@ -71,9 +69,7 @@ spec:
           - name: gcp-secrets-volume
             mountPath: /etc/gcp-secrets
             readOnly: true
-          {{- with (include "xmanager-cloud.postgresCaVolumeMount" .) }}
-          {{- . | nindent 10 }}
-          {{- end }}
+          {{- include "xmanager-cloud.postgresCaVolumeMount" . | nindent 10 }}
         ports:
         - containerPort: 50051
           name: grpc-port

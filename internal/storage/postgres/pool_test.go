@@ -22,6 +22,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -176,11 +177,13 @@ func TestParsePoolConfig_PGSSLROOTCERT(t *testing.T) {
 	}
 
 	tests := []struct {
-		name        string
-		sslMode     string
-		rootCertEnv string
-		wantErr     bool
-		wantServer  string
+		name          string
+		sslMode       string
+		rootCertEnv   string
+		wantErr       bool
+		wantErrIs     error
+		wantErrSubstr string
+		wantServer    string
 	}{
 		{
 			name:        "verify-full loads custom CA from PGSSLROOTCERT",
@@ -198,12 +201,14 @@ func TestParsePoolConfig_PGSSLROOTCERT(t *testing.T) {
 			sslMode:     "verify-full",
 			rootCertEnv: filepath.Join(t.TempDir(), "does-not-exist.crt"),
 			wantErr:     true,
+			wantErrIs:   os.ErrNotExist,
 		},
 		{
-			name:        "invalid PEM in PGSSLROOTCERT fails parsing",
-			sslMode:     "verify-full",
-			rootCertEnv: invalidPEMPath,
-			wantErr:     true,
+			name:          "invalid PEM in PGSSLROOTCERT fails parsing",
+			sslMode:       "verify-full",
+			rootCertEnv:   invalidPEMPath,
+			wantErr:       true,
+			wantErrSubstr: "unable to add CA to cert pool",
 		},
 	}
 
@@ -228,6 +233,12 @@ func TestParsePoolConfig_PGSSLROOTCERT(t *testing.T) {
 				}
 				if !errors.Is(err, grpcerr.ErrInvalidArgument) {
 					t.Errorf("errors.Is(%v, grpcerr.ErrInvalidArgument) = false, want true", err)
+				}
+				if tt.wantErrIs != nil && !errors.Is(err, tt.wantErrIs) {
+					t.Errorf("errors.Is(%v, %v) = false, want true", err, tt.wantErrIs)
+				}
+				if tt.wantErrSubstr != "" && !strings.Contains(err.Error(), tt.wantErrSubstr) {
+					t.Errorf("error = %q, want substring %q", err.Error(), tt.wantErrSubstr)
 				}
 				return
 			}

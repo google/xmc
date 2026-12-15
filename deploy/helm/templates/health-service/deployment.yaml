@@ -65,9 +65,7 @@ spec:
           configMap:
             name: db-config
             optional: true
-        {{- with (include "xmanager-cloud.postgresCaVolume" .) }}
-        {{- . | nindent 8 }}
-        {{- end }}
+        {{- include "xmanager-cloud.postgresCaVolume" . | nindent 8 }}
       containers:
       - name: health-service
         image: {{ .Values.health_service_custom_image | quote }}
@@ -103,9 +101,7 @@ spec:
           - name: db-config-volume
             mountPath: /config/db
             readOnly: true
-          {{- with (include "xmanager-cloud.postgresCaVolumeMount" .) }}
-          {{- . | nindent 10 }}
-          {{- end }}
+          {{- include "xmanager-cloud.postgresCaVolumeMount" . | nindent 10 }}
         ports:
         - containerPort: 8080
           name: http-port

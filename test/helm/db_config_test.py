@@ -17,7 +17,18 @@
 import re
 import unittest
 
-from chart_test_lib import render_chart, render_template, require_helm
+from chart_test_lib import (
+    CA_KEY_REQUIRED_ERROR,
+    CA_SSL_MODE_ERROR,
+    PGSSLROOTCERT_LINE,
+    POSTGRES_CA_MOUNT_RE,
+    POSTGRES_CA_VALUES,
+    POSTGRES_REQUIRED_VALUES,
+    REJECTED_CA_SSL_MODES,
+    render_chart,
+    render_template,
+    require_helm,
+)
 
 DB_CONFIG_TEMPLATE = "templates/db-config.yaml"
 POSTGRES_SECRET_TEMPLATE = "templates/postgres-secret.yaml"
@@ -59,17 +70,7 @@ ENABLE_OPTIONAL_DEPLOYMENTS: dict[str, str] = {
     "logMonitorDeployment.enabled": "true",
     "rodDeployment.enabled": "true",
 }
-
-# The PostgreSQL opt-in plus the settings that have no default and must be set when the backend is
-# postgres.
-POSTGRES_REQUIRED_VALUES: dict[str, str] = {
-    "database.backend": "postgres",
-    "database.experimentalPostgres": "true",
-    "database.postgres.host": "pg.internal",
-    "database.postgres.user": "xmc_user",
-    "database.postgres.essDatabase": "ess_db",
-    "database.postgres.xidDatabase": "xid_db",
-}
+DB_CONFIG_ENVFROM_RE = re.compile(r"(?m)^\s*- configMapRef:\s*\n\s*name: db-config$")
 
 
 def _annotation_checksum(manifest: str, annotation_key: str) -> str:
@@ -541,23 +542,20 @@ class DbConfigChartTest(unittest.TestCase):
             ),
         )
         baseline_values = {**ENABLE_OPTIONAL_DEPLOYMENTS, **POSTGRES_REQUIRED_VALUES}
+        baselines = {
+            template: db_config_checksum(render_template(template, baseline_values))
+            for template in WORKLOAD_DEPLOYMENTS
+        }
         for label, extra, expected_cm, expected_key in cases:
             values = {**baseline_values, **extra}
-            db_cfg = render_template(DB_CONFIG_TEMPLATE, values)
-            self.assertIn('PGSSLROOTCERT: "/etc/postgres-ca/ca.crt"', db_cfg)
+            with self.subTest(case=label, template=DB_CONFIG_TEMPLATE):
+                db_cfg = render_template(DB_CONFIG_TEMPLATE, values)
+                self.assertIn(PGSSLROOTCERT_LINE, db_cfg)
 
             for template in WORKLOAD_DEPLOYMENTS:
                 with self.subTest(case=label, template=template):
-                    baseline = render_template(template, baseline_values)
                     manifest = render_template(template, values)
-                    self.assertRegex(
-                        manifest,
-                        re.compile(
-                            r"(?m)^(?P<indent>[ \t]+)- name: postgres-ca\n"
-                            r"(?P=indent)  mountPath: /etc/postgres-ca\n"
-                            r"(?P=indent)  readOnly: true$",
-                        ),
-                    )
+                    self.assertRegex(manifest, POSTGRES_CA_MOUNT_RE)
                     self.assertRegex(
                         manifest,
                         re.compile(
@@ -565,10 +563,48 @@ class DbConfigChartTest(unittest.TestCase):
                             rf"\s+items:\n\s+- key: \"{re.escape(expected_key)}\"\n\s+path: ca\.crt",
                         ),
                     )
-                    self.assertNotEqual(
-                        db_config_checksum(baseline),
-                        db_config_checksum(manifest),
-                    )
+                    self.assertNotEqual(baselines[template], db_config_checksum(manifest))
+
+    def test_reconciler_combines_remote_k8s_and_postgres_ca_mounts(self) -> None:
+        """Reconciler renders remote-k8s, gac, and postgres-ca under single volumeMounts/volumes keys."""
+        cases = (
+            (
+                "remote-k8s-and-ca",
+                {**POSTGRES_CA_VALUES, "remoteK8s.enabled": "true"},
+                ("remote-k8s-config-volume", "/etc/remote-k8s"),
+            ),
+            (
+                "gac-remote-k8s-and-ca",
+                {
+                    **POSTGRES_CA_VALUES,
+                    "remoteK8s.enabled": "true",
+                    "googleApplicationCredentials": "/etc/gcp-secrets/key.json",
+                },
+                ("gcp-secrets-fallback", "remote-k8s-config-volume", "/etc/remote-k8s"),
+            ),
+        )
+        for label, values, expected_tokens in cases:
+            with self.subTest(case=label):
+                manifest = render_template("templates/reconciler/deployment.yaml", values)
+                self.assertEqual(manifest.count("volumeMounts:"), 1)
+                self.assertEqual(manifest.count("volumes:"), 1)
+                self.assertRegex(manifest, POSTGRES_CA_MOUNT_RE)
+                for token in expected_tokens:
+                    self.assertIn(token, manifest)
+
+    def test_every_db_config_consumer_mounts_postgres_ca_bundle(self) -> None:
+        """Chart-wide guard: every rendered pod loading db-config also mounts the postgres-ca bundle."""
+        rendered = render_chart({**ENABLE_OPTIONAL_DEPLOYMENTS, **POSTGRES_CA_VALUES})
+        consumers = [
+            doc for doc in rendered.split("\n---\n") if DB_CONFIG_ENVFROM_RE.search(doc) is not None
+        ]
+        # 8 DB-backed Deployments plus the PostgreSQL schema migrations Job.
+        self.assertGreaterEqual(len(consumers), len(WORKLOAD_DEPLOYMENTS) + 1)
+        for doc in consumers:
+            name_match = re.search(r"(?m)^  name:\s*(.+)$", doc)
+            doc_name = name_match.group(1).strip() if name_match else "unknown"
+            with self.subTest(resource=doc_name):
+                self.assertRegex(doc, POSTGRES_CA_MOUNT_RE)
 
     def test_postgres_ssl_mode_normalized_in_db_config(self) -> None:
         """POSTGRES_SSLMODE is trimmed and lowercased, defaulting empty/whitespace to verify-full."""
@@ -598,48 +634,28 @@ class DbConfigChartTest(unittest.TestCase):
             with self.subTest(sslMode=raw_mode):
                 db_cfg = render_template(
                     DB_CONFIG_TEMPLATE,
-                    {
-                        **POSTGRES_REQUIRED_VALUES,
-                        "database.postgres.caCertConfigMap": "postgres-ca",
-                        "database.postgres.sslMode": raw_mode,
-                    },
+                    {**POSTGRES_CA_VALUES, "database.postgres.sslMode": raw_mode},
                 )
                 self.assertIn(f'POSTGRES_SSLMODE: "{expected}"', db_cfg)
-                self.assertIn('PGSSLROOTCERT: "/etc/postgres-ca/ca.crt"', db_cfg)
+                self.assertIn(PGSSLROOTCERT_LINE, db_cfg)
 
     def test_postgres_ca_cert_rejects_empty_key_and_non_verify_ssl_modes(self) -> None:
         """Setting caCertConfigMap rejects empty caCertKey or sslMode outside verify-full/verify-ca."""
         for bad_key in ("", "   ", "null"):
-            values = {
-                **POSTGRES_REQUIRED_VALUES,
-                "database.postgres.caCertConfigMap": "postgres-ca",
-                "database.postgres.caCertKey": bad_key,
-            }
+            values = {**POSTGRES_CA_VALUES, "database.postgres.caCertKey": bad_key}
             for template in (DB_CONFIG_TEMPLATE, WORKLOAD_DEPLOYMENTS[0]):
                 with self.subTest(caCertKey=bad_key, template=template):
                     with self.assertRaises(RuntimeError) as raised:
                         render_template(template, values)
-                    self.assertIn("caCertKey must be non-empty", str(raised.exception))
+                    self.assertIn(CA_KEY_REQUIRED_ERROR, str(raised.exception))
 
-        for rejected_mode in (
-            "disable",
-            "DISABLE",
-            " disable ",
-            "allow",
-            "prefer",
-            "require",
-            "invalid-mode",
-        ):
-            values = {
-                **POSTGRES_REQUIRED_VALUES,
-                "database.postgres.caCertConfigMap": "postgres-ca",
-                "database.postgres.sslMode": rejected_mode,
-            }
+        for rejected_mode in REJECTED_CA_SSL_MODES:
+            values = {**POSTGRES_CA_VALUES, "database.postgres.sslMode": rejected_mode}
             for template in (DB_CONFIG_TEMPLATE, WORKLOAD_DEPLOYMENTS[0]):
                 with self.subTest(sslMode=rejected_mode, template=template):
                     with self.assertRaises(RuntimeError) as raised:
                         render_template(template, values)
-                    self.assertIn('"verify-full" or "verify-ca"', str(raised.exception))
+                    self.assertIn(CA_SSL_MODE_ERROR, str(raised.exception))
 
 
 if __name__ == "__main__":
