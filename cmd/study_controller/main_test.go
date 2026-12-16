@@ -110,6 +110,37 @@ func TestRun_RejectsInvalidInput(t *testing.T) {
 	}
 }
 
+func TestNewObjectiveReader(t *testing.T) {
+	errGetter := errors.New("no kubeconfig")
+	errSecrets := errors.New("no clientset")
+	getter := func() (crreader.Getter, error) { return &crreadertest.FakeGetter{}, nil }
+	secrets := func() (crreader.SecretReader, error) { return &crreadertest.FakeSecretReader{}, nil }
+	tests := []struct {
+		name       string
+		newGetter  func() (crreader.Getter, error)
+		newSecrets func() (crreader.SecretReader, error)
+		wantErr    error
+	}{
+		{name: "builds the reader", newGetter: getter, newSecrets: secrets},
+		{name: "getter error", newGetter: func() (crreader.Getter, error) { return nil, errGetter }, newSecrets: secrets, wantErr: errGetter},
+		{name: "secret reader error", newGetter: getter, newSecrets: func() (crreader.SecretReader, error) { return nil, errSecrets }, wantErr: errSecrets},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := newObjectiveReader("xmc", tc.newGetter, tc.newSecrets)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("newObjectiveReader() error = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantErr == nil && r == nil {
+				t.Fatal("newObjectiveReader() = nil reader, want one")
+			}
+			if r != nil {
+				_ = r.Close()
+			}
+		})
+	}
+}
+
 func TestRun_CancelledContextExitsZero(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

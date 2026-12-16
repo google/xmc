@@ -47,6 +47,9 @@ type fakeTrialServer struct {
 	completeReqs []*vizierpb.CompleteTrialRequest
 	setStateErr  error
 	setStateReqs []*vizierpb.SetStudyStateRequest
+	studyState   vizierpb.Study_State
+	getStudyErr  error
+	getStudyReqs []*vizierpb.GetStudyRequest
 }
 
 func (s *fakeTrialServer) ListTrials(_ context.Context, req *vizierpb.ListTrialsRequest) (*vizierpb.ListTrialsResponse, error) {
@@ -84,6 +87,16 @@ func (s *fakeTrialServer) SetStudyState(_ context.Context, req *vizierpb.SetStud
 		return nil, s.setStateErr
 	}
 	return &vizierpb.Study{State: req.GetState()}, nil
+}
+
+func (s *fakeTrialServer) GetStudy(_ context.Context, req *vizierpb.GetStudyRequest) (*vizierpb.Study, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.getStudyReqs = append(s.getStudyReqs, proto.Clone(req).(*vizierpb.GetStudyRequest))
+	if s.getStudyErr != nil {
+		return nil, s.getStudyErr
+	}
+	return &vizierpb.Study{Name: req.GetName(), State: s.studyState}, nil
 }
 
 func newTrialEngine(t *testing.T, srv *fakeTrialServer) *Engine {
@@ -298,6 +311,41 @@ func TestEngine_TrialMethodsRejectNilEngine(t *testing.T) {
 	}
 	if err := e.CompleteStudy(ctx, 1); err == nil {
 		t.Error("(*Engine)(nil).CompleteStudy() = nil, want error")
+	}
+	if _, err := e.IsStudyCompleted(ctx, 1); err == nil {
+		t.Error("(*Engine)(nil).IsStudyCompleted() = nil, want error")
+	}
+}
+
+func TestEngine_IsStudyCompleted(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		state    vizierpb.Study_State
+		rpcErr   error
+		want     bool
+		wantCode codes.Code
+	}{
+		{name: "active", state: vizierpb.Study_ACTIVE},
+		{name: "completed", state: vizierpb.Study_COMPLETED, want: true},
+		{name: "rpc error", rpcErr: status.Error(codes.Unavailable, "down"), wantCode: codes.Unavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			srv := &fakeTrialServer{studyState: tt.state, getStudyErr: tt.rpcErr}
+			got, err := newTrialEngine(t, srv).IsStudyCompleted(context.Background(), 42)
+			if status.Code(err) != tt.wantCode {
+				t.Fatalf("IsStudyCompleted() error = %v, want code %v", err, tt.wantCode)
+			}
+			if got != tt.want {
+				t.Errorf("IsStudyCompleted() = %v, want %v", got, tt.want)
+			}
+			want := []*vizierpb.GetStudyRequest{{Name: "owners/xmc/studies/study-42"}}
+			if diff := cmp.Diff(want, srv.getStudyReqs, protocmp.Transform()); diff != "" {
+				t.Errorf("GetStudy requests mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 

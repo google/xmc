@@ -98,13 +98,20 @@ func listenAndServe(ctx context.Context, cfg config.Config) error {
 	}()
 	consumerClient := worker.NewRedisConsumer(cfg.RedisAddr)
 	scheduler := redisclient.NewDelayedPublisherWithClient(consumerClient.Client, constants.RedisStudyReconcileStream)
+	// The objective reader is created with the reconciler, once Vizier is resolved, and closed on
+	// shutdown.
+	var objectives *objective.ClickHouseReader
+	defer func() {
+		if objectives != nil {
+			_ = objectives.Close()
+		}
+	}()
 	newReconciler := func(vc *vizier.Client) (worker.ReconcileFunc, error) {
 		engine, err := vizier.NewEngine(vc)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create Vizier engine: %w", err)
 		}
-		objectives, err := newObjectiveReader(cfg.ComponentsNamespace)
-		if err != nil {
+		if objectives, err = newObjectiveReader(cfg.ComponentsNamespace, crreader.NewK8sGetter, crreader.NewK8sSecretReader); err != nil {
 			return nil, err
 		}
 		return worker.NewESSReconciler(essClient, objectives, engine, scheduler)
@@ -184,13 +191,13 @@ func closeRedisClient(ctx context.Context, client *redisclient.ConsumerClient) {
 }
 
 // newObjectiveReader returns the reader of trial objectives from the ClickHouse that the clickhouse
-// Component CR in ns describes, using in-cluster Kubernetes clients.
-func newObjectiveReader(ns string) (*objective.ClickHouseReader, error) {
-	getter, err := crreader.NewK8sGetter()
+// Component CR in ns describes, with Kubernetes clients from newGetter and newSecrets.
+func newObjectiveReader(ns string, newGetter func() (crreader.Getter, error), newSecrets func() (crreader.SecretReader, error)) (*objective.ClickHouseReader, error) {
+	getter, err := newGetter()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create component getter for ClickHouse: %w", err)
 	}
-	secrets, err := crreader.NewK8sSecretReader()
+	secrets, err := newSecrets()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create secret reader for ClickHouse: %w", err)
 	}

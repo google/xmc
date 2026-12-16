@@ -126,6 +126,19 @@ func (e *Engine) CompleteStudy(ctx context.Context, xid int64) error {
 	return nil
 }
 
+// IsStudyCompleted reports whether the Vizier study for xid is COMPLETED. A completed study is
+// immutable, so SuggestTrials would fail on it.
+func (e *Engine) IsStudyCompleted(ctx context.Context, xid int64) (bool, error) {
+	if e == nil || e.client == nil {
+		return false, errors.New("vizier engine is not initialized")
+	}
+	s, err := e.client.GetStudy(ctx, &vizierpb.GetStudyRequest{Name: studyResourceName(xid)}, grpc.WaitForReady(true))
+	if err != nil {
+		return false, fmt.Errorf("vizier get study (code=%s): %w", status.Code(err), err)
+	}
+	return s.GetState() == vizierpb.Study_COMPLETED, nil
+}
+
 // fromVizierTrials converts Vizier trials to engine trials.
 func fromVizierTrials(trials []*vizierpb.Trial) []study.Trial {
 	out := make([]study.Trial, 0, len(trials))

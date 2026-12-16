@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,20 +77,22 @@ const reportedObjective = 0.5
 // testNow is the clock of the trial loop in tests.
 var testNow = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 
-// fakeObjectives serves objectives per work unit ID and records the work units read.
+// fakeObjectives serves objectives per work unit execution and records the executions read.
 type fakeObjectives struct {
 	// missing lists the work unit IDs that never reported the objective.
 	missing map[int64]bool
-	err     error
-	reads   []string
+	// reported, when set, lists the only {work unit, execution} pairs that reported the objective.
+	reported map[[2]int64]bool
+	err      error
+	reads    []string
 }
 
-func (f *fakeObjectives) LatestObjective(_ context.Context, xid, wid int64, metric string) (float64, bool, error) {
-	f.reads = append(f.reads, fmt.Sprintf("%d/%d/%s", xid, wid, metric))
+func (f *fakeObjectives) LatestObjective(_ context.Context, xid, wid, eid int64, metric string) (float64, bool, error) {
+	f.reads = append(f.reads, fmt.Sprintf("%d/%d/%d/%s", xid, wid, eid, metric))
 	if f.err != nil {
 		return 0, false, f.err
 	}
-	if f.missing[wid] {
+	if f.missing[wid] || (f.reported != nil && !f.reported[[2]int64{wid, eid}]) {
 		return 0, false, nil
 	}
 	return reportedObjective, true, nil
@@ -120,6 +123,9 @@ type fakeTrialEngine struct {
 	// studyCompleteErr is returned by CompleteStudy, and studyCompletes counts its calls.
 	studyCompleteErr error
 	studyCompletes   int
+	// engineCompleted is what IsStudyCompleted reports, and stateErr its error.
+	engineCompleted bool
+	stateErr        error
 }
 
 func (f *fakeTrialEngine) ListTrials(_ context.Context, xid int64) ([]study.Trial, error) {
@@ -154,24 +160,39 @@ func (f *fakeTrialEngine) CompleteStudy(_ context.Context, xid int64) error {
 	return f.studyCompleteErr
 }
 
-// countingScheduler counts delayed tick scheduling and cancellation.
+func (f *fakeTrialEngine) IsStudyCompleted(_ context.Context, xid int64) (bool, error) {
+	f.xids = append(f.xids, xid)
+	return f.engineCompleted, f.stateErr
+}
+
+// countingScheduler records delayed tick scheduling and cancellation.
 type countingScheduler struct {
 	adds    int
 	cancels int
+	// scheduled records "<delay>|<dedup key>" and payloads the payload per scheduled tick;
+	// cancelled records the dedup keys of cancelled ticks.
+	scheduled []string
+	payloads  []string
+	cancelled []string
 }
 
-func (s *countingScheduler) AddDelayedMessage(context.Context, string, time.Duration, string) (bool, error) {
+func (s *countingScheduler) AddDelayedMessage(_ context.Context, data string, delay time.Duration, dedupKey string) (bool, error) {
 	s.adds++
+	s.scheduled = append(s.scheduled, fmt.Sprintf("%s|%s", delay, dedupKey))
+	s.payloads = append(s.payloads, data)
 	return true, nil
 }
 
-func (s *countingScheduler) PostponeDelayedMessage(context.Context, string, time.Duration, string) (bool, error) {
+func (s *countingScheduler) PostponeDelayedMessage(_ context.Context, data string, delay time.Duration, dedupKey string) (bool, error) {
 	s.adds++
+	s.scheduled = append(s.scheduled, fmt.Sprintf("%s|%s", delay, dedupKey))
+	s.payloads = append(s.payloads, data)
 	return true, nil
 }
 
-func (s *countingScheduler) CancelDelayedMessage(context.Context, string) (bool, error) {
+func (s *countingScheduler) CancelDelayedMessage(_ context.Context, dedupKey string) (bool, error) {
 	s.cancels++
+	s.cancelled = append(s.cancelled, dedupKey)
 	return true, nil
 }
 
@@ -190,10 +211,14 @@ func doneTrial(id string) study.Trial {
 }
 
 func trialWorkUnit(id string, state spb.WorkUnitStatus_WorkUnitState) *spb.WorkUnit {
+	name := "experiments/42/workUnits/" + id
 	return &spb.WorkUnit{
-		Name:                     "experiments/42/workUnits/" + id,
-		TrialId:                  id,
-		CurrentWorkUnitExecution: &spb.WorkUnitExecution{Status: &spb.WorkUnitStatus{State: state}},
+		Name:    name,
+		TrialId: id,
+		CurrentWorkUnitExecution: &spb.WorkUnitExecution{
+			Name:   name + "/executions/1",
+			Status: &spb.WorkUnitStatus{State: state},
+		},
 	}
 }
 
@@ -549,6 +574,15 @@ func TestESSReconciler_CompletedStudyCancelsTick(t *testing.T) {
 	}
 	if sched.adds != 1 || sched.cancels != 1 {
 		t.Errorf("tick adds = %d, cancels = %d, want 1 and 1", sched.adds, sched.cancels)
+	}
+	if diff := cmp.Diff([]string{"10s|42"}, sched.scheduled); diff != "" {
+		t.Errorf("scheduled ticks mismatch (-want +got):\n%s", diff)
+	}
+	if len(sched.payloads) != 1 || !strings.Contains(sched.payloads[0], `"experiments/42"`) {
+		t.Errorf("tick payloads = %v, want one naming experiments/42", sched.payloads)
+	}
+	if diff := cmp.Diff([]string{"42"}, sched.cancelled); diff != "" {
+		t.Errorf("cancelled ticks mismatch (-want +got):\n%s", diff)
 	}
 	if diff := cmp.Diff([]spb.ExperimentStatus_LaunchState{spb.ExperimentStatus_COMPLETED}, ess.launch); diff != "" {
 		t.Errorf("launch state updates mismatch (-want +got):\n%s", diff)

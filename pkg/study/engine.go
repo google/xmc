@@ -55,6 +55,9 @@ type StudyEngine interface {
 	CompleteTrial(ctx context.Context, xid int64, trialID string, outcome TrialOutcome) error
 	// CompleteStudy marks the study identified by xid completed in the engine. It is idempotent.
 	CompleteStudy(ctx context.Context, xid int64) error
+	// IsStudyCompleted reports whether the study identified by xid is completed in the engine, after
+	// which it accepts no new trials.
+	IsStudyCompleted(ctx context.Context, xid int64) (bool, error)
 }
 
 // TrialOutcome is the result of a trial that the engine records.

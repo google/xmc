@@ -31,9 +31,9 @@ const objectiveReportGrace = 2 * time.Minute
 
 // ObjectiveReader reads the objective that a trial work unit reported to the metrics store.
 type ObjectiveReader interface {
-	// LatestObjective returns the value of metric that work unit workUnitID of experiment xid
-	// reported last, and false when it never reported the metric.
-	LatestObjective(ctx context.Context, xid, workUnitID int64, metric string) (float64, bool, error)
+	// LatestObjective returns the value of metric that execution executionID of work unit workUnitID
+	// of experiment xid reported last, and false when it never reported the metric.
+	LatestObjective(ctx context.Context, xid, workUnitID, executionID int64, metric string) (float64, bool, error)
 }
 
 // trialOutcomeReader decides the engine outcome of terminal trial work units.
@@ -52,18 +52,21 @@ func (r trialOutcomeReader) outcome(ctx context.Context, wu *spb.WorkUnit, metri
 	if state != spb.WorkUnitStatus_COMPLETED {
 		return infeasibleOutcome(metric, "trial work unit ended %s", state), true, nil
 	}
-	xid, wid, err := validator.ValidateWorkUnitName(wu.GetName())
+	execution := wu.GetCurrentWorkUnitExecution()
+	xid, wid, eid, err := validator.ValidateWorkUnitExecutionName(execution.GetName())
 	if err != nil {
-		return study.TrialOutcome{}, false, fmt.Errorf("trial work unit name %q: %w", wu.GetName(), err)
+		return study.TrialOutcome{}, false, fmt.Errorf("trial work unit execution name %q: %w", execution.GetName(), err)
 	}
-	value, found, err := r.objectives.LatestObjective(ctx, xid, wid, metric)
+	// Only the current execution counts: a restarted work unit must not report the objective of an
+	// earlier execution.
+	value, found, err := r.objectives.LatestObjective(ctx, xid, wid, eid, metric)
 	if err != nil {
-		return study.TrialOutcome{}, false, fmt.Errorf("read objective of %s: %w", wu.GetName(), err)
+		return study.TrialOutcome{}, false, fmt.Errorf("read objective of %s: %w", execution.GetName(), err)
 	}
 	if found {
 		return study.TrialOutcome{ObjectiveMetricID: metric, ObjectiveValue: value}, true, nil
 	}
-	completed := wu.GetCurrentWorkUnitExecution().GetCompleteTime()
+	completed := execution.GetCompleteTime()
 	if completed != nil && r.now().Sub(completed.AsTime()) < objectiveReportGrace {
 		return study.TrialOutcome{}, false, nil
 	}

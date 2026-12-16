@@ -91,6 +91,15 @@ func (l trialLoop) reconcile(ctx context.Context, xid int64, exp *spb.Experiment
 	if exp.GetStatus().GetLaunchState() != spb.ExperimentStatus_LAUNCHING {
 		return false, nil
 	}
+	engineDone, err := l.engine.IsStudyCompleted(ctx, xid)
+	if err != nil {
+		return false, err
+	}
+	if engineDone {
+		// A previous reconcile completed the engine study but not the ESS study (e.g. it crashed
+		// or ESS failed in between). The engine study is immutable, so finish the ESS side only.
+		return true, l.completeStudy(ctx, xid, exp)
+	}
 	snap := snapshotTrials(workUnits)
 	if snap.created >= int(cfg.GetMaxTrialBudget()) {
 		return l.completeStudyWhenSettled(ctx, xid, exp, snap, done)

@@ -34,11 +34,14 @@ go_test(
     name = "objective_test",
     srcs = ["clickhouse_test.go"],
     embed = [":objective"],
+    # The reader is shared across concurrent reconciles.
+    race = "on",
     deps = [
         "//pkg/clickhouse/componentconfig",
         "//pkg/components/crreader/crreadertest",
         "@com_github_google_go_cmp//cmp",
         "@io_k8s_apimachinery//pkg/api/errors",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1/unstructured",
         "@io_k8s_apimachinery//pkg/runtime/schema",
     ],
 )

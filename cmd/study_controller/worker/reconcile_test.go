@@ -112,10 +112,12 @@ func (f *fakeStudyEngine) ListTrials(context.Context, int64) ([]study.Trial, err
 
 func (f *fakeStudyEngine) CompleteStudy(context.Context, int64) error { return nil }
 
+func (f *fakeStudyEngine) IsStudyCompleted(context.Context, int64) (bool, error) { return false, nil }
+
 // noObjectives is an ObjectiveReader for studies whose trials never complete.
 type noObjectives struct{}
 
-func (noObjectives) LatestObjective(context.Context, int64, int64, string) (float64, bool, error) {
+func (noObjectives) LatestObjective(context.Context, int64, int64, int64, string) (float64, bool, error) {
 	return 0, false, nil
 }
 
