@@ -263,7 +263,10 @@ def resolve_venv_site_packages(venv_python: Path) -> Path:
         capture_output=True,
         text=True,
     )
-    return Path(res.stdout.strip().splitlines()[-1].strip())
+    lines = res.stdout.strip().splitlines()
+    if not lines or not lines[-1].strip():
+        error_exit(f"Could not resolve site-packages directory for {venv_python}.")
+    return Path(lines[-1].strip())
 
 
 def cleanup_stale_bundled_packages(site_packages: Path, repo_root: Path = REPO_ROOT) -> None:
