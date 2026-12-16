@@ -17,8 +17,8 @@ profile values and actuation details.
 > authenticates to ESS with its Workload Identity Google ID token to re-read each ticked
 > experiment (`STUDY` + `ACTIVE` gate), and idempotently registers active studies in OSS Vizier via
 > `VizierService.CreateStudy`. For studies with a `trial_template`, a prototype trial loop then
-> suggests, launches, and completes trials (see [Trial Loop (Prototype)](#trial-loop-prototype));
-> real objective measurement and ClickHouse orchestration are not yet wired.
+> suggests, launches, and completes trials with the objective that each trial reported, read from
+> ClickHouse (see [Trial Loop (Prototype)](#trial-loop-prototype)).
 
 ---
 
@@ -80,7 +80,8 @@ flowchart LR
     SC -->|"GetExperiment(experiments/{xid})<br/>(WI GSA Google ID token)"| ESS
     SC -->|"Trial loop (trial_template set):<br/>ListWorkUnits, BatchCreateWorkUnits,<br/>UpdateExperimentLaunchState(COMPLETED)"| ESS
     SC -->|"CreateStudy(owners/xmc, study-{xid})<br/>& /readyz Health/Check"| Viz
-    SC -->|"Trial loop: ListTrials, SuggestTrials<br/>(client study-{xid}), CompleteTrial"| Viz
+    SC -->|"Trial loop: ListTrials, SuggestTrials<br/>(client study-{xid}), CompleteTrial,<br/>SetStudyState(COMPLETED)"| Viz
+    SC -->|"Trial loop: latest objective per<br/>completed work unit (Component CR + Secret)"| CH
     SC -.->|"Invalid payload / invalid study /<br/>exhausted retries"| DLQ
 
     Client -->|"ListCharts / getData<br/>(experiments/{xid}/charts/...)"| DS
@@ -136,10 +137,10 @@ flowchart TD
     Sched -->|"Scheduled or already pending"| VizCreate["VizierService.CreateStudy<br/>(owners/xmc, display_name=study-{xid})"]
     VizCreate -->|"OK (created or existing)"| Trials{"trial_template set?"}
     Trials -->|"No"| Ok["Log registered study<br/>release lease (2s detached)<br/>schedule 10s (Postpone 75s on release err) -> reconciled + XACK"]
-    Trials -->|"Yes"| Loop["reconcileTrials: ListWorkUnits + ListTrials,<br/>CompleteTrial for terminal work units,<br/>SuggestTrials + BatchCreateWorkUnits while LAUNCHING"]
+    Trials -->|"Yes"| Loop["reconcileTrials: ListWorkUnits + ListTrials,<br/>CompleteTrial with the ClickHouse objective (or infeasible),<br/>SuggestTrials + BatchCreateWorkUnits while LAUNCHING"]
     Loop -->|"Trials launched or waiting"| Ok
-    Loop -->|"Budget used and all terminal,<br/>or engine exhausted"| Done["UpdateExperimentLaunchState(COMPLETED)<br/>cancel pending tick (2s detached), no re-arm<br/>release lease -> reconciled + XACK"]
-    Loop -->|"ESS or Vizier error"| RetryRun
+    Loop -->|"Budget used, all terminal and scored,<br/>or engine exhausted"| Done["SetStudyState(COMPLETED) in Vizier,<br/>UpdateExperimentLaunchState(COMPLETED)<br/>cancel pending tick (2s detached), no re-arm<br/>release lease -> reconciled + XACK"]
+    Loop -->|"ESS, Vizier or ClickHouse error"| RetryRun
     VizCreate -->|"ErrInvalidStudyConfig (not cancelled)"| InvStudy["release lease -> cancel pending tick (2s detached)<br/>(no re-arm) -> outcome=invalid_study + move to DLQ + XACK"]
     VizCreate -->|"Transient gRPC error or SIGTERM"| RetryRun["release lease -> schedule 10s (Postpone 75s on release err)<br/>outcome=retry_error + re-enqueue (up to 5 retries -> DLQ)"]
 ```
@@ -191,23 +192,37 @@ Vizier are the source of truth, so a repeated or interrupted pass converges:
 
 1. List every work unit of the study (`ListWorkUnits`, all pages) and every Vizier trial
    (`ListTrials`).
-2. For each terminal work unit whose trial is not completed in Vizier, call `CompleteTrial`:
-   `COMPLETED` reports the objective metric with a placeholder value of `0` (OSS Vizier rejects a
-   completion without a measurement; reporting real metrics is out of scope), and `FAILED` or
-   `STOPPED` marks the trial infeasible. This step runs whatever the launch state; the remaining
-   steps run only while the study is `LAUNCHING`.
-3. If the created work units reach `max_trial_budget`, set the launch state to `COMPLETED` once
-   every work unit is terminal (`UpdateExperimentLaunchState`), which ends the study. The controller
-   then cancels the pending reconcile tick and does not re-arm it.
+2. For each terminal work unit whose trial is not completed in Vizier, call `CompleteTrial`.
+   A `COMPLETED` work unit reports its objective as the final measurement: the controller reads
+   the study's objective metric for the work unit from ClickHouse
+   ([`objective/clickhouse.go`](../../cmd/study_controller/objective/clickhouse.go),
+   `metricsquery.QueryLatestObjective`): the newest value per job and replica at the latest step
+   of the latest execution, averaged across replicas. Metrics are ingested asynchronously, so a
+   missing metric is retried for 2 minutes after the execution's `complete_time`; after that the
+   trial is completed as infeasible with the reason `objective metric "<id>" was not reported`.
+   `FAILED` and `STOPPED` work units are infeasible with the reason `trial work unit ended
+   <state>`. This step runs whatever the launch state; the remaining steps run only while the study
+   is `LAUNCHING`.
+3. If the created work units reach `max_trial_budget`, and no work unit runs and no trial awaits its
+   objective, mark the Vizier study `COMPLETED` (`SetStudyState`), then set the ESS launch state to
+   `COMPLETED` (`UpdateExperimentLaunchState`), which ends the study. Vizier goes first so that a
+   failure is retried on the next tick while the study is still active. The controller then
+   cancels the pending reconcile tick and does not re-arm it.
 4. Otherwise compute `free = min(max_parallel_trials - running, max_trial_budget - created, 500)`
    (500 is the `BatchCreateWorkUnits` request limit). If `free > 0`, call `SuggestTrials` with
-   client ID `study-{xid}` and a count of the Vizier `ACTIVE` trials whose work unit is still
-   running plus `free`. Vizier returns the client's active trials first, so active trials without a
-   work unit (suggested before a crash but never launched) fill the free slots before Vizier
-   suggests new ones. The controller skips trials that already have a work unit and batch-creates
-   up to `free` work units (`BatchCreateWorkUnits`, `trial_id` = Vizier trial ID, `parameters` =
-   trial values, `executable` = the template). If Vizier suggests nothing new and no trial runs
-   (e.g. an exhausted grid), the study is completed as in step 3.
+   client ID `study-{xid}` and a count of the Vizier `ACTIVE` trials that have a work unit and no
+   outcome yet plus `free`. Vizier returns the client's active trials first, so active trials
+   without a work unit (suggested before a crash but never launched) fill the free slots before
+   Vizier suggests new ones. The controller skips trials that already have a work unit and
+   batch-creates up to `free` work units (`BatchCreateWorkUnits`, `trial_id` = Vizier trial ID,
+   `parameters` = trial values, `executable` = the template). If Vizier suggests nothing new, no
+   trial runs and none awaits its objective (e.g. an exhausted grid), the study is completed as in
+   step 3.
+
+The controller resolves ClickHouse from the `clickhouse` Component CR and its `clickhouse-secret`
+Secret (a missing Secret means no password), as the Dashboard Service does, and connects on first
+use. Trials report the objective like any metric, through the ingestion gateway (see
+[Metrics & Observability](metrics_and_observability.md)).
 
 The controller reaches `ListWorkUnits` and `UpdateExperimentLaunchState` through the ESS study
 controller fallback (see
@@ -227,7 +242,7 @@ multi-job templates without placeholders at study creation. See the
 > [!WARNING]
 > Prototype gaps: only PostgreSQL is supported end to end. Spanner stores `trial_template` as
 > unknown fields until the `StudyConfig` proto bundle is updated with the JobSet messages. Nothing
-> checks that a trial's executable matches the template, and the objective value is a placeholder.
+> checks that a trial's executable matches the template.
 
 ---
 
