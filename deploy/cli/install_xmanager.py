@@ -225,8 +225,9 @@ def install_xmanager_package(
         )
     packages: list[str] = [xmanager_spec, *RUNTIME_DEPENDENCIES]
     xmanager_cloud_dir = repo_root / XMANAGER_CLOUD_SDK_DIR
-    if xmanager_cloud_dir.is_dir():
-        packages.append(str(xmanager_cloud_dir))
+    if not xmanager_cloud_dir.is_dir():
+        error_exit(f"Local xmanager-cloud directory not found: {xmanager_cloud_dir}")
+    packages.append(str(xmanager_cloud_dir))
     sys.stdout.write(
         f"Installing {xmanager_spec}, local xmanager-cloud, and runtime dependencies via pip...\n"
     )
@@ -252,7 +253,12 @@ def resolve_venv_site_packages(venv_python: Path) -> Path:
         Path to the virtualenv's purelib site-packages directory.
     """
     res = subprocess.run(
-        [str(venv_python), "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+        [
+            str(venv_python),
+            "-I",
+            "-c",
+            "import sysconfig; print(sysconfig.get_paths()['purelib'])",
+        ],
         check=True,
         capture_output=True,
         text=True,
@@ -260,7 +266,7 @@ def resolve_venv_site_packages(venv_python: Path) -> Path:
     return Path(res.stdout.strip().splitlines()[-1].strip())
 
 
-def cleanup_stale_bundled_packages(site_packages: Path) -> None:
+def cleanup_stale_bundled_packages(site_packages: Path, repo_root: Path = REPO_ROOT) -> None:
     """Remove non-editable `xdash` directory so editable `sdks/python/xdash` resolves first.
 
     Installing `xmanager-cloud` stages a copy of `xdash` into `site-packages/xdash`.
@@ -268,7 +274,8 @@ def cleanup_stale_bundled_packages(site_packages: Path) -> None:
     under `sdks/python/xdash` take effect immediately and pass provenance checks.
     """
     stale_xdash = site_packages / "xdash"
-    if stale_xdash.is_dir() and not stale_xdash.is_symlink():
+    local_xdash = repo_root / LOCAL_SDKS["xdash"]
+    if local_xdash.is_dir() and stale_xdash.is_dir() and not stale_xdash.is_symlink():
         sys.stdout.write(f"Removing bundled xdash copy from {stale_xdash}...\n")
         shutil.rmtree(stale_xdash)
 
@@ -398,7 +405,7 @@ def main(raw_args: list[str] | None = None) -> None:
 
     venv_python = setup_virtualenv(venv_dir)
     install_xmanager_package(venv_python, xmanager_spec, args.requirements, REPO_ROOT)
-    cleanup_stale_bundled_packages(resolve_venv_site_packages(venv_python))
+    cleanup_stale_bundled_packages(resolve_venv_site_packages(venv_python), REPO_ROOT)
     install_local_sdks(venv_python, REPO_ROOT)
     # Provenance runs first: a shadowed SDK would otherwise fail verify_imports with a
     # bare CalledProcessError instead of the actionable SdkShadowedError message.

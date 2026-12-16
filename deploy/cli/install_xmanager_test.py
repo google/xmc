@@ -220,6 +220,24 @@ class TestInstallXmanager(unittest.TestCase):
             ],
         )
 
+    def test_install_xmanager_package_missing_local_sdk_exits(self) -> None:
+        """Test install_xmanager_package fails fast when sdks/python/xmanager-cloud is missing."""
+        venv_python = Path("/mock/venv/bin/python3")
+        with (
+            tempfile.TemporaryDirectory() as tmp_str,
+            mock.patch("subprocess.run"),
+            mock.patch("sys.stderr", new_callable=io.StringIO) as stderr,
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            install_xmanager.install_xmanager_package(
+                venv_python,
+                "xmanager==0.9.0rc1",
+                (),
+                Path(tmp_str),
+            )
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("Local xmanager-cloud directory not found", stderr.getvalue())
+
     def test_install_xmanager_package_failure_propagates(self) -> None:
         """Test install_xmanager_package propagates CalledProcessError on pip failure."""
         venv_python = Path("/mock/venv/bin/python3")
@@ -241,25 +259,41 @@ class TestInstallXmanager(unittest.TestCase):
             stdout=f"{site_pkgs}\n",
             stderr="",
         )
-        with mock.patch("subprocess.run", return_value=mock_res):
+        with mock.patch("subprocess.run", return_value=mock_res) as mock_run:
             resolved_site = install_xmanager.resolve_venv_site_packages(
                 Path("/mock/venv/bin/python3")
             )
 
         self.assertEqual(resolved_site, site_pkgs)
+        self.assertEqual(mock_run.call_args.args[0][1], "-I")
 
     def test_cleanup_stale_bundled_packages_removes_directory(self) -> None:
-        """Test cleanup_stale_bundled_packages purges wheel-provided xdash directory."""
+        """Test cleanup_stale_bundled_packages purges bundled xdash when local xdash exists."""
         with tempfile.TemporaryDirectory() as tmp_str:
-            site_pkgs = Path(tmp_str) / "site-packages"
+            root = Path(tmp_str)
+            repo_root = root / "repo"
+            (repo_root / install_xmanager.LOCAL_SDKS["xdash"]).mkdir(parents=True)
+            site_pkgs = root / "site-packages"
             stale_xdash = site_pkgs / "xdash"
             stale_xdash.mkdir(parents=True)
             (stale_xdash / "__init__.py").write_text("", encoding="utf-8")
             (stale_xdash / "builders.py").write_text("", encoding="utf-8")
             (stale_xdash / "auth.py").write_text("", encoding="utf-8")
 
-            install_xmanager.cleanup_stale_bundled_packages(site_pkgs)
+            install_xmanager.cleanup_stale_bundled_packages(site_pkgs, repo_root)
             self.assertFalse(stale_xdash.exists())
+
+    def test_cleanup_stale_bundled_packages_keeps_bundled_when_local_missing(self) -> None:
+        """Test cleanup_stale_bundled_packages preserves bundled xdash in sparse checkouts."""
+        with tempfile.TemporaryDirectory() as tmp_str:
+            root = Path(tmp_str)
+            site_pkgs = root / "site-packages"
+            stale_xdash = site_pkgs / "xdash"
+            stale_xdash.mkdir(parents=True)
+            (stale_xdash / "__init__.py").write_text("", encoding="utf-8")
+
+            install_xmanager.cleanup_stale_bundled_packages(site_pkgs, root / "empty_repo")
+            self.assertTrue(stale_xdash.exists())
 
     def test_cleanup_stale_bundled_packages_noop_when_missing(self) -> None:
         """Test cleanup_stale_bundled_packages completes cleanly when xdash does not exist."""
@@ -511,7 +545,10 @@ class TestInstallXmanager(unittest.TestCase):
             install_xmanager.REPO_ROOT,
         )
         mock_resolve_site.assert_called_once_with(Path("/mock/venv/bin/python3"))
-        mock_cleanup.assert_called_once_with(Path("/mock/site-packages"))
+        mock_cleanup.assert_called_once_with(
+            Path("/mock/site-packages"),
+            install_xmanager.REPO_ROOT,
+        )
         mock_install_sdks.assert_called_once_with(
             Path("/mock/venv/bin/python3"),
             install_xmanager.REPO_ROOT,
