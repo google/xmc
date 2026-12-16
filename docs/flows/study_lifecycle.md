@@ -137,7 +137,7 @@ flowchart TD
     Sched -->|"Scheduled or already pending"| VizCreate["VizierService.CreateStudy<br/>(owners/xmc, display_name=study-{xid})"]
     VizCreate -->|"OK (created or existing)"| Trials{"trial_template set?"}
     Trials -->|"No"| Ok["Log registered study<br/>release lease (2s detached)<br/>schedule 10s (Postpone 75s on release err) -> reconciled + XACK"]
-    Trials -->|"Yes"| Loop["reconcileTrials: ListWorkUnits + ListTrials,<br/>CompleteTrial with the ClickHouse objective (or infeasible),<br/>SuggestTrials + BatchCreateWorkUnits while LAUNCHING"]
+    Trials -->|"Yes"| Loop["trialLoop.reconcile: ListWorkUnits + ListTrials,<br/>CompleteTrial with the ClickHouse objective (or infeasible),<br/>GetStudy state, SuggestTrials + BatchCreateWorkUnits while LAUNCHING"]
     Loop -->|"Trials launched or waiting"| Ok
     Loop -->|"Budget used, all terminal and scored,<br/>or engine exhausted"| Done["SetStudyState(COMPLETED) in Vizier,<br/>UpdateExperimentLaunchState(COMPLETED)<br/>cancel pending tick (2s detached), no re-arm<br/>release lease -> reconciled + XACK"]
     Loop -->|"ESS, Vizier or ClickHouse error"| RetryRun
@@ -219,9 +219,14 @@ Vizier are the source of truth, so a repeated or interrupted pass converges:
    trial runs and none awaits its objective (e.g. an exhausted grid), the study is completed as in
    step 3.
 
-The controller resolves ClickHouse from the `clickhouse` Component CR and its `clickhouse-secret`
-Secret (a missing Secret means no password), as the Dashboard Service does, and connects on first
-use. Trials report the objective like any metric, through the ingestion gateway (see
+The controller resolves ClickHouse from the `clickhouse` Component CR and its default
+`clickhouse-secret` Secret (a missing default Secret means no password; a custom Secret must exist;
+password files mounted through CSI are not supported), connects on first use on a context detached
+from the reconcile, and reconnects after a failed query. The objective is read for the work unit's
+current execution only, so a restarted work unit never reports an earlier execution's value. If
+the Vizier study is already `COMPLETED` (an earlier reconcile completed it but not the ESS study),
+the loop completes the ESS study instead of asking Vizier for trials. Trials report the objective
+like any metric, through the ingestion gateway (see
 [Metrics & Observability](metrics_and_observability.md)).
 
 The controller reaches `ListWorkUnits` and `UpdateExperimentLaunchState` through the ESS study
@@ -240,8 +245,8 @@ multi-job templates without placeholders at study creation. See the
 [HPO RL chain example](../../examples/hpo_rl_chain/README.md).
 
 > [!WARNING]
-> Prototype gaps: only PostgreSQL is supported end to end. Spanner stores `trial_template` as
-> unknown fields until the `StudyConfig` proto bundle is updated with the JobSet messages. Nothing
+> Prototype gaps: Spanner stores `trial_template` as unknown fields until the `StudyConfig` proto
+> bundle is updated with the JobSet messages; it still round-trips through `GetExperiment`. Nothing
 > checks that a trial's executable matches the template.
 
 ---

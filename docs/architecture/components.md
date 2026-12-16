@@ -19,7 +19,7 @@ to. Read [Architecture Overview](overview.md) first for how these fit together.
 | ROD Data Provider | [`cmd/rod_data_provider`](../../cmd/rod_data_provider) | GKE `Deployment` | HTTP `8080`, gRPC | `rodDeployment.enabled` |
 | Ingestion Gateway | [`cmd/ingestion_gateway`](../../cmd/ingestion_gateway) | GKE `Deployment` (HPA) | HTTP `8080` | `ingestion-gateway` component enabled (in `xmc-profile`, actuated by XMC Bridge) |
 | XMC Bridge | [`cmd/xmc_bridge`](../../cmd/xmc_bridge) | GKE `Deployment` | gRPC client only | always |
-| Study Controller | [`cmd/study_controller`](../../cmd/study_controller) | GKE `Deployment` (`xmc-cmp-hpo` release installed by XMC Bridge) | HTTP `8080` (health & metrics), Redis stream consumer (`xmc-study-reconcile-stream`), gRPC client to ESS and Vizier | `hpo` component enabled |
+| Study Controller | [`cmd/study_controller`](../../cmd/study_controller) | GKE `Deployment` (`xmc-cmp-hpo` release installed by XMC Bridge) | HTTP `8080` (health & metrics), Redis stream consumer (`xmc-study-reconcile-stream`), gRPC client to ESS and Vizier, ClickHouse client (objective reads) | `hpo` component enabled |
 | Log Monitor | [`cmd/log_monitor`](../../cmd/log_monitor) | GKE `Deployment` | HTTP `8080` (health) | `logMonitorDeployment.enabled` (default `true`) |
 | Component Linter | [`cmd/component-linter`](../../cmd/component-linter) | Developer workstation / CI | CLI | n/a |
 
@@ -332,7 +332,7 @@ declarations fail the build rather than a deployment.
 | [`internal/security`](../../internal/security) | TLS material handling for in-cluster gRPC. |
 | [`internal/logging`](../../internal/logging) | Structured GCP logging with `xid`/`wid`/`eid` context propagation. |
 | [`internal/prototest`](../../internal/prototest) | Protobuf test helpers, including the `prototest.Modify` baseline-fixture mutator used across unit tests. |
-| [`pkg/clickhouse`](../../pkg/clickhouse) | ClickHouse client used by the Dashboard Service. |
+| [`pkg/clickhouse`](../../pkg/clickhouse) | ClickHouse client used by the Dashboard Service and the Study Controller. |
 | [`pkg/apis`](../../pkg/apis) | Kubernetes API types for XMC custom resources. |
 
 ---
