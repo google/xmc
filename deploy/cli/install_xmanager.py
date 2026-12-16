@@ -13,12 +13,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Installation and local proto compilation script for XManager CLI via pip.
+"""Installation script for XManager Cloud (`xmanager-cloud`) and local SDKs via pip.
 
-Note: Because this script overlays compiled local `api/protos` directly into
-`site-packages/xmanager_cloud` over the files shipped by the `xmanager` wheel,
-it must be re-run after any `pip` operation (such as `pip install -U xmanager`
-or `--force-reinstall`) that modifies `xmanager`.
+Creates or reuses a virtual environment, installs optional example requirements
+files, installs `xmanager` and the local `sdks/python/xmanager-cloud` package
+(which compiles fresh local `api/protos` via `setup.py`), and installs local
+`sdks/python/xdash` and `sdks/python/xmc` in editable mode.
 """
 
 import argparse
@@ -33,36 +33,32 @@ from pathlib import Path
 from types import MappingProxyType
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-DEFAULT_XMANAGER_SPEC = "xmanager>=0.8.5.post1,<0.9.0"
+DEFAULT_XMANAGER_SPEC = "xmanager>=0.9.0rc1"
+XMANAGER_CLOUD_SDK_DIR = Path("sdks") / "python" / "xmanager-cloud"
 
 # Upper bounds keep proto descriptor registration and protobuf runtime compatible:
 # - googleapis-common-protos<1.75.4 avoids the 1.75.4 operations_proto.proto /
 #   operations_proto_pb2 DescriptorPool registration conflict when importing
 #   modules compiled against google/longrunning/operations.proto (see 941b7b7325).
 # - protobuf<7.0.0 keeps the environment on protobuf 6.x (matching xmanager)
-#   and prevents pip from selecting grpcio-tools releases that require
-#   protobuf>=7.0.0. The 5.29.6 floor matches xmc-metrics (sdks/python/xmc), whose
-#   generated metrics_pb2 refuses older runtimes; it is installed with --no-deps.
+#   and ensures compatibility with xmc-metrics (sdks/python/xmc), whose
+#   generated metrics_pb2 requires protobuf>=5.29.6.
 RUNTIME_DEPENDENCIES = (
     "absl-py>=2.1.0",
     "google-auth>=2.28.0",
     "googleapis-common-protos>=1.63.0,<1.75.4",
-    "grpcio>=1.62.0",
-    "grpcio-tools>=1.62.0",
+    "grpcio>=1.70.0",
     "protobuf>=5.29.6,<7.0.0",
     "python-dotenv>=1.0.0",
     "requests>=2.32.0",
 )
 
-# Keep in sync with PROTO_PACKAGES in sdks/python/xmanager-cloud/build_staging.py.
-PROTO_PACKAGE_DIRS = (
-    ("experiment", "experiment_state_server"),
-    ("xid", "xid_service"),
-    ("dashboard", "dashboard_service"),
-)
-
 VERIFIED_MODULES = (
     "xmanager",
+    "xm_cloud",
+    "xm_cloud.experiment",
+    "xm_cloud.executor",
+    "xm_cloud.packaging.router",
     "xmanager.xm_cloud",
     "xmanager_cloud",
     "xmanager_cloud.experiment_state_server.experiment_state_api",
@@ -206,13 +202,15 @@ def install_xmanager_package(
     venv_python: Path,
     xmanager_spec: str,
     requirements: Sequence[str | Path] = (),
+    repo_root: Path = REPO_ROOT,
 ) -> None:
-    """Upgrade pip, install optional requirements files, and install xmanager.
+    """Upgrade pip, install optional requirements, xmanager, and local xmanager-cloud.
 
     Args:
         venv_python: Path to virtualenv python executable.
         xmanager_spec: Pip package requirement specifier for xmanager.
         requirements: Optional sequence of requirements.txt paths to install first.
+        repo_root: Root directory of the XMC repository containing sdks/.
     """
     sys.stdout.write("Upgrading pip...\n")
     subprocess.run(
@@ -225,123 +223,54 @@ def install_xmanager_package(
             [str(venv_python), "-m", "pip", "install", "-r", str(req_path)],
             check=True,
         )
-    sys.stdout.write(f"Installing {xmanager_spec} and runtime dependencies via pip...\n")
+    packages: list[str] = [xmanager_spec, *RUNTIME_DEPENDENCIES]
+    xmanager_cloud_dir = repo_root / XMANAGER_CLOUD_SDK_DIR
+    if xmanager_cloud_dir.is_dir():
+        packages.append(str(xmanager_cloud_dir))
+    sys.stdout.write(
+        f"Installing {xmanager_spec}, local xmanager-cloud, and runtime dependencies via pip...\n"
+    )
     subprocess.run(
         [
             str(venv_python),
             "-m",
             "pip",
             "install",
-            xmanager_spec,
-            *RUNTIME_DEPENDENCIES,
+            *packages,
         ],
         check=True,
     )
 
 
-def resolve_venv_proto_paths(venv_python: Path) -> tuple[Path, Path]:
-    """Resolve site-packages and grpc_tools proto include paths in the virtualenv.
+def resolve_venv_site_packages(venv_python: Path) -> Path:
+    """Resolve the purelib site-packages directory in the virtualenv.
 
     Args:
         venv_python: Path to virtualenv python executable.
 
     Returns:
-        Tuple of (site_packages_dir, grpc_proto_include_dir).
+        Path to the virtualenv's purelib site-packages directory.
     """
-    probe_code = (
-        "import grpc_tools, pathlib, sysconfig; "
-        "print(sysconfig.get_paths()['purelib']); "
-        "print(pathlib.Path(grpc_tools.__file__).parent / '_proto')"
-    )
     res = subprocess.run(
-        [str(venv_python), "-c", probe_code],
+        [str(venv_python), "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
         check=True,
         capture_output=True,
         text=True,
     )
-    lines = res.stdout.strip().splitlines()
-    return Path(lines[0].strip()), Path(lines[1].strip())
-
-
-def _ensure_longrunning_operations_proto(site_packages: Path) -> None:
-    """Ensure google/longrunning/operations.proto exists in site-packages.
-
-    Recent googleapis-common-protos releases (e.g. 1.75.3) ship only
-    operations_proto.proto on disk while operations_proto_pb2 registers itself
-    in the descriptor pool as google/longrunning/operations.proto.
-    """
-    ops_proto = site_packages / "google" / "longrunning" / "operations.proto"
-    ops_src = site_packages / "google" / "longrunning" / "operations_proto.proto"
-    if not ops_proto.exists() and ops_src.exists():
-        shutil.copy2(ops_src, ops_proto)
-
-
-def stage_local_protos(repo_root: Path, site_packages: Path) -> list[str]:
-    """Copy local XMC .proto files into site-packages/xmanager_cloud.
-
-    Args:
-        repo_root: Root directory of the XMC repository.
-        site_packages: Target virtualenv site-packages directory.
-
-    Returns:
-        Sorted list of staged .proto file paths to compile.
-    """
-    staged_files: list[str] = []
-    for src_subdir, dst_pkg in PROTO_PACKAGE_DIRS:
-        src_dir = repo_root / "api" / "protos" / src_subdir
-        if not src_dir.exists():
-            error_exit(f"Local proto directory not found: {src_dir}")
-        dst_dir = site_packages / "xmanager_cloud" / dst_pkg / "proto"
-        dst_dir.mkdir(parents=True, exist_ok=True)
-        for stale in dst_dir.glob("*.proto"):
-            stale.unlink()
-        (dst_dir / "__init__.py").touch()
-        for proto_file in sorted(src_dir.glob("*.proto")):
-            dst_file = dst_dir / proto_file.name
-            shutil.copy2(proto_file, dst_file)
-            staged_files.append(str(dst_file))
-    return staged_files
+    return Path(res.stdout.strip().splitlines()[-1].strip())
 
 
 def cleanup_stale_bundled_packages(site_packages: Path) -> None:
-    """Remove obsolete bundled packages from xmanager wheel that conflict with local repository SDKs.
+    """Remove non-editable `xdash` directory so editable `sdks/python/xdash` resolves first.
 
-    The upstream xmanager wheel bundles an outdated copy of `xdash` directly in
-    site-packages that lacks recent SDK additions (such as `xdash.auth`). If left
-    in place, standard import resolution loads this stale directory rather than
-    local SDKs installed via editable mode or PYTHONPATH.
+    Installing `xmanager-cloud` stages a copy of `xdash` into `site-packages/xdash`.
+    Removing that copy before editable-installing `LOCAL_SDKS` ensures local edits
+    under `sdks/python/xdash` take effect immediately and pass provenance checks.
     """
     stale_xdash = site_packages / "xdash"
     if stale_xdash.is_dir() and not stale_xdash.is_symlink():
-        sys.stdout.write(f"Removing obsolete bundled xdash from {stale_xdash}...\n")
+        sys.stdout.write(f"Removing bundled xdash copy from {stale_xdash}...\n")
         shutil.rmtree(stale_xdash)
-
-
-def compile_local_protos(venv_python: Path, repo_root: Path = REPO_ROOT) -> None:
-    """Compile local XMC API protos into the virtualenv's xmanager_cloud package.
-
-    Args:
-        venv_python: Path to virtualenv python executable.
-        repo_root: Root directory of the XMC repository containing api/protos.
-    """
-    sys.stdout.write("Compiling local XMC protos from api/protos into virtualenv...\n")
-    site_packages, grpc_proto_include = resolve_venv_proto_paths(venv_python)
-    cleanup_stale_bundled_packages(site_packages)
-    _ensure_longrunning_operations_proto(site_packages)
-    proto_files = stage_local_protos(repo_root, site_packages)
-    subprocess.run(
-        [
-            str(venv_python),
-            "-m",
-            "grpc_tools.protoc",
-            f"-I{site_packages}",
-            f"-I{grpc_proto_include}",
-            f"--python_out={site_packages}",
-            f"--grpc_python_out={site_packages}",
-            *proto_files,
-        ],
-        check=True,
-    )
 
 
 def install_local_sdks(venv_python: Path, repo_root: Path = REPO_ROOT) -> None:
@@ -463,13 +392,13 @@ def main(raw_args: list[str] | None = None) -> None:
 
     sys.stdout.write("=== Configuration ===\n")
     sys.stdout.write(f"XManager Package: {xmanager_spec}\n")
-    sys.stdout.write(f"Local Protos:     {REPO_ROOT / 'api' / 'protos'}\n")
+    sys.stdout.write(f"Local SDK:        {REPO_ROOT / XMANAGER_CLOUD_SDK_DIR}\n")
     sys.stdout.write(f"Venv Target:      {venv_dir}\n")
     sys.stdout.write("=====================\n")
 
     venv_python = setup_virtualenv(venv_dir)
-    install_xmanager_package(venv_python, xmanager_spec, args.requirements)
-    compile_local_protos(venv_python, REPO_ROOT)
+    install_xmanager_package(venv_python, xmanager_spec, args.requirements, REPO_ROOT)
+    cleanup_stale_bundled_packages(resolve_venv_site_packages(venv_python))
     install_local_sdks(venv_python, REPO_ROOT)
     # Provenance runs first: a shadowed SDK would otherwise fail verify_imports with a
     # bare CalledProcessError instead of the actionable SdkShadowedError message.
