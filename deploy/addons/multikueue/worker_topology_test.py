@@ -113,6 +113,8 @@ class WorkerTopologyManifestsTest(unittest.TestCase):
                     _extract_scalar(cq_doc, r"^metadata:\n\s+name:\s*(\S+)"), cluster_queue_name
                 )
                 self.assertNotIn("admissionChecksStrategy", cq_doc)
+                self.assertIn("preemption:", cq_doc)
+                self.assertIn("withinClusterQueue: Never", cq_doc)
 
                 ns_doc = by_kind["Namespace"]
                 self.assertEqual(_extract_scalar(ns_doc, r"^apiVersion:\s*(\S+)"), "v1")

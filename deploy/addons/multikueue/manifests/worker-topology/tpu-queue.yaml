@@ -30,6 +30,8 @@ metadata:
   name: tpu-cluster-queue
 spec:
   namespaceSelector: {}
+  preemption:
+    withinClusterQueue: Never
   resourceGroups:
     - coveredResources: ["google.com/tpu", "cpu", "memory"]
       flavors:
