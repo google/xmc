@@ -62,30 +62,34 @@ func getBuildVersion() string {
 	return buildVersion
 }
 
+func loadEnvConfig(c *Config) {
+	configutil.StringEnv(&c.EssURL, "health_ess_url", "http://http-service:8080")
+	configutil.StringEnv(&c.XidAddr, "health_xid_addr", "xid-svc:50051")
+	configutil.StringEnv(&c.ActuatorURL, "health_actuator_url", "http://actuator-service:8080")
+	configutil.StringEnv(&c.ReconcilerURL, "health_reconciler_url", "http://reconciler-svc:8080")
+	configutil.BoolEnv(&c.LogMonitorEnabled, "health_log_monitor_enabled", true)
+	configutil.StringEnv(&c.LogMonitorURL, "health_log_monitor_url", "")
+	configutil.StringEnv(&c.RedisAddr, "health_redis_addr", "")
+	configutil.StringEnv(&c.AppVersion, "health_app_version", "")
+	configutil.StringEnv(&c.ObservabilityURL, "health_observability_url", "")
+	c.BuildVersion = getBuildVersion()
+	configutil.DurationEnv(&c.CacheTTL, "health_status_cache_ttl", 15*time.Second)
+	configutil.IntEnv(&c.ForceRefreshMaxRequests, "health_status_force_refresh_max_requests", 5)
+	configutil.DurationEnv(&c.ForceRefreshWindow, "health_status_force_refresh_window", 5*time.Second)
+	c.FeatureFlags = featureflags.Load()
+	configutil.IntEnv(&c.SchedulingResumeBatchSize, "health_scheduling_resume_batch_size", 100)
+	configutil.IntEnv(&c.SchedulingResumeMaxBacklog, "health_scheduling_resume_max_backlog", 500)
+	if c.SchedulingResumeBatchSize <= 0 {
+		c.SchedulingResumeBatchSize = 100
+	}
+	if c.SchedulingResumeMaxBacklog <= 0 {
+		c.SchedulingResumeMaxBacklog = 500
+	}
+}
+
 func init() {
 	// 1. Load configurations from environment variables
-	configutil.StringEnv(&cfg.EssURL, "health_ess_url", "http://http-service:8080")
-	configutil.StringEnv(&cfg.XidAddr, "health_xid_addr", "xid-svc:50051")
-	configutil.StringEnv(&cfg.ActuatorURL, "health_actuator_url", "http://actuator-service:8080")
-	configutil.StringEnv(&cfg.ReconcilerURL, "health_reconciler_url", "http://reconciler-svc:8080")
-	configutil.BoolEnv(&cfg.LogMonitorEnabled, "health_log_monitor_enabled", true)
-	configutil.StringEnv(&cfg.LogMonitorURL, "health_log_monitor_url", "")
-	configutil.StringEnv(&cfg.RedisAddr, "health_redis_addr", "")
-	configutil.StringEnv(&cfg.AppVersion, "health_app_version", "")
-	configutil.StringEnv(&cfg.ObservabilityURL, "health_observability_url", "")
-	cfg.BuildVersion = getBuildVersion()
-	configutil.DurationEnv(&cfg.CacheTTL, "health_status_cache_ttl", 15*time.Second)
-	configutil.IntEnv(&cfg.ForceRefreshMaxRequests, "health_status_force_refresh_max_requests", 5)
-	configutil.DurationEnv(&cfg.ForceRefreshWindow, "health_status_force_refresh_window", 5*time.Second)
-	cfg.FeatureFlags = featureflags.Load()
-	configutil.IntEnv(&cfg.SchedulingResumeBatchSize, "health_scheduling_resume_batch_size", 100)
-	configutil.IntEnv(&cfg.SchedulingResumeMaxBacklog, "health_scheduling_resume_max_backlog", 500)
-	if cfg.SchedulingResumeBatchSize <= 0 {
-		cfg.SchedulingResumeBatchSize = 100
-	}
-	if cfg.SchedulingResumeMaxBacklog <= 0 {
-		cfg.SchedulingResumeMaxBacklog = 500
-	}
+	loadEnvConfig(&cfg)
 
 	defaultPort := os.Getenv("PORT")
 	if defaultPort == "" {
@@ -103,8 +107,7 @@ func init() {
 
 // LoadConfig loads and returns the configuration.
 func LoadConfig() (*Config, error) {
-	configutil.BoolEnv(&cfg.LogMonitorEnabled, "health_log_monitor_enabled", true)
-	configutil.StringEnv(&cfg.LogMonitorURL, "health_log_monitor_url", "")
+	loadEnvConfig(&cfg)
 	dbCfg, err := dbconfig.Load()
 	if err != nil {
 		return nil, err

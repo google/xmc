@@ -242,7 +242,7 @@ func (c *HealthChecker) getCheckTargets() []checkTarget {
 			},
 		},
 	}
-	if c.cfg != nil && c.cfg.LogMonitorEnabled {
+	if c.cfg.LogMonitorEnabled {
 		targets = append(targets, checkTarget{
 			name:    "Log Monitor",
 			checkFn: c.checkLogMonitor,
@@ -256,7 +256,7 @@ func (c *HealthChecker) getCheckTargets() []checkTarget {
 }
 
 func (c *HealthChecker) checkLogMonitor(ctx context.Context) *spb.ComponentHealth {
-	if c.cfg == nil || c.cfg.LogMonitorURL == "" {
+	if c.cfg.LogMonitorURL == "" {
 		return &spb.ComponentHealth{
 			Name:         "Log Monitor",
 			Type:         spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,

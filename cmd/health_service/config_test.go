@@ -78,9 +78,11 @@ func TestLoadConfig(t *testing.T) {
 			wantLogMonitorEnabled: false,
 		},
 		{
-			name: "enables Log Monitor when health_log_monitor_enabled is true",
+			name: "enables Log Monitor and clamps non-positive scheduling resume limits to defaults",
 			env: map[string]string{
-				"health_log_monitor_enabled": "true",
+				"health_log_monitor_enabled":           "true",
+				"health_scheduling_resume_batch_size":  "0",
+				"health_scheduling_resume_max_backlog": "-1",
 			},
 			wantDB: dbconfig.Config{
 				Backend: dbconfig.BackendSpanner,
@@ -115,6 +117,8 @@ func TestLoadConfig(t *testing.T) {
 				"POSTGRES_PORT", "postgres_port",
 				"health_log_monitor_enabled",
 				"health_log_monitor_url",
+				"health_scheduling_resume_batch_size",
+				"health_scheduling_resume_max_backlog",
 			} {
 				t.Setenv(k, "")
 			}
@@ -137,6 +141,12 @@ func TestLoadConfig(t *testing.T) {
 			}
 			if got.LogMonitorEnabled != tc.wantLogMonitorEnabled {
 				t.Errorf("LoadConfig().LogMonitorEnabled = %v, want %v", got.LogMonitorEnabled, tc.wantLogMonitorEnabled)
+			}
+			if got.SchedulingResumeBatchSize != 100 {
+				t.Errorf("LoadConfig().SchedulingResumeBatchSize = %d, want 100", got.SchedulingResumeBatchSize)
+			}
+			if got.SchedulingResumeMaxBacklog != 500 {
+				t.Errorf("LoadConfig().SchedulingResumeMaxBacklog = %d, want 500", got.SchedulingResumeMaxBacklog)
 			}
 		})
 	}
