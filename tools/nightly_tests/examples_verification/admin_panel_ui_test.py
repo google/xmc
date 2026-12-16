@@ -31,9 +31,7 @@ from tools.nightly_tests.verification import (
 NO_MATCH_SENTINEL = "__nightly_no_match_sentinel__"
 EXPECTED_PAGE_TITLE = "XMC Admin Panel"
 INVALID_VERSION_VALUES = ("", "-", "UNAVAILABLE")
-VALID_OVERALL_BADGES = admin_panel_health.VALID_OVERALL_BADGES
 EXPECTED_HEALTH_GROUPS = ("Core XMC Instances", "GCP Hosted Services")
-VALID_COMPONENT_STATUSES = admin_panel_health.VALID_COMPONENT_STATUSES
 EXPECTED_CONFIG_GROUPS = (
     "Experiment State Server Config",
     "Actuator Config",
@@ -103,10 +101,25 @@ def _read_health_snapshot(session: Session) -> tuple[str, dict[str, str]]:
 
 
 def _refresh_health_status(session: Session, timeout_ms: int) -> None:
-    """Clicks Refresh, waits for /v1/health/status to settle, and checks Last checked."""
-    with session.page.expect_response(lambda r: "/v1/health/status" in r.url, timeout=timeout_ms):
+    """Clicks Refresh, verifies the forced GET /v1/health/status succeeds, and waits for render."""
+    with session.page.expect_response(
+        lambda r: (
+            r.request.method == "GET"
+            and "/v1/health/status" in r.url
+            and "force_refresh=true" in r.url
+        ),
+        timeout=timeout_ms,
+    ) as resp_info:
         session.page.locator(sel.HEALTH_REFRESH_BTN_SEL).first.click()
+    resp = resp_info.value
+    resp.finished()
+    if not resp.ok:
+        raise UIError(f"Health refresh request failed with HTTP {resp.status}: {resp.url}")
     session.page.wait_for_selector(sel.HEALTH_REFRESH_READY_SEL, timeout=timeout_ms)
+    # Wait for Angular's OnPush signal update to flush to the DOM before reading the snapshot.
+    session.page.evaluate(
+        "() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
+    )
     last_checked = _read_trimmed_text(session, sel.HEALTH_LAST_CHECKED_SEL)
     if not last_checked.startswith("Last checked:"):
         raise UIError(f"Expected 'Last checked:' timestamp after refresh, got '{last_checked}'.")

@@ -1161,76 +1161,23 @@ func TestMemoryStore_StabilityInversionRejection(t *testing.T) {
 	}
 }
 
-func TestMemoryStore_ReadyClearedOnLifecycleTransitions(t *testing.T) {
+// TestMemoryStore_SoftDeleteClearsReady verifies the soft-deleted internal record retains
+// State=DELETED and Ready=false (complementing the cross-backend parity test in dbstore_test).
+func TestMemoryStore_SoftDeleteClearsReady(t *testing.T) {
 	ctx := context.Background()
 	ms := NewMemoryStore()
-	specV1 := &componentspb.ComponentSpec{Type: componentspb.ComponentType_COMPONENT_TYPE_CUSTOM_1P_COMPONENT, Version: "v1.0.0"}
-	specV2 := &componentspb.ComponentSpec{Type: componentspb.ComponentType_COMPONENT_TYPE_CUSTOM_1P_COMPONENT, Version: "v2.0.0"}
-	readyTrue, readyFalse := true, false
+	spec := &componentspb.ComponentSpec{Type: componentspb.ComponentType_COMPONENT_TYPE_CUSTOM_1P_COMPONENT, Version: "v1.0.0"}
+	readyTrue := true
 
-	if _, err := ms.SetComponentIntent(ctx, "clickhouse", specV1, nil, 1); err != nil {
-		t.Fatalf("SetComponentIntent(v1) error = %v", err)
+	if _, err := ms.SetComponentIntent(ctx, "clickhouse", spec, nil, 1); err != nil {
+		t.Fatalf("SetComponentIntent() error = %v", err)
 	}
-
-	// Explicit ready=true -> ready=false -> ready=true -> omitted ready (resolves false) -> ready=true.
 	rec, err := ms.UpdateObservedGeneration(ctx, "clickhouse", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue)
-	if err != nil || !rec.Status.GetReady() {
-		t.Fatalf("UpdateObservedGeneration(ready=true) = (ready=%v, err=%v), want (true, nil)", rec.Status.GetReady(), err)
-	}
-	rec, err = ms.UpdateObservedGeneration(ctx, "clickhouse", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=False", &readyFalse)
-	if err != nil || rec.Status.GetReady() {
-		t.Fatalf("UpdateObservedGeneration(ready=false) = (ready=%v, err=%v), want (false, nil)", rec.Status.GetReady(), err)
-	}
-	rec, err = ms.UpdateObservedGeneration(ctx, "clickhouse", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue)
-	if err != nil || !rec.Status.GetReady() {
-		t.Fatalf("UpdateObservedGeneration(ready=true again) = (ready=%v, err=%v), want (true, nil)", rec.Status.GetReady(), err)
-	}
-	rec, err = ms.UpdateObservedGeneration(ctx, "clickhouse", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", nil)
-	if err != nil || rec.Status.GetReady() {
-		t.Fatalf("UpdateObservedGeneration(ready=nil, access=nil) = (ready=%v, err=%v), want (false, nil)", rec.Status.GetReady(), err)
-	}
-	rec, err = ms.UpdateObservedGeneration(ctx, "clickhouse", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue)
-	if err != nil || !rec.Status.GetReady() {
-		t.Fatalf("UpdateObservedGeneration(ready=true before intent) = (ready=%v, err=%v), want (true, nil)", rec.Status.GetReady(), err)
-	}
-
-	// Changed intent resets to PENDING_RECONCILIATION and clears Ready.
-	rec, err = ms.SetComponentIntent(ctx, "clickhouse", specV2, nil, 2)
 	if err != nil {
-		t.Fatalf("SetComponentIntent(v2) error = %v", err)
+		t.Fatalf("UpdateObservedGeneration() error = %v", err)
 	}
-	if rec.State != componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION || rec.Status.GetReady() {
-		t.Errorf("after changed intent: state=%v ready=%v, want PENDING_RECONCILIATION and false", rec.State, rec.Status.GetReady())
-	}
-
-	// Re-mark ready, then deactivate -> DISABLING and DISABLED both clear Ready.
-	if _, err := ms.UpdateObservedGeneration(ctx, "clickhouse", 2, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue); err != nil {
-		t.Fatalf("UpdateObservedGeneration(gen 2 ready) error = %v", err)
-	}
-	if _, err := ms.PrepareDeactivation(ctx, "clickhouse", false); err != nil {
-		t.Fatalf("PrepareDeactivation() error = %v", err)
-	}
-	disabling, err := ms.GetComponent(ctx, "clickhouse")
-	if err != nil {
-		t.Fatalf("GetComponent(disabling) error = %v", err)
-	}
-	if disabling.State != componentspb.ComponentState_COMPONENT_STATE_DISABLING || disabling.Status.GetReady() {
-		t.Errorf("after PrepareDeactivation: state=%v ready=%v, want DISABLING and false", disabling.State, disabling.Status.GetReady())
-	}
-	if err := ms.CompleteDeactivation(ctx, "clickhouse", false); err != nil {
-		t.Fatalf("CompleteDeactivation() error = %v", err)
-	}
-	disabled, err := ms.GetComponent(ctx, "clickhouse")
-	if err != nil {
-		t.Fatalf("GetComponent(disabled) error = %v", err)
-	}
-	if disabled.State != componentspb.ComponentState_COMPONENT_STATE_DISABLED || disabled.Status.GetReady() {
-		t.Errorf("after CompleteDeactivation: state=%v ready=%v, want DISABLED and false", disabled.State, disabled.Status.GetReady())
-	}
-
-	// Re-enable and mark ready, then delete -> DELETED record has Ready=false.
-	if _, err := ms.UpdateObservedGeneration(ctx, "clickhouse", 2, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue); err != nil {
-		t.Fatalf("UpdateObservedGeneration(re-enable) error = %v", err)
+	if !rec.Status.GetReady() {
+		t.Fatalf("UpdateObservedGeneration() ready = false, want true")
 	}
 	if err := ms.ExecuteDeletion(ctx, "clickhouse", componentspb.DeletionPolicy_DELETION_POLICY_DELETE, true); err != nil {
 		t.Fatalf("ExecuteDeletion() error = %v", err)
@@ -1238,7 +1185,10 @@ func TestMemoryStore_ReadyClearedOnLifecycleTransitions(t *testing.T) {
 	ms.mu.RLock()
 	deleted := ms.componentsByName["clickhouse"]
 	ms.mu.RUnlock()
-	if deleted == nil || deleted.State != componentspb.ComponentState_COMPONENT_STATE_DELETED || deleted.Status.GetReady() {
+	if deleted == nil {
+		t.Fatal("after ExecuteDeletion: soft-deleted record missing from memory store")
+	}
+	if deleted.State != componentspb.ComponentState_COMPONENT_STATE_DELETED || deleted.Status.GetReady() {
 		t.Errorf("after ExecuteDeletion: state=%v ready=%v, want DELETED and false", deleted.State, deleted.Status.GetReady())
 	}
 }

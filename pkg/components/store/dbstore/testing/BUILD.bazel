@@ -25,6 +25,7 @@ go_library(
     importpath = "xmanager_cloud/pkg/components/store/dbstore/testing",
     visibility = ["//:__subpackages__"],
     deps = [
+        "//api/protos/components/v1alpha1",
         "//api/protos/experiment:messages_go_proto",
         "//internal/storage",
         "//internal/storage/data",

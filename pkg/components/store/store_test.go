@@ -273,9 +273,42 @@ func TestApplyObservation_ReadyResolution(t *testing.T) {
 			},
 		},
 		{
+			name: "explicit ready true overrides access.Ready false",
+			rec:  &ComponentRecord{Name: "override-t", State: pending}, observedGen: 1, state: enabled, statusMsg: "OK",
+			access: &componentspb.ComponentAccessStatus{Ready: false}, ready: proto.Bool(true),
+			wantChanged: true, wantStatus: wantObs(1, enabled, "OK", true),
+		},
+		{
+			name: "explicit ready false overrides access.Ready true",
+			rec:  &ComponentRecord{Name: "override-f", State: pending}, observedGen: 1, state: enabled, statusMsg: "OK",
+			access: &componentspb.ComponentAccessStatus{Ready: true}, ready: proto.Bool(false),
+			wantChanged: true, wantStatus: wantObs(1, enabled, "OK", false),
+		},
+		{
+			name: "non-enabled state clears access.Ready true",
+			rec:  &ComponentRecord{Name: "pending-access", State: enabled}, observedGen: 2, state: pending, statusMsg: "Reconciling",
+			access:      &componentspb.ComponentAccessStatus{Ready: true},
+			wantChanged: true, wantStatus: wantObs(2, pending, "Reconciling", false),
+		},
+		{
 			name: "non-enabled state clears ready even when explicit ready is true",
 			rec:  enabledRecord(true), observedGen: 2, state: pending, statusMsg: "Ready=True", ready: proto.Bool(true),
 			wantChanged: true, wantStatus: wantObs(2, pending, "Ready=True", false),
+		},
+		{
+			name: "unspecified state preserves ENABLED and honors explicit ready true",
+			rec:  enabledRecord(false), observedGen: 1, state: unspec, ready: proto.Bool(true),
+			wantChanged: true, wantStatus: wantObs(1, enabled, "Ready=True", true),
+		},
+		{
+			name: "unspecified state preserves ENABLED and clears ready when omitted",
+			rec:  enabledRecord(true), observedGen: 1, state: unspec,
+			wantChanged: true, wantStatus: wantObs(1, enabled, "Ready=True", false),
+		},
+		{
+			name: "unspecified state preserves non-ENABLED and forces ready false",
+			rec:  &ComponentRecord{Name: "still-pending", State: pending}, observedGen: 1, state: unspec, statusMsg: "Ready=True", ready: proto.Bool(true),
+			wantChanged: true, wantStatus: wantObs(1, unspec, "Ready=True", false),
 		},
 		{
 			name: "all-zero observation keeps nil status",

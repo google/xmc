@@ -675,6 +675,9 @@ message UpdateObservedGenerationRequest {
   ];
 
   // Whether the component workload is ready to serve traffic.
+  // Unlike state and status_message (which preserve prior values when omitted), omitting ready
+  // fails closed and resets status.ready to false. Non-COMPONENT_STATE_ENABLED effective states
+  // always force status.ready to false regardless of this field.
   optional bool ready = 6 [
     (google.api.field_behavior) = OPTIONAL,
     json_name = "ready"

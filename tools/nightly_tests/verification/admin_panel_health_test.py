@@ -82,93 +82,70 @@ class AdminPanelHealthValidationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "clickhouse.*Degraded"):
             admin_panel_health.validate_health_snapshot("HEALTHY", statuses)
 
-    def test_wait_for_healthy_snapshot_refreshes_once_when_already_healthy(self) -> None:
-        healthy = self._healthy_statuses()
-        snapshots = [("HEALTHY", healthy), ("HEALTHY", healthy)]
-        refreshes = 0
-        sleeps: list[float] = []
+    def _run_wait(
+        self,
+        snapshots: list[tuple[str, dict[str, str]]],
+        *,
+        timeout_sec: float = 60.0,
+        poll_interval_sec: float = 5.0,
+        start_time: float = 0.0,
+    ) -> tuple[str, dict[str, str], int, list[float]]:
+        now, refreshes, sleeps = start_time, 0, []
 
         def refresh() -> None:
             nonlocal refreshes
             refreshes += 1
 
+        def fake_sleep(seconds: float) -> None:
+            nonlocal now
+            sleeps.append(seconds)
+            now += seconds
+
         badge, statuses = admin_panel_health.wait_for_healthy_snapshot(
-            lambda: snapshots.pop(0),
+            lambda: snapshots.pop(0) if len(snapshots) > 1 else snapshots[0],
             refresh,
-            clock=lambda: 0.0,
-            sleep=sleeps.append,
+            timeout_sec=timeout_sec,
+            poll_interval_sec=poll_interval_sec,
+            clock=lambda: now,
+            sleep=fake_sleep,
         )
-        self.assertEqual(badge, "HEALTHY")
-        self.assertEqual(statuses, healthy)
-        self.assertEqual(refreshes, 1)
-        self.assertEqual(sleeps, [])
+        return badge, statuses, refreshes, sleeps
+
+    def test_wait_for_healthy_snapshot_refreshes_once_when_already_healthy(self) -> None:
+        healthy = self._healthy_statuses()
+        badge, statuses, refreshes, sleeps = self._run_wait(
+            [("HEALTHY", healthy), ("HEALTHY", healthy)]
+        )
+        self.assertEqual((badge, statuses, refreshes, sleeps), ("HEALTHY", healthy, 1, []))
 
     def test_wait_for_healthy_snapshot_recovers_after_stale_cache_refresh(self) -> None:
         degraded = {**self._healthy_statuses(), "clickhouse": "Degraded"}
         healthy = self._healthy_statuses()
-        snapshots = [("DEGRADED", degraded), ("HEALTHY", healthy)]
-        refreshes = 0
-        sleeps: list[float] = []
-
-        def refresh() -> None:
-            nonlocal refreshes
-            refreshes += 1
-
-        badge, statuses = admin_panel_health.wait_for_healthy_snapshot(
-            lambda: snapshots.pop(0),
-            refresh,
-            clock=lambda: 0.0,
-            sleep=sleeps.append,
+        badge, statuses, refreshes, sleeps = self._run_wait(
+            [("DEGRADED", degraded), ("HEALTHY", healthy)]
         )
-        self.assertEqual(badge, "HEALTHY")
-        self.assertEqual(statuses, healthy)
-        self.assertEqual(refreshes, 1)
-        self.assertEqual(sleeps, [])
+        self.assertEqual((badge, statuses, refreshes, sleeps), ("HEALTHY", healthy, 1, []))
 
     def test_wait_for_healthy_snapshot_retries_transient_degradation_until_healthy(self) -> None:
         degraded = {**self._healthy_statuses(), "redpanda": "Degraded"}
         healthy = self._healthy_statuses()
-        snapshots = [("DEGRADED", degraded), ("DEGRADED", degraded), ("HEALTHY", healthy)]
-        now = 100.0
-        refreshes = 0
-        sleeps: list[float] = []
-
-        def refresh() -> None:
-            nonlocal refreshes
-            refreshes += 1
-
-        def fake_sleep(seconds: float) -> None:
-            nonlocal now
-            sleeps.append(seconds)
-            now += seconds
-
-        badge, statuses = admin_panel_health.wait_for_healthy_snapshot(
-            lambda: snapshots.pop(0),
-            refresh,
-            timeout_sec=60.0,
-            poll_interval_sec=5.0,
-            clock=lambda: now,
-            sleep=fake_sleep,
+        badge, statuses, refreshes, sleeps = self._run_wait(
+            [("DEGRADED", degraded), ("DEGRADED", degraded), ("HEALTHY", healthy)], start_time=100.0
         )
-        self.assertEqual(badge, "HEALTHY")
-        self.assertEqual(statuses, healthy)
-        self.assertEqual(refreshes, 2)
-        self.assertEqual(sleeps, [5.0])
+        self.assertEqual((badge, statuses, refreshes, sleeps), ("HEALTHY", healthy, 2, [5.0]))
 
     def test_wait_for_healthy_snapshot_times_out_when_persistently_degraded(self) -> None:
         degraded = {**self._healthy_statuses(), "ingestion-gateway": "Degraded"}
-        now = 0.0
-        refreshes = 0
-        sleeps: list[float] = []
-
-        def refresh() -> None:
-            nonlocal refreshes
-            refreshes += 1
+        now, refreshes, sleeps = 0.0, 0, []
 
         def fake_sleep(seconds: float) -> None:
             nonlocal now
             sleeps.append(seconds)
             now += seconds
+
+        def refresh() -> None:
+            nonlocal refreshes
+            refreshes += 1
 
         with self.assertRaisesRegex(
             ValueError, "did not become healthy within 12s.*ingestion-gateway.*Degraded"
@@ -181,8 +158,23 @@ class AdminPanelHealthValidationTest(unittest.TestCase):
                 clock=lambda: now,
                 sleep=fake_sleep,
             )
-        self.assertEqual(sleeps, [5.0, 5.0, 2.0])
-        self.assertEqual(refreshes, 4)
+        self.assertEqual((sleeps, refreshes), ([5.0, 5.0, 2.0], 4))
+
+    def test_wait_for_healthy_snapshot_rejects_invalid_timing_arguments(self) -> None:
+        healthy = self._healthy_statuses()
+        for timeout_sec, poll_interval_sec, pattern in (
+            (-1.0, 5.0, "timeout_sec must be >= 0"),
+            (10.0, 0.0, "poll_interval_sec must be > 0"),
+            (10.0, -2.0, "poll_interval_sec must be > 0"),
+        ):
+            with self.subTest(timeout_sec=timeout_sec, poll_interval_sec=poll_interval_sec):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    admin_panel_health.wait_for_healthy_snapshot(
+                        lambda: ("HEALTHY", healthy),
+                        lambda: None,
+                        timeout_sec=timeout_sec,
+                        poll_interval_sec=poll_interval_sec,
+                    )
 
 
 if __name__ == "__main__":

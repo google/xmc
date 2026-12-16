@@ -102,8 +102,13 @@ def wait_for_healthy_snapshot(
         A validated ``(overall_badge, component_statuses)`` tuple after at least one refresh.
 
     Raises:
-        ValueError: If health validation still fails once ``timeout_sec`` has elapsed.
+        ValueError: If ``timeout_sec < 0``, ``poll_interval_sec <= 0``, or health
+            validation still fails once ``timeout_sec`` has elapsed.
     """
+    if timeout_sec < 0:
+        raise ValueError(f"timeout_sec must be >= 0, got {timeout_sec}")
+    if poll_interval_sec <= 0:
+        raise ValueError(f"poll_interval_sec must be > 0, got {poll_interval_sec}")
     deadline = clock() + timeout_sec
     refreshed = False
     while True:

@@ -37,9 +37,11 @@ type mockCMS struct {
 	componentID             int64
 	lastSetReq              *componentspb.SetComponentIntentRequest
 	lastObsReq              *componentspb.UpdateObservedGenerationRequest
+	obsResp                 *componentspb.UpdateObservedGenerationResponse
 	lastDelReq              *componentspb.ExecuteDeletionRequest
 	lastDeclareReq          *componentspb.DeclareClusterEpochRequest
 	setCalls                int
+	obsCalls                int
 	delCalls                int
 	prepareCalls            int
 	completeCalls           int
@@ -71,7 +73,11 @@ func (m *mockCMS) SetComponentIntent(ctx context.Context, in *componentspb.SetCo
 }
 
 func (m *mockCMS) UpdateObservedGeneration(ctx context.Context, in *componentspb.UpdateObservedGenerationRequest, opts ...grpc.CallOption) (*componentspb.UpdateObservedGenerationResponse, error) {
+	m.obsCalls++
 	m.lastObsReq = in
+	if m.obsResp != nil {
+		return m.obsResp, m.obsErr
+	}
 	return &componentspb.UpdateObservedGenerationResponse{}, m.obsErr
 }
 

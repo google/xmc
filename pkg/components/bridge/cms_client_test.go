@@ -97,6 +97,7 @@ func TestSyncObservedToCMS_ReadyFlag(t *testing.T) {
 		{readyStatus: ConditionStatusTrue, wantReady: true},
 		{readyStatus: ConditionStatusFalse, wantReady: false},
 		{readyStatus: ConditionStatusUnknown, wantReady: false},
+		{readyStatus: "", wantReady: false},
 	}
 
 	for _, tc := range tests {
@@ -116,4 +117,91 @@ func TestSyncObservedToCMS_ReadyFlag(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReconcileComponent_ReadyTransitionsAndRolloutRetry(t *testing.T) {
+	ctx := context.Background()
+	spec := &componentspb.ComponentSpec{Type: componentspb.ComponentType_COMPONENT_TYPE_CUSTOM_1P_COMPONENT, Version: "1.0.0"}
+	runPass := func(t *testing.T, r *Reconciler, in *ReconcileComponentInput) {
+		t.Helper()
+		res, err := r.ReconcileComponent(ctx, *in)
+		if err != nil {
+			t.Fatalf("ReconcileComponent() error = %v", err)
+		}
+		in.ExistingConditions, in.ComponentGeneration = res.Conditions, res.ComponentGeneration
+	}
+
+	t.Run("multi-pass True-False-True flips bypass heartbeat throttle", func(t *testing.T) {
+		cms, prober := &mockCMS{}, &mockProber{healthy: true}
+		r, err := NewReconciler(cms, prober, nil)
+		if err != nil {
+			t.Fatalf("NewReconciler() error = %v", err)
+		}
+		in := ReconcileComponentInput{Namespace: "xmc", Name: "clickhouse", UID: "uid-1", Generation: 1, Enabled: true, Spec: spec}
+		for i, st := range []struct {
+			healthy   bool
+			wantCalls int
+			wantReady bool
+		}{
+			{true, 1, true}, {true, 1, true}, {false, 2, false}, {true, 3, true},
+		} {
+			prober.healthy = st.healthy
+			runPass(t, r, &in)
+			if cms.obsCalls != st.wantCalls || cms.lastObsReq.GetReady() != st.wantReady {
+				t.Errorf("step %d: obsCalls=%d ready=%v, want (%d, %v)", i, cms.obsCalls, cms.lastObsReq.GetReady(), st.wantCalls, st.wantReady)
+			}
+		}
+	})
+
+	t.Run("retries while CMS returns Ready=false then throttles once persisted", func(t *testing.T) {
+		obsResp := func(ready bool) *componentspb.UpdateObservedGenerationResponse {
+			return &componentspb.UpdateObservedGenerationResponse{
+				Component: &componentspb.Component{Status: &componentspb.ComponentAccessStatus{State: componentspb.ComponentState_COMPONENT_STATE_ENABLED, Ready: ready}},
+			}
+		}
+		cms := &mockCMS{obsResp: obsResp(false)}
+		r, err := NewReconciler(cms, &mockProber{healthy: true}, nil)
+		if err != nil {
+			t.Fatalf("NewReconciler() error = %v", err)
+		}
+		in := ReconcileComponentInput{Namespace: "xmc", Name: "clickhouse", UID: "uid-1", Generation: 1, Enabled: true, Spec: spec}
+		for _, wantCalls := range []int{1, 2} {
+			runPass(t, r, &in)
+			if cms.obsCalls != wantCalls {
+				t.Fatalf("pre-upgrade obsCalls = %d, want %d", cms.obsCalls, wantCalls)
+			}
+		}
+		cms.obsResp = obsResp(true)
+		for _, wantCalls := range []int{3, 3} {
+			runPass(t, r, &in)
+			if cms.obsCalls != wantCalls {
+				t.Errorf("post-upgrade obsCalls = %d, want %d", cms.obsCalls, wantCalls)
+			}
+		}
+	})
+
+	t.Run("reportBlockedWorkload reports PENDING_RECONCILIATION and records sync", func(t *testing.T) {
+		cms := &mockCMS{obsResp: &componentspb.UpdateObservedGenerationResponse{
+			Component: &componentspb.Component{Status: &componentspb.ComponentAccessStatus{State: componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION, Ready: false}},
+		}}
+		r, err := NewReconciler(cms, &mockProber{healthy: true}, nil)
+		if err != nil {
+			t.Fatalf("NewReconciler() error = %v", err)
+		}
+		in := ReconcileComponentInput{Namespace: "xmc", Name: "redpanda", UID: "uid-2", Generation: 2, Enabled: false, Spec: spec}
+		res := &ReconcileResult{ComponentGeneration: 2}
+		if _, err := r.reportBlockedWorkload(ctx, in, "redpanda", res, "blocked by ingestion-gateway"); err != nil {
+			t.Fatalf("reportBlockedWorkload() error = %v", err)
+		}
+		if cms.lastObsReq == nil || cms.lastObsReq.GetState() != componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION || !cms.lastObsReq.GetReady() {
+			t.Errorf("blocked obs req = %v, want PENDING_RECONCILIATION with Ready=true", cms.lastObsReq)
+		}
+		in.ExistingConditions, in.ComponentGeneration = res.Conditions, 2
+		if _, err := r.reportBlockedWorkload(ctx, in, "redpanda", &ReconcileResult{ComponentGeneration: 2}, "blocked by ingestion-gateway"); err != nil {
+			t.Fatalf("second reportBlockedWorkload() error = %v", err)
+		}
+		if cms.obsCalls != 1 {
+			t.Errorf("blocked second pass obsCalls = %d, want 1", cms.obsCalls)
+		}
+	})
 }

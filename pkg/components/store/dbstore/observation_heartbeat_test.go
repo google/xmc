@@ -178,47 +178,53 @@ func readSourceTimes(ctx context.Context, t *testing.T, db dbstoretest.Rows, nam
 // TestUpdateObservedGeneration_ReadyTransitionsAndLifecycleClearing_Parity verifies across both
 // MemoryStore and dbstore.Store that Status.Ready tracks explicit observations (and defaults to
 // false when ready and access are omitted), preserves heartbeat idempotency, and is cleared on
-// non-enabled transitions.
+// non-enabled transitions (intent update, cascaded deactivation, completion, and soft-deletion).
 func TestUpdateObservedGeneration_ReadyTransitionsAndLifecycleClearing_Parity(t *testing.T) {
 	for _, backend := range intentStoreBackends() {
 		t.Run(backend.name, func(t *testing.T) {
 			ctx := context.Background()
 			s := backend.newStore(t)
-			const name = "ready-parity-comp"
+			const name, depName = "ready-parity-comp", "ready-parity-dep"
 			readyTrue, readyFalse := true, false
 
-			if _, err := s.SetComponentIntent(ctx, name, intentSpec("v1.0.0"), nil, 1); err != nil {
+			mustObserve := func(comp string, gen int64, msg string, ready *bool, wantReady bool) *store.ComponentRecord {
+				t.Helper()
+				rec, err := s.UpdateObservedGeneration(ctx, comp, gen, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, msg, ready)
+				if err != nil {
+					t.Fatalf("UpdateObservedGeneration(%s, ready=%v) error = %v", comp, ready, err)
+				}
+				if rec.Status.GetReady() != wantReady {
+					t.Fatalf("UpdateObservedGeneration(%s, ready=%v) ready = %v, want %v", comp, ready, rec.Status.GetReady(), wantReady)
+				}
+				return rec
+			}
+			mustGetNotReady := func(comp, step string) {
+				t.Helper()
+				rec, err := s.GetComponent(ctx, comp)
+				if err != nil {
+					t.Fatalf("GetComponent(%s) after %s error = %v", comp, step, err)
+				}
+				if rec.Status.GetReady() {
+					t.Errorf("%s after %s: ready = true, want false", comp, step)
+				}
+			}
+
+			rootCreated, err := s.SetComponentIntent(ctx, name, intentSpec("v1.0.0"), nil, 1)
+			if err != nil {
 				t.Fatalf("SetComponentIntent(v1) error = %v", err)
 			}
 
-			// Explicit ready=true -> false -> omitted ready (resolves false) -> explicit ready=true.
-			rec, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue)
-			if err != nil || !rec.Status.GetReady() {
-				t.Fatalf("UpdateObservedGeneration(ready=true) = (ready=%v, err=%v), want (true, nil)", rec.Status.GetReady(), err)
-			}
-			rec, err = s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=False", &readyFalse)
-			if err != nil || rec.Status.GetReady() {
-				t.Fatalf("UpdateObservedGeneration(ready=false) = (ready=%v, err=%v), want (false, nil)", rec.Status.GetReady(), err)
-			}
-			rec, err = s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue)
-			if err != nil || !rec.Status.GetReady() {
-				t.Fatalf("UpdateObservedGeneration(ready=true again) = (ready=%v, err=%v), want (true, nil)", rec.Status.GetReady(), err)
-			}
-			rec, err = s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", nil)
-			if err != nil || rec.Status.GetReady() {
-				t.Fatalf("UpdateObservedGeneration(ready=nil, access=nil) = (ready=%v, err=%v), want (false, nil)", rec.Status.GetReady(), err)
-			}
-			readyRec, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue)
-			if err != nil || !readyRec.Status.GetReady() {
-				t.Fatalf("UpdateObservedGeneration(ready=true for heartbeat) = (ready=%v, err=%v), want (true, nil)", readyRec.Status.GetReady(), err)
-			}
+			// Explicit ready=true -> false -> true -> omitted ready (resolves false) -> explicit ready=true.
+			mustObserve(name, 1, "Ready=True", &readyTrue, true)
+			mustObserve(name, 1, "Ready=False", &readyFalse, false)
+			mustObserve(name, 1, "Ready=True", &readyTrue, true)
+			mustObserve(name, 1, "Ready=True", nil, false)
+			readyRec := mustObserve(name, 1, "Ready=True", &readyTrue, true)
+
 			// Identical heartbeat keeps UpdateTime and Etag.
-			hb, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue)
-			if err != nil {
-				t.Fatalf("UpdateObservedGeneration(identical heartbeat) error = %v", err)
-			}
-			if !hb.UpdateTime.Equal(readyRec.UpdateTime) || hb.Etag != readyRec.Etag || !hb.Status.GetReady() {
-				t.Errorf("identical heartbeat changed record: got (UpdateTime=%v Etag=%q Ready=%v), want (%v %q true)", hb.UpdateTime, hb.Etag, hb.Status.GetReady(), readyRec.UpdateTime, readyRec.Etag)
+			hb := mustObserve(name, 1, "Ready=True", &readyTrue, true)
+			if !hb.UpdateTime.Equal(readyRec.UpdateTime) || hb.Etag != readyRec.Etag {
+				t.Errorf("identical heartbeat changed record: got (UpdateTime=%v Etag=%q), want (%v %q)", hb.UpdateTime, hb.Etag, readyRec.UpdateTime, readyRec.Etag)
 			}
 
 			// Changed intent clears Ready.
@@ -230,23 +236,47 @@ func TestUpdateObservedGeneration_ReadyTransitionsAndLifecycleClearing_Parity(t 
 				t.Errorf("after changed intent: state=%v ready=%v, want PENDING_RECONCILIATION and false", pending.State, pending.Status.GetReady())
 			}
 
-			// Re-mark ready, then PrepareDeactivation and CompleteDeactivation clear Ready.
-			if _, err := s.UpdateObservedGeneration(ctx, name, 2, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue); err != nil {
-				t.Fatalf("UpdateObservedGeneration(gen 2) error = %v", err)
+			// Re-mark root ready and add a ready dependent; cascade PrepareDeactivation clears Ready on both.
+			mustObserve(name, 2, "Ready=True", &readyTrue, true)
+			depSpec := intentSpec("v1.0.0")
+			depSpec.Dependencies = []string{name}
+			depCreated, err := s.SetComponentIntent(ctx, depName, depSpec, nil, 1)
+			if err != nil {
+				t.Fatalf("SetComponentIntent(%s) error = %v", depName, err)
 			}
-			if _, err := s.PrepareDeactivation(ctx, name, false); err != nil {
-				t.Fatalf("PrepareDeactivation() error = %v", err)
+			mustObserve(depName, 1, "Ready=True", &readyTrue, true)
+
+			if _, err := s.PrepareDeactivation(ctx, name, true); err != nil {
+				t.Fatalf("PrepareDeactivation(cascade=true) error = %v", err)
 			}
-			disabling, err := s.GetComponent(ctx, name)
-			if err != nil || disabling.Status.GetReady() {
-				t.Errorf("after PrepareDeactivation: ready=%v err=%v, want false/nil", disabling.Status.GetReady(), err)
+			mustGetNotReady(name, "PrepareDeactivation")
+			mustGetNotReady(depName, "cascaded PrepareDeactivation")
+
+			if err := s.CompleteDeactivation(ctx, depName, false); err != nil {
+				t.Fatalf("CompleteDeactivation(%s) error = %v", depName, err)
 			}
+			mustGetNotReady(depName, "CompleteDeactivation")
 			if err := s.CompleteDeactivation(ctx, name, false); err != nil {
-				t.Fatalf("CompleteDeactivation() error = %v", err)
+				t.Fatalf("CompleteDeactivation(%s) error = %v", name, err)
 			}
-			disabled, err := s.GetComponent(ctx, name)
-			if err != nil || disabled.Status.GetReady() {
-				t.Errorf("after CompleteDeactivation: ready=%v err=%v, want false/nil", disabled.Status.GetReady(), err)
+			mustGetNotReady(name, "CompleteDeactivation")
+
+			// Re-mark both ready, then cascading ExecuteDeletion persists Status.Ready == false on DB backends.
+			mustObserve(name, 2, "Ready=True", &readyTrue, true)
+			mustObserve(depName, 1, "Ready=True", &readyTrue, true)
+			if err := s.ExecuteDeletion(ctx, name, componentspb.DeletionPolicy_DELETION_POLICY_DELETE, true); err != nil {
+				t.Fatalf("ExecuteDeletion() error = %v", err)
+			}
+			if rows, ok := s.(dbstoretest.Rows); ok {
+				for _, id := range []int64{rootCreated.ComponentID, depCreated.ComponentID} {
+					st, err := rows.StatusByID(ctx, id)
+					if err != nil {
+						t.Fatalf("StatusByID(%d) error = %v", id, err)
+					}
+					if st.GetState() != componentspb.ComponentState_COMPONENT_STATE_DELETED || st.GetReady() {
+						t.Errorf("soft-deleted component %d status = (state=%v, ready=%v), want (DELETED, false)", id, st.GetState(), st.GetReady())
+					}
+				}
 			}
 		})
 	}
