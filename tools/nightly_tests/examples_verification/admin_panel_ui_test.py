@@ -31,9 +31,9 @@ from tools.nightly_tests.verification import (
 NO_MATCH_SENTINEL = "__nightly_no_match_sentinel__"
 EXPECTED_PAGE_TITLE = "XMC Admin Panel"
 INVALID_VERSION_VALUES = ("", "-", "UNAVAILABLE")
-VALID_OVERALL_BADGES = ("HEALTHY", "DEGRADED")
+VALID_OVERALL_BADGES = admin_panel_health.VALID_OVERALL_BADGES
 EXPECTED_HEALTH_GROUPS = ("Core XMC Instances", "GCP Hosted Services")
-VALID_COMPONENT_STATUSES = ("Running", "Online", "Connected", "Degraded")
+VALID_COMPONENT_STATUSES = admin_panel_health.VALID_COMPONENT_STATUSES
 EXPECTED_CONFIG_GROUPS = (
     "Experiment State Server Config",
     "Actuator Config",
@@ -84,8 +84,8 @@ def _collect_component_statuses(session: Session) -> dict[str, str]:
     return statuses
 
 
-def _verify_health_groups_and_items(session: Session, timeout_ms: int) -> dict[str, str]:
-    """Verifies health group titles and component status rows in XMC Services Health."""
+def _verify_health_groups(session: Session, timeout_ms: int) -> None:
+    """Verifies expected health group titles are rendered in XMC Services Health."""
     session.page.wait_for_selector(sel.HEALTH_ITEM_ROW_SEL, timeout=timeout_ms)
     raw_groups = session.page.locator(sel.HEALTH_GROUP_TITLE_SEL).all_inner_texts()
     groups = [g.strip() for g in raw_groups if g.strip()]
@@ -93,28 +93,40 @@ def _verify_health_groups_and_items(session: Session, timeout_ms: int) -> dict[s
         g for g in EXPECTED_HEALTH_GROUPS if not any(g.lower() in t.lower() for t in groups)
     ]:
         raise UIError(f"Missing expected health groups {missing_groups} in {groups}")
-    statuses = _collect_component_statuses(session)
-    try:
-        admin_panel_health.validate_expected_components(statuses)
-    except ValueError as exc:
-        raise UIError(str(exc)) from exc
-    if bad := {k: v for k, v in statuses.items() if v not in VALID_COMPONENT_STATUSES}:
-        raise UIError(f"Unexpected component health status labels: {bad}")
-    return statuses
 
 
-def assert_services_health_and_refresh(session: Session, timeout_ms: int = 30000) -> dict[str, Any]:
-    """CUJ 2: Verifies XMC Services Health groups, component statuses, and Refresh action."""
-    statuses = _verify_health_groups_and_items(session, timeout_ms)
-    badge = _read_trimmed_text(session, sel.HEALTH_OVERALL_BADGE_SEL)
-    if badge not in VALID_OVERALL_BADGES:
-        raise UIError(f"Expected overall health badge in {VALID_OVERALL_BADGES}, got '{badge}'.")
+def _read_health_snapshot(session: Session) -> tuple[str, dict[str, str]]:
+    """Reads the current overall health badge and per-component status map."""
+    return _read_trimmed_text(session, sel.HEALTH_OVERALL_BADGE_SEL), _collect_component_statuses(
+        session
+    )
+
+
+def _refresh_health_status(session: Session, timeout_ms: int) -> None:
+    """Clicks Refresh, waits for /v1/health/status to settle, and checks Last checked."""
     with session.page.expect_response(lambda r: "/v1/health/status" in r.url, timeout=timeout_ms):
         session.page.locator(sel.HEALTH_REFRESH_BTN_SEL).first.click()
     session.page.wait_for_selector(sel.HEALTH_REFRESH_READY_SEL, timeout=timeout_ms)
     last_checked = _read_trimmed_text(session, sel.HEALTH_LAST_CHECKED_SEL)
     if not last_checked.startswith("Last checked:"):
         raise UIError(f"Expected 'Last checked:' timestamp after refresh, got '{last_checked}'.")
+
+
+def assert_services_health_and_refresh(
+    session: Session,
+    timeout_ms: int = 30000,
+    retry_timeout_sec: float = admin_panel_health.DEFAULT_HEALTH_RETRY_TIMEOUT_SEC,
+) -> dict[str, Any]:
+    """CUJ 2: Verifies XMC Services Health groups, healthy component statuses, and Refresh action."""
+    _verify_health_groups(session, timeout_ms)
+    try:
+        badge, statuses = admin_panel_health.wait_for_healthy_snapshot(
+            lambda: _read_health_snapshot(session),
+            lambda: _refresh_health_status(session, timeout_ms),
+            timeout_sec=retry_timeout_sec,
+        )
+    except ValueError as exc:
+        raise UIError(str(exc)) from exc
     print(f"  [✓] Verified Services Health ({badge}) & Refresh: {statuses}")
     return {"overall_badge": badge, "components": statuses}
 

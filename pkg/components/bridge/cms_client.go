@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	componentspb "xmanager_cloud/api/protos/components/v1alpha1"
 	"xmanager_cloud/internal/logging"
@@ -209,14 +210,14 @@ func (a *serverClientAdapter) DeclareClusterEpoch(ctx context.Context, in *compo
 // updateObservedCMS sends an UpdateObservedGeneration RPC to CMS reporting the CMS component
 // generation gen. It is a no-op when gen is 0 (unknown), which happens only before the first intent
 // of a resource was committed, when CMS has nothing at a known generation to report against.
-func (r *Reconciler) updateObservedCMS(ctx context.Context, in ReconcileComponentInput, name string, gen int64, state componentspb.ComponentState, statusMsg string) error {
+func (r *Reconciler) updateObservedCMS(ctx context.Context, in ReconcileComponentInput, name string, gen int64, state componentspb.ComponentState, statusMsg string, ready bool) error {
 	if gen <= 0 {
 		logging.Debug(ctx, "Skipping CMS observed generation update; component generation unknown", "name", name)
 		return nil
 	}
 	_, err := callWithOwnership(ctx, r, in, func(ctx context.Context, src *componentspb.RequestSource) (*componentspb.UpdateObservedGenerationResponse, error) {
 		return r.cmsClient.UpdateObservedGeneration(ctx, &componentspb.UpdateObservedGenerationRequest{
-			Name: name, ObservedGeneration: gen, State: state, StatusMessage: statusMsg, Source: src,
+			Name: name, ObservedGeneration: gen, State: state, StatusMessage: statusMsg, Source: src, Ready: proto.Bool(ready),
 		})
 	})
 	return err
@@ -247,7 +248,7 @@ func (r *Reconciler) syncObservedToCMS(ctx context.Context, in ReconcileComponen
 		setSynced(res, in, ConditionStatusTrue, ReasonCMSSynced, cmsSyncedMessage)
 		return nil
 	}
-	if err := r.updateObservedCMS(ctx, in, canonicalName, res.ComponentGeneration, res.State, "Ready="+readyStatus); err != nil {
+	if err := r.updateObservedCMS(ctx, in, canonicalName, res.ComponentGeneration, res.State, "Ready="+readyStatus, readyStatus == ConditionStatusTrue); err != nil {
 		if handleOwnershipError(res, in, err) {
 			return nil
 		}

@@ -16,7 +16,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+import time
 
 EXPECTED_CORE_COMPONENTS: tuple[str, ...] = (
     "ESS",
@@ -29,6 +30,10 @@ EXPECTED_DB_COMPONENT_PAIRS: tuple[tuple[str, str], ...] = (
     ("Spanner ESS", "Spanner XID"),
     ("Postgres ESS", "Postgres XID"),
 )
+VALID_OVERALL_BADGES: tuple[str, ...] = ("HEALTHY",)
+VALID_COMPONENT_STATUSES: tuple[str, ...] = ("Running", "Online", "Connected")
+DEFAULT_HEALTH_RETRY_TIMEOUT_SEC: float = 60.0
+DEFAULT_HEALTH_RETRY_INTERVAL_SEC: float = 5.0
 
 
 def validate_expected_components(statuses: Mapping[str, str]) -> None:
@@ -48,3 +53,77 @@ def validate_expected_components(statuses: Mapping[str, str]) -> None:
             "Missing expected database health component pair "
             f"(one of {EXPECTED_DB_COMPONENT_PAIRS}) in {dict(statuses)}"
         )
+
+
+def validate_health_snapshot(overall_badge: str, statuses: Mapping[str, str]) -> None:
+    """Validates overall badge, required components, and every rendered component status.
+
+    Args:
+        overall_badge: Overall health badge text (must be ``HEALTHY``).
+        statuses: Mapping of rendered Admin Panel component name to status label.
+
+    Raises:
+        ValueError: If required components are missing, any component status is not
+            healthy, or the overall badge is not in ``VALID_OVERALL_BADGES``.
+    """
+    validate_expected_components(statuses)
+    if bad := {k: v for k, v in statuses.items() if v not in VALID_COMPONENT_STATUSES}:
+        raise ValueError(f"Unexpected component health status labels: {bad}")
+    if overall_badge not in VALID_OVERALL_BADGES:
+        raise ValueError(
+            f"Expected overall health badge in {VALID_OVERALL_BADGES}, got '{overall_badge}'."
+        )
+
+
+def wait_for_healthy_snapshot(
+    read_snapshot: Callable[[], tuple[str, dict[str, str]]],
+    refresh: Callable[[], None],
+    *,
+    timeout_sec: float = DEFAULT_HEALTH_RETRY_TIMEOUT_SEC,
+    poll_interval_sec: float = DEFAULT_HEALTH_RETRY_INTERVAL_SEC,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[str, dict[str, str]]:
+    """Polls and refreshes Admin Panel health until healthy or timeout_sec elapses.
+
+    Always invokes ``refresh`` at least once so the Refresh button flow is exercised even when
+    the initial snapshot is already healthy. Retries transient non-healthy snapshots (such as
+    stale health caches or brief pod restarts) by clicking Refresh until ``timeout_sec`` elapses.
+
+    Args:
+        read_snapshot: Returns ``(overall_badge, component_statuses)`` from the current page.
+        refresh: Triggers a health refresh and waits for the refreshed view to settle.
+        timeout_sec: Maximum seconds to wait for a healthy snapshot before failing.
+        poll_interval_sec: Delay between consecutive retry refreshes after the first refresh.
+        clock: Monotonic clock callable for deadline tracking.
+        sleep: Sleep callable used between retry attempts.
+
+    Returns:
+        A validated ``(overall_badge, component_statuses)`` tuple after at least one refresh.
+
+    Raises:
+        ValueError: If health validation still fails once ``timeout_sec`` has elapsed.
+    """
+    deadline = clock() + timeout_sec
+    refreshed = False
+    while True:
+        badge, statuses = read_snapshot()
+        try:
+            validate_health_snapshot(badge, statuses)
+        except ValueError as exc:
+            remaining = deadline - clock()
+            if refreshed and remaining <= 0:
+                raise ValueError(
+                    f"Admin Panel Services Health did not become healthy within "
+                    f"{timeout_sec:.0f}s: {exc}"
+                ) from exc
+            if refreshed:
+                sleep(min(poll_interval_sec, remaining))
+            refresh()
+            refreshed = True
+            continue
+
+        if refreshed:
+            return badge, statuses
+        refresh()
+        refreshed = True

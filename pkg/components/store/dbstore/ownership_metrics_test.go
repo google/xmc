@@ -133,7 +133,7 @@ func TestSourceLastSeenTime_Parity(t *testing.T) {
 			stored = aged
 
 			// A sourced UpdateObservedGeneration records the owner and reports the new timestamp.
-			updated, err := s.UpdateObservedGeneration(ctx, "seen-comp", created.Generation, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", src)
+			updated, err := s.UpdateObservedGeneration(ctx, "seen-comp", created.Generation, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", nil, src)
 			if err != nil {
 				t.Fatalf("UpdateObservedGeneration() error = %v", err)
 			}

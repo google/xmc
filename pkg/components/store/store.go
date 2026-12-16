@@ -226,8 +226,8 @@ type Store interface {
 	// CompleteDeactivation marks a component in DISABLING state as DISABLED.
 	CompleteDeactivation(ctx context.Context, name string, force bool, src ...RequestSource) error
 
-	// UpdateObservedGeneration synchronizes actual component access and state, returning the updated record.
-	UpdateObservedGeneration(ctx context.Context, name string, observedGen int64, access *componentspb.ComponentAccessStatus, state componentspb.ComponentState, statusMsg string, src ...RequestSource) (*ComponentRecord, error)
+	// UpdateObservedGeneration synchronizes actual component access, state, and readiness, returning the updated record.
+	UpdateObservedGeneration(ctx context.Context, name string, observedGen int64, access *componentspb.ComponentAccessStatus, state componentspb.ComponentState, statusMsg string, ready *bool, src ...RequestSource) (*ComponentRecord, error)
 
 	// ExecuteDeletion deletes a component using the specified deletion policy.
 	ExecuteDeletion(ctx context.Context, name string, policy componentspb.DeletionPolicy, force bool, src ...RequestSource) error
@@ -395,9 +395,12 @@ func ValidateIntentArgs(name string, spec *componentspb.ComponentSpec) (string, 
 	return canonicalName, nil
 }
 
-// ApplyObservation applies an UpdateObservedGeneration of observedGen, access, state and
-// statusMsg to rec, and reports whether it changed the observed generation, state or status.
-func ApplyObservation(rec *ComponentRecord, observedGen int64, access *componentspb.ComponentAccessStatus, state componentspb.ComponentState, statusMsg string) bool {
+const legacyReadyTrueStatusMessage = "Ready=True"
+
+// ApplyObservation applies an UpdateObservedGeneration of observedGen, access, state, statusMsg,
+// and optional ready flag to rec, and reports whether it changed the observed generation, state,
+// or status.
+func ApplyObservation(rec *ComponentRecord, observedGen int64, access *componentspb.ComponentAccessStatus, state componentspb.ComponentState, statusMsg string, ready *bool) bool {
 	prevObserved, prevState := rec.ObservedGeneration, rec.State
 	var prevStatus *componentspb.ComponentAccessStatus
 	if rec.Status != nil {
@@ -411,14 +414,32 @@ func ApplyObservation(rec *ComponentRecord, observedGen int64, access *component
 	if state != componentspb.ComponentState_COMPONENT_STATE_UNSPECIFIED {
 		rec.State = state
 	}
-	ApplyStatusUpdates(rec, observedGen, state, statusMsg)
+	resolvedReady := resolveObservedReady(rec.State, access, statusMsg, ready)
+	ApplyStatusUpdates(rec, observedGen, state, statusMsg, resolvedReady)
 
 	return prevObserved == nil || *prevObserved != observedGen || prevState != rec.State || !proto.Equal(prevStatus, rec.Status)
 }
 
-// ApplyStatusUpdates mutates rec.Status in place with observedGen, state, and statusMsg.
-func ApplyStatusUpdates(rec *ComponentRecord, observedGen int64, state componentspb.ComponentState, statusMsg string) {
-	if rec.Status == nil && (observedGen > 0 || statusMsg != "" || state != componentspb.ComponentState_COMPONENT_STATE_UNSPECIFIED) {
+// resolveObservedReady determines rec.Status.Ready for an observation. Non-enabled states always
+// resolve to false so stale readiness never persists. For enabled components, an explicit ready
+// value wins, followed by access.Ready for direct store callers, and finally the legacy
+// "Ready=True" status message for mixed-version rolling upgrades from older bridges.
+func resolveObservedReady(effectiveState componentspb.ComponentState, access *componentspb.ComponentAccessStatus, statusMsg string, ready *bool) bool {
+	if effectiveState != componentspb.ComponentState_COMPONENT_STATE_ENABLED {
+		return false
+	}
+	if ready != nil {
+		return *ready
+	}
+	if access != nil {
+		return access.GetReady()
+	}
+	return statusMsg == legacyReadyTrueStatusMessage
+}
+
+// ApplyStatusUpdates mutates rec.Status in place with observedGen, state, statusMsg, and ready.
+func ApplyStatusUpdates(rec *ComponentRecord, observedGen int64, state componentspb.ComponentState, statusMsg string, ready bool) {
+	if rec.Status == nil && (observedGen > 0 || statusMsg != "" || state != componentspb.ComponentState_COMPONENT_STATE_UNSPECIFIED || ready) {
 		rec.Status = &componentspb.ComponentAccessStatus{}
 	}
 	if rec.Status == nil {
@@ -431,4 +452,5 @@ func ApplyStatusUpdates(rec *ComponentRecord, observedGen int64, state component
 	if statusMsg != "" {
 		rec.Status.HealthMessage = statusMsg
 	}
+	rec.Status.Ready = ready
 }

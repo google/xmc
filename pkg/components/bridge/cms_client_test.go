@@ -50,3 +50,70 @@ func TestCMSClientAdapter(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestReconcileComponent_PropagatesReadyToCMS(t *testing.T) {
+	tests := []struct {
+		name         string
+		enabled      bool
+		probeHealthy bool
+		wantState    componentspb.ComponentState
+		wantMsg      string
+		wantReady    bool
+	}{
+		{name: "healthy enabled", enabled: true, probeHealthy: true, wantState: componentspb.ComponentState_COMPONENT_STATE_ENABLED, wantMsg: "Ready=True", wantReady: true},
+		{name: "unhealthy enabled", enabled: true, probeHealthy: false, wantState: componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION, wantMsg: "Ready=False", wantReady: false},
+		{name: "disabled", enabled: false, wantState: componentspb.ComponentState_COMPONENT_STATE_DISABLED, wantMsg: "Ready=False", wantReady: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cms := &mockCMS{}
+			r, err := NewReconciler(cms, &mockProber{healthy: tc.probeHealthy}, nil)
+			if err != nil {
+				t.Fatalf("NewReconciler() error = %v", err)
+			}
+			if _, err := r.ReconcileComponent(context.Background(), ReconcileComponentInput{
+				Namespace: "xmc", Name: "clickhouse", Generation: 1, Enabled: tc.enabled,
+				Spec: &componentspb.ComponentSpec{Type: componentspb.ComponentType_COMPONENT_TYPE_CUSTOM_1P_COMPONENT, Version: "1.0.0"},
+			}); err != nil {
+				t.Fatalf("ReconcileComponent() error = %v", err)
+			}
+			req := cms.lastObsReq
+			if req == nil || req.Ready == nil {
+				t.Fatalf("lastObsReq = %v, want non-nil request with explicit Ready", req)
+			}
+			if req.GetReady() != tc.wantReady || req.GetState() != tc.wantState || req.GetStatusMessage() != tc.wantMsg {
+				t.Errorf("obs req = (ready=%v, state=%v, msg=%q), want (%v, %v, %q)", req.GetReady(), req.GetState(), req.GetStatusMessage(), tc.wantReady, tc.wantState, tc.wantMsg)
+			}
+		})
+	}
+}
+
+func TestSyncObservedToCMS_ReadyFlag(t *testing.T) {
+	tests := []struct {
+		readyStatus string
+		wantReady   bool
+	}{
+		{readyStatus: ConditionStatusTrue, wantReady: true},
+		{readyStatus: ConditionStatusFalse, wantReady: false},
+		{readyStatus: ConditionStatusUnknown, wantReady: false},
+	}
+
+	for _, tc := range tests {
+		t.Run("Ready="+tc.readyStatus, func(t *testing.T) {
+			cms := &mockCMS{}
+			r, err := NewReconciler(cms, nil, &mockHelm{})
+			if err != nil {
+				t.Fatalf("NewReconciler() error = %v", err)
+			}
+			res := &ReconcileResult{ComponentGeneration: 2, State: componentspb.ComponentState_COMPONENT_STATE_ENABLED}
+			if err := r.syncObservedToCMS(context.Background(), ReconcileComponentInput{Namespace: "xmc", Name: "redpanda", Generation: 2}, "redpanda", res, tc.readyStatus, false); err != nil {
+				t.Fatalf("syncObservedToCMS() error = %v", err)
+			}
+			req := cms.lastObsReq
+			if req == nil || req.Ready == nil || req.GetReady() != tc.wantReady || req.GetStatusMessage() != "Ready="+tc.readyStatus {
+				t.Errorf("obs req = %v, want Ready=%v StatusMessage=Ready=%s", req, tc.wantReady, tc.readyStatus)
+			}
+		})
+	}
+}

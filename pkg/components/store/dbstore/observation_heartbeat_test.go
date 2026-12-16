@@ -41,7 +41,7 @@ import (
 // seededHeartbeat repeats the observation of seeded, as recorded by seedOwnedComponent, so it
 // changes nothing.
 func seededHeartbeat(ctx context.Context, s store.Store, name string, seeded *store.ComponentRecord, src ...store.RequestSource) (*store.ComponentRecord, error) {
-	return s.UpdateObservedGeneration(ctx, name, *seeded.ObservedGeneration, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready", src...)
+	return s.UpdateObservedGeneration(ctx, name, *seeded.ObservedGeneration, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready", nil, src...)
 }
 
 // TestNonIntentAdoption_ResetsSourceGeneration_Parity checks on both stores that an adoption
@@ -126,7 +126,7 @@ func TestUpdateObservedGeneration_UnchangedHeartbeat_Parity(t *testing.T) {
 				})
 			}
 
-			rec, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Degraded", ownerSource)
+			rec, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Degraded", nil, ownerSource)
 			if err != nil {
 				t.Fatalf("UpdateObservedGeneration(changed) error = %v", err)
 			}
@@ -173,4 +173,72 @@ func readSourceTimes(ctx context.Context, t *testing.T, db dbstoretest.Rows, nam
 		t.Fatalf("query source times of %s error = %v", name, err)
 	}
 	return lastSeen, update
+}
+
+// TestUpdateObservedGeneration_ReadyTransitionsAndLifecycleClearing_Parity verifies across both
+// MemoryStore and dbstore.Store that Status.Ready tracks explicit and legacy observations,
+// preserves heartbeat idempotency once healed, and is cleared on non-enabled transitions.
+func TestUpdateObservedGeneration_ReadyTransitionsAndLifecycleClearing_Parity(t *testing.T) {
+	for _, backend := range intentStoreBackends() {
+		t.Run(backend.name, func(t *testing.T) {
+			ctx := context.Background()
+			s := backend.newStore(t)
+			const name = "ready-parity-comp"
+			readyTrue, readyFalse := true, false
+
+			if _, err := s.SetComponentIntent(ctx, name, intentSpec("v1.0.0"), nil, 1); err != nil {
+				t.Fatalf("SetComponentIntent(v1) error = %v", err)
+			}
+
+			// Explicit ready=true -> false -> legacy Ready=True self-heal.
+			rec, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue)
+			if err != nil || !rec.Status.GetReady() {
+				t.Fatalf("UpdateObservedGeneration(ready=true) = (ready=%v, err=%v), want (true, nil)", rec.Status.GetReady(), err)
+			}
+			rec, err = s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=False", &readyFalse)
+			if err != nil || rec.Status.GetReady() {
+				t.Fatalf("UpdateObservedGeneration(ready=false) = (ready=%v, err=%v), want (false, nil)", rec.Status.GetReady(), err)
+			}
+			healed, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", nil)
+			if err != nil || !healed.Status.GetReady() {
+				t.Fatalf("UpdateObservedGeneration(legacy Ready=True) = (ready=%v, err=%v), want (true, nil)", healed.Status.GetReady(), err)
+			}
+			// Identical heartbeat keeps UpdateTime and Etag.
+			hb, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue)
+			if err != nil {
+				t.Fatalf("UpdateObservedGeneration(identical heartbeat) error = %v", err)
+			}
+			if !hb.UpdateTime.Equal(healed.UpdateTime) || hb.Etag != healed.Etag || !hb.Status.GetReady() {
+				t.Errorf("identical heartbeat changed record: got (UpdateTime=%v Etag=%q Ready=%v), want (%v %q true)", hb.UpdateTime, hb.Etag, hb.Status.GetReady(), healed.UpdateTime, healed.Etag)
+			}
+
+			// Changed intent clears Ready.
+			pending, err := s.SetComponentIntent(ctx, name, intentSpec("v2.0.0"), nil, 2)
+			if err != nil {
+				t.Fatalf("SetComponentIntent(v2) error = %v", err)
+			}
+			if pending.State != componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION || pending.Status.GetReady() {
+				t.Errorf("after changed intent: state=%v ready=%v, want PENDING_RECONCILIATION and false", pending.State, pending.Status.GetReady())
+			}
+
+			// Re-mark ready, then PrepareDeactivation and CompleteDeactivation clear Ready.
+			if _, err := s.UpdateObservedGeneration(ctx, name, 2, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue); err != nil {
+				t.Fatalf("UpdateObservedGeneration(gen 2) error = %v", err)
+			}
+			if _, err := s.PrepareDeactivation(ctx, name, false); err != nil {
+				t.Fatalf("PrepareDeactivation() error = %v", err)
+			}
+			disabling, err := s.GetComponent(ctx, name)
+			if err != nil || disabling.Status.GetReady() {
+				t.Errorf("after PrepareDeactivation: ready=%v err=%v, want false/nil", disabling.Status.GetReady(), err)
+			}
+			if err := s.CompleteDeactivation(ctx, name, false); err != nil {
+				t.Fatalf("CompleteDeactivation() error = %v", err)
+			}
+			disabled, err := s.GetComponent(ctx, name)
+			if err != nil || disabled.Status.GetReady() {
+				t.Errorf("after CompleteDeactivation: ready=%v err=%v, want false/nil", disabled.Status.GetReady(), err)
+			}
+		})
+	}
 }

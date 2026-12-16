@@ -24,14 +24,18 @@ import (
 	"testing"
 	"time"
 
+	componentspb "xmanager_cloud/api/protos/components/v1alpha1"
 	spb "xmanager_cloud/api/protos/health"
 	commonhealth "xmanager_cloud/internal/common/health"
 	"xmanager_cloud/internal/storage/dbconfig"
+	"xmanager_cloud/pkg/components/cms"
+	"xmanager_cloud/pkg/components/store/memory"
 	"xmanager_cloud/pkg/components/summary"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestNewHealthChecker_Success(t *testing.T) {
@@ -987,4 +991,64 @@ func TestHealthChecker_RunChecks_CustomComponentsRunsAcrossBackends(t *testing.T
 			}
 		}
 	})
+}
+
+func TestHealthChecker_RunChecks_CMSObservationEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	ms := memory.NewMemoryStore()
+	cmsServer := cms.NewServer(ms, cms.WithAuthorizer(cms.NewDisabledAuthorizer()))
+	provider, err := summary.NewStoreComponentsProvider(ms)
+	if err != nil {
+		t.Fatalf("NewStoreComponentsProvider() error = %v", err)
+	}
+
+	observations := []struct {
+		name      string
+		statusMsg string
+		ready     *bool
+		wantState spb.HealthState
+		wantErr   string
+	}{
+		{name: "clickhouse", statusMsg: "Ready=True", ready: proto.Bool(true), wantState: spb.HealthState_HEALTH_STATE_HEALTHY},
+		{name: "redpanda", statusMsg: "Ready=True", wantState: spb.HealthState_HEALTH_STATE_HEALTHY},
+		{name: "ingestion-gateway", statusMsg: "Ready=False", ready: proto.Bool(false), wantState: spb.HealthState_HEALTH_STATE_UNHEALTHY, wantErr: "Ready=False"},
+	}
+	for _, obs := range observations {
+		if _, err := cmsServer.SetComponentIntent(ctx, &componentspb.SetComponentIntentRequest{
+			Name: obs.name,
+			Spec: &componentspb.ComponentSpec{Type: componentspb.ComponentType_COMPONENT_TYPE_CUSTOM_1P_COMPONENT, Version: "1.0.0"},
+		}); err != nil {
+			t.Fatalf("SetComponentIntent(%s) error = %v", obs.name, err)
+		}
+		if _, err := cmsServer.UpdateObservedGeneration(ctx, &componentspb.UpdateObservedGenerationRequest{
+			Name: obs.name, ObservedGeneration: 1, State: componentspb.ComponentState_COMPONENT_STATE_ENABLED,
+			StatusMessage: obs.statusMsg, Ready: obs.ready,
+		}); err != nil {
+			t.Fatalf("UpdateObservedGeneration(%s) error = %v", obs.name, err)
+		}
+	}
+
+	checker, err := NewHealthChecker(HealthCheckerParams{
+		Config: &Config{XidAddr: "localhost:50051"},
+		LazyDB: &mockLazyDB{componentsProvider: provider},
+	})
+	if err != nil {
+		t.Fatalf("NewHealthChecker() error = %v", err)
+	}
+	defer checker.Close()
+
+	healths, err := checker.checkCustomComponents(ctx)
+	if err != nil {
+		t.Fatalf("checkCustomComponents() error = %v", err)
+	}
+	gotByName := make(map[string]*spb.ComponentHealth)
+	for _, comp := range appendCustomComponentHealth(nil, nil, healths) {
+		gotByName[comp.Name] = comp
+	}
+	for _, obs := range observations {
+		got := gotByName[obs.name]
+		if got == nil || got.HealthState != obs.wantState || got.ErrorMessage != obs.wantErr {
+			t.Errorf("%s health = %+v, want (state=%v, err=%q)", obs.name, got, obs.wantState, obs.wantErr)
+		}
+	}
 }

@@ -78,7 +78,7 @@ func TestStoreComponentsProvider_HealthEvaluation(t *testing.T) {
 	_, _ = memStore.UpdateObservedGeneration(ctx, "gateway-1p", 1, &componentspb.ComponentAccessStatus{
 		Ready:         true,
 		HealthMessage: "Ready=True",
-	}, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Healthy")
+	}, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Healthy", nil)
 
 	// 2. 3P Wrapper Pending Reconciliation
 	_, _ = memStore.SetComponentIntent(ctx, "clickhouse-3p", &componentspb.ComponentSpec{
@@ -91,7 +91,7 @@ func TestStoreComponentsProvider_HealthEvaluation(t *testing.T) {
 			TargetName:      "chi-cluster",
 		},
 	}, nil, 1)
-	_, _ = memStore.UpdateObservedGeneration(ctx, "clickhouse-3p", 1, nil, componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION, "Pending")
+	_, _ = memStore.UpdateObservedGeneration(ctx, "clickhouse-3p", 1, nil, componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION, "Pending", nil)
 
 	// 3. Enabled but Not Ready Component (with health message)
 	_, _ = memStore.SetComponentIntent(ctx, "unready-comp", &componentspb.ComponentSpec{
@@ -100,19 +100,19 @@ func TestStoreComponentsProvider_HealthEvaluation(t *testing.T) {
 	_, _ = memStore.UpdateObservedGeneration(ctx, "unready-comp", 1, &componentspb.ComponentAccessStatus{
 		Ready:         false,
 		HealthMessage: "CrashLoopBackOff",
-	}, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "CrashLoopBackOff")
+	}, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "CrashLoopBackOff", nil)
 
 	// 4. Enabled Component with Nil Status (unobserved)
 	_, _ = memStore.SetComponentIntent(ctx, "unobserved-comp", &componentspb.ComponentSpec{
 		Type: componentspb.ComponentType_COMPONENT_TYPE_CUSTOM_1P_COMPONENT,
 	}, nil, 1)
-	_, _ = memStore.UpdateObservedGeneration(ctx, "unobserved-comp", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "")
+	_, _ = memStore.UpdateObservedGeneration(ctx, "unobserved-comp", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "", nil)
 
 	// 5. Disabled Component
 	_, _ = memStore.SetComponentIntent(ctx, "disabled-comp", &componentspb.ComponentSpec{
 		Type: componentspb.ComponentType_COMPONENT_TYPE_CUSTOM_1P_COMPONENT,
 	}, nil, 1)
-	_, _ = memStore.UpdateObservedGeneration(ctx, "disabled-comp", 1, nil, componentspb.ComponentState_COMPONENT_STATE_DISABLED, "Disabled")
+	_, _ = memStore.UpdateObservedGeneration(ctx, "disabled-comp", 1, nil, componentspb.ComponentState_COMPONENT_STATE_DISABLED, "Disabled", nil)
 
 	healthList, err := provider.GetComponentsHealth(ctx)
 	if err != nil {
@@ -247,7 +247,7 @@ func TestStoreComponentsProvider_ConfigExtraction(t *testing.T) {
 			Scheme:      "http",
 			Host:        "redpanda.xmc-redpanda.svc.cluster.local",
 		},
-	}, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready")
+	}, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready", nil)
 
 	configList, err := provider.GetComponentsConfig(ctx)
 	if err != nil {
@@ -292,7 +292,7 @@ func TestStoreComponentsProvider_LifecycleAndDependencies(t *testing.T) {
 	}, nil, 1)
 
 	// Update dependencies directly on record or via store
-	_, _ = memStore.UpdateObservedGeneration(ctx, "draining-comp", 1, nil, componentspb.ComponentState_COMPONENT_STATE_DISABLING, "Draining")
+	_, _ = memStore.UpdateObservedGeneration(ctx, "draining-comp", 1, nil, componentspb.ComponentState_COMPONENT_STATE_DISABLING, "Draining", nil)
 
 	healthList, err := provider.GetComponentsHealth(ctx)
 	if err != nil {
@@ -323,6 +323,47 @@ func TestStoreComponentsProvider_LifecycleAndDependencies(t *testing.T) {
 	}
 	if len(configList[0].ConfigParameters) != 1 {
 		t.Errorf("expected 1 config param, got %d", len(configList[0].ConfigParameters))
+	}
+}
+
+func TestStoreComponentsProvider_BridgeObservationHealth(t *testing.T) {
+	ctx := context.Background()
+	memStore := memory.NewMemoryStore()
+	provider, err := NewStoreComponentsProvider(memStore)
+	if err != nil {
+		t.Fatalf("NewStoreComponentsProvider() error = %v", err)
+	}
+
+	readyTrue, readyFalse := true, false
+	spec := &componentspb.ComponentSpec{Type: componentspb.ComponentType_COMPONENT_TYPE_CUSTOM_1P_COMPONENT}
+	for _, name := range []string{"clickhouse", "ingestion-gateway", "redpanda"} {
+		if _, err := memStore.SetComponentIntent(ctx, name, spec, nil, 1); err != nil {
+			t.Fatalf("SetComponentIntent(%s) error = %v", name, err)
+		}
+	}
+
+	// Simulate CMS UpdateObservedGeneration (access == nil): explicit ready=true, legacy Ready=True, and ready=false.
+	if _, err := memStore.UpdateObservedGeneration(ctx, "clickhouse", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue); err != nil {
+		t.Fatalf("UpdateObservedGeneration(clickhouse) error = %v", err)
+	}
+	if _, err := memStore.UpdateObservedGeneration(ctx, "redpanda", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", nil); err != nil {
+		t.Fatalf("UpdateObservedGeneration(redpanda) error = %v", err)
+	}
+	if _, err := memStore.UpdateObservedGeneration(ctx, "ingestion-gateway", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=False", &readyFalse); err != nil {
+		t.Fatalf("UpdateObservedGeneration(ingestion-gateway) error = %v", err)
+	}
+
+	healthList, err := provider.GetComponentsHealth(ctx)
+	if err != nil {
+		t.Fatalf("GetComponentsHealth() error = %v", err)
+	}
+	want := []ComponentHealth{
+		{Name: "clickhouse", Type: ComponentTypeCustom1PComponent, HealthState: HealthStateHealthy, StatusMessage: "Healthy and Operational", Stability: "STABLE"},
+		{Name: "ingestion-gateway", Type: ComponentTypeCustom1PComponent, HealthState: HealthStateUnhealthy, StatusMessage: "Ready=False", Stability: "STABLE"},
+		{Name: "redpanda", Type: ComponentTypeCustom1PComponent, HealthState: HealthStateHealthy, StatusMessage: "Healthy and Operational", Stability: "STABLE"},
+	}
+	if diff := cmp.Diff(want, healthList); diff != "" {
+		t.Errorf("GetComponentsHealth() mismatch (-want +got):\n%s", diff)
 	}
 }
 

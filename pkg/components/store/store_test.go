@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -193,5 +194,104 @@ func TestToProtoComponent_Immutability(t *testing.T) {
 	}
 	if rec.Labels["k"] != "v" {
 		t.Errorf("Original labels modified: got %q, want 'v'", rec.Labels["k"])
+	}
+}
+
+func TestApplyObservation_ReadyResolution(t *testing.T) {
+	obsGen1 := int64(1)
+	enabledRecord := func(ready bool) *ComponentRecord {
+		return &ComponentRecord{
+			Name:               "comp",
+			State:              componentspb.ComponentState_COMPONENT_STATE_ENABLED,
+			ObservedGeneration: &obsGen1,
+			Status: &componentspb.ComponentAccessStatus{
+				ObservedGeneration: 1,
+				State:              componentspb.ComponentState_COMPONENT_STATE_ENABLED,
+				HealthMessage:      "Ready=True",
+				Ready:              ready,
+			},
+		}
+	}
+	wantObs := func(gen int64, st componentspb.ComponentState, msg string, ready bool) *componentspb.ComponentAccessStatus {
+		return &componentspb.ComponentAccessStatus{ObservedGeneration: gen, State: st, HealthMessage: msg, Ready: ready}
+	}
+	const (
+		enabled = componentspb.ComponentState_COMPONENT_STATE_ENABLED
+		pending = componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION
+		unspec  = componentspb.ComponentState_COMPONENT_STATE_UNSPECIFIED
+	)
+
+	tests := []struct {
+		name        string
+		rec         *ComponentRecord
+		observedGen int64
+		access      *componentspb.ComponentAccessStatus
+		state       componentspb.ComponentState
+		statusMsg   string
+		ready       *bool
+		wantChanged bool
+		wantStatus  *componentspb.ComponentAccessStatus
+	}{
+		{
+			name: "explicit ready true marks enabled component ready",
+			rec:  &ComponentRecord{Name: "clickhouse", State: pending}, observedGen: 1, state: enabled, statusMsg: "Ready=True", ready: proto.Bool(true),
+			wantChanged: true, wantStatus: wantObs(1, enabled, "Ready=True", true),
+		},
+		{
+			name: "explicit ready false clears stale ready even with Ready=True message",
+			rec:  enabledRecord(true), observedGen: 1, state: enabled, statusMsg: "Ready=True", ready: proto.Bool(false),
+			wantChanged: true, wantStatus: wantObs(1, enabled, "Ready=True", false),
+		},
+		{
+			name: "legacy fallback self-heals existing Ready=True record when ready is omitted",
+			rec:  enabledRecord(false), observedGen: 1, state: enabled, statusMsg: "Ready=True",
+			wantChanged: true, wantStatus: wantObs(1, enabled, "Ready=True", true),
+		},
+		{
+			name: "identical ready heartbeat reports unchanged",
+			rec:  enabledRecord(true), observedGen: 1, state: enabled, statusMsg: "Ready=True", ready: proto.Bool(true),
+			wantChanged: false, wantStatus: wantObs(1, enabled, "Ready=True", true),
+		},
+		{
+			name: "legacy Ready=False clears stale ready",
+			rec:  enabledRecord(true), observedGen: 1, state: enabled, statusMsg: "Ready=False",
+			wantChanged: true, wantStatus: wantObs(1, enabled, "Ready=False", false),
+		},
+		{
+			name: "legacy Ready=Unknown resolves to not ready",
+			rec:  &ComponentRecord{Name: "gw", State: enabled}, observedGen: 1, state: enabled, statusMsg: "Ready=Unknown",
+			wantChanged: true, wantStatus: wantObs(1, enabled, "Ready=Unknown", false),
+		},
+		{
+			name: "access status preserves coordinates and ready when explicit ready omitted",
+			rec:  &ComponentRecord{Name: "direct", State: pending}, observedGen: 2, state: enabled, statusMsg: "Healthy",
+			access:      &componentspb.ComponentAccessStatus{Ready: true, Coordinates: &componentspb.ResolvedComponentCoordinates{ServiceName: "svc", Port: 8080}},
+			wantChanged: true,
+			wantStatus: &componentspb.ComponentAccessStatus{
+				ObservedGeneration: 2, State: enabled, HealthMessage: "Healthy", Ready: true,
+				Coordinates: &componentspb.ResolvedComponentCoordinates{ServiceName: "svc", Port: 8080},
+			},
+		},
+		{
+			name: "non-enabled state clears ready even when explicit ready is true",
+			rec:  enabledRecord(true), observedGen: 2, state: pending, statusMsg: "Ready=True", ready: proto.Bool(true),
+			wantChanged: true, wantStatus: wantObs(2, pending, "Ready=True", false),
+		},
+		{
+			name: "all-zero observation keeps nil status",
+			rec:  &ComponentRecord{Name: "empty", State: unspec}, observedGen: 0, state: unspec,
+			wantChanged: true, wantStatus: nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ApplyObservation(tc.rec, tc.observedGen, tc.access, tc.state, tc.statusMsg, tc.ready); got != tc.wantChanged {
+				t.Errorf("ApplyObservation() changed = %v, want %v", got, tc.wantChanged)
+			}
+			if diff := cmp.Diff(tc.wantStatus, tc.rec.Status, protocmp.Transform()); diff != "" {
+				t.Errorf("rec.Status mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
