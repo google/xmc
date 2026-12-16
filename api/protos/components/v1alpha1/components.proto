@@ -674,8 +674,7 @@ message UpdateObservedGenerationRequest {
     json_name = "source"
   ];
 
-  // Whether the component workload is ready to serve traffic. When omitted by older callers,
-  // CMS derives readiness from state and status_message for rolling-upgrade compatibility.
+  // Whether the component workload is ready to serve traffic.
   optional bool ready = 6 [
     (google.api.field_behavior) = OPTIONAL,
     json_name = "ready"

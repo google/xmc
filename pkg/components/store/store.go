@@ -395,8 +395,6 @@ func ValidateIntentArgs(name string, spec *componentspb.ComponentSpec) (string, 
 	return canonicalName, nil
 }
 
-const legacyReadyTrueStatusMessage = "Ready=True"
-
 // ApplyObservation applies an UpdateObservedGeneration of observedGen, access, state, statusMsg,
 // and optional ready flag to rec, and reports whether it changed the observed generation, state,
 // or status.
@@ -414,7 +412,7 @@ func ApplyObservation(rec *ComponentRecord, observedGen int64, access *component
 	if state != componentspb.ComponentState_COMPONENT_STATE_UNSPECIFIED {
 		rec.State = state
 	}
-	resolvedReady := resolveObservedReady(rec.State, access, statusMsg, ready)
+	resolvedReady := resolveObservedReady(rec.State, access, ready)
 	ApplyStatusUpdates(rec, observedGen, state, statusMsg, resolvedReady)
 
 	return prevObserved == nil || *prevObserved != observedGen || prevState != rec.State || !proto.Equal(prevStatus, rec.Status)
@@ -422,9 +420,8 @@ func ApplyObservation(rec *ComponentRecord, observedGen int64, access *component
 
 // resolveObservedReady determines rec.Status.Ready for an observation. Non-enabled states always
 // resolve to false so stale readiness never persists. For enabled components, an explicit ready
-// value wins, followed by access.Ready for direct store callers, and finally the legacy
-// "Ready=True" status message for mixed-version rolling upgrades from older bridges.
-func resolveObservedReady(effectiveState componentspb.ComponentState, access *componentspb.ComponentAccessStatus, statusMsg string, ready *bool) bool {
+// value wins, followed by access.Ready for direct store callers; omitting both resolves to false.
+func resolveObservedReady(effectiveState componentspb.ComponentState, access *componentspb.ComponentAccessStatus, ready *bool) bool {
 	if effectiveState != componentspb.ComponentState_COMPONENT_STATE_ENABLED {
 		return false
 	}
@@ -434,7 +431,7 @@ func resolveObservedReady(effectiveState componentspb.ComponentState, access *co
 	if access != nil {
 		return access.GetReady()
 	}
-	return statusMsg == legacyReadyTrueStatusMessage
+	return false
 }
 
 // ApplyStatusUpdates mutates rec.Status in place with observedGen, state, statusMsg, and ready.

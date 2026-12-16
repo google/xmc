@@ -1172,7 +1172,7 @@ func TestMemoryStore_ReadyClearedOnLifecycleTransitions(t *testing.T) {
 		t.Fatalf("SetComponentIntent(v1) error = %v", err)
 	}
 
-	// Explicit ready=true -> ready=false -> legacy Ready=True.
+	// Explicit ready=true -> ready=false -> ready=true -> omitted ready (resolves false) -> ready=true.
 	rec, err := ms.UpdateObservedGeneration(ctx, "clickhouse", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue)
 	if err != nil || !rec.Status.GetReady() {
 		t.Fatalf("UpdateObservedGeneration(ready=true) = (ready=%v, err=%v), want (true, nil)", rec.Status.GetReady(), err)
@@ -1181,9 +1181,17 @@ func TestMemoryStore_ReadyClearedOnLifecycleTransitions(t *testing.T) {
 	if err != nil || rec.Status.GetReady() {
 		t.Fatalf("UpdateObservedGeneration(ready=false) = (ready=%v, err=%v), want (false, nil)", rec.Status.GetReady(), err)
 	}
-	rec, err = ms.UpdateObservedGeneration(ctx, "clickhouse", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", nil)
+	rec, err = ms.UpdateObservedGeneration(ctx, "clickhouse", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue)
 	if err != nil || !rec.Status.GetReady() {
-		t.Fatalf("UpdateObservedGeneration(legacy Ready=True) = (ready=%v, err=%v), want (true, nil)", rec.Status.GetReady(), err)
+		t.Fatalf("UpdateObservedGeneration(ready=true again) = (ready=%v, err=%v), want (true, nil)", rec.Status.GetReady(), err)
+	}
+	rec, err = ms.UpdateObservedGeneration(ctx, "clickhouse", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", nil)
+	if err != nil || rec.Status.GetReady() {
+		t.Fatalf("UpdateObservedGeneration(ready=nil, access=nil) = (ready=%v, err=%v), want (false, nil)", rec.Status.GetReady(), err)
+	}
+	rec, err = ms.UpdateObservedGeneration(ctx, "clickhouse", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue)
+	if err != nil || !rec.Status.GetReady() {
+		t.Fatalf("UpdateObservedGeneration(ready=true before intent) = (ready=%v, err=%v), want (true, nil)", rec.Status.GetReady(), err)
 	}
 
 	// Changed intent resets to PENDING_RECONCILIATION and clears Ready.

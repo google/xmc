@@ -1034,9 +1034,9 @@ func TestCMSServer_UpdateObservedGeneration_ReadyPropagation(t *testing.T) {
 	}{
 		{name: "explicit ready true", state: enabled, statusMsg: "Ready=True", ready: proto.Bool(true), wantReady: true},
 		{name: "explicit ready false", state: enabled, statusMsg: "Ready=False", ready: proto.Bool(false), wantReady: false},
-		{name: "legacy Ready=True fallback", state: enabled, statusMsg: "Ready=True", wantReady: true},
-		{name: "legacy Ready=Unknown clears ready", state: enabled, statusMsg: "Ready=Unknown", wantReady: false},
 		{name: "re-enable explicit ready true", state: enabled, statusMsg: "Ready=True", ready: proto.Bool(true), wantReady: true},
+		{name: "omitted ready resolves to false", state: enabled, statusMsg: "Ready=True", wantReady: false},
+		{name: "re-enable before pending", state: enabled, statusMsg: "Ready=True", ready: proto.Bool(true), wantReady: true},
 		{name: "non-enabled clears ready despite true", state: pending, statusMsg: "Ready=True", ready: proto.Bool(true), wantReady: false},
 	}
 

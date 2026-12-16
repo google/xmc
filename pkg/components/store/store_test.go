@@ -238,14 +238,14 @@ func TestApplyObservation_ReadyResolution(t *testing.T) {
 			wantChanged: true, wantStatus: wantObs(1, enabled, "Ready=True", true),
 		},
 		{
+			name: "explicit ready true heals existing unready enabled record",
+			rec:  enabledRecord(false), observedGen: 1, state: enabled, statusMsg: "Ready=True", ready: proto.Bool(true),
+			wantChanged: true, wantStatus: wantObs(1, enabled, "Ready=True", true),
+		},
+		{
 			name: "explicit ready false clears stale ready even with Ready=True message",
 			rec:  enabledRecord(true), observedGen: 1, state: enabled, statusMsg: "Ready=True", ready: proto.Bool(false),
 			wantChanged: true, wantStatus: wantObs(1, enabled, "Ready=True", false),
-		},
-		{
-			name: "legacy fallback self-heals existing Ready=True record when ready is omitted",
-			rec:  enabledRecord(false), observedGen: 1, state: enabled, statusMsg: "Ready=True",
-			wantChanged: true, wantStatus: wantObs(1, enabled, "Ready=True", true),
 		},
 		{
 			name: "identical ready heartbeat reports unchanged",
@@ -253,14 +253,14 @@ func TestApplyObservation_ReadyResolution(t *testing.T) {
 			wantChanged: false, wantStatus: wantObs(1, enabled, "Ready=True", true),
 		},
 		{
-			name: "legacy Ready=False clears stale ready",
-			rec:  enabledRecord(true), observedGen: 1, state: enabled, statusMsg: "Ready=False",
-			wantChanged: true, wantStatus: wantObs(1, enabled, "Ready=False", false),
+			name: "omitted ready with nil access clears stale ready even with Ready=True message",
+			rec:  enabledRecord(true), observedGen: 1, state: enabled, statusMsg: "Ready=True",
+			wantChanged: true, wantStatus: wantObs(1, enabled, "Ready=True", false),
 		},
 		{
-			name: "legacy Ready=Unknown resolves to not ready",
-			rec:  &ComponentRecord{Name: "gw", State: enabled}, observedGen: 1, state: enabled, statusMsg: "Ready=Unknown",
-			wantChanged: true, wantStatus: wantObs(1, enabled, "Ready=Unknown", false),
+			name: "omitted ready with nil access resolves to false",
+			rec:  &ComponentRecord{Name: "gw", State: enabled}, observedGen: 1, state: enabled, statusMsg: "Ready=True",
+			wantChanged: true, wantStatus: wantObs(1, enabled, "Ready=True", false),
 		},
 		{
 			name: "access status preserves coordinates and ready when explicit ready omitted",

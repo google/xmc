@@ -342,7 +342,7 @@ func TestStoreComponentsProvider_BridgeObservationHealth(t *testing.T) {
 		}
 	}
 
-	// Simulate CMS UpdateObservedGeneration (access == nil): explicit ready=true, legacy Ready=True, and ready=false.
+	// Simulate CMS UpdateObservedGeneration (access == nil): explicit ready=true, omitted ready, and ready=false.
 	if _, err := memStore.UpdateObservedGeneration(ctx, "clickhouse", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue); err != nil {
 		t.Fatalf("UpdateObservedGeneration(clickhouse) error = %v", err)
 	}
@@ -360,7 +360,7 @@ func TestStoreComponentsProvider_BridgeObservationHealth(t *testing.T) {
 	want := []ComponentHealth{
 		{Name: "clickhouse", Type: ComponentTypeCustom1PComponent, HealthState: HealthStateHealthy, StatusMessage: "Healthy and Operational", Stability: "STABLE"},
 		{Name: "ingestion-gateway", Type: ComponentTypeCustom1PComponent, HealthState: HealthStateUnhealthy, StatusMessage: "Ready=False", Stability: "STABLE"},
-		{Name: "redpanda", Type: ComponentTypeCustom1PComponent, HealthState: HealthStateHealthy, StatusMessage: "Healthy and Operational", Stability: "STABLE"},
+		{Name: "redpanda", Type: ComponentTypeCustom1PComponent, HealthState: HealthStateUnhealthy, StatusMessage: "Ready=True", Stability: "STABLE"},
 	}
 	if diff := cmp.Diff(want, healthList); diff != "" {
 		t.Errorf("GetComponentsHealth() mismatch (-want +got):\n%s", diff)

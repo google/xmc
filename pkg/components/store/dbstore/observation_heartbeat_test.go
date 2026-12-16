@@ -176,8 +176,9 @@ func readSourceTimes(ctx context.Context, t *testing.T, db dbstoretest.Rows, nam
 }
 
 // TestUpdateObservedGeneration_ReadyTransitionsAndLifecycleClearing_Parity verifies across both
-// MemoryStore and dbstore.Store that Status.Ready tracks explicit and legacy observations,
-// preserves heartbeat idempotency once healed, and is cleared on non-enabled transitions.
+// MemoryStore and dbstore.Store that Status.Ready tracks explicit observations (and defaults to
+// false when ready and access are omitted), preserves heartbeat idempotency, and is cleared on
+// non-enabled transitions.
 func TestUpdateObservedGeneration_ReadyTransitionsAndLifecycleClearing_Parity(t *testing.T) {
 	for _, backend := range intentStoreBackends() {
 		t.Run(backend.name, func(t *testing.T) {
@@ -190,7 +191,7 @@ func TestUpdateObservedGeneration_ReadyTransitionsAndLifecycleClearing_Parity(t 
 				t.Fatalf("SetComponentIntent(v1) error = %v", err)
 			}
 
-			// Explicit ready=true -> false -> legacy Ready=True self-heal.
+			// Explicit ready=true -> false -> omitted ready (resolves false) -> explicit ready=true.
 			rec, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue)
 			if err != nil || !rec.Status.GetReady() {
 				t.Fatalf("UpdateObservedGeneration(ready=true) = (ready=%v, err=%v), want (true, nil)", rec.Status.GetReady(), err)
@@ -199,17 +200,25 @@ func TestUpdateObservedGeneration_ReadyTransitionsAndLifecycleClearing_Parity(t 
 			if err != nil || rec.Status.GetReady() {
 				t.Fatalf("UpdateObservedGeneration(ready=false) = (ready=%v, err=%v), want (false, nil)", rec.Status.GetReady(), err)
 			}
-			healed, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", nil)
-			if err != nil || !healed.Status.GetReady() {
-				t.Fatalf("UpdateObservedGeneration(legacy Ready=True) = (ready=%v, err=%v), want (true, nil)", healed.Status.GetReady(), err)
+			rec, err = s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue)
+			if err != nil || !rec.Status.GetReady() {
+				t.Fatalf("UpdateObservedGeneration(ready=true again) = (ready=%v, err=%v), want (true, nil)", rec.Status.GetReady(), err)
+			}
+			rec, err = s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", nil)
+			if err != nil || rec.Status.GetReady() {
+				t.Fatalf("UpdateObservedGeneration(ready=nil, access=nil) = (ready=%v, err=%v), want (false, nil)", rec.Status.GetReady(), err)
+			}
+			readyRec, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue)
+			if err != nil || !readyRec.Status.GetReady() {
+				t.Fatalf("UpdateObservedGeneration(ready=true for heartbeat) = (ready=%v, err=%v), want (true, nil)", readyRec.Status.GetReady(), err)
 			}
 			// Identical heartbeat keeps UpdateTime and Etag.
 			hb, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", &readyTrue)
 			if err != nil {
 				t.Fatalf("UpdateObservedGeneration(identical heartbeat) error = %v", err)
 			}
-			if !hb.UpdateTime.Equal(healed.UpdateTime) || hb.Etag != healed.Etag || !hb.Status.GetReady() {
-				t.Errorf("identical heartbeat changed record: got (UpdateTime=%v Etag=%q Ready=%v), want (%v %q true)", hb.UpdateTime, hb.Etag, hb.Status.GetReady(), healed.UpdateTime, healed.Etag)
+			if !hb.UpdateTime.Equal(readyRec.UpdateTime) || hb.Etag != readyRec.Etag || !hb.Status.GetReady() {
+				t.Errorf("identical heartbeat changed record: got (UpdateTime=%v Etag=%q Ready=%v), want (%v %q true)", hb.UpdateTime, hb.Etag, hb.Status.GetReady(), readyRec.UpdateTime, readyRec.Etag)
 			}
 
 			// Changed intent clears Ready.

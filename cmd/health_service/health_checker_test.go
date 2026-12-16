@@ -1010,7 +1010,7 @@ func TestHealthChecker_RunChecks_CMSObservationEndToEnd(t *testing.T) {
 		wantErr   string
 	}{
 		{name: "clickhouse", statusMsg: "Ready=True", ready: proto.Bool(true), wantState: spb.HealthState_HEALTH_STATE_HEALTHY},
-		{name: "redpanda", statusMsg: "Ready=True", wantState: spb.HealthState_HEALTH_STATE_HEALTHY},
+		{name: "redpanda", statusMsg: "Ready=True", wantState: spb.HealthState_HEALTH_STATE_UNHEALTHY, wantErr: "Ready=True"},
 		{name: "ingestion-gateway", statusMsg: "Ready=False", ready: proto.Bool(false), wantState: spb.HealthState_HEALTH_STATE_UNHEALTHY, wantErr: "Ready=False"},
 	}
 	for _, obs := range observations {
