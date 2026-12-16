@@ -17,6 +17,9 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +33,7 @@ import (
 	"xmanager_cloud/internal/broadcast"
 	"xmanager_cloud/internal/featureflags"
 	"xmanager_cloud/internal/storage"
+	"xmanager_cloud/internal/storage/dbconfig"
 	storagetest "xmanager_cloud/internal/storage/testing"
 	"xmanager_cloud/internal/task_queue_redis/redisclient"
 	"xmanager_cloud/pkg/components/summary"
@@ -38,6 +42,8 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/health"
+	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/testing/protocmp"
@@ -557,6 +563,23 @@ func TestCalculateHealthStatus_ComponentHealthEvaluation(t *testing.T) {
 			wantHealth: spb.HealthState_HEALTH_STATE_HEALTHY,
 		},
 		{
+			name: "enabled Log Monitor without configured URL degrades health to unhealthy",
+			components: []*spb.ComponentHealth{
+				{
+					Name:        "ESS",
+					Type:        spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
+					HealthState: spb.HealthState_HEALTH_STATE_HEALTHY,
+				},
+				{
+					Name:         "Log Monitor",
+					Type:         spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
+					HealthState:  spb.HealthState_HEALTH_STATE_UNHEALTHY,
+					ErrorMessage: "log monitor URL is not configured",
+				},
+			},
+			wantHealth: spb.HealthState_HEALTH_STATE_UNHEALTHY,
+		},
+		{
 			name: "core service with unspecified state degrades health to unhealthy",
 			components: []*spb.ComponentHealth{
 				{
@@ -565,7 +588,7 @@ func TestCalculateHealthStatus_ComponentHealthEvaluation(t *testing.T) {
 					HealthState: spb.HealthState_HEALTH_STATE_HEALTHY,
 				},
 				{
-					Name:        "Log Monitor",
+					Name:        "Actuator",
 					Type:        spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
 					HealthState: spb.HealthState_HEALTH_STATE_UNSPECIFIED,
 				},
@@ -615,6 +638,117 @@ func TestCalculateHealthStatus_ComponentHealthEvaluation(t *testing.T) {
 			resp := s.calculateHealthStatus(context.Background())
 			if resp.HealthState != tt.wantHealth {
 				t.Errorf("calculateHealthStatus() state = %v, want %v", resp.HealthState, tt.wantHealth)
+			}
+		})
+	}
+}
+
+func TestGetHealthStatus_LogMonitorStates(t *testing.T) {
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/readyz" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer httpServer.Close()
+
+	lis, err := net.Listen("tcp", "localhost:0")
+	if err != nil {
+		t.Fatalf("failed to listen: %v", err)
+	}
+	grpcServer := grpc.NewServer()
+	healthServer := health.NewServer()
+	healthServer.SetServingStatus("xmc.XidService", grpc_health_v1.HealthCheckResponse_SERVING)
+	grpc_health_v1.RegisterHealthServer(grpcServer, healthServer)
+	go func() {
+		_ = grpcServer.Serve(lis)
+	}()
+	defer grpcServer.Stop()
+
+	tests := []struct {
+		name              string
+		logMonitorEnabled bool
+		logMonitorURL     string
+		wantOverallState  spb.HealthState
+		wantLogMonitor    *spb.ComponentHealth
+	}{
+		{
+			name:              "disabled omits Log Monitor and keeps platform HEALTHY",
+			logMonitorEnabled: false,
+			logMonitorURL:     "",
+			wantOverallState:  spb.HealthState_HEALTH_STATE_HEALTHY,
+			wantLogMonitor:    nil,
+		},
+		{
+			name:              "enabled with empty URL marks Log Monitor and platform UNHEALTHY",
+			logMonitorEnabled: true,
+			logMonitorURL:     "",
+			wantOverallState:  spb.HealthState_HEALTH_STATE_UNHEALTHY,
+			wantLogMonitor: &spb.ComponentHealth{
+				Name:         "Log Monitor",
+				Type:         spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
+				HealthState:  spb.HealthState_HEALTH_STATE_UNHEALTHY,
+				ErrorMessage: "log monitor URL is not configured",
+			},
+		},
+		{
+			name:              "enabled with healthy URL marks Log Monitor and platform HEALTHY",
+			logMonitorEnabled: true,
+			logMonitorURL:     httpServer.URL,
+			wantOverallState:  spb.HealthState_HEALTH_STATE_HEALTHY,
+			wantLogMonitor: &spb.ComponentHealth{
+				Name:        "Log Monitor",
+				Type:        spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
+				HealthState: spb.HealthState_HEALTH_STATE_HEALTHY,
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{
+				Port:              "8080",
+				GRPCPort:          "50051",
+				EssURL:            httpServer.URL,
+				XidAddr:           lis.Addr().String(),
+				ActuatorURL:       httpServer.URL,
+				ReconcilerURL:     httpServer.URL,
+				LogMonitorEnabled: tc.logMonitorEnabled,
+				LogMonitorURL:     tc.logMonitorURL,
+				DB:                dbconfig.Config{Backend: dbconfig.BackendSpanner},
+			}
+			checker, err := NewHealthChecker(HealthCheckerParams{
+				Config: cfg,
+				LazyDB: &mockLazyDB{
+					essHealthClient: &mockSpannerHealthClient{version: mockEssExpectedVersion},
+					xidHealthClient: &mockSpannerHealthClient{version: mockXidExpectedVersion},
+				},
+				RedisClient: &mockRedisClient{},
+			})
+			if err != nil {
+				t.Fatalf("NewHealthChecker() failed: %v", err)
+			}
+			s := newServer(cfg, checker, &mockAdminRoleGuard{hasRole: true}, nil, newFakePauseScheduler(storagetest.NewFakePauseStateRepository()))
+			defer s.Close()
+
+			resp, err := s.GetHealthStatus(context.Background(), &spb.GetHealthStatusRequest{})
+			if err != nil {
+				t.Fatalf("GetHealthStatus() failed: %v", err)
+			}
+			if resp.HealthState != tc.wantOverallState {
+				t.Errorf("GetHealthStatus().HealthState = %v, want %v", resp.HealthState, tc.wantOverallState)
+			}
+
+			var gotLogMonitor *spb.ComponentHealth
+			for _, comp := range resp.Components {
+				if comp.GetName() == "Log Monitor" {
+					gotLogMonitor = comp
+					break
+				}
+			}
+			if diff := cmp.Diff(tc.wantLogMonitor, gotLogMonitor, protocmp.Transform()); diff != "" {
+				t.Errorf("Log Monitor component mismatch (-want +got):\n%s", diff)
 			}
 		})
 	}

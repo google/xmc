@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,9 +30,11 @@ import (
 	"xmanager_cloud/internal/storage/dbconfig"
 	"xmanager_cloud/pkg/components/summary"
 
+	"github.com/google/go-cmp/cmp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/protobuf/testing/protocmp"
 )
 
 func TestNewHealthChecker_Success(t *testing.T) {
@@ -309,11 +312,12 @@ func (m *mockLazyDB) ComponentsProvider(ctx context.Context) (summary.CustomComp
 func TestRunChecks_SpannerMetadata(t *testing.T) {
 	checker := &HealthChecker{
 		cfg: &Config{
-			EssURL:        "http://invalid",
-			XidAddr:       "invalid:50051",
-			ActuatorURL:   "http://invalid",
-			ReconcilerURL: "http://invalid",
-			LogMonitorURL: "http://invalid",
+			EssURL:            "http://invalid",
+			XidAddr:           "invalid:50051",
+			ActuatorURL:       "http://invalid",
+			ReconcilerURL:     "http://invalid",
+			LogMonitorEnabled: true,
+			LogMonitorURL:     "http://invalid",
 		},
 		httpClient: &http.Client{
 			Timeout: 10 * time.Millisecond,
@@ -441,52 +445,135 @@ func TestCheckRedis(t *testing.T) {
 	}
 }
 
-func TestRunChecks_LogMonitorMissingConfig(t *testing.T) {
-	checker := &HealthChecker{
-		cfg: &Config{
-			EssURL:        "http://invalid",
-			XidAddr:       "invalid:50051",
-			ActuatorURL:   "http://invalid",
-			ReconcilerURL: "http://invalid",
-			LogMonitorURL: "",
+func TestRunChecks_LogMonitorStates(t *testing.T) {
+	tests := []struct {
+		name               string
+		enabled            bool
+		useServerURL       bool
+		serverStatus       int
+		wantComponentCount int
+		wantLogMonitor     *spb.ComponentHealth
+		wantProbeHits      int64
+	}{
+		{
+			name:               "disabled with empty URL omits Log Monitor",
+			enabled:            false,
+			useServerURL:       false,
+			wantComponentCount: 7,
+			wantLogMonitor:     nil,
+			wantProbeHits:      0,
 		},
-		httpClient: &http.Client{
-			Timeout: 10 * time.Millisecond,
+		{
+			name:               "disabled with URL configured omits Log Monitor without probing",
+			enabled:            false,
+			useServerURL:       true,
+			serverStatus:       http.StatusOK,
+			wantComponentCount: 7,
+			wantLogMonitor:     nil,
+			wantProbeHits:      0,
 		},
-		lazyDB: &mockLazyDB{
-			essHealthClient:    &mockSpannerHealthClient{version: 6, dirty: false},
-			essExpectedVersion: 6,
-			xidHealthClient:    &mockSpannerHealthClient{version: 1, dirty: false},
-			xidExpectedVersion: 1,
+		{
+			name:               "enabled with empty URL reports UNHEALTHY",
+			enabled:            true,
+			useServerURL:       false,
+			wantComponentCount: 8,
+			wantLogMonitor: &spb.ComponentHealth{
+				Name:         "Log Monitor",
+				Type:         spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
+				HealthState:  spb.HealthState_HEALTH_STATE_UNHEALTHY,
+				ErrorMessage: "log monitor URL is not configured",
+			},
+			wantProbeHits: 0,
 		},
-		redisClient: &mockRedisClient{},
+		{
+			name:               "enabled with URL probes /readyz and reports HEALTHY",
+			enabled:            true,
+			useServerURL:       true,
+			serverStatus:       http.StatusOK,
+			wantComponentCount: 8,
+			wantLogMonitor: &spb.ComponentHealth{
+				Name:        "Log Monitor",
+				Type:        spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
+				HealthState: spb.HealthState_HEALTH_STATE_HEALTHY,
+			},
+			wantProbeHits: 1,
+		},
+		{
+			name:               "enabled with failing /readyz reports UNHEALTHY",
+			enabled:            true,
+			useServerURL:       true,
+			serverStatus:       http.StatusServiceUnavailable,
+			wantComponentCount: 8,
+			wantLogMonitor: &spb.ComponentHealth{
+				Name:         "Log Monitor",
+				Type:         spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
+				HealthState:  spb.HealthState_HEALTH_STATE_UNHEALTHY,
+				ErrorMessage: "unexpected http status: 503 Service Unavailable",
+			},
+			wantProbeHits: 1,
+		},
 	}
 
-	res := checker.RunChecks(context.Background())
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var probeHits atomic.Int64
+			lmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/readyz" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				probeHits.Add(1)
+				w.WriteHeader(tc.serverStatus)
+			}))
+			defer lmServer.Close()
 
-	if len(res.Components) != 8 {
-		t.Errorf("expected 8 components, got %d", len(res.Components))
-	}
+			logMonitorURL := ""
+			if tc.useServerURL {
+				logMonitorURL = lmServer.URL
+			}
 
-	var lmComp *spb.ComponentHealth
-	for _, comp := range res.Components {
-		if comp.Name == "Log Monitor" {
-			lmComp = comp
-			break
-		}
-	}
+			checker := &HealthChecker{
+				cfg: &Config{
+					EssURL:            "http://invalid",
+					XidAddr:           "invalid:50051",
+					ActuatorURL:       "http://invalid",
+					ReconcilerURL:     "http://invalid",
+					LogMonitorEnabled: tc.enabled,
+					LogMonitorURL:     logMonitorURL,
+				},
+				httpClient: &http.Client{
+					Timeout: 50 * time.Millisecond,
+				},
+				lazyDB: &mockLazyDB{
+					essHealthClient:    &mockSpannerHealthClient{version: 6, dirty: false},
+					essExpectedVersion: 6,
+					xidHealthClient:    &mockSpannerHealthClient{version: 1, dirty: false},
+					xidExpectedVersion: 1,
+				},
+				redisClient: &mockRedisClient{},
+			}
 
-	if lmComp == nil {
-		t.Fatal("Log Monitor component not found in results")
-	}
+			res := checker.RunChecks(context.Background())
 
-	if lmComp.HealthState != spb.HealthState_HEALTH_STATE_UNSPECIFIED {
-		t.Errorf("expected Log Monitor to be unspecified, got %v", lmComp.HealthState)
-	}
+			if len(res.Components) != tc.wantComponentCount {
+				t.Fatalf("RunChecks() component count = %d, want %d", len(res.Components), tc.wantComponentCount)
+			}
 
-	expectedErr := "log monitor URL is not configured"
-	if lmComp.ErrorMessage != expectedErr {
-		t.Errorf("expected error message %q, got %q", expectedErr, lmComp.ErrorMessage)
+			var gotLogMonitor *spb.ComponentHealth
+			for _, comp := range res.Components {
+				if comp.GetName() == "Log Monitor" {
+					gotLogMonitor = comp
+					break
+				}
+			}
+
+			if diff := cmp.Diff(tc.wantLogMonitor, gotLogMonitor, protocmp.Transform()); diff != "" {
+				t.Errorf("Log Monitor component mismatch (-want +got):\n%s", diff)
+			}
+			if gotHits := probeHits.Load(); gotHits != tc.wantProbeHits {
+				t.Errorf("/readyz probe hits = %d, want %d", gotHits, tc.wantProbeHits)
+			}
+		})
 	}
 }
 
@@ -615,12 +702,13 @@ func TestRunChecks(t *testing.T) {
 			// 3. Construct checker using NewHealthChecker
 			checker, err := NewHealthChecker(HealthCheckerParams{
 				Config: &Config{
-					EssURL:        httpServer.URL,
-					XidAddr:       lis.Addr().String(),
-					ActuatorURL:   httpServer.URL,
-					ReconcilerURL: httpServer.URL,
-					LogMonitorURL: httpServer.URL,
-					DB:            dbconfig.Config{Backend: tc.backend},
+					EssURL:            httpServer.URL,
+					XidAddr:           lis.Addr().String(),
+					ActuatorURL:       httpServer.URL,
+					ReconcilerURL:     httpServer.URL,
+					LogMonitorEnabled: true,
+					LogMonitorURL:     httpServer.URL,
+					DB:                dbconfig.Config{Backend: tc.backend},
 				},
 				LazyDB: &mockLazyDB{
 					essHealthClient: &mockSpannerHealthClient{version: tc.essVersion, dirty: tc.essSpannerDirty, err: tc.essSpannerErr},
@@ -668,7 +756,8 @@ func TestRunChecks_LogMonitorURL(t *testing.T) {
 
 	checker := &HealthChecker{
 		cfg: &Config{
-			LogMonitorURL: httpServer.URL,
+			LogMonitorEnabled: true,
+			LogMonitorURL:     httpServer.URL,
 		},
 		httpClient: httpServer.Client(),
 	}

@@ -22,17 +22,19 @@ import (
 
 func TestLoadConfig(t *testing.T) {
 	tests := []struct {
-		name    string
-		env     map[string]string
-		wantDB  dbconfig.Config
-		wantErr bool
+		name                  string
+		env                   map[string]string
+		wantDB                dbconfig.Config
+		wantLogMonitorEnabled bool
+		wantErr               bool
 	}{
 		{
-			name: "defaults to Spanner with empty database paths allowed for lazy failure",
+			name: "defaults to Spanner with LogMonitorEnabled true",
 			env:  map[string]string{},
 			wantDB: dbconfig.Config{
 				Backend: dbconfig.BackendSpanner,
 			},
+			wantLogMonitorEnabled: true,
 		},
 		{
 			name: "loads Spanner database settings from db-config env vars",
@@ -49,6 +51,7 @@ func TestLoadConfig(t *testing.T) {
 					QuotaProjectID: "quota-proj",
 				},
 			},
+			wantLogMonitorEnabled: true,
 		},
 		{
 			name: "loads Postgres backend with empty host allowed for lazy failure",
@@ -62,6 +65,27 @@ func TestLoadConfig(t *testing.T) {
 					SSLMode: "verify-full",
 				},
 			},
+			wantLogMonitorEnabled: true,
+		},
+		{
+			name: "disables Log Monitor when health_log_monitor_enabled is false",
+			env: map[string]string{
+				"health_log_monitor_enabled": "false",
+			},
+			wantDB: dbconfig.Config{
+				Backend: dbconfig.BackendSpanner,
+			},
+			wantLogMonitorEnabled: false,
+		},
+		{
+			name: "enables Log Monitor when health_log_monitor_enabled is true",
+			env: map[string]string{
+				"health_log_monitor_enabled": "true",
+			},
+			wantDB: dbconfig.Config{
+				Backend: dbconfig.BackendSpanner,
+			},
+			wantLogMonitorEnabled: true,
 		},
 		{
 			name: "fails fast on unsupported DB_BACKEND",
@@ -89,6 +113,8 @@ func TestLoadConfig(t *testing.T) {
 				"SPANNER_QUOTA_PROJECT_ID", "spanner_quota_project_id",
 				"POSTGRES_HOST", "postgres_host",
 				"POSTGRES_PORT", "postgres_port",
+				"health_log_monitor_enabled",
+				"health_log_monitor_url",
 			} {
 				t.Setenv(k, "")
 			}
@@ -108,6 +134,9 @@ func TestLoadConfig(t *testing.T) {
 			}
 			if got.DB != tc.wantDB {
 				t.Errorf("LoadConfig().DB = %+v, want %+v", got.DB, tc.wantDB)
+			}
+			if got.LogMonitorEnabled != tc.wantLogMonitorEnabled {
+				t.Errorf("LoadConfig().LogMonitorEnabled = %v, want %v", got.LogMonitorEnabled, tc.wantLogMonitorEnabled)
 			}
 		})
 	}

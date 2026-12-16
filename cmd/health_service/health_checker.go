@@ -216,7 +216,7 @@ type checkTarget struct {
 }
 
 func (c *HealthChecker) getCheckTargets() []checkTarget {
-	return []checkTarget{
+	targets := []checkTarget{
 		{
 			name: "ESS",
 			checkFn: func(ctx context.Context) *spb.ComponentHealth {
@@ -241,25 +241,30 @@ func (c *HealthChecker) getCheckTargets() []checkTarget {
 				return c.checkHTTPComponent(ctx, "Reconciler", c.cfg.ReconcilerURL, "/readyz")
 			},
 		},
-		{
-			name: "Log Monitor",
-			checkFn: func(ctx context.Context) *spb.ComponentHealth {
-				if c.cfg.LogMonitorURL == "" {
-					return &spb.ComponentHealth{
-						Name:         "Log Monitor",
-						Type:         spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
-						HealthState:  spb.HealthState_HEALTH_STATE_UNSPECIFIED,
-						ErrorMessage: "log monitor URL is not configured",
-					}
-				}
-				return c.checkHTTPComponent(ctx, "Log Monitor", c.cfg.LogMonitorURL, "/readyz")
-			},
-		},
-		{
-			name:    "Redis",
-			checkFn: c.checkRedis,
-		},
 	}
+	if c.cfg != nil && c.cfg.LogMonitorEnabled {
+		targets = append(targets, checkTarget{
+			name:    "Log Monitor",
+			checkFn: c.checkLogMonitor,
+		})
+	}
+	targets = append(targets, checkTarget{
+		name:    "Redis",
+		checkFn: c.checkRedis,
+	})
+	return targets
+}
+
+func (c *HealthChecker) checkLogMonitor(ctx context.Context) *spb.ComponentHealth {
+	if c.cfg == nil || c.cfg.LogMonitorURL == "" {
+		return &spb.ComponentHealth{
+			Name:         "Log Monitor",
+			Type:         spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
+			HealthState:  spb.HealthState_HEALTH_STATE_UNHEALTHY,
+			ErrorMessage: "log monitor URL is not configured",
+		}
+	}
+	return c.checkHTTPComponent(ctx, "Log Monitor", c.cfg.LogMonitorURL, "/readyz")
 }
 
 func (c *HealthChecker) essDBComponentName() string {

@@ -35,6 +35,7 @@ type Config struct {
 	XidAddr                    string
 	ActuatorURL                string
 	ReconcilerURL              string
+	LogMonitorEnabled          bool
 	LogMonitorURL              string
 	ConfigDir                  string
 	DB                         dbconfig.Config
@@ -67,6 +68,7 @@ func init() {
 	configutil.StringEnv(&cfg.XidAddr, "health_xid_addr", "xid-svc:50051")
 	configutil.StringEnv(&cfg.ActuatorURL, "health_actuator_url", "http://actuator-service:8080")
 	configutil.StringEnv(&cfg.ReconcilerURL, "health_reconciler_url", "http://reconciler-svc:8080")
+	configutil.BoolEnv(&cfg.LogMonitorEnabled, "health_log_monitor_enabled", true)
 	configutil.StringEnv(&cfg.LogMonitorURL, "health_log_monitor_url", "")
 	configutil.StringEnv(&cfg.RedisAddr, "health_redis_addr", "")
 	configutil.StringEnv(&cfg.AppVersion, "health_app_version", "")
@@ -101,6 +103,8 @@ func init() {
 
 // LoadConfig loads and returns the configuration.
 func LoadConfig() (*Config, error) {
+	configutil.BoolEnv(&cfg.LogMonitorEnabled, "health_log_monitor_enabled", true)
+	configutil.StringEnv(&cfg.LogMonitorURL, "health_log_monitor_url", "")
 	dbCfg, err := dbconfig.Load()
 	if err != nil {
 		return nil, err
