@@ -797,6 +797,12 @@ spec:
     - Egress
   ingress:
     - from:
+        - namespaceSelector:
+            matchLabels:
+              xmc.google.com/metrics-client-namespace: "true"
+          podSelector:
+            matchLabels:
+              xmc.google.com/metrics-client: "true"
         - podSelector:
             matchLabels:
               xmc.google.com/metrics-client: "true"

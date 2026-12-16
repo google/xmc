@@ -249,9 +249,11 @@ Records are keyed `xid:work_unit_id` on both backends, which is what guarantees 
 within a work unit while letting different work units proceed in parallel — Redpanda partitions by
 the key, Pub/Sub orders by it.
 
-It is a `ClusterIP` service fronted by a `NetworkPolicy` that only admits in-cluster pods — it is
-not published through the GKE Gateway. Training jobs reach it directly by service DNS; developers
-reach it with `kubectl port-forward` (see [`deploy/local`](../../deploy/local)).
+It is a `ClusterIP` service fronted by a `NetworkPolicy` (`ingestion-gateway-network-policy`) that
+admits only pods labeled `xmc.google.com/metrics-client: "true"` in queue namespaces labeled
+`xmc.google.com/metrics-client-namespace: "true"` (or in the gateway's own namespace) — it is not
+published through the GKE Gateway. Training jobs reach it directly by service DNS; developers reach
+it with `kubectl port-forward` (see [`deploy/local`](../../deploy/local)).
 
 **Depends on:** Redpanda/Kafka or Cloud Pub/Sub, depending on `-message_bus`.
 

@@ -52,6 +52,18 @@ const (
 	// XmcLabelValue is the value for ManagedByLabel for XManager Cloud resources.
 	XmcLabelValue = "xmc"
 
+	// MetricsClientLabel is the pod label that admits XManager Cloud workload pods through the
+	// ingestion-gateway NetworkPolicy.
+	MetricsClientLabel = "xmc.google.com/metrics-client"
+
+	// MetricsClientNamespaceLabel is the namespace label that marks queue namespaces authorized to
+	// send metrics to the ingestion-gateway NetworkPolicy.
+	MetricsClientNamespaceLabel = "xmc.google.com/metrics-client-namespace"
+
+	// MetricsClientLabelValue is the enabled value ("true") for MetricsClientLabel and
+	// MetricsClientNamespaceLabel.
+	MetricsClientLabelValue = "true"
+
 	// XmcEnvVarManagedBy is an environment variable set for all XManager Cloud jobs. It is set to
 	// true if the job is managed by XManager Cloud.
 	XmcEnvVarManagedBy = "XMC_MANAGED_BY"
