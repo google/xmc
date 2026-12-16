@@ -74,8 +74,10 @@ func (s *Server) CreateDashboard(ctx context.Context, req *dpb.CreateDashboardRe
 
 	if err := s.repo.CreateDashboard(ctx, dash, charts); err != nil {
 		if isAlreadyExistsError(err) {
-			// Dashboards are upserted, so AlreadyExists can only come from an inline chart ID collision.
-			return nil, status.Errorf(codes.AlreadyExists, "an inline chart of dashboard %q already exists", dashID)
+			if len(charts) > 0 {
+				return nil, status.Errorf(codes.AlreadyExists, "dashboard %q or one of its inline charts already exists", dash.GetName())
+			}
+			return nil, status.Errorf(codes.AlreadyExists, "dashboard %q already exists", dash.GetName())
 		}
 		return nil, status.Errorf(codes.Internal, "failed to create dashboard: %v", err)
 	}

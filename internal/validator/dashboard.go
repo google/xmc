@@ -69,10 +69,10 @@ var allowedUpdateChartPaths = map[string]bool{
 	"plotLayout":  true,
 }
 
-// validateDashboardID checks if a dashboard ID string is non-empty and contains no slashes.
+// validateDashboardID checks if a dashboard ID string is non-empty, not whitespace-only, and contains no slashes.
 func validateDashboardID(id string) error {
-	if id == "" {
-		return fmt.Errorf("dashboard_id cannot be empty: %w", grpcerr.ErrInvalidArgument)
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("dashboard_id cannot be empty or whitespace: %w", grpcerr.ErrInvalidArgument)
 	}
 	if strings.Contains(id, "/") {
 		return fmt.Errorf("dashboard_id %q cannot contain slashes: %w", id, grpcerr.ErrInvalidArgument)

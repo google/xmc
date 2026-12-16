@@ -81,9 +81,9 @@ class CliTest(unittest.TestCase):
 
         ret, _, _ = self._run(["create-preset"])
         self.assertEqual(ret, 0)
-        built = self.mock_client.create_dashboard.call_args[0][0]
-        self.assertEqual(built.name, "dashboards/vcc_comparison")
-        self.assertEqual(built.title, "VCC baseline tune comparison")
+        args, kwargs = self.mock_client.create_dashboard.call_args
+        self.assertEqual(args[0].title, "VCC baseline tune comparison")
+        self.assertIsNone(kwargs["dashboard_id"])
 
     def test_create_dashboard_with_xids(self) -> None:
         self.mock_client.create_dashboard.return_value = messages_pb2.Dashboard(
@@ -141,18 +141,33 @@ class CliTest(unittest.TestCase):
         self.assertEqual(built.description, "First dashboard")
         self.assertIn("dashboards/d1", out)
 
-    def test_create_dashboard_without_an_id_slugifies_the_title(self) -> None:
+    def test_create_dashboard_without_an_id_leaves_id_to_server(self) -> None:
         self.mock_client.create_dashboard.return_value = messages_pb2.Dashboard(
-            name="dashboards/dash_1", title="Dash 1"
+            name="dashboards/server-uuid", title="Dash 1"
         )
 
-        ret, _, _ = self._run(["create-dashboard", "--title", "Dash 1"])
+        ret, out, _ = self._run(["create-dashboard", "--title", "Dash 1"])
         self.assertEqual(ret, 0)
         args, kwargs = self.mock_client.create_dashboard.call_args
-        # No --dashboard-id, so the builder derives the resource name from the title and
-        # the explicit id is left to the client to pull back out of it.
         self.assertEqual(args[0].name, "dashboards/dash_1")
         self.assertIsNone(kwargs["dashboard_id"])
+        self.assertIn("dashboards/server-uuid", out)
+
+    def test_invalid_dashboard_id_rejected_before_creating_charts(self) -> None:
+        commands = (
+            ["create-preset"],
+            ["create-dashboard", "--title", "Dash 1", "--xids", "234911122"],
+        )
+        for cmd in commands:
+            for bad_id in ("", "   ", "dashboards/d1", "a/b"):
+                with self.subTest(cmd=cmd[0], dashboard_id=bad_id):
+                    self.mock_client.create_charts.reset_mock()
+                    self.mock_client.create_dashboard.reset_mock()
+                    ret, _, err = self._run([*cmd, "--dashboard-id", bad_id])
+                    self.assertEqual(ret, 1)
+                    self.assertIn("Error:", err)
+                    self.mock_client.create_charts.assert_not_called()
+                    self.mock_client.create_dashboard.assert_not_called()
 
     def test_create_chart(self) -> None:
         self.mock_client.create_chart.return_value = messages_pb2.Chart(
