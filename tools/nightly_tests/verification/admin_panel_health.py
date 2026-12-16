@@ -16,8 +16,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
 import time
+from collections.abc import Callable, Mapping
 
 EXPECTED_CORE_COMPONENTS: tuple[str, ...] = (
     "ESS",
