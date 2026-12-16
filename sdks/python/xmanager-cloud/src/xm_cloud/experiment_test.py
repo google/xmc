@@ -50,6 +50,7 @@ from xmanager_cloud.experiment_state_server.proto import (
     url_pb2,
     work_unit_pb2,
 )
+from xmanager_cloud.xid_service.proto import messages_pb2 as xid_messages_pb2
 
 import xm_cloud
 from xm_cloud import _study, executor as xm_cloud_executor, experiment, snapshot_code
@@ -82,6 +83,34 @@ class _FakeUpdateWorkUnit:
             value = getattr(request.work_unit, path)
             self._stored[path] = list(value) if path in ("urls", "tags") else value
         return work_unit_pb2.WorkUnit(name=request.work_unit.name, **self._stored)
+
+
+class _FakeUpdateExperiment:
+    """In-memory AIP-134 fake for `update_experiment` preserving stored fields."""
+
+    def __init__(self, initial: experiment_pb2.Experiment) -> None:
+        self._proto = experiment_pb2.Experiment()
+        self._proto.CopyFrom(initial)
+
+    def __call__(
+        self,
+        request: experiment_state_service_pb2.UpdateExperimentRequest,
+        *,
+        timeout: float | None = None,
+    ) -> experiment_pb2.Experiment:
+        del timeout
+        for path in request.update_mask.paths:
+            if path in ("urls", "tags"):
+                field = getattr(self._proto, path)
+                del field[:]
+                field.extend(getattr(request.experiment, path))
+            elif path == "acls":
+                self._proto.acls.CopyFrom(request.experiment.acls)
+            else:
+                setattr(self._proto, path, getattr(request.experiment, path))
+        result = experiment_pb2.Experiment()
+        result.CopyFrom(self._proto)
+        return result
 
 
 def _create_stub(
@@ -300,7 +329,7 @@ class EnvAndResourceConversionTest(_IsolatedEnvTestCase):
         job = xm.Job(
             name="worker",
             executable=executables.GoogleContainerRegistryImage(
-                name="img",
+                name="my_img",
                 image_path="gcr.io/project/img:v1",
             ),
             executor=xm_cloud_executor.KubernetesJobExecutor(
@@ -308,6 +337,7 @@ class EnvAndResourceConversionTest(_IsolatedEnvTestCase):
                 replica_retry_limit=1,
                 active_deadline_seconds=600,
                 annotations={"k": "v"},
+                service_account="trainer-ksa",
                 dependency=xm_cloud_executor.Dependency(
                     job_name="server",
                     state=xm_cloud_executor.JobDependencyState.COMPLETED,
@@ -323,6 +353,8 @@ class EnvAndResourceConversionTest(_IsolatedEnvTestCase):
         self.assertEqual(len(ess_jobs), 1)
         ess_job = ess_jobs[0]
         self.assertEqual(ess_job.name, "worker")
+        self.assertEqual(ess_job.spec.name, "")
+        self.assertEqual(ess_job.service_account, "trainer-ksa")
         self.assertEqual(ess_job.replicas, 3)
         self.assertEqual(ess_job.retry_limit, 1)
         self.assertEqual(ess_job.active_deadline_seconds, 600)
@@ -331,6 +363,13 @@ class EnvAndResourceConversionTest(_IsolatedEnvTestCase):
         self.assertEqual(ess_job.spec.docker_image, "gcr.io/project/img:v1")
         self.assertEqual(dict(ess_job.spec.args), {"lr": "0.01", "batch": "32"})
         self.assertEqual(dict(ess_job.spec.env_vars), {"ENV": "prod"})
+
+        # Explicit None args_view entry falls back to job.args without TypeError.
+        ess_jobs_none = experiment._convert_job_group_to_ess_job_set(
+            xm.JobGroup(worker=job),
+            {"worker": None},
+        )
+        self.assertEqual(dict(ess_jobs_none[0].spec.args), {"lr": "0.01"})
 
         # Unsupported executable type fails cleanly.
         bad_exec_job = xm.Job(
@@ -771,11 +810,27 @@ class LazyExperimentAndStudyTest(_IsolatedEnvTestCase):
                     self.stub.create_experiment.assert_not_called()
                     self.push_repo_state.assert_not_called()
 
-                    access_fn(exp)
+                    result = access_fn(exp)
 
-                    if name == "create_dashboard":
+                    if name == "id":
+                        self.assertEqual(result, 123)
+                    elif name == "resource_name":
+                        self.assertEqual(result, _EXPERIMENT_NAME)
+                    elif name == "title":
+                        self.assertEqual(result, "title")
+                    elif name == "author":
+                        self.assertEqual(result, "alice@example.com")
+                    elif name == "creation_time":
+                        self.assertEqual(result, datetime.datetime(2026, 1, 2, 0, 0))
+                    elif name == "priority":
+                        self.assertEqual(result, priority_pb2.Priority.NORMAL)
+                    elif name == "status":
+                        self.assertEqual(result, _created_experiment().status)
+                    elif name == "work_units":
+                        self.assertEqual(result, {})
+                    elif name == "create_dashboard":
                         self.assertEqual(mock_chart.call_args.kwargs["wid"], 1)
-                    if name == "create_artifact":
+                    elif name == "create_artifact":
                         self.stub.create_artifact.assert_called_once()
                         self.assertEqual(
                             self.stub.create_artifact.call_args.kwargs["timeout"],
@@ -1556,6 +1611,102 @@ class PaginationStubAndTopLevelApisTest(_IsolatedEnvTestCase):
             stub.list_artifacts.call_args.kwargs["timeout"],
             experiment._DEFAULT_RPC_TIMEOUT_SECONDS,
         )
+
+    def test_experiment_mutators_send_expected_protos_and_field_masks(self) -> None:
+        stub = _create_stub()
+        initial_exp = _created_experiment()
+        stub.update_experiment.side_effect = _FakeUpdateExperiment(initial_exp)
+        exp = experiment.XManagerCloudExperiment(
+            experiment_state_stub=stub,
+            experiment_proto=initial_exp,
+            id_predictor=xm_id_predictor.Predictor(1),
+        )
+
+        exp.set_title("new-title")
+        req = stub.update_experiment.call_args.args[0]
+        self.assertEqual(list(req.update_mask.paths), ["title"])
+        self.assertEqual(req.experiment.title, "new-title")
+        self.assertEqual(exp.title, "new-title")
+
+        exp.set_priority(priority_pb2.Priority.HIGH)
+        req = stub.update_experiment.call_args.args[0]
+        self.assertEqual(list(req.update_mask.paths), ["priority"])
+        self.assertEqual(req.experiment.priority, priority_pb2.Priority.HIGH)
+        self.assertEqual(exp.priority, priority_pb2.Priority.HIGH)
+
+        exp.set_notes("experiment notes")
+        req = stub.update_experiment.call_args.args[0]
+        self.assertEqual(list(req.update_mask.paths), ["notes"])
+        self.assertEqual(req.experiment.notes, "experiment notes")
+
+        acls = xid_messages_pb2.XidAcls(
+            owners=[xid_messages_pb2.XidAcls.Role(user="alice@example.com")]
+        )
+        exp.set_acls(acls)
+        req = stub.update_experiment.call_args.args[0]
+        self.assertEqual(list(req.update_mask.paths), ["acls"])
+        self.assertEqual([r.user for r in req.experiment.acls.owners], ["alice@example.com"])
+
+    def test_experiment_tag_url_and_work_unit_mutators_send_field_masks(self) -> None:
+        stub = _create_stub()
+        initial_exp = _created_experiment()
+        stub.update_experiment.side_effect = _FakeUpdateExperiment(initial_exp)
+        exp = experiment.XManagerCloudExperiment(
+            experiment_state_stub=stub,
+            experiment_proto=initial_exp,
+            id_predictor=xm_id_predictor.Predictor(1),
+        )
+
+        exp.add_tags(["extra"])
+        req = stub.update_experiment.call_args.args[0]
+        self.assertEqual(list(req.update_mask.paths), ["tags"])
+        self.assertEqual(sorted(req.experiment.tags), ["extra", "initial"])
+
+        exp.remove_tags(["initial"])
+        req = stub.update_experiment.call_args.args[0]
+        self.assertEqual(list(req.update_mask.paths), ["tags"])
+        self.assertEqual(list(req.experiment.tags), ["extra"])
+
+        exp.set_tags(["replaced"])
+        req = stub.update_experiment.call_args.args[0]
+        self.assertEqual(list(req.update_mask.paths), ["tags"])
+        self.assertEqual(list(req.experiment.tags), ["replaced"])
+
+        exp.add_urls([_URL_B])
+        req = stub.update_experiment.call_args.args[0]
+        self.assertEqual(list(req.update_mask.paths), ["urls"])
+        self.assertEqual(list(req.experiment.urls), [_URL_A, _URL_B])
+
+        exp.remove_urls([_URL_A])
+        req = stub.update_experiment.call_args.args[0]
+        self.assertEqual(list(req.update_mask.paths), ["urls"])
+        self.assertEqual(list(req.experiment.urls), [_URL_B])
+
+        exp.set_urls([_URL_C])
+        req = stub.update_experiment.call_args.args[0]
+        self.assertEqual(list(req.update_mask.paths), ["urls"])
+        self.assertEqual(list(req.experiment.urls), [_URL_C])
+
+        wu = _create_work_unit(stub, experiment.WorkUnitSettings(tags=["t0"], urls=[_URL_A]))
+        wu.set_priority(priority_pb2.Priority.LOW)
+        wu_req = stub.update_work_unit.call_args.args[0]
+        self.assertEqual(list(wu_req.update_mask.paths), ["priority"])
+        self.assertEqual(wu_req.work_unit.priority, priority_pb2.Priority.LOW)
+
+        wu.set_notes("wu notes")
+        wu_req = stub.update_work_unit.call_args.args[0]
+        self.assertEqual(list(wu_req.update_mask.paths), ["notes"])
+        self.assertEqual(wu_req.work_unit.notes, "wu notes")
+
+        wu.set_tags(["t1", "t2"])
+        wu_req = stub.update_work_unit.call_args.args[0]
+        self.assertEqual(list(wu_req.update_mask.paths), ["tags"])
+        self.assertEqual(list(wu_req.work_unit.tags), ["t1", "t2"])
+
+        wu.set_urls([_URL_B])
+        wu_req = stub.update_work_unit.call_args.args[0]
+        self.assertEqual(list(wu_req.update_mask.paths), ["urls"])
+        self.assertEqual(list(wu_req.work_unit.urls), [_URL_B])
 
     def test_list_status_messages_supports_strongly_consistent(self) -> None:
         stub = _create_stub()

@@ -240,12 +240,10 @@ def _has_study_type(
     experiment_proto: experiment_pb2.Experiment | None,
 ) -> bool:
     """Returns whether `experiment_proto` has `experiment_type == STUDY`."""
-    if experiment_proto is None:
-        return False
-    study_type = experiment_pb2.Experiment.STUDY
-    if study_type == getattr(experiment_pb2.Experiment, "STANDARD", None):
-        return False
-    return bool(getattr(experiment_proto, "experiment_type", None) == study_type)
+    return (
+        experiment_proto is not None
+        and experiment_proto.experiment_type == experiment_pb2.Experiment.STUDY
+    )
 
 
 class XManagerCloudExperiment(xm.Experiment):
@@ -1135,7 +1133,7 @@ class XManagerCloudExperiment(xm.Experiment):
                 launch_exc_type = type(exc)
             raise
         finally:
-            self._finalize_experiment_launch(launch_exc_type)
+            await asyncio.to_thread(self._finalize_experiment_launch, launch_exc_type)
 
 
 def _generate_create_experiment_request(
@@ -1171,11 +1169,8 @@ def _generate_create_experiment_request(
 
 def _log_status_warning(experiment_proto: experiment_pb2.Experiment) -> None:
     """Logs the WARNING status message of an experiment, e.g. a clamped budget."""
-    warning_severity = structured_message_pb2.StructuredMessage.WARNING
-    if warning_severity == getattr(structured_message_pb2.StructuredMessage, "INFO", None):
-        return
     message = experiment_proto.status.structured_status_message
-    if message.severity != warning_severity:
+    if message.severity != structured_message_pb2.StructuredMessage.WARNING:
         return
     safe_name = terminal_text.escape_nonprintable(str(experiment_proto.name)).replace("\n", "\\n")
     safe_text = terminal_text.escape_nonprintable(str(message.user_facing_text)).replace(
@@ -1329,7 +1324,7 @@ def _extract_extra_proto_fields(
     return kwargs
 
 
-_EXPLICIT_EXECUTABLE_FIELDS = frozenset({"resources", "docker_image", "args", "env_vars"})
+_EXPLICIT_EXECUTABLE_FIELDS = frozenset({"name", "resources", "docker_image", "args", "env_vars"})
 _EXPLICIT_JOB_FIELDS = frozenset(
     {
         "name",
