@@ -37,6 +37,7 @@ import os
 import pathlib
 from collections.abc import Sequence
 
+import chain_steps
 from absl import app, flags
 from xmanager_cloud.experiment_state_server import experiment_state_api
 from xmanager_cloud.experiment_state_server.proto import (
@@ -182,6 +183,11 @@ def main(argv: Sequence[str]) -> None:
         raise app.UsageError("Too many command-line arguments.")
     if not FLAGS.checkpoint_bucket:
         raise app.UsageError("--checkpoint_bucket (or CHECKPOINT_BUCKET) is required.")
+    try:
+        chain_steps.check_bucket(FLAGS.checkpoint_bucket)
+        chain_steps.check_http_url(FLAGS.gateway_url)
+    except chain_steps.ChainStepError as err:
+        raise app.UsageError(str(err)) from err
     study_config = build_study_config(
         FLAGS.image,
         FLAGS.queue,
