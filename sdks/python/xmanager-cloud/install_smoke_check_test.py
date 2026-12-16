@@ -88,6 +88,7 @@ class ModulesToCheckTest(InstallSmokeCheckTestCase):
                 "xm_cloud.cli.login_command",
                 "xm_cloud.dashboard",
                 "xm_cloud.executor",
+                "xm_cloud.experiment",
                 "xm_cloud.packaging",
                 "xm_cloud.packaging.router",
                 "xm_cloud.snapshot_code",
