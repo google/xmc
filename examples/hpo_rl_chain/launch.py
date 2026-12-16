@@ -15,21 +15,26 @@
 
 """Launches a hyperparameter study whose trials run a three-job RL-style chain.
 
-Each trial is one JobSet work unit with three jobs:
+Each trial is one JobSet work unit with three jobs that run the steps of
+[chain_steps.py](chain_steps.py) on a public Python image:
 
-1. `sft` prints a message and exits.
-2. `trainer` starts once `sft` completes and receives `lr` and `max_len`.
-3. `rollout` starts once `sft` completes and receives `max_len` and `temperature`.
+1. `sft` writes a per-trial checkpoint to Cloud Storage.
+2. `trainer` starts once `sft` completes, reads the checkpoint, computes a reward from `lr`,
+   `max_len` and `temperature`, and reports it as the `reward` metric to the XMC ingestion gateway.
+3. `rollout` starts once `sft` completes and reads the checkpoint with `max_len` and
+   `temperature`.
 
 The trial template places the parameters with `${trial.<parameter_id>}` placeholders in
 `args_list`. The study controller creates the trial work units with the template as is, and the
 actuator substitutes each trial's values when it builds the JobSet, so `max_len` reaches both
-`trainer` and `rollout` under different flag names.
+`trainer` and `rollout` under different flag names. When a trial ends, the study controller reads
+its `reward` from ClickHouse and reports it to Vizier as the trial's final measurement.
 """
 
 from __future__ import annotations
 
 import os
+import pathlib
 from collections.abc import Sequence
 
 from absl import app, flags
@@ -52,14 +57,32 @@ flags.DEFINE_string(
 flags.DEFINE_string("image", "python:3.12-slim", "Public container image of the trial jobs.")
 flags.DEFINE_integer("max_trial_budget", 4, "Total number of trials of the study.")
 flags.DEFINE_integer("max_parallel_trials", 2, "Number of trials that run at the same time.")
+flags.DEFINE_string(
+    "checkpoint_bucket",
+    os.environ.get("CHECKPOINT_BUCKET", ""),
+    "Cloud Storage bucket for the per-trial checkpoints. The trial pods' Kubernetes service "
+    "account must be able to read and write it through Workload Identity.",
+)
+flags.DEFINE_string(
+    "gateway_url",
+    os.environ.get(
+        "XMC_GATEWAY_URL",
+        "http://ingestion-gateway-service.xmc.svc.cluster.local:8080/api/v1/metrics",
+    ),
+    "XMC ingestion gateway endpoint that the trainer reports its reward to.",
+)
 
-# The trainer and rollout jobs print the arguments they received, so the substituted trial values
-# show up in the job logs.
-_PRINT_ARGV = "import sys; print('received', ' '.join(sys.argv[1:]))"
+# The trial steps, passed to `python3 -c` so that a public image without this repository runs them.
+_CHAIN_STEPS_SOURCE = (pathlib.Path(__file__).parent / "chain_steps.py").read_text(encoding="utf-8")
 
 
 def build_study_config(
-    image: str, queue: str, max_trial_budget: int, max_parallel_trials: int
+    image: str,
+    queue: str,
+    max_trial_budget: int,
+    max_parallel_trials: int,
+    checkpoint_bucket: str,
+    gateway_url: str,
 ) -> study_pb2.StudyConfig:
     """Returns the study config: search space, objective, limits, and trial template."""
     return study_pb2.StudyConfig(
@@ -84,33 +107,41 @@ def build_study_config(
         algorithm="RANDOM_SEARCH",
         max_trial_budget=max_trial_budget,
         max_parallel_trials=max_parallel_trials,
-        trial_template=build_trial_template(image, queue),
+        trial_template=build_trial_template(image, queue, checkpoint_bucket, gateway_url),
     )
 
 
-def build_trial_template(image: str, queue: str) -> work_unit_pb2.Executable:
+def build_trial_template(
+    image: str, queue: str, checkpoint_bucket: str, gateway_url: str
+) -> work_unit_pb2.Executable:
     """Returns the JobSet that every trial runs: `sft`, then `trainer` and `rollout`."""
     after_sft = work_unit_pb2.KubernetesJob.DependencyOrder(
         job_name="sft",
         job_dependency_state=work_unit_pb2.KubernetesJob.DependencyOrder.JobDependencyState.COMPLETED,
     )
+    bucket_env = [work_unit_pb2.EnvVar(name="CHECKPOINT_BUCKET", value=checkpoint_bucket)]
+    gateway_env = [work_unit_pb2.EnvVar(name="XMC_GATEWAY_URL", value=gateway_url)]
     return work_unit_pb2.Executable(
         scheduling_constraints=work_unit_pb2.SchedulingConstraints(queue_name=queue),
         jobset=work_unit_pb2.JobSetExecutable(
             jobs=[
-                _job("sft", image, ["python3", "-c", "print('sft done')"], []),
+                _job("sft", image, ["--max_len=${trial.max_len}"], bucket_env),
                 _job(
                     "trainer",
                     image,
-                    ["python3", "-c", _PRINT_ARGV],
-                    ["--learning_rate=${trial.lr}", "--max_response_length=${trial.max_len}"],
+                    [
+                        "--learning_rate=${trial.lr}",
+                        "--max_response_length=${trial.max_len}",
+                        "--temperature=${trial.temperature}",
+                    ],
+                    bucket_env + gateway_env,
                     after_sft,
                 ),
                 _job(
                     "rollout",
                     image,
-                    ["python3", "-c", _PRINT_ARGV],
                     ["--max_model_len=${trial.max_len}", "--temperature=${trial.temperature}"],
+                    bucket_env,
                     after_sft,
                 ),
             ]
@@ -121,19 +152,20 @@ def build_trial_template(image: str, queue: str) -> work_unit_pb2.Executable:
 def _job(
     name: str,
     image: str,
-    command: list[str],
     args_list: list[str],
+    env: list[work_unit_pb2.EnvVar],
     dependency: work_unit_pb2.KubernetesJob.DependencyOrder | None = None,
 ) -> work_unit_pb2.KubernetesJob:
-    """Returns a single-replica CPU job that runs command with args_list and exits 0."""
+    """Returns a single-replica CPU job that runs the chain step named name with args_list."""
     return work_unit_pb2.KubernetesJob(
         name=name,
         replicas=1,
         dependency_order=dependency,
         spec=work_unit_pb2.ExecutableSpec(
             docker_image=image,
-            command=command,
+            command=["python3", "-u", "-c", _CHAIN_STEPS_SOURCE, name],
             args_list=args_list,
+            env=env,
             resources=resources_pb2.ResourceSet(
                 cpu_resources=resources_pb2.CpuResources(
                     cpu_millicores=250,
@@ -148,8 +180,15 @@ def main(argv: Sequence[str]) -> None:
     """Creates the study; the study controller then launches and completes its trials."""
     if len(argv) > 1:
         raise app.UsageError("Too many command-line arguments.")
+    if not FLAGS.checkpoint_bucket:
+        raise app.UsageError("--checkpoint_bucket (or CHECKPOINT_BUCKET) is required.")
     study_config = build_study_config(
-        FLAGS.image, FLAGS.queue, FLAGS.max_trial_budget, FLAGS.max_parallel_trials
+        FLAGS.image,
+        FLAGS.queue,
+        FLAGS.max_trial_budget,
+        FLAGS.max_parallel_trials,
+        FLAGS.checkpoint_bucket,
+        FLAGS.gateway_url,
     )
     request = api_pb2.CreateExperimentRequest(
         experiment=experiment_pb2.Experiment(
