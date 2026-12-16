@@ -53,11 +53,12 @@ func TestConstructJobSet(t *testing.T) {
 	namespace := "test-namespace"
 
 	jobLabels := map[string]string{
-		constants.ExperimentIDLabel: "123",
-		constants.WorkUnitIDLabel:   "456",
-		constants.ExecutionIDLabel:  "1",
-		constants.ManagedByLabel:    constants.XmcLabelValue,
-		kueueQueueLabel:             "test-namespace",
+		constants.ExperimentIDLabel:  "123",
+		constants.WorkUnitIDLabel:    "456",
+		constants.ExecutionIDLabel:   "1",
+		constants.ManagedByLabel:     constants.XmcLabelValue,
+		constants.MetricsClientLabel: constants.MetricsClientLabelValue,
+		kueueQueueLabel:              "test-namespace",
 	}
 	jobAnnotations := map[string]string{
 		"anno1":                    "val1",
@@ -74,13 +75,14 @@ func TestConstructJobSet(t *testing.T) {
 			Name:      "xmc-operation-123-456",
 			Namespace: "test-namespace",
 			Labels: map[string]string{
-				constants.ExperimentIDLabel: "123",
-				constants.WorkUnitIDLabel:   "456",
-				constants.ExecutionIDLabel:  "1",
-				constants.ManagedByLabel:    constants.XmcLabelValue,
-				kueueQueueLabel:             "test-namespace",
-				constants.LastEditLabel:     strconv.FormatInt(testTime.Unix(), 10),
-				kueuePriorityClassLabel:     "exp-low-wu-low",
+				constants.ExperimentIDLabel:  "123",
+				constants.WorkUnitIDLabel:    "456",
+				constants.ExecutionIDLabel:   "1",
+				constants.ManagedByLabel:     constants.XmcLabelValue,
+				constants.MetricsClientLabel: constants.MetricsClientLabelValue,
+				kueueQueueLabel:              "test-namespace",
+				constants.LastEditLabel:      strconv.FormatInt(testTime.Unix(), 10),
+				kueuePriorityClassLabel:      "exp-low-wu-low",
 			},
 			Annotations: map[string]string{
 				constants.AuthorAnnotation:                "test-author",
@@ -250,12 +252,13 @@ func TestConstructJobSet_PerJobCustomLabels(t *testing.T) {
 	ctx, client, _ := setupTestClient(true /* createNewNamespaces */, &alwaysPassingPreconditionsValidator{})
 	workUnit := prototest.Modify(baseCPUWorkUnit, func(wu *esspb.WorkUnit) {
 		wu.Executable.GetJobset().Jobs[0].Labels = map[string]string{
-			"kueue.x-k8s.io/podset":     "pathways-head",
-			"custom.label/key":          "value",
-			constants.ExperimentIDLabel: "hacked-xid",
-			constants.WorkUnitIDLabel:   "hacked-wid",
-			constants.ExecutionIDLabel:  "hacked-eid",
-			"kueue.x-k8s.io/queue-name": "hacked-queue",
+			"kueue.x-k8s.io/podset":      "pathways-head",
+			"custom.label/key":           "value",
+			constants.ExperimentIDLabel:  "hacked-xid",
+			constants.WorkUnitIDLabel:    "hacked-wid",
+			constants.ExecutionIDLabel:   "hacked-eid",
+			constants.MetricsClientLabel: "false",
+			"kueue.x-k8s.io/queue-name":  "hacked-queue",
 		}
 	})
 	jobSet, err := client.constructJobSet(ctx, workUnit, testTarget, "test-author", testNamespace, testTime, Priorities{})
@@ -269,12 +272,13 @@ func TestConstructJobSet_PerJobCustomLabels(t *testing.T) {
 	podLabels := rj.Template.Spec.Template.ObjectMeta.Labels
 
 	expectedLabels := map[string]string{
-		"kueue.x-k8s.io/podset":     "pathways-head",
-		"custom.label/key":          "value",
-		constants.ExperimentIDLabel: "123",
-		constants.WorkUnitIDLabel:   "456",
-		constants.ExecutionIDLabel:  "1",
-		"kueue.x-k8s.io/queue-name": testNamespace,
+		"kueue.x-k8s.io/podset":      "pathways-head",
+		"custom.label/key":           "value",
+		constants.ExperimentIDLabel:  "123",
+		constants.WorkUnitIDLabel:    "456",
+		constants.ExecutionIDLabel:   "1",
+		constants.MetricsClientLabel: constants.MetricsClientLabelValue,
+		"kueue.x-k8s.io/queue-name":  testNamespace,
 	}
 	for labelKey, wantValue := range expectedLabels {
 		if got := rj.Template.ObjectMeta.Labels[labelKey]; got != wantValue {

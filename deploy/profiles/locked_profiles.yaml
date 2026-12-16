@@ -19,5 +19,5 @@
 # patch release and has code-owner approval.
 stable-2026a:
   locked_since: "1.0.0"
-  chart_digest: "59c128fd1e389c1db43096ad2c9816fcee133c319ef43fbe724c400ff462581d"
-  embedded_charts_digest: "771be1a5cfec78f7168a99ccf237c0fc373d8d37570278f062f81d0cef990301"
+  chart_digest: "444e4b6c36a025eea9a14eacdde2ad7258d9ad0d6664aa8f3db24dd76b740286"
+  embedded_charts_digest: "b1f46db5dc533b184a131953e272c6a1b5ee5480bdb5b3ad7a8bf4021b04313e"

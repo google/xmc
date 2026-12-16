@@ -1,6 +1,6 @@
 # Ingestion Gateway 1P Native Component Blueprint (`stable-2026a`)
 
-This Helm sub-chart (`deploy/profiles/stable-2026a/components/ingestion-gateway/`) defines the XMC 1P Native Component blueprint ([`templates/component.yaml`](templates/component.yaml)) and consolidated Kubernetes workload templates ([`templates/deployment.yaml`](templates/deployment.yaml) rendering `Deployment`, `Service`, `HorizontalPodAutoscaler`, and standalone `Role`/`RoleBinding`) for the **Ingestion Gateway** metrics service.
+This Helm sub-chart (`deploy/profiles/stable-2026a/components/ingestion-gateway/`) defines the XMC 1P Native Component blueprint ([`templates/component.yaml`](templates/component.yaml)) and consolidated Kubernetes workload templates ([`templates/deployment.yaml`](templates/deployment.yaml) rendering `Deployment`, `Service`, `HorizontalPodAutoscaler`, standalone `Role`/`RoleBinding`, and `NetworkPolicy`) for the **Ingestion Gateway** metrics service.
 
 ---
 
@@ -63,3 +63,24 @@ The `xmc-cmp-ingestion-gateway` release self-provisions its reader RBAC so that 
 ## 4. Relationship to the Umbrella Chart (`deploy/helm/`)
 
 In XMC `1.0.0+`, the umbrella chart (`deploy/helm/`) renders no `ingestion-gateway` `Deployment`, `Service`, `HPA`, `Role`/`RoleBinding`, or `NetworkPolicy`. Instead, the gateway is an optional catalog component owned exclusively by this chart: `xmc-bridge` installs and manages the `xmc-cmp-ingestion-gateway` release (including `ingestion-gateway-network-policy`) once the [`stable-2026a` profile](../../README.md) is installed with `components.ingestion-gateway.enabled=true` and `redpanda` and `clickhouse` report `Ready`. For migrating pre-`1.0.0` legacy umbrella deployments without downtime, see [`docs/migrations/components.md`](../../../../../docs/migrations/components.md).
+
+---
+
+## 5. `NetworkPolicy` & Queue Namespace Labeling
+
+When actuated, [`templates/deployment.yaml`](templates/deployment.yaml) renders `NetworkPolicy` `ingestion-gateway-network-policy` selecting pods with `app: ingestion-gateway`:
+
+- **Ingress (`TCP` on `parameters.port`, default `8080`)**:
+  - **Cross-namespace queue workloads**: admits pods carrying `xmc.google.com/metrics-client: "true"` running in namespaces carrying `xmc.google.com/metrics-client-namespace: "true"` (evaluated as a logical **AND** within a single `NetworkPolicyPeer`).
+  - **Same-namespace clients**: admits pods carrying `xmc.google.com/metrics-client: "true"` in the gateway's own namespace.
+- **Egress**: restricts outbound connections to DNS (`UDP`/`TCP` `53`), HTTPS (`TCP` `443`, e.g., Cloud Pub/Sub), and Kafka/Redpanda (`TCP` `9092`, `9094`, `9644`).
+
+### Required Labels & Upgrade Note for Pre-Existing / BYO Queue Namespaces
+
+- **Workload pods**: XMC Actuator automatically stamps the reserved label `xmc.google.com/metrics-client: "true"` onto managed `JobSet` pod templates (which user-supplied `job.labels` cannot override).
+- **Queue namespaces**: Managed queue namespace manifests (`cpu-queue`, `gpu-queue`, `tpu-queue`, `multikueue-cpu-queue`) and namespaces newly auto-created by Actuator carry `xmc.google.com/metrics-client-namespace: "true"`.
+- **Upgrading existing clusters or BYO namespaces**: Actuator does **not** mutate pre-existing namespaces at runtime. On clusters enforcing `NetworkPolicy` (such as GKE Dataplane V2), label any pre-existing or bring-your-own (BYO) queue namespaces so workload pods in those namespaces can reach `ingestion-gateway`:
+
+  ```bash
+  kubectl label namespace <ns> xmc.google.com/metrics-client-namespace=true
+  ```
