@@ -28,9 +28,6 @@ import (
 	"xmanager_cloud/pkg/study/vizierpb"
 )
 
-// infeasibleReason is recorded on trials whose work unit did not complete successfully.
-const infeasibleReason = "trial work unit did not complete successfully"
-
 // studyResourceName returns the Vizier study resource name of the study for xid.
 func studyResourceName(xid int64) string {
 	return fmt.Sprintf("%s/studies/study-%d", vizierOwnerParent, xid)
@@ -88,21 +85,20 @@ func (e *Engine) SuggestTrials(ctx context.Context, xid int64, count int, client
 	return fromVizierTrials(resp.GetTrials()), nil
 }
 
-// CompleteTrial completes trial trialID of the study for xid. A feasible trial reports
-// objectiveMetricID with the placeholder value 0 because OSS Vizier rejects a completion without
-// any measurement; reporting the real objective is out of scope here. A trial that is already
+// CompleteTrial completes trial trialID of the study for xid with outcome: an infeasible trial with
+// its reason, otherwise a final measurement of the objective metric. A trial that is already
 // completed is reported as success.
-func (e *Engine) CompleteTrial(ctx context.Context, xid int64, trialID string, infeasible bool, objectiveMetricID string) error {
+func (e *Engine) CompleteTrial(ctx context.Context, xid int64, trialID string, outcome study.TrialOutcome) error {
 	if e == nil || e.client == nil {
 		return errors.New("vizier engine is not initialized")
 	}
 	req := &vizierpb.CompleteTrialRequest{Name: fmt.Sprintf("%s/trials/%s", studyResourceName(xid), trialID)}
-	if infeasible {
+	if outcome.Infeasible {
 		req.TrialInfeasible = true
-		req.InfeasibleReason = infeasibleReason
+		req.InfeasibleReason = outcome.InfeasibleReason
 	} else {
 		req.FinalMeasurement = &vizierpb.Measurement{
-			Metrics: []*vizierpb.Measurement_Metric{{MetricId: objectiveMetricID, Value: 0}},
+			Metrics: []*vizierpb.Measurement_Metric{{MetricId: outcome.ObjectiveMetricID, Value: outcome.ObjectiveValue}},
 		}
 	}
 	_, err := e.client.CompleteTrial(ctx, req, grpc.WaitForReady(true))
@@ -112,6 +108,22 @@ func (e *Engine) CompleteTrial(ctx context.Context, xid int64, trialID string, i
 	default:
 		return fmt.Errorf("vizier complete trial %s (code=%s): %w", trialID, status.Code(err), err)
 	}
+}
+
+// CompleteStudy sets the Vizier study for xid to COMPLETED, after which it is immutable. Setting it
+// again is harmless.
+func (e *Engine) CompleteStudy(ctx context.Context, xid int64) error {
+	if e == nil || e.client == nil {
+		return errors.New("vizier engine is not initialized")
+	}
+	_, err := e.client.SetStudyState(ctx, &vizierpb.SetStudyStateRequest{
+		Parent: studyResourceName(xid),
+		State:  vizierpb.Study_COMPLETED,
+	}, grpc.WaitForReady(true))
+	if err != nil {
+		return fmt.Errorf("vizier set study state COMPLETED (code=%s): %w", status.Code(err), err)
+	}
+	return nil
 }
 
 // fromVizierTrials converts Vizier trials to engine trials.

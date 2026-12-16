@@ -50,7 +50,21 @@ type StudyEngine interface {
 	// SuggestTrials returns up to count trials for clientID. Trials already suggested to clientID
 	// that are not completed are returned first, so a repeated call returns them again.
 	SuggestTrials(ctx context.Context, xid int64, count int, clientID string) ([]Trial, error)
-	// CompleteTrial records the outcome of trial trialID. An infeasible trial failed to run;
-	// otherwise objectiveMetricID is reported. Completing a completed trial is not an error.
-	CompleteTrial(ctx context.Context, xid int64, trialID string, infeasible bool, objectiveMetricID string) error
+	// CompleteTrial records the outcome of trial trialID. Completing a completed trial is not an
+	// error.
+	CompleteTrial(ctx context.Context, xid int64, trialID string, outcome TrialOutcome) error
+	// CompleteStudy marks the study identified by xid completed in the engine. It is idempotent.
+	CompleteStudy(ctx context.Context, xid int64) error
+}
+
+// TrialOutcome is the result of a trial that the engine records.
+type TrialOutcome struct {
+	// Infeasible marks a trial that failed to run or report its objective; the objective is ignored.
+	Infeasible bool
+	// InfeasibleReason explains why an infeasible trial failed.
+	InfeasibleReason string
+	// ObjectiveMetricID names the objective metric of the study.
+	ObjectiveMetricID string
+	// ObjectiveValue is the objective that a feasible trial reported.
+	ObjectiveValue float64
 }

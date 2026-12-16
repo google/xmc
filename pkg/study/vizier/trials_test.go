@@ -45,6 +45,8 @@ type fakeTrialServer struct {
 	suggestReqs  []*vizierpb.SuggestTrialsRequest
 	completeErr  error
 	completeReqs []*vizierpb.CompleteTrialRequest
+	setStateErr  error
+	setStateReqs []*vizierpb.SetStudyStateRequest
 }
 
 func (s *fakeTrialServer) ListTrials(_ context.Context, req *vizierpb.ListTrialsRequest) (*vizierpb.ListTrialsResponse, error) {
@@ -72,6 +74,16 @@ func (s *fakeTrialServer) CompleteTrial(_ context.Context, req *vizierpb.Complet
 		return nil, s.completeErr
 	}
 	return &vizierpb.Trial{}, nil
+}
+
+func (s *fakeTrialServer) SetStudyState(_ context.Context, req *vizierpb.SetStudyStateRequest) (*vizierpb.Study, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setStateReqs = append(s.setStateReqs, proto.Clone(req).(*vizierpb.SetStudyStateRequest))
+	if s.setStateErr != nil {
+		return nil, s.setStateErr
+	}
+	return &vizierpb.Study{State: req.GetState()}, nil
 }
 
 func newTrialEngine(t *testing.T, srv *fakeTrialServer) *Engine {
@@ -231,31 +243,33 @@ func TestEngine_CompleteTrial(t *testing.T) {
 	t.Parallel()
 	feasibleReq := &vizierpb.CompleteTrialRequest{
 		Name:             "owners/xmc/studies/study-42/trials/3",
-		FinalMeasurement: &vizierpb.Measurement{Metrics: []*vizierpb.Measurement_Metric{{MetricId: "accuracy"}}},
+		FinalMeasurement: &vizierpb.Measurement{Metrics: []*vizierpb.Measurement_Metric{{MetricId: "accuracy", Value: 0.875}}},
 	}
 	infeasibleReq := &vizierpb.CompleteTrialRequest{
 		Name:             "owners/xmc/studies/study-42/trials/3",
 		TrialInfeasible:  true,
-		InfeasibleReason: infeasibleReason,
+		InfeasibleReason: "work unit FAILED",
 	}
+	feasible := study.TrialOutcome{ObjectiveMetricID: "accuracy", ObjectiveValue: 0.875}
+	infeasible := study.TrialOutcome{Infeasible: true, InfeasibleReason: "work unit FAILED", ObjectiveMetricID: "accuracy", ObjectiveValue: 1}
 	tests := []struct {
-		name       string
-		infeasible bool
-		rpcErr     error
-		wantReq    *vizierpb.CompleteTrialRequest
-		wantErr    bool
+		name    string
+		outcome study.TrialOutcome
+		rpcErr  error
+		wantReq *vizierpb.CompleteTrialRequest
+		wantErr bool
 	}{
-		{name: "feasible reports placeholder objective", wantReq: feasibleReq},
-		{name: "infeasible", infeasible: true, wantReq: infeasibleReq},
-		{name: "already completed", rpcErr: status.Error(codes.FailedPrecondition, "completed"), wantReq: feasibleReq},
-		{name: "already exists", infeasible: true, rpcErr: status.Error(codes.AlreadyExists, "completed"), wantReq: infeasibleReq},
-		{name: "rpc error", rpcErr: status.Error(codes.Unavailable, "down"), wantReq: feasibleReq, wantErr: true},
+		{name: "feasible reports the objective value", outcome: feasible, wantReq: feasibleReq},
+		{name: "infeasible ignores the objective", outcome: infeasible, wantReq: infeasibleReq},
+		{name: "already completed", outcome: feasible, rpcErr: status.Error(codes.FailedPrecondition, "completed"), wantReq: feasibleReq},
+		{name: "already exists", outcome: infeasible, rpcErr: status.Error(codes.AlreadyExists, "completed"), wantReq: infeasibleReq},
+		{name: "rpc error", outcome: feasible, rpcErr: status.Error(codes.Unavailable, "down"), wantReq: feasibleReq, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			srv := &fakeTrialServer{completeErr: tt.rpcErr}
-			err := newTrialEngine(t, srv).CompleteTrial(context.Background(), 42, "3", tt.infeasible, "accuracy")
+			err := newTrialEngine(t, srv).CompleteTrial(context.Background(), 42, "3", tt.outcome)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("CompleteTrial() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -279,7 +293,36 @@ func TestEngine_TrialMethodsRejectNilEngine(t *testing.T) {
 	if _, err := e.SuggestTrials(ctx, 1, 1, "c"); err == nil {
 		t.Error("(*Engine)(nil).SuggestTrials() = nil, want error")
 	}
-	if err := e.CompleteTrial(ctx, 1, "1", false, "m"); err == nil {
+	if err := e.CompleteTrial(ctx, 1, "1", study.TrialOutcome{}); err == nil {
 		t.Error("(*Engine)(nil).CompleteTrial() = nil, want error")
+	}
+	if err := e.CompleteStudy(ctx, 1); err == nil {
+		t.Error("(*Engine)(nil).CompleteStudy() = nil, want error")
+	}
+}
+
+func TestEngine_CompleteStudy(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		rpcErr   error
+		wantCode codes.Code
+	}{
+		{name: "sets COMPLETED", wantCode: codes.OK},
+		{name: "rpc error", rpcErr: status.Error(codes.Unavailable, "down"), wantCode: codes.Unavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			srv := &fakeTrialServer{setStateErr: tt.rpcErr}
+			err := newTrialEngine(t, srv).CompleteStudy(context.Background(), 42)
+			if status.Code(err) != tt.wantCode {
+				t.Fatalf("CompleteStudy() error = %v, want code %v", err, tt.wantCode)
+			}
+			want := []*vizierpb.SetStudyStateRequest{{Parent: "owners/xmc/studies/study-42", State: vizierpb.Study_COMPLETED}}
+			if diff := cmp.Diff(want, srv.setStateReqs, protocmp.Transform()); diff != "" {
+				t.Errorf("SetStudyState requests mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }

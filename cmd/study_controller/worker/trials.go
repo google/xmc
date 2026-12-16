@@ -42,34 +42,50 @@ type StudyESS interface {
 	UpdateExperimentLaunchState(ctx context.Context, name string, state spb.ExperimentStatus_LaunchState) error
 }
 
-// trialSnapshot summarizes the trial work units of a study at the start of a reconcile.
-type trialSnapshot struct {
-	created     int
-	running     int
-	withUnit    map[string]bool
-	runningUnit map[string]bool
+// trialLoop advances the trials of studies that have a trial_template.
+type trialLoop struct {
+	ess      StudyESS
+	engine   study.StudyEngine
+	outcomes trialOutcomeReader
 }
 
-// reconcileTrials advances the trials of the active study exp, identified by xid, and reports
-// whether it completed the study. It keeps no state between ticks: work units in ESS and trials
-// in the engine are the source of truth, so a repeated or interrupted reconcile converges. It
-// completes the engine trials of terminal work units and, while the study is LAUNCHING, launches
-// suggested trials as parallelism and budget allow and completes the study once the budget is
-// used and every work unit is terminal. Studies without a trial_template are only registered.
-func reconcileTrials(ctx context.Context, ess StudyESS, engine study.StudyEngine, xid int64, exp *spb.Experiment) (bool, error) {
+// trialSnapshot summarizes the trial work units of a study at the start of a reconcile.
+type trialSnapshot struct {
+	created  int
+	running  int
+	withUnit map[string]bool
+}
+
+// trialCompletion is the result of completing the engine trials of terminal work units.
+type trialCompletion struct {
+	// completed holds the IDs of the trials that the engine has an outcome for.
+	completed map[string]bool
+	// pending counts terminal work units whose outcome is not known yet.
+	pending int
+}
+
+// reconcile advances the trials of the active study exp, identified by xid, and reports whether it
+// completed the study. It keeps no state between ticks: work units in ESS, trials in the engine
+// and reported metrics are the source of truth, so a repeated or interrupted reconcile converges.
+// It completes the engine trials of terminal work units and, while the study is LAUNCHING,
+// launches suggested trials as parallelism and budget allow and completes the study once the
+// budget is used and every trial has an outcome. Studies without a trial_template are only
+// registered.
+func (l trialLoop) reconcile(ctx context.Context, xid int64, exp *spb.Experiment) (bool, error) {
 	cfg := exp.GetStudyConfig()
 	if cfg.GetTrialTemplate() == nil {
 		return false, nil
 	}
-	workUnits, err := ess.ListAllWorkUnits(ctx, exp.GetName())
+	workUnits, err := l.ess.ListAllWorkUnits(ctx, exp.GetName())
 	if err != nil {
 		return false, err
 	}
-	trials, err := engine.ListTrials(ctx, xid)
+	trials, err := l.engine.ListTrials(ctx, xid)
 	if err != nil {
 		return false, err
 	}
-	if err := completeFinishedTrials(ctx, engine, xid, cfg, workUnits, trials); err != nil {
+	done, err := l.completeFinishedTrials(ctx, xid, cfg, workUnits, trials)
+	if err != nil {
 		return false, err
 	}
 	if exp.GetStatus().GetLaunchState() != spb.ExperimentStatus_LAUNCHING {
@@ -77,12 +93,9 @@ func reconcileTrials(ctx context.Context, ess StudyESS, engine study.StudyEngine
 	}
 	snap := snapshotTrials(workUnits)
 	if snap.created >= int(cfg.GetMaxTrialBudget()) {
-		if snap.running > 0 {
-			return false, nil
-		}
-		return true, completeStudy(ctx, ess, exp)
+		return l.completeStudyWhenSettled(ctx, xid, exp, snap, done)
 	}
-	return launchTrials(ctx, ess, engine, xid, exp, snap, activeTrialsWithUnit(trials, snap))
+	return l.launchTrials(ctx, xid, exp, snap, done, activeTrialsWithUnit(trials, snap, done))
 }
 
 // launchTrials creates work units for new trials, up to the free parallelism, the remaining budget
@@ -90,59 +103,77 @@ func reconcileTrials(ctx context.Context, ess StudyESS, engine study.StudyEngine
 // returns the client's active trials first, so it asks for the active trials that have a work unit
 // plus the free slots: active trials without a work unit (suggested before a crash but never
 // launched) fill the free slots before the engine suggests new ones.
-func launchTrials(ctx context.Context, ess StudyESS, engine study.StudyEngine, xid int64, exp *spb.Experiment, snap trialSnapshot, activeWithUnit int) (bool, error) {
+func (l trialLoop) launchTrials(ctx context.Context, xid int64, exp *spb.Experiment, snap trialSnapshot, done trialCompletion, activeWithUnit int) (bool, error) {
 	cfg := exp.GetStudyConfig()
 	free := min(int(cfg.GetMaxParallelTrials())-snap.running, int(cfg.GetMaxTrialBudget())-snap.created, maxTrialLaunchesPerTick)
 	if free <= 0 {
 		return false, nil
 	}
-	suggested, err := engine.SuggestTrials(ctx, xid, activeWithUnit+free, trialClientID(xid))
+	suggested, err := l.engine.SuggestTrials(ctx, xid, activeWithUnit+free, trialClientID(xid))
 	if err != nil {
 		return false, err
 	}
 	workUnits := newTrialWorkUnits(cfg.GetTrialTemplate(), suggested, snap.withUnit, free)
 	if len(workUnits) == 0 {
-		if snap.running > 0 {
-			return false, nil
-		}
 		// The search space is exhausted (e.g. a finished grid) before the budget is used.
-		logging.Info(ctx, "Study engine suggested no new trials and no trial is running")
-		return true, completeStudy(ctx, ess, exp)
+		return l.completeStudyWhenSettled(ctx, xid, exp, snap, done)
 	}
-	if err := ess.BatchCreateWorkUnits(ctx, exp.GetName(), workUnits); err != nil {
+	if err := l.ess.BatchCreateWorkUnits(ctx, exp.GetName(), workUnits); err != nil {
 		return false, err
 	}
 	logging.Info(ctx, "Launched study trials", "count", len(workUnits), "created", snap.created+len(workUnits), "max_trial_budget", cfg.GetMaxTrialBudget())
 	return false, nil
 }
 
-// completeFinishedTrials reports the outcome of every terminal trial work unit whose engine trial
-// is not completed yet: COMPLETED work units are feasible, STOPPED and FAILED ones infeasible.
-func completeFinishedTrials(ctx context.Context, engine study.StudyEngine, xid int64, cfg *spb.StudyConfig, workUnits []*spb.WorkUnit, trials []study.Trial) error {
+// completeFinishedTrials records the outcome of every terminal trial work unit whose engine trial
+// is not completed yet; see trialOutcomeReader.outcome.
+func (l trialLoop) completeFinishedTrials(ctx context.Context, xid int64, cfg *spb.StudyConfig, workUnits []*spb.WorkUnit, trials []study.Trial) (trialCompletion, error) {
 	if len(cfg.GetMetrics()) == 0 {
-		return errors.New("study config has no objective metric")
+		return trialCompletion{}, errors.New("study config has no objective metric")
 	}
-	objective := cfg.GetMetrics()[0].GetMetricId()
-	completed := make(map[string]bool, len(trials))
+	metric := cfg.GetMetrics()[0].GetMetricId()
+	done := trialCompletion{completed: make(map[string]bool, len(trials))}
 	for _, t := range trials {
-		completed[t.ID] = t.Completed
+		done.completed[t.ID] = t.Completed
 	}
 	for _, wu := range workUnits {
-		id, wuState := wu.GetTrialId(), workUnitState(wu)
-		if completed[id] || !slices.Contains(state.WorkUnitTerminalStates, wuState) {
+		id := wu.GetTrialId()
+		if done.completed[id] || !slices.Contains(state.WorkUnitTerminalStates, workUnitState(wu)) {
 			continue
 		}
-		if err := engine.CompleteTrial(ctx, xid, id, wuState != spb.WorkUnitStatus_COMPLETED, objective); err != nil {
-			return err
+		outcome, known, err := l.outcomes.outcome(ctx, wu, metric)
+		if err != nil {
+			return trialCompletion{}, err
 		}
+		if !known {
+			done.pending++
+			continue
+		}
+		if err := l.engine.CompleteTrial(ctx, xid, id, outcome); err != nil {
+			return trialCompletion{}, err
+		}
+		done.completed[id] = true
 	}
-	return nil
+	return done, nil
 }
 
-// completeStudy sets the launch state of a LAUNCHING study to COMPLETED, which ends the study once
-// all of its work units are terminal.
-func completeStudy(ctx context.Context, ess StudyESS, exp *spb.Experiment) error {
-	if err := ess.UpdateExperimentLaunchState(ctx, exp.GetName(), spb.ExperimentStatus_COMPLETED); err != nil {
+// completeStudyWhenSettled completes the study once no trial work unit runs and every trial has an
+// outcome, and reports whether it did.
+func (l trialLoop) completeStudyWhenSettled(ctx context.Context, xid int64, exp *spb.Experiment, snap trialSnapshot, done trialCompletion) (bool, error) {
+	if snap.running > 0 || done.pending > 0 {
+		return false, nil
+	}
+	return true, l.completeStudy(ctx, xid, exp)
+}
+
+// completeStudy marks the study completed in the engine, then sets the launch state of the
+// LAUNCHING study to COMPLETED, which ends it in ESS once all of its work units are terminal. The
+// engine goes first so that a failure is retried on the next tick while the study is still active.
+func (l trialLoop) completeStudy(ctx context.Context, xid int64, exp *spb.Experiment) error {
+	if err := l.engine.CompleteStudy(ctx, xid); err != nil {
+		return err
+	}
+	if err := l.ess.UpdateExperimentLaunchState(ctx, exp.GetName(), spb.ExperimentStatus_COMPLETED); err != nil {
 		return err
 	}
 	logging.Info(ctx, "Completed study")
@@ -151,28 +182,23 @@ func completeStudy(ctx context.Context, ess StudyESS, exp *spb.Experiment) error
 
 // snapshotTrials counts the created and running trial work units and records their trial IDs.
 func snapshotTrials(workUnits []*spb.WorkUnit) trialSnapshot {
-	snap := trialSnapshot{
-		created:     len(workUnits),
-		withUnit:    make(map[string]bool, len(workUnits)),
-		runningUnit: make(map[string]bool, len(workUnits)),
-	}
+	snap := trialSnapshot{created: len(workUnits), withUnit: make(map[string]bool, len(workUnits))}
 	for _, wu := range workUnits {
 		snap.withUnit[wu.GetTrialId()] = true
 		if !slices.Contains(state.WorkUnitTerminalStates, workUnitState(wu)) {
 			snap.running++
-			snap.runningUnit[wu.GetTrialId()] = true
 		}
 	}
 	return snap
 }
 
-// activeTrialsWithUnit counts the engine trials in the ACTIVE state whose work unit is running.
-// SuggestTrials returns them again before any other trial. Trials of terminal work units were
-// completed in this reconcile even if the listing still shows them active.
-func activeTrialsWithUnit(trials []study.Trial, snap trialSnapshot) int {
+// activeTrialsWithUnit counts the engine trials in the ACTIVE state that have a work unit and no
+// outcome: their work unit runs, or it ended and its objective is still pending. SuggestTrials
+// returns them again before any other trial.
+func activeTrialsWithUnit(trials []study.Trial, snap trialSnapshot, done trialCompletion) int {
 	count := 0
 	for _, t := range trials {
-		if t.Active && snap.runningUnit[t.ID] {
+		if t.Active && snap.withUnit[t.ID] && !done.completed[t.ID] {
 			count++
 		}
 	}

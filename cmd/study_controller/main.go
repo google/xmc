@@ -31,6 +31,7 @@ import (
 
 	"xmanager_cloud/cmd/study_controller/config"
 	"xmanager_cloud/cmd/study_controller/essclient"
+	"xmanager_cloud/cmd/study_controller/objective"
 	"xmanager_cloud/cmd/study_controller/worker"
 	"xmanager_cloud/internal/kubernetes/common/constants"
 	"xmanager_cloud/internal/logging"
@@ -102,7 +103,11 @@ func listenAndServe(ctx context.Context, cfg config.Config) error {
 		if err != nil {
 			return nil, fmt.Errorf("failed to create Vizier engine: %w", err)
 		}
-		return worker.NewESSReconciler(essClient, engine, scheduler)
+		objectives, err := newObjectiveReader(cfg.ComponentsNamespace)
+		if err != nil {
+			return nil, err
+		}
+		return worker.NewESSReconciler(essClient, objectives, engine, scheduler)
 	}
 	return serveWithClient(ctx, lis, consumerClient, newReconciler, cfg.ComponentsNamespace, crreader.NewK8sGetter)
 }
@@ -176,6 +181,20 @@ func closeRedisClient(ctx context.Context, client *redisclient.ConsumerClient) {
 	if client != nil && client.Client != nil {
 		_ = client.Close(context.WithoutCancel(ctx))
 	}
+}
+
+// newObjectiveReader returns the reader of trial objectives from the ClickHouse that the clickhouse
+// Component CR in ns describes, using in-cluster Kubernetes clients.
+func newObjectiveReader(ns string) (*objective.ClickHouseReader, error) {
+	getter, err := crreader.NewK8sGetter()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create component getter for ClickHouse: %w", err)
+	}
+	secrets, err := crreader.NewK8sSecretReader()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create secret reader for ClickHouse: %w", err)
+	}
+	return objective.NewClickHouseReader(ns, getter, secrets), nil
 }
 
 func resolveAndDialVizier(ctx context.Context, ns string, newGetter func() (crreader.Getter, error)) (*vizier.Client, error) {

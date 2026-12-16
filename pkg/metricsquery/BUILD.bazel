@@ -18,6 +18,7 @@ go_library(
     name = "metricsquery",
     srcs = [
         "backend.go",
+        "objective.go",
         "predicate.go",
         "querier.go",
         "series.go",
@@ -36,6 +37,7 @@ go_test(
     srcs = [
         "backend_test.go",
         "fakes_test.go",
+        "objective_test.go",
         "predicate_test.go",
         "querier_test.go",
         "series_test.go",

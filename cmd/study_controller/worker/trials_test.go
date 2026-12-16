@@ -17,6 +17,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -64,7 +65,44 @@ func (f *fakeTrialESS) UpdateExperimentLaunchState(_ context.Context, name strin
 type completeCall struct {
 	ID         string
 	Infeasible bool
+	Reason     string
 	Metric     string
+	Value      float64
+}
+
+// reportedObjective is the objective value that fakeObjectives returns by default.
+const reportedObjective = 0.5
+
+// testNow is the clock of the trial loop in tests.
+var testNow = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+
+// fakeObjectives serves objectives per work unit ID and records the work units read.
+type fakeObjectives struct {
+	// missing lists the work unit IDs that never reported the objective.
+	missing map[int64]bool
+	err     error
+	reads   []string
+}
+
+func (f *fakeObjectives) LatestObjective(_ context.Context, xid, wid int64, metric string) (float64, bool, error) {
+	f.reads = append(f.reads, fmt.Sprintf("%d/%d/%s", xid, wid, metric))
+	if f.err != nil {
+		return 0, false, f.err
+	}
+	if f.missing[wid] {
+		return 0, false, nil
+	}
+	return reportedObjective, true, nil
+}
+
+// reconcileTrials runs one trial loop pass whose objectives are always reported.
+func reconcileTrials(ctx context.Context, ess StudyESS, engine study.StudyEngine, xid int64, exp *spb.Experiment) (bool, error) {
+	return newTestTrialLoop(ess, engine, &fakeObjectives{}).reconcile(ctx, xid, exp)
+}
+
+// newTestTrialLoop returns a trial loop at testNow.
+func newTestTrialLoop(ess StudyESS, engine study.StudyEngine, objectives ObjectiveReader) trialLoop {
+	return trialLoop{ess: ess, engine: engine, outcomes: trialOutcomeReader{objectives: objectives, now: func() time.Time { return testNow }}}
 }
 
 // fakeTrialEngine serves canned trials and suggestions and records calls and the study XIDs they
@@ -79,6 +117,9 @@ type fakeTrialEngine struct {
 	suggestCount []int
 	completes    []completeCall
 	xids         []int64
+	// studyCompleteErr is returned by CompleteStudy, and studyCompletes counts its calls.
+	studyCompleteErr error
+	studyCompletes   int
 }
 
 func (f *fakeTrialEngine) ListTrials(_ context.Context, xid int64) ([]study.Trial, error) {
@@ -95,10 +136,22 @@ func (f *fakeTrialEngine) SuggestTrials(_ context.Context, xid int64, count int,
 	return f.suggested, f.suggestErr
 }
 
-func (f *fakeTrialEngine) CompleteTrial(_ context.Context, xid int64, id string, infeasible bool, metric string) error {
+func (f *fakeTrialEngine) CompleteTrial(_ context.Context, xid int64, id string, outcome study.TrialOutcome) error {
 	f.xids = append(f.xids, xid)
-	f.completes = append(f.completes, completeCall{ID: id, Infeasible: infeasible, Metric: metric})
+	f.completes = append(f.completes, completeCall{
+		ID:         id,
+		Infeasible: outcome.Infeasible,
+		Reason:     outcome.InfeasibleReason,
+		Metric:     outcome.ObjectiveMetricID,
+		Value:      outcome.ObjectiveValue,
+	})
 	return f.completeErr
+}
+
+func (f *fakeTrialEngine) CompleteStudy(_ context.Context, xid int64) error {
+	f.xids = append(f.xids, xid)
+	f.studyCompletes++
+	return f.studyCompleteErr
 }
 
 // countingScheduler counts delayed tick scheduling and cancellation.
@@ -138,6 +191,7 @@ func doneTrial(id string) study.Trial {
 
 func trialWorkUnit(id string, state spb.WorkUnitStatus_WorkUnitState) *spb.WorkUnit {
 	return &spb.WorkUnit{
+		Name:                     "experiments/42/workUnits/" + id,
 		TrialId:                  id,
 		CurrentWorkUnitExecution: &spb.WorkUnitExecution{Status: &spb.WorkUnitStatus{State: state}},
 	}
@@ -228,7 +282,7 @@ func trialLoopCases() []trialLoopCase {
 			trials:           []study.Trial{activeTrial("1"), activeTrial("2")},
 			suggested:        []study.Trial{activeTrial("2"), activeTrial("3")},
 			wantSuggestCount: []int{2},
-			wantCompletes:    []completeCall{{ID: "1", Metric: "accuracy"}},
+			wantCompletes:    []completeCall{{ID: "1", Metric: "accuracy", Value: reportedObjective}},
 			wantCreated:      []*spb.WorkUnit{wantWorkUnit("3")},
 		},
 		{
@@ -238,7 +292,7 @@ func trialLoopCases() []trialLoopCase {
 			trials:           []study.Trial{activeTrial("1"), activeTrial("2")},
 			suggested:        []study.Trial{activeTrial("3"), activeTrial("4")},
 			wantSuggestCount: []int{2},
-			wantCompletes:    []completeCall{{ID: "1", Infeasible: true, Metric: "accuracy"}, {ID: "2", Infeasible: true, Metric: "accuracy"}},
+			wantCompletes:    []completeCall{{ID: "1", Infeasible: true, Reason: "trial work unit ended FAILED", Metric: "accuracy"}, {ID: "2", Infeasible: true, Reason: "trial work unit ended STOPPED", Metric: "accuracy"}},
 			wantCreated:      []*spb.WorkUnit{wantWorkUnit("3"), wantWorkUnit("4")},
 		},
 		{
@@ -300,7 +354,7 @@ func trialLoopCases() []trialLoopCase {
 			exp:           trialStudy(noChange),
 			workUnits:     fourDone,
 			trials:        []study.Trial{doneTrial("1"), doneTrial("2"), doneTrial("3"), activeTrial("4")},
-			wantCompletes: []completeCall{{ID: "4", Metric: "accuracy"}},
+			wantCompletes: []completeCall{{ID: "4", Metric: "accuracy", Value: reportedObjective}},
 			wantLaunch:    []spb.ExperimentStatus_LaunchState{spb.ExperimentStatus_COMPLETED},
 			wantDone:      true,
 		},
@@ -316,7 +370,7 @@ func trialLoopCases() []trialLoopCase {
 			workUnits:     []*spb.WorkUnit{trialWorkUnit("1", wuCompleted)},
 			trials:        []study.Trial{activeTrial("1")},
 			suggested:     []study.Trial{activeTrial("2")},
-			wantCompletes: []completeCall{{ID: "1", Metric: "accuracy"}},
+			wantCompletes: []completeCall{{ID: "1", Metric: "accuracy", Value: reportedObjective}},
 		},
 		{
 			name:             "exhausted search space completes the study",
@@ -349,6 +403,9 @@ func TestReconcileTrials(t *testing.T) {
 			}
 			if done != tt.wantDone {
 				t.Errorf("reconcileTrials() completed = %v, want %v", done, tt.wantDone)
+			}
+			if wantStudyCompletes := map[bool]int{true: 1}[tt.wantDone]; engine.studyCompletes != wantStudyCompletes {
+				t.Errorf("CompleteStudy calls = %d, want %d", engine.studyCompletes, wantStudyCompletes)
 			}
 			if diff := cmp.Diff(tt.wantSuggestCount, engine.suggestCount); diff != "" {
 				t.Errorf("SuggestTrials counts mismatch (-want +got):\n%s", diff)
@@ -435,7 +492,7 @@ func TestESSReconciler_LaunchesTrialsAfterCreateStudy(t *testing.T) {
 	ess := &fakeTrialESS{fakeExperimentReader: fakeExperimentReader{exp: trialStudy(func(*spb.Experiment) {})}}
 	engine := &fakeTrialEngine{suggested: []study.Trial{activeTrial("1")}}
 	sched := &countingScheduler{}
-	reconcile, err := NewESSReconciler(ess, engine, sched)
+	reconcile, err := NewESSReconciler(ess, &fakeObjectives{}, engine, sched)
 	if err != nil {
 		t.Fatalf("NewESSReconciler() error = %v", err)
 	}
@@ -459,7 +516,7 @@ func TestESSReconciler_ReturnsTrialLoopErrors(t *testing.T) {
 	errBoom := errors.New("vizier down")
 	ess := &fakeTrialESS{fakeExperimentReader: fakeExperimentReader{exp: trialStudy(func(*spb.Experiment) {})}}
 	engine := &fakeTrialEngine{suggestErr: errBoom}
-	reconcile, err := NewESSReconciler(ess, engine, &countingScheduler{})
+	reconcile, err := NewESSReconciler(ess, &fakeObjectives{}, engine, &countingScheduler{})
 	if err != nil {
 		t.Fatalf("NewESSReconciler() error = %v", err)
 	}
@@ -479,7 +536,7 @@ func TestESSReconciler_CompletedStudyCancelsTick(t *testing.T) {
 	}
 	engine := &fakeTrialEngine{trials: []study.Trial{doneTrial("1"), doneTrial("2"), doneTrial("3"), doneTrial("4")}}
 	sched := &countingScheduler{}
-	reconcile, err := NewESSReconciler(ess, engine, sched)
+	reconcile, err := NewESSReconciler(ess, &fakeObjectives{}, engine, sched)
 	if err != nil {
 		t.Fatalf("NewESSReconciler() error = %v", err)
 	}
