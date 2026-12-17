@@ -40,7 +40,7 @@ The `Reconciler` evaluates Component CRs through a deterministic state machine:
    - `Reconcile` (no resolver) does not gate activation on the snapshot; CMS unregistered-dependency rejections still gate.
 4. **Enablement & Workload Actuation**:
    - **Enabled (`spec.enabled: true`)**:
-     - For 1P components, synthesizes Helm variable overrides and delegates release updates to `HelmManager`.
+     - For 1P components, synthesizes Helm variable overrides and delegates release updates to `HelmManager`. If `Ensure1PComponent` fails synchronously, the reconciler marks `Ready=False` (`HelmUpgradeFailed`, `Stalled=True`) and immediately reports `COMPONENT_STATE_PENDING_RECONCILIATION` with `Ready=false` to CMS (joining any CMS observation failure without masking the Helm upgrade error) so generation-unchanged drift or repair passes never leave CMS stale `COMPONENT_STATE_ENABLED` with `Ready=true`.
      - For 3P wrapper components, queries `StatusDetector` to evaluate dynamic CR health and updates observed status.
      - Transitions to `COMPONENT_STATE_ENABLED` upon success.
    - **Disabled (`spec.enabled: false`)**: Gated by CMS deactivation safety:
