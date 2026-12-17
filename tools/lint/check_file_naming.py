@@ -43,7 +43,6 @@ LEGACY_UNPAIRED_ALLOWLIST: frozenset[str] = frozenset(
         "api/filter/expression_helper.go",
         "api/filter/go/filter/parser.go",
         "api/filter/go/filtervisitor/visitor.go",
-        "cmd/actuator/config.go",
         "cmd/actuator/metadata.go",
         "cmd/log_monitor/database.go",
         "cmd/reconciler/config.go",
