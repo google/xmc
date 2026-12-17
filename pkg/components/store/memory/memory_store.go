@@ -188,6 +188,7 @@ func updateExistingIntent(rec *store.ComponentRecord, spec *componentspb.Compone
 		rec.Status = &componentspb.ComponentAccessStatus{}
 	}
 	rec.Status.State = componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION
+	rec.Status.Ready = false
 }
 
 func createNewIntentRecord(id int64, canonicalName string, spec *componentspb.ComponentSpec, labels map[string]string, deps []string, gen int64, now time.Time) *store.ComponentRecord {
@@ -262,8 +263,8 @@ func (m *MemoryStore) ListComponents(ctx context.Context) ([]*store.ComponentRec
 	return results, nil
 }
 
-// UpdateObservedGeneration synchronizes actual component access, generation, and state.
-func (m *MemoryStore) UpdateObservedGeneration(ctx context.Context, name string, observedGen int64, access *componentspb.ComponentAccessStatus, state componentspb.ComponentState, statusMsg string, src ...store.RequestSource) (*store.ComponentRecord, error) {
+// UpdateObservedGeneration synchronizes actual component access, generation, state, and readiness.
+func (m *MemoryStore) UpdateObservedGeneration(ctx context.Context, name string, observedGen int64, access *componentspb.ComponentAccessStatus, state componentspb.ComponentState, statusMsg string, ready *bool, src ...store.RequestSource) (*store.ComponentRecord, error) {
 	canonicalName, reqSrc, err := ownership.ValidateUpdateObservedArgs(name, observedGen, src)
 	if err != nil {
 		return nil, err
@@ -278,7 +279,7 @@ func (m *MemoryStore) UpdateObservedGeneration(ctx context.Context, name string,
 	}
 	now := time.Now().UTC()
 	recordOwnerInMemory(rec, reqSrc, now)
-	if !store.ApplyObservation(rec, observedGen, access, state, statusMsg) {
+	if !store.ApplyObservation(rec, observedGen, access, state, statusMsg, ready) {
 		// An unchanged heartbeat records only the owner: UpdateTime and the snapshot stay.
 		return store.CloneRecord(rec), nil
 	}
@@ -387,6 +388,7 @@ func (m *MemoryStore) CompleteDeactivation(ctx context.Context, name string, for
 		rec.Status = &componentspb.ComponentAccessStatus{}
 	}
 	rec.Status.State = componentspb.ComponentState_COMPONENT_STATE_DISABLED
+	rec.Status.Ready = false
 	rec.Status.LastTransitionTime = timestamppb.New(now)
 	rec.UpdateTime = now
 	rec.Etag = store.GenerateEtag(rec)
@@ -469,6 +471,7 @@ func transitionToDisabling(rec *store.ComponentRecord, now time.Time) {
 		rec.Status = &componentspb.ComponentAccessStatus{}
 	}
 	rec.Status.State = componentspb.ComponentState_COMPONENT_STATE_DISABLING
+	rec.Status.Ready = false
 	rec.Status.LastTransitionTime = timestamppb.New(now)
 	rec.UpdateTime = now
 	rec.Etag = store.GenerateEtag(rec)
@@ -480,6 +483,7 @@ func transitionToDeleted(rec *store.ComponentRecord, now time.Time) {
 		rec.Status = &componentspb.ComponentAccessStatus{}
 	}
 	rec.Status.State = componentspb.ComponentState_COMPONENT_STATE_DELETED
+	rec.Status.Ready = false
 	rec.Status.LastTransitionTime = timestamppb.New(now)
 	rec.DeleteTime = &now
 	rec.UpdateTime = now

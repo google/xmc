@@ -329,7 +329,7 @@ func seedOwnedComponent(ctx context.Context, t *testing.T, s store.Store, name s
 	if rec.Generation != 1 || !cmp.Equal(rec.Owner, ownerFor(ownerSource)) {
 		t.Fatalf("seed %s: generation = %d, owner = %+v, want generation 1 owned by %+v", name, rec.Generation, rec.Owner, ownerSource)
 	}
-	if _, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready"); err != nil {
+	if _, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready", nil); err != nil {
 		t.Fatalf("seed UpdateObservedGeneration(%s) error = %v", name, err)
 	}
 	stored, err := s.GetComponent(ctx, name)
@@ -452,13 +452,13 @@ func TestSourcedObservationAndDeactivation_Parity(t *testing.T) {
 
 			// Rejections on UpdateObservedGeneration leave the component in PENDING_RECONCILIATION.
 			assertRejectedBy(t, "UpdateObservedGeneration", rejections, func(src store.RequestSource) error {
-				_, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", src)
+				_, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", nil, src)
 				return err
 			})
 
 			// The owner object at an older CR generation (informer lag) is never STALE_GENERATION on
 			// a non-intent RPC, and keeps the recorded intent owner generation (3).
-			obsRec, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", olderGen)
+			obsRec, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", nil, olderGen)
 			if err != nil {
 				t.Fatalf("UpdateObservedGeneration(older owner generation) error = %v", err)
 			}
@@ -468,7 +468,7 @@ func TestSourcedObservationAndDeactivation_Parity(t *testing.T) {
 
 			// Owner updates observed generation at newer CR generation (e.g., while a spec upgrade is held on dependencies)
 			// without advancing the recorded intent owner generation past ownerOnProd.Generation (3).
-			obsRec, err = s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", newerGen)
+			obsRec, err = s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready=True", nil, newerGen)
 			if err != nil {
 				t.Fatalf("UpdateObservedGeneration(owner) error = %v", err)
 			}

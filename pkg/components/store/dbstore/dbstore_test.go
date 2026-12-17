@@ -366,7 +366,7 @@ func testUpdateObservedGeneration(ctx context.Context, t *testing.T, s *dbstore.
 		Ready: true,
 	}
 
-	updated, err := s.UpdateObservedGeneration(ctx, "obs-comp", 2, access, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "reconciled successfully")
+	updated, err := s.UpdateObservedGeneration(ctx, "obs-comp", 2, access, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "reconciled successfully", nil)
 	if err != nil {
 		t.Fatalf("UpdateObservedGeneration failed: %v", err)
 	}
@@ -392,12 +392,12 @@ func testUpdateObservedGeneration(ctx context.Context, t *testing.T, s *dbstore.
 	}
 
 	// Negative observed generation rejection
-	if _, err := s.UpdateObservedGeneration(ctx, "obs-comp", -1, nil, componentspb.ComponentState_COMPONENT_STATE_UNSPECIFIED, ""); status.Code(err) != codes.InvalidArgument {
+	if _, err := s.UpdateObservedGeneration(ctx, "obs-comp", -1, nil, componentspb.ComponentState_COMPONENT_STATE_UNSPECIFIED, "", nil); status.Code(err) != codes.InvalidArgument {
 		t.Errorf("expected InvalidArgument for negative generation, got %v", err)
 	}
 
 	// Non-existent component
-	if _, err := s.UpdateObservedGeneration(ctx, "unknown", 1, nil, componentspb.ComponentState_COMPONENT_STATE_UNSPECIFIED, ""); status.Code(err) != codes.NotFound {
+	if _, err := s.UpdateObservedGeneration(ctx, "unknown", 1, nil, componentspb.ComponentState_COMPONENT_STATE_UNSPECIFIED, "", nil); status.Code(err) != codes.NotFound {
 		t.Errorf("expected NotFound for unknown component, got %v", err)
 	}
 }
@@ -462,7 +462,7 @@ func testCommitTimestamps(ctx context.Context, t *testing.T, s *dbstore.Store, d
 	}
 
 	// 4. Changed observation followed by a sourced unchanged heartbeat.
-	observed, err := s.UpdateObservedGeneration(ctx, name, 2, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready", newerSrc)
+	observed, err := s.UpdateObservedGeneration(ctx, name, 2, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready", nil, newerSrc)
 	if err != nil {
 		t.Fatalf("UpdateObservedGeneration(changed) failed: %v", err)
 	}
@@ -474,7 +474,7 @@ func testCommitTimestamps(ctx context.Context, t *testing.T, s *dbstore.Store, d
 		t.Errorf("observed Etag = %q, want %q", observed.Etag, wantEtag)
 	}
 
-	heartbeat, err := s.UpdateObservedGeneration(ctx, name, 2, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready", newerSrc)
+	heartbeat, err := s.UpdateObservedGeneration(ctx, name, 2, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready", nil, newerSrc)
 	if err != nil {
 		t.Fatalf("UpdateObservedGeneration(unchanged heartbeat) failed: %v", err)
 	}
@@ -524,8 +524,8 @@ func testPrepareAndCompleteDeactivation(ctx context.Context, t *testing.T, s *db
 	}
 
 	// Mark both as ENABLED
-	_, _ = s.UpdateObservedGeneration(ctx, "base-dep", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "")
-	_, _ = s.UpdateObservedGeneration(ctx, "client-app", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "")
+	_, _ = s.UpdateObservedGeneration(ctx, "base-dep", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "", nil)
+	_, _ = s.UpdateObservedGeneration(ctx, "client-app", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "", nil)
 
 	// 1. PrepareDeactivation without cascade -> should fail with blocking dependents
 	_, err = s.PrepareDeactivation(ctx, "base-dep", false)
@@ -617,7 +617,7 @@ func testCompleteDeactivationTransitiveInactiveChain(ctx context.Context, t *tes
 
 	// Make sure all are ENABLED
 	for _, name := range []string{"c-base", "b-mid", "a-active"} {
-		if _, err := s.UpdateObservedGeneration(ctx, name, 1, &componentspb.ComponentAccessStatus{State: componentspb.ComponentState_COMPONENT_STATE_ENABLED}, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "ready"); err != nil {
+		if _, err := s.UpdateObservedGeneration(ctx, name, 1, &componentspb.ComponentAccessStatus{State: componentspb.ComponentState_COMPONENT_STATE_ENABLED}, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "ready", nil); err != nil {
 			t.Fatalf("failed to mark %s ENABLED: %v", name, err)
 		}
 	}
@@ -817,7 +817,7 @@ func testResolveComponentSnapshot(ctx context.Context, t *testing.T, s *dbstore.
 			Port:        9000,
 		},
 	}
-	_, err = s.UpdateObservedGeneration(ctx, "snap-comp", 2, access, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "")
+	_, err = s.UpdateObservedGeneration(ctx, "snap-comp", 2, access, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "", nil)
 	if err != nil {
 		t.Fatalf("UpdateObservedGeneration failed: %v", err)
 	}
@@ -915,7 +915,7 @@ func testResolveComponentSnapshotSoftDeleted(ctx context.Context, t *testing.T, 
 			Port:        8080,
 		},
 	}
-	_, err = s.UpdateObservedGeneration(ctx, "soft-del-comp", 1, access, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "")
+	_, err = s.UpdateObservedGeneration(ctx, "soft-del-comp", 1, access, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "", nil)
 	if err != nil {
 		t.Fatalf("UpdateObservedGeneration failed: %v", err)
 	}
@@ -1002,7 +1002,7 @@ func testResolveComponentSnapshotRecreatedLowerGeneration(ctx context.Context, t
 			Port:        3000,
 		},
 	}
-	_, err = s.UpdateObservedGeneration(ctx, "reincarnated-comp", 3, accessV3, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "")
+	_, err = s.UpdateObservedGeneration(ctx, "reincarnated-comp", 3, accessV3, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "", nil)
 	if err != nil {
 		t.Fatalf("UpdateObservedGeneration gen 3 failed: %v", err)
 	}
@@ -1079,7 +1079,7 @@ func testResolveComponentSnapshotHistoricalDependenciesAndStateIsolation(ctx con
 			Port:        8000,
 		},
 	}
-	_, err = s.UpdateObservedGeneration(ctx, "isolated-comp", 2, activeAccess, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "")
+	_, err = s.UpdateObservedGeneration(ctx, "isolated-comp", 2, activeAccess, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "", nil)
 	if err != nil {
 		t.Fatalf("UpdateObservedGeneration failed: %v", err)
 	}
@@ -1169,7 +1169,7 @@ func testValidateComponentRequirement(ctx context.Context, t *testing.T, s *dbst
 	}
 
 	// Transition to ENABLED
-	_, _ = s.UpdateObservedGeneration(ctx, "req-comp", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "")
+	_, _ = s.UpdateObservedGeneration(ctx, "req-comp", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "", nil)
 
 	// 2. Satisfied requirement
 	res, err = s.ValidateComponentRequirement(ctx, "req-comp", componentspb.ComponentType_COMPONENT_TYPE_CUSTOM_1P_COMPONENT, "v2.0.0")
@@ -1234,7 +1234,7 @@ func testGetPlatformHealth(ctx context.Context, t *testing.T, s *dbstore.Store, 
 	if _, err := s.SetComponentIntent(ctx, "exp-comp", expSpec, nil, 1); err != nil {
 		t.Fatalf("SetComponentIntent(exp-comp) failed: %v", err)
 	}
-	if _, err := s.UpdateObservedGeneration(ctx, "stable-comp", 1, &componentspb.ComponentAccessStatus{Ready: true}, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "OK"); err != nil {
+	if _, err := s.UpdateObservedGeneration(ctx, "stable-comp", 1, &componentspb.ComponentAccessStatus{Ready: true}, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "OK", nil); err != nil {
 		t.Fatalf("UpdateObservedGeneration(stable-comp) failed: %v", err)
 	}
 
@@ -1380,7 +1380,7 @@ func testSoftDeletionPreservesSnapshotForeignKey(ctx context.Context, t *testing
 		State:              componentspb.ComponentState_COMPONENT_STATE_ENABLED,
 		ObservedGeneration: 1,
 	}
-	rec, err := s.UpdateObservedGeneration(ctx, "fk-comp", 1, access, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "")
+	rec, err := s.UpdateObservedGeneration(ctx, "fk-comp", 1, access, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "", nil)
 	if err != nil {
 		t.Fatalf("UpdateObservedGeneration failed: %v", err)
 	}
@@ -1446,7 +1446,7 @@ func testConcurrentIntentUpdatesOnSameComponent(ctx context.Context, t *testing.
 		State:              componentspb.ComponentState_COMPONENT_STATE_ENABLED,
 		ObservedGeneration: 1,
 	}
-	if _, err := s.UpdateObservedGeneration(ctx, "contended-comp", 1, access, componentspb.ComponentState_COMPONENT_STATE_ENABLED, ""); err != nil {
+	if _, err := s.UpdateObservedGeneration(ctx, "contended-comp", 1, access, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "", nil); err != nil {
 		t.Fatalf("UpdateObservedGeneration failed: %v", err)
 	}
 
@@ -1524,7 +1524,7 @@ func testConcurrentDeactivationAndIntentUpdate(ctx context.Context, t *testing.T
 		State:              componentspb.ComponentState_COMPONENT_STATE_ENABLED,
 		ObservedGeneration: 1,
 	}
-	if _, err := s.UpdateObservedGeneration(ctx, "conflict-comp", 1, access, componentspb.ComponentState_COMPONENT_STATE_ENABLED, ""); err != nil {
+	if _, err := s.UpdateObservedGeneration(ctx, "conflict-comp", 1, access, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "", nil); err != nil {
 		t.Fatalf("UpdateObservedGeneration failed: %v", err)
 	}
 
