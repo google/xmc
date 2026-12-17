@@ -1422,14 +1422,18 @@ func TestGetHealthStatus_LogMonitor(t *testing.T) {
 			}))
 			defer coreHTTP.Close()
 
-			logMonitorHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/readyz" {
-					w.WriteHeader(http.StatusNotFound)
-					return
-				}
-				w.WriteHeader(tt.logMonitorStatus)
-			}))
-			defer logMonitorHTTP.Close()
+			var logMonitorURL string
+			if tt.configureURL {
+				logMonitorHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/readyz" {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					w.WriteHeader(tt.logMonitorStatus)
+				}))
+				defer logMonitorHTTP.Close()
+				logMonitorURL = logMonitorHTTP.URL
+			}
 
 			lis, err := net.Listen("tcp", "localhost:0")
 			if err != nil {
@@ -1450,10 +1454,8 @@ func TestGetHealthStatus_LogMonitor(t *testing.T) {
 				ActuatorURL:       coreHTTP.URL,
 				ReconcilerURL:     coreHTTP.URL,
 				LogMonitorEnabled: tt.logMonitorEnabled,
+				LogMonitorURL:     logMonitorURL,
 				DB:                dbconfig.Config{Backend: dbconfig.BackendSpanner},
-			}
-			if tt.configureURL {
-				cfg.LogMonitorURL = logMonitorHTTP.URL
 			}
 
 			checker, err := NewHealthChecker(HealthCheckerParams{

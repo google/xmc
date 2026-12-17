@@ -521,15 +521,19 @@ func TestRunChecks_LogMonitor(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var probed atomic.Bool
-			logMonitorServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				probed.Store(true)
-				if r.URL.Path != "/readyz" {
-					w.WriteHeader(http.StatusNotFound)
-					return
-				}
-				w.WriteHeader(tt.httpStatus)
-			}))
-			defer logMonitorServer.Close()
+			var logMonitorURL string
+			if tt.configureURL {
+				logMonitorServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					probed.Store(true)
+					if r.URL.Path != "/readyz" {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					w.WriteHeader(tt.httpStatus)
+				}))
+				defer logMonitorServer.Close()
+				logMonitorURL = logMonitorServer.URL
+			}
 
 			cfg := &Config{
 				EssURL:            "http://invalid",
@@ -537,9 +541,7 @@ func TestRunChecks_LogMonitor(t *testing.T) {
 				ActuatorURL:       "http://invalid",
 				ReconcilerURL:     "http://invalid",
 				LogMonitorEnabled: tt.logMonitorEnabled,
-			}
-			if tt.configureURL {
-				cfg.LogMonitorURL = logMonitorServer.URL
+				LogMonitorURL:     logMonitorURL,
 			}
 
 			checker := &HealthChecker{
