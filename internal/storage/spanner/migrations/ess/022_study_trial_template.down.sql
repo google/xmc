@@ -12,9 +12,11 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
--- Remove TrialTemplate from the SQL proto bundle (as in 005/006). Like 021, StudyConfig's
--- backward-compatible descriptor is left as-is because down runs with post-022 ess_messages.pb
--- (to strip field 7 after rolling back binaries, run UPDATE (StudyConfig) with a pre-022 binary).
-ALTER PROTO BUNDLE DELETE (
-  cloud.xmanager.v1.TrialTemplate
-);
+-- Live Cloud Spanner rejects ALTER PROTO BUNDLE DELETE (TrialTemplate) while StudyConfig in the
+-- database's proto bundle still references field 7 (and runner.go embeds post-022 ess_messages.pb).
+-- Live Spanner rollback runbook (mirrors 021_experiment_level_charts.down.sql):
+--   1. Roll back service binaries, then run `ALTER PROTO BUNDLE UPDATE (cloud.xmanager.v1.StudyConfig)`
+--      using a pre-022 `ess_messages.pb` descriptor set *before* running this down migration.
+--   2. Run this down migration (`022_study_trial_template.down.sql`).
+--   3. If step 2 failed before step 1, clear `UPDATE SchemaMigrations SET Dirty = false WHERE Version = 22` first.
+ALTER PROTO BUNDLE DELETE (cloud.xmanager.v1.TrialTemplate);

@@ -13,9 +13,7 @@
 -- limitations under the License.
 
 -- Trial workload template embedded in StudyConfig.trial_template.
-ALTER PROTO BUNDLE INSERT (
-  cloud.xmanager.v1.TrialTemplate
-);
+ALTER PROTO BUNDLE INSERT (cloud.xmanager.v1.TrialTemplate);
 
 -- StudyConfig has been bundled since 019; refresh its bundled descriptor so that it includes
 -- trial_template (Executable and Priority are already bundled).
