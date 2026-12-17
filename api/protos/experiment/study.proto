@@ -16,14 +16,16 @@ syntax = "proto3";
 package cloud.xmanager.v1;
 
 import "google/api/field_behavior.proto";
+import "xmanager_cloud/experiment_state_server/proto/priority.proto";
+import "xmanager_cloud/experiment_state_server/proto/work_unit.proto";
 
 option go_package = "xmanager_cloud/api/protos/experiment";
 option java_multiple_files = true;
 
 // The definition of a hyperparameter optimization study: the search space, the
-// objective, and the execution limits. The parameter and metric types mirror the
-// StudySpec of OSS Vizier (https://github.com/google/vizier) without depending
-// on its protos.
+// objective, the execution limits, and the trial workload template. The
+// parameter and metric types mirror the StudySpec of OSS Vizier
+// (https://github.com/google/vizier) without depending on its protos.
 message StudyConfig {
   // The parameters to tune: between 1 and 100, with unique parameter IDs. The
   // search space is flat; conditional parameters are not supported.
@@ -47,6 +49,24 @@ message StudyConfig {
   // It may exceed max_trial_budget: the effective parallelism never exceeds
   // the remaining budget.
   int32 max_parallel_trials = 6 [(google.api.field_behavior) = REQUIRED];
+  // The workload template instantiated for each trial. In a single-job template
+  // with no `${trial.<parameter_id>}` placeholders, trial parameters are
+  // appended as `--<parameter_id>=<value>` to the primary container's
+  // arguments; when `${trial.<parameter_id>}` placeholders are used in
+  // container `args_list` entries (required for multi-job templates), every
+  // declared parameter must be referenced at least once.
+  TrialTemplate trial_template = 7 [(google.api.field_behavior) = REQUIRED];
+}
+
+// The workload template instantiated for each trial of a study.
+message TrialTemplate {
+  // The workload executable for each trial, including its scheduling
+  // constraints and JobSet definition. `${trial.<parameter_id>}` placeholders
+  // may appear only in container `args_list` entries (`spec`, `sidecars`, or
+  // `init_containers`); `${input.*}` placeholders are reserved and rejected.
+  Executable executable = 1 [(google.api.field_behavior) = REQUIRED];
+  // Optional priority for trial work units.
+  Priority priority = 2 [(google.api.field_behavior) = OPTIONAL];
 }
 
 // An objective metric of a study.
@@ -84,9 +104,11 @@ message ParameterSpec {
     REVERSE_LOG = 3;
   }
 
-  // The name of the parameter. Trials receive it as a command-line flag
-  // `--<parameter_id>=<value>`, so it must match `^[A-Za-z_][A-Za-z0-9_.-]*$`
-  // and be at most 128 characters long.
+  // The name of the parameter. Trials receive it either as an appended
+  // command-line flag `--<parameter_id>=<value>` (single-job templates without
+  // placeholders) or via `${trial.<parameter_id>}` substitution in container
+  // `args_list` entries, so it must match `^[A-Za-z_][A-Za-z0-9_.-]*$` and be
+  // at most 128 characters long.
   string parameter_id = 1 [(google.api.field_behavior) = REQUIRED];
   // The feasible values of the parameter. Exactly one must be set.
   oneof parameter_value_spec {
@@ -124,7 +146,9 @@ message IntegerValueSpec {
 
 // A set of unordered string values.
 message CategoricalValueSpec {
-  // The feasible values: between 1 and 1000, non-empty and unique.
+  // The feasible values: between 1 and 1000, non-empty and unique. When the
+  // parameter is referenced by a `${trial.<parameter_id>}` placeholder, every
+  // value must also match `^[A-Za-z0-9_.:/=+-]+$`.
   repeated string values = 1 [(google.api.field_behavior) = REQUIRED];
 }
 

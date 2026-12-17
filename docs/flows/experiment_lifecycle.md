@@ -60,7 +60,10 @@ and leaves its XID entry in place.
 rules, `experiment_type` must be a known value, and a missing or `UNSPECIFIED` `experiment_type` is
 normalized to `STANDARD` before the experiment is stored. `study_config` is required when the type
 is `STUDY` and rejected for every other type. A study config must have a single objective metric, a
-supported search algorithm, and valid parameters; see
+supported search algorithm, valid parameters, and an immutable `trial_template` (`Executable` +
+optional `Priority`) that passes `JobSetExecutable` and `${trial.<parameter_id>}` placeholder
+validation (single-job append mode or full parameter coverage via `${trial.<parameter_id>}` in
+container `args_list` entries, with `${input.*}` rejected); see
 [STUDY Experiments](../../cmd/experiment_state_server/README.md#study-experiments).
 
 **Authorization (step 3).** Because there is no XID entry to check against yet, ESS authorizes the
