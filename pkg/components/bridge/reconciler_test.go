@@ -2656,6 +2656,9 @@ func assertMemoryCMSRecord(ctx context.Context, t *testing.T, ms *memory.MemoryS
 	if err != nil {
 		t.Fatalf("GetComponent(%s) error = %v", name, err)
 	}
+	if rec == nil {
+		t.Fatalf("GetComponent(%s) returned a nil record", name)
+	}
 	got := cmsRecordSnapshot{State: rec.State, Generation: rec.Generation, Ready: rec.Status.GetReady()}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("CMS record mismatch (-want +got):\n%s", diff)
