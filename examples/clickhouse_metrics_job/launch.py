@@ -26,6 +26,7 @@ import urllib.request
 from collections.abc import Sequence
 
 import dotenv
+import xm_cloud
 from absl import app
 from google.protobuf import json_format
 from xdash import (
@@ -36,8 +37,7 @@ from xdash import (
     scatter_plot,
     summary_kpi_plot,
 )
-from xmanager import xm_cloud
-from xmanager.xm_cloud import snapshot_code
+from xm_cloud import snapshot_code
 from xmanager_cloud.experiment_state_server.proto import (
     api_pb2 as ess_api_pb2,
     priority_pb2,

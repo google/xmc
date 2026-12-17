@@ -41,7 +41,7 @@ on:
         type: boolean
         default: false
       xmanager_version:
-        description: 'Optional xmanager PyPI version override (e.g. 0.8.5.post1; defaults to requirements.txt)'
+        description: 'Optional xmanager PyPI version override (e.g. 0.9.0rc1; defaults to install_xmanager.py)'
         required: false
         default: ''
         type: string
@@ -88,7 +88,7 @@ on:
         type: boolean
         default: false
       xmanager_version:
-        description: 'Optional xmanager PyPI version override (e.g. 0.8.5.post1; defaults to requirements.txt)'
+        description: 'Optional xmanager PyPI version override (e.g. 0.9.0rc1; defaults to install_xmanager.py)'
         required: false
         default: ''
         type: string

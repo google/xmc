@@ -30,10 +30,10 @@ class TestInstallXmanager(unittest.TestCase):
     """Test cases for install_xmanager functions."""
 
     def test_resolve_xmanager_spec_default(self) -> None:
-        """Test resolve_xmanager_spec returns the pinned pre-cutover default when empty."""
+        """Test resolve_xmanager_spec returns the default xmanager>=0.9.0rc1 spec when empty."""
         expected_default = install_xmanager.DEFAULT_XMANAGER_SPEC
         self.assertTrue(expected_default.startswith("xmanager>="))
-        self.assertIn("<0.9.0", expected_default)
+        self.assertIn("0.9.0rc1", expected_default)
         self.assertEqual(
             install_xmanager.resolve_xmanager_spec(""),
             expected_default,
@@ -173,14 +173,19 @@ class TestInstallXmanager(unittest.TestCase):
             self.assertEqual(result, python_bin)
 
     def test_install_xmanager_package(self) -> None:
-        """Test install_xmanager_package upgrades pip, installs requirements, then xmanager."""
+        """Test install_xmanager_package upgrades pip, installs requirements, xmanager, and local xmanager-cloud."""
         venv_python = Path("/mock/venv/bin/python3")
-        with mock.patch("subprocess.run") as mock_run:
-            install_xmanager.install_xmanager_package(
-                venv_python,
-                "xmanager==0.8.2",
-                ["/path/to/requirements.txt"],
-            )
+        with tempfile.TemporaryDirectory() as tmp_str:
+            repo_root = Path(tmp_str)
+            xmanager_cloud_dir = repo_root / install_xmanager.XMANAGER_CLOUD_SDK_DIR
+            xmanager_cloud_dir.mkdir(parents=True)
+            with mock.patch("subprocess.run") as mock_run:
+                install_xmanager.install_xmanager_package(
+                    venv_python,
+                    "xmanager==0.9.0rc1",
+                    ["/path/to/requirements.txt"],
+                    repo_root,
+                )
 
         self.assertEqual(
             mock_run.call_args_list,
@@ -206,13 +211,32 @@ class TestInstallXmanager(unittest.TestCase):
                         "-m",
                         "pip",
                         "install",
-                        "xmanager==0.8.2",
+                        "xmanager==0.9.0rc1",
                         *install_xmanager.RUNTIME_DEPENDENCIES,
+                        str(xmanager_cloud_dir),
                     ],
                     check=True,
                 ),
             ],
         )
+
+    def test_install_xmanager_package_missing_local_sdk_exits(self) -> None:
+        """Test install_xmanager_package fails fast when sdks/python/xmanager-cloud is missing."""
+        venv_python = Path("/mock/venv/bin/python3")
+        with (
+            tempfile.TemporaryDirectory() as tmp_str,
+            mock.patch("subprocess.run"),
+            mock.patch("sys.stderr", new_callable=io.StringIO) as stderr,
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            install_xmanager.install_xmanager_package(
+                venv_python,
+                "xmanager==0.9.0rc1",
+                (),
+                Path(tmp_str),
+            )
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("Local xmanager-cloud directory not found", stderr.getvalue())
 
     def test_install_xmanager_package_failure_propagates(self) -> None:
         """Test install_xmanager_package propagates CalledProcessError on pip failure."""
@@ -224,88 +248,52 @@ class TestInstallXmanager(unittest.TestCase):
             ),
             self.assertRaises(subprocess.CalledProcessError),
         ):
-            install_xmanager.install_xmanager_package(venv_python, "xmanager==0.8.2")
+            install_xmanager.install_xmanager_package(venv_python, "xmanager==0.9.0rc1")
 
-    def test_resolve_venv_proto_paths(self) -> None:
-        """Test resolve_venv_proto_paths returns site-packages and grpc_tools _proto paths."""
+    def test_resolve_venv_site_packages(self) -> None:
+        """Test resolve_venv_site_packages returns the virtualenv's purelib path."""
         site_pkgs = Path("/mock/site-packages")
-        grpc_proto = site_pkgs / "grpc_tools" / "_proto"
         mock_res = subprocess.CompletedProcess(
             args=[],
             returncode=0,
-            stdout=f"{site_pkgs}\n{grpc_proto}\n",
+            stdout=f"{site_pkgs}\n",
             stderr="",
         )
-        with mock.patch("subprocess.run", return_value=mock_res):
-            resolved_site, resolved_grpc = install_xmanager.resolve_venv_proto_paths(
+        with mock.patch("subprocess.run", return_value=mock_res) as mock_run:
+            resolved_site = install_xmanager.resolve_venv_site_packages(
                 Path("/mock/venv/bin/python3")
             )
 
         self.assertEqual(resolved_site, site_pkgs)
-        self.assertEqual(resolved_grpc, grpc_proto)
+        self.assertEqual(mock_run.call_args.args[0][1], "-I")
 
-    def test_ensure_longrunning_operations_proto(self) -> None:
-        """Test _ensure_longrunning_operations_proto copies operations_proto.proto when needed."""
-        with tempfile.TemporaryDirectory() as tmp_str:
-            site_pkgs = Path(tmp_str) / "site-packages"
-            longrunning_dir = site_pkgs / "google" / "longrunning"
-            longrunning_dir.mkdir(parents=True)
-            (longrunning_dir / "operations_proto.proto").write_text(
-                "syntax = 'proto3';",
-                encoding="utf-8",
-            )
-
-            install_xmanager._ensure_longrunning_operations_proto(site_pkgs)
-            self.assertTrue((longrunning_dir / "operations.proto").exists())
-
-    def test_stage_local_protos_success_and_removes_stale(self) -> None:
-        """Test stage_local_protos removes stale .proto files, copies fresh ones, and touches __init__.py."""
+    def test_cleanup_stale_bundled_packages_removes_directory(self) -> None:
+        """Test cleanup_stale_bundled_packages purges bundled xdash when local xdash exists."""
         with tempfile.TemporaryDirectory() as tmp_str:
             root = Path(tmp_str)
             repo_root = root / "repo"
+            (repo_root / install_xmanager.LOCAL_SDKS["xdash"]).mkdir(parents=True)
             site_pkgs = root / "site-packages"
-
-            stale_dir = site_pkgs / "xmanager_cloud" / "xid_service" / "proto"
-            stale_dir.mkdir(parents=True)
-            stale_proto = stale_dir / "obsolete.proto"
-            stale_proto.write_text("syntax = 'proto3';", encoding="utf-8")
-
-            for src_subdir, _ in install_xmanager.PROTO_PACKAGE_DIRS:
-                proto_dir = repo_root / "api" / "protos" / src_subdir
-                proto_dir.mkdir(parents=True)
-                (proto_dir / "api.proto").write_text("syntax = 'proto3';", encoding="utf-8")
-
-            staged = install_xmanager.stage_local_protos(repo_root, site_pkgs)
-            self.assertEqual(len(staged), 3)
-            self.assertFalse(stale_proto.exists())
-            for _, dst_pkg in install_xmanager.PROTO_PACKAGE_DIRS:
-                dst_dir = site_pkgs / "xmanager_cloud" / dst_pkg / "proto"
-                self.assertTrue((dst_dir / "__init__.py").exists())
-                self.assertTrue((dst_dir / "api.proto").exists())
-
-    def test_stage_local_protos_missing_dir(self) -> None:
-        """Test stage_local_protos exits when api/protos directory is missing."""
-        with (
-            tempfile.TemporaryDirectory() as tmp_str,
-            mock.patch("sys.stderr", new_callable=io.StringIO) as stderr,
-            self.assertRaises(SystemExit),
-        ):
-            root = Path(tmp_str)
-            install_xmanager.stage_local_protos(root / "empty_repo", root / "site-packages")
-        self.assertIn("Local proto directory not found", stderr.getvalue())
-
-    def test_cleanup_stale_bundled_packages_removes_directory(self) -> None:
-        """Test cleanup_stale_bundled_packages purges wheel-provided xdash directory."""
-        with tempfile.TemporaryDirectory() as tmp_str:
-            site_pkgs = Path(tmp_str) / "site-packages"
             stale_xdash = site_pkgs / "xdash"
             stale_xdash.mkdir(parents=True)
             (stale_xdash / "__init__.py").write_text("", encoding="utf-8")
             (stale_xdash / "builders.py").write_text("", encoding="utf-8")
             (stale_xdash / "auth.py").write_text("", encoding="utf-8")
 
-            install_xmanager.cleanup_stale_bundled_packages(site_pkgs)
+            install_xmanager.cleanup_stale_bundled_packages(site_pkgs, repo_root)
             self.assertFalse(stale_xdash.exists())
+
+    def test_cleanup_stale_bundled_packages_keeps_bundled_when_local_missing(self) -> None:
+        """Test cleanup_stale_bundled_packages preserves bundled xdash in sparse checkouts."""
+        with tempfile.TemporaryDirectory() as tmp_str:
+            root = Path(tmp_str)
+            site_pkgs = root / "site-packages"
+            stale_xdash = site_pkgs / "xdash"
+            stale_xdash.mkdir(parents=True)
+            (stale_xdash / "__init__.py").write_text("", encoding="utf-8")
+
+            install_xmanager.cleanup_stale_bundled_packages(site_pkgs, root / "empty_repo")
+            self.assertTrue(stale_xdash.exists())
 
     def test_cleanup_stale_bundled_packages_noop_when_missing(self) -> None:
         """Test cleanup_stale_bundled_packages completes cleanly when xdash does not exist."""
@@ -332,73 +320,6 @@ class TestInstallXmanager(unittest.TestCase):
             install_xmanager.cleanup_stale_bundled_packages(site_pkgs)
             self.assertTrue(symlink_xdash.is_symlink())
             self.assertTrue(external_dir.exists())
-
-    def test_compile_local_protos(self) -> None:
-        """Test compile_local_protos ensures operations.proto and invokes grpc_tools.protoc."""
-        venv_python = Path("/mock/venv/bin/python3")
-        site_pkgs = Path("/mock/site-packages")
-        grpc_proto = Path("/mock/grpc_proto")
-        staged_files = ["/mock/site-packages/xmanager_cloud/xid_service/proto/api.proto"]
-
-        with (
-            mock.patch(
-                "install_xmanager.resolve_venv_proto_paths",
-                return_value=(site_pkgs, grpc_proto),
-            ),
-            mock.patch(
-                "install_xmanager.cleanup_stale_bundled_packages",
-            ) as mock_cleanup,
-            mock.patch(
-                "install_xmanager._ensure_longrunning_operations_proto",
-            ) as mock_ensure_ops,
-            mock.patch(
-                "install_xmanager.stage_local_protos",
-                return_value=staged_files,
-            ),
-            mock.patch("subprocess.run") as mock_run,
-        ):
-            install_xmanager.compile_local_protos(venv_python, Path("/mock/repo"))
-
-        mock_cleanup.assert_called_once_with(site_pkgs)
-        mock_ensure_ops.assert_called_once_with(site_pkgs)
-        mock_run.assert_called_once_with(
-            [
-                "/mock/venv/bin/python3",
-                "-m",
-                "grpc_tools.protoc",
-                "-I/mock/site-packages",
-                "-I/mock/grpc_proto",
-                "--python_out=/mock/site-packages",
-                "--grpc_python_out=/mock/site-packages",
-                *staged_files,
-            ],
-            check=True,
-        )
-
-    def test_compile_local_protos_protoc_failure_propagates(self) -> None:
-        """Test compile_local_protos propagates CalledProcessError when protoc fails."""
-        venv_python = Path("/mock/venv/bin/python3")
-        site_pkgs = Path("/mock/site-packages")
-        grpc_proto = Path("/mock/grpc_proto")
-        with (
-            mock.patch(
-                "install_xmanager.resolve_venv_proto_paths",
-                return_value=(site_pkgs, grpc_proto),
-            ),
-            mock.patch(
-                "install_xmanager.cleanup_stale_bundled_packages",
-            ) as mock_cleanup,
-            mock.patch("install_xmanager._ensure_longrunning_operations_proto"),
-            mock.patch("install_xmanager.stage_local_protos", return_value=["api.proto"]),
-            mock.patch(
-                "subprocess.run",
-                side_effect=subprocess.CalledProcessError(1, ["protoc"]),
-            ),
-            self.assertRaises(subprocess.CalledProcessError),
-        ):
-            install_xmanager.compile_local_protos(venv_python, Path("/mock/repo"))
-
-        mock_cleanup.assert_called_once_with(site_pkgs)
 
     def test_install_local_sdks_invokes_pip_for_each_present_sdk(self) -> None:
         """Test install_local_sdks installs every present LOCAL_SDKS dir with --no-deps."""
@@ -584,14 +505,19 @@ class TestInstallXmanager(unittest.TestCase):
     @mock.patch("install_xmanager.verify_sdk_provenance")
     @mock.patch("install_xmanager.verify_imports")
     @mock.patch("install_xmanager.install_local_sdks")
-    @mock.patch("install_xmanager.compile_local_protos")
+    @mock.patch("install_xmanager.cleanup_stale_bundled_packages")
+    @mock.patch(
+        "install_xmanager.resolve_venv_site_packages",
+        return_value=Path("/mock/site-packages"),
+    )
     @mock.patch("install_xmanager.install_xmanager_package")
     @mock.patch("install_xmanager.setup_virtualenv")
     def test_main_execution(
         self,
         mock_venv: mock.Mock,
         mock_install: mock.Mock,
-        mock_compile: mock.Mock,
+        mock_resolve_site: mock.Mock,
+        mock_cleanup: mock.Mock,
         mock_install_sdks: mock.Mock,
         mock_verify: mock.Mock,
         mock_provenance: mock.Mock,
@@ -605,7 +531,7 @@ class TestInstallXmanager(unittest.TestCase):
                     "--venv",
                     tmp_venv,
                     "--xmanager-version",
-                    "0.8.2",
+                    "0.9.0rc1",
                     "--requirements",
                     "requirements.txt",
                 ]
@@ -614,11 +540,13 @@ class TestInstallXmanager(unittest.TestCase):
         mock_venv.assert_called_once_with(Path(tmp_venv).resolve())
         mock_install.assert_called_once_with(
             Path("/mock/venv/bin/python3"),
-            "xmanager==0.8.2",
+            "xmanager==0.9.0rc1",
             ["requirements.txt"],
+            install_xmanager.REPO_ROOT,
         )
-        mock_compile.assert_called_once_with(
-            Path("/mock/venv/bin/python3"),
+        mock_resolve_site.assert_called_once_with(Path("/mock/venv/bin/python3"))
+        mock_cleanup.assert_called_once_with(
+            Path("/mock/site-packages"),
             install_xmanager.REPO_ROOT,
         )
         mock_install_sdks.assert_called_once_with(
@@ -640,7 +568,11 @@ class TestInstallXmanager(unittest.TestCase):
                 return_value=Path("/mock/venv/bin/python3"),
             ),
             mock.patch("install_xmanager.install_xmanager_package"),
-            mock.patch("install_xmanager.compile_local_protos"),
+            mock.patch(
+                "install_xmanager.resolve_venv_site_packages",
+                return_value=Path("/mock/site-packages"),
+            ),
+            mock.patch("install_xmanager.cleanup_stale_bundled_packages"),
             mock.patch("install_xmanager.install_local_sdks"),
             mock.patch("install_xmanager.verify_sdk_provenance", calls.provenance),
             mock.patch("install_xmanager.verify_imports", calls.imports),
@@ -665,7 +597,11 @@ class TestInstallXmanager(unittest.TestCase):
     )
     @mock.patch("install_xmanager.verify_imports")
     @mock.patch("install_xmanager.install_local_sdks")
-    @mock.patch("install_xmanager.compile_local_protos")
+    @mock.patch("install_xmanager.cleanup_stale_bundled_packages")
+    @mock.patch(
+        "install_xmanager.resolve_venv_site_packages",
+        return_value=Path("/mock/site-packages"),
+    )
     @mock.patch("install_xmanager.install_xmanager_package")
     @mock.patch(
         "install_xmanager.setup_virtualenv",
