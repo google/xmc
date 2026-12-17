@@ -103,6 +103,12 @@ class RenderTemplateTest(unittest.TestCase):
         self.assertIn("templates/dashboard-service/deployment.yaml", manifests)
         self.assertIn("templates/ess/deployment.yaml", manifests)
 
+    def test_render_chart_passes_release_namespace_when_requested(self) -> None:
+        """render_chart forwards --namespace so multi-resource suites can test custom namespaces."""
+        manifests = render_chart({}, namespace="custom-ns")
+
+        self.assertIn("xmc-bridge-cluster-identity-custom-ns", manifests)
+
     def test_resolve_chart_dir_handles_default_relative_absolute_and_missing(self) -> None:
         """_resolve_chart_dir defaults to deploy/helm, preserves abs paths, and resolves relative."""
         default_dir = find_chart_dir()

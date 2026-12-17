@@ -172,6 +172,7 @@ def render_chart(
     *,
     chart_dir: str | None = None,
     release_name: str = "xmc",
+    namespace: str | None = None,
 ) -> str:
     """Renders every enabled template and returns the concatenated manifest text.
 
@@ -183,8 +184,10 @@ def render_chart(
         chart_dir: Optional chart directory (absolute path or repo-relative path containing
             `Chart.yaml`). Defaults to `deploy/helm`.
         release_name: Helm release name passed to `helm template`. Defaults to `"xmc"`.
+        namespace: Optional Helm `--namespace` release namespace override.
     """
-    return _render(values, chart_dir=chart_dir, release_name=release_name)
+    extra = ("--namespace", namespace) if namespace else ()
+    return _render(values, *extra, chart_dir=chart_dir, release_name=release_name)
 
 
 def _resolve_chart_dir(chart_dir: str | None) -> str:
