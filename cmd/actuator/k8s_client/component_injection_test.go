@@ -406,24 +406,78 @@ func TestExtractComponentGeneration(t *testing.T) {
 }
 
 func TestConstructJobSet_ComponentSnapshot_ClusterWideFallback(t *testing.T) {
-	ctx, client := setupComponentTestClient()
-	targetNS := "workunit-specific-ns"
-
-	compCR := createTestComponentCR("cluster-comp", constants.DefaultComponentsNamespace, 1, true, "COMPONENT_STATE_ENABLED",
-		[]map[string]any{
-			{"type": "Ready", "status": "True", "reason": "ComponentHealthy", "message": "ready"},
+	tests := []struct {
+		name              string
+		configuredNS      string
+		componentNS       string
+		targetNS          string
+		wantComponentRead bool
+	}{
+		{
+			name:              "defaults to xmc when ComponentsNamespace is unset",
+			configuredNS:      "",
+			componentNS:       constants.DefaultComponentsNamespace,
+			targetNS:          "workunit-specific-ns",
+			wantComponentRead: true,
 		},
-		nil,
-	)
-	client.SetManagerClient(createFakeManagerClient(compCR))
-
-	workUnit := createWorkUnitWithSnapshots(targetNS, `{"cluster-comp": 1}`)
-	jobSet, err := client.constructJobSet(ctx, workUnit, testTarget, "test-author", targetNS, testTime, Priorities{})
-	if err != nil {
-		t.Fatalf("constructJobSet failed: %v", err)
+		{
+			name:              "defaults to xmc when ComponentsNamespace is whitespace",
+			configuredNS:      "   ",
+			componentNS:       constants.DefaultComponentsNamespace,
+			targetNS:          "workunit-specific-ns",
+			wantComponentRead: true,
+		},
+		{
+			name:              "falls back to configured custom ComponentsNamespace",
+			configuredNS:      "custom-xmc-ns",
+			componentNS:       "custom-xmc-ns",
+			targetNS:          "workunit-specific-ns",
+			wantComponentRead: true,
+		},
+		{
+			name:              "does not fall back to xmc when custom ComponentsNamespace is configured",
+			configuredNS:      "custom-xmc-ns",
+			componentNS:       constants.DefaultComponentsNamespace,
+			targetNS:          "workunit-specific-ns",
+			wantComponentRead: false,
+		},
+		{
+			name:              "target namespace equals custom fallback namespace",
+			configuredNS:      "custom-xmc-ns",
+			componentNS:       "custom-xmc-ns",
+			targetNS:          "custom-xmc-ns",
+			wantComponentRead: true,
+		},
 	}
-	if jobSet == nil {
-		t.Fatalf("expected jobSet created")
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, client := setupComponentTestClient()
+			client.RuntimeConfig.ComponentsNamespace = tt.configuredNS
+
+			compCR := createTestComponentCR("cluster-comp", tt.componentNS, 1, true, "COMPONENT_STATE_ENABLED",
+				[]map[string]any{
+					{"type": "Ready", "status": "True", "reason": "ComponentHealthy", "message": "ready"},
+				},
+				nil,
+			)
+			client.SetManagerClient(createFakeManagerClient(compCR))
+
+			workUnit := createWorkUnitWithSnapshots(tt.targetNS, `{"cluster-comp": 1}`)
+			jobSet, err := client.constructJobSet(ctx, workUnit, testTarget, "test-author", tt.targetNS, testTime, Priorities{})
+			if !tt.wantComponentRead {
+				if err == nil {
+					t.Fatalf("expected error when component only exists in %q and fallback is %q, got nil", tt.componentNS, tt.configuredNS)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("constructJobSet failed: %v", err)
+			}
+			if jobSet == nil {
+				t.Fatalf("expected jobSet created")
+			}
+		})
 	}
 }
 

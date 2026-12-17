@@ -532,6 +532,9 @@ func assertCMSComponent(ctx context.Context, t *testing.T, h *kindClusterHarness
 	if err != nil {
 		t.Fatalf("CMS GetComponent(%s) failed: %v", u.GetName(), err)
 	}
+	if rec == nil {
+		t.Fatalf("CMS GetComponent(%s) returned a nil record", u.GetName())
+	}
 	if rec.State != wantState || rec.Generation != u.GetGeneration() {
 		t.Errorf("%s CMS state = %v, generation = %d; want %v, CR generation %d", u.GetName(), rec.State, rec.Generation, wantState, u.GetGeneration())
 	}
