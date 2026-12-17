@@ -83,13 +83,16 @@ func ParseFlags(args []string) (Config, error) {
 	if fs.NArg() > 0 {
 		return Config{}, fmt.Errorf("unexpected positional arguments: %v", fs.Args())
 	}
+	for _, p := range [...]*string{&cfg.DispatcherName, &cfg.AnnotationPrefix, &cfg.KueueNamespace, &cfg.LeaderElectionID, &cfg.MetricsBindAddress, &cfg.HealthProbeBindAddress, &cfg.GCSFuseCPUOverhead, &cfg.GCSFuseMemoryOverhead, &cfg.GCSFuseEphemeralStorageOverhead, &mode} {
+		*p = strings.TrimSpace(*p)
+	}
 	cfg.OrderingMode = OrderingMode(mode)
 	return cfg, cfg.Validate()
 }
 
 // Validate checks that all Config fields satisfy operational invariants.
 func (c Config) Validate() error {
-	if strings.TrimSpace(c.DispatcherName) == "" || strings.TrimSpace(c.KueueNamespace) == "" || strings.TrimSpace(c.AnnotationPrefix) == "" || strings.HasSuffix(c.AnnotationPrefix, "/") {
+	if strings.TrimSpace(c.DispatcherName) == "" || strings.TrimSpace(c.KueueNamespace) == "" || strings.TrimSpace(c.AnnotationPrefix) == "" || strings.HasSuffix(strings.TrimSpace(c.AnnotationPrefix), "/") {
 		return errors.New("dispatcher-name, kueue-namespace, and non-slash-terminated annotation-prefix are required")
 	}
 	if c.OrderingMode != OrderingModePackFirst && c.OrderingMode != OrderingModeTierFirst {
@@ -160,10 +163,7 @@ func NewRuntime(ctx context.Context, restCfg *rest.Config, cfg Config, opts Runt
 		opts.ManagerFactory = manager.New
 	}
 	graceful := 25 * time.Second
-	mgr, err := opts.ManagerFactory(restCfg, manager.Options{
-		Scheme: scheme, Metrics: metricsserver.Options{BindAddress: cfg.MetricsBindAddress}, HealthProbeBindAddress: cfg.HealthProbeBindAddress,
-		LeaderElection: cfg.LeaderElect, LeaderElectionID: cfg.LeaderElectionID, LeaderElectionNamespace: cfg.KueueNamespace, LeaderElectionReleaseOnCancel: true, GracefulShutdownTimeout: &graceful,
-	})
+	mgr, err := opts.ManagerFactory(restCfg, manager.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: cfg.MetricsBindAddress}, HealthProbeBindAddress: cfg.HealthProbeBindAddress, LeaderElection: cfg.LeaderElect, LeaderElectionID: cfg.LeaderElectionID, LeaderElectionNamespace: cfg.KueueNamespace, LeaderElectionReleaseOnCancel: true, GracefulShutdownTimeout: &graceful})
 	if err != nil {
 		return nil, fmt.Errorf("create controller manager: %w", err)
 	}

@@ -87,12 +87,28 @@ func TestParseFlags(t *testing.T) {
 			},
 			want: wantOverrides,
 		},
+		{
+			name: "whitespace trimmed from string flags",
+			args: []string{
+				"--dispatcher-name= custom.io/dispatcher ", "--annotation-prefix= custom.io ",
+				"--ordering-mode= tier-first ", "--kueue-namespace= custom-kueue ",
+				"--warm-widen-timeout=45s", "--cold-widen-timeout=7m",
+				"--workload-failure-ttl=3h", "--workload-retry-delay=90s",
+				"--fleet-cooldown-ttl=20m", "--unscheduled-threshold=10m",
+				"--max-cross-region-evictions=4", "--gcsfuse-cpu-overhead= 500m ",
+				"--gcsfuse-memory-overhead= 512Mi ", "--gcsfuse-ephemeral-storage-overhead= 10Gi ",
+				"--leader-elect=false", "--leader-election-id=   ",
+				"--metrics-bind-address= 127.0.0.1:9090 ", "--health-probe-bind-address= :9091 ",
+			},
+			want: wantOverrides,
+		},
 		{name: "unknown flag", args: []string{"--nope"}, wantErr: true},
 		{name: "positional args", args: []string{"extra"}, wantErr: true},
 		{name: "invalid ordering mode", args: []string{"--ordering-mode=random"}, wantErr: true},
 		{name: "empty dispatcher name", args: []string{"--dispatcher-name="}, wantErr: true},
 		{name: "empty kueue namespace", args: []string{"--kueue-namespace="}, wantErr: true},
 		{name: "trailing slash annotation prefix", args: []string{"--annotation-prefix=x.io/"}, wantErr: true},
+		{name: "trailing slash with space annotation prefix", args: []string{"--annotation-prefix=x.io/ "}, wantErr: true},
 		{name: "empty leader election id when enabled", args: []string{"--leader-election-id="}, wantErr: true},
 		{name: "negative max evictions", args: []string{"--max-cross-region-evictions=-1"}, wantErr: true},
 		{name: "zero duration", args: []string{"--warm-widen-timeout=0s"}, wantErr: true},
@@ -184,6 +200,11 @@ func TestNewRuntimeLifecycleAndRollbacks(t *testing.T) {
 		bad.OrderingMode = "bad"
 		if _, err := NewRuntime(context.Background(), &rest.Config{}, bad, RuntimeOptions{}); err == nil {
 			t.Fatal("NewRuntime(bad cfg) = nil, want error")
+		}
+		whitespacePrefix := defaultTestConfig(t)
+		whitespacePrefix.AnnotationPrefix = "x.io/ "
+		if err := whitespacePrefix.Validate(); err == nil {
+			t.Fatal("Validate(untrimmed trailing slash prefix) = nil, want error")
 		}
 	})
 
