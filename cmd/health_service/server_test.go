@@ -17,6 +17,9 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +33,7 @@ import (
 	"xmanager_cloud/internal/broadcast"
 	"xmanager_cloud/internal/featureflags"
 	"xmanager_cloud/internal/storage"
+	"xmanager_cloud/internal/storage/dbconfig"
 	storagetest "xmanager_cloud/internal/storage/testing"
 	"xmanager_cloud/internal/task_queue_redis/redisclient"
 	"xmanager_cloud/pkg/components/summary"
@@ -38,6 +42,8 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/health"
+	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/testing/protocmp"
@@ -1347,5 +1353,144 @@ func TestGetSchedulingStatus_ReturnsCanceledWhenClientCancels(t *testing.T) {
 
 	if got := status.Code(err); got != codes.Canceled {
 		t.Errorf("GetSchedulingStatus() code = %v, want %v (err: %v)", got, codes.Canceled, err)
+	}
+}
+
+func TestGetHealthStatus_LogMonitor(t *testing.T) {
+	tests := []struct {
+		name               string
+		logMonitorEnabled  bool
+		configureURL       bool
+		logMonitorStatus   int
+		wantOverallState   spb.HealthState
+		wantLogMonitorComp *spb.ComponentHealth
+	}{
+		{
+			name:               "disabled with empty URL omits Log Monitor and keeps platform healthy",
+			logMonitorEnabled:  false,
+			configureURL:       false,
+			wantOverallState:   spb.HealthState_HEALTH_STATE_HEALTHY,
+			wantLogMonitorComp: nil,
+		},
+		{
+			name:              "enabled with empty URL reports Log Monitor unhealthy and degrades platform",
+			logMonitorEnabled: true,
+			configureURL:      false,
+			wantOverallState:  spb.HealthState_HEALTH_STATE_UNHEALTHY,
+			wantLogMonitorComp: &spb.ComponentHealth{
+				Name:         "Log Monitor",
+				Type:         spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
+				HealthState:  spb.HealthState_HEALTH_STATE_UNHEALTHY,
+				ErrorMessage: "log monitor URL is not configured",
+			},
+		},
+		{
+			name:              "enabled with healthy readyz keeps platform healthy",
+			logMonitorEnabled: true,
+			configureURL:      true,
+			logMonitorStatus:  http.StatusOK,
+			wantOverallState:  spb.HealthState_HEALTH_STATE_HEALTHY,
+			wantLogMonitorComp: &spb.ComponentHealth{
+				Name:        "Log Monitor",
+				Type:        spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
+				HealthState: spb.HealthState_HEALTH_STATE_HEALTHY,
+			},
+		},
+		{
+			name:              "enabled with failing readyz degrades platform",
+			logMonitorEnabled: true,
+			configureURL:      true,
+			logMonitorStatus:  http.StatusServiceUnavailable,
+			wantOverallState:  spb.HealthState_HEALTH_STATE_UNHEALTHY,
+			wantLogMonitorComp: &spb.ComponentHealth{
+				Name:         "Log Monitor",
+				Type:         spb.ComponentType_COMPONENT_TYPE_CORE_SERVICE,
+				HealthState:  spb.HealthState_HEALTH_STATE_UNHEALTHY,
+				ErrorMessage: "unexpected http status: 503 Service Unavailable",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			coreHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/readyz" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer coreHTTP.Close()
+
+			logMonitorHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/readyz" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				w.WriteHeader(tt.logMonitorStatus)
+			}))
+			defer logMonitorHTTP.Close()
+
+			lis, err := net.Listen("tcp", "localhost:0")
+			if err != nil {
+				t.Fatalf("failed to listen: %v", err)
+			}
+			grpcServer := grpc.NewServer()
+			healthServer := health.NewServer()
+			healthServer.SetServingStatus("xmc.XidService", grpc_health_v1.HealthCheckResponse_SERVING)
+			grpc_health_v1.RegisterHealthServer(grpcServer, healthServer)
+			go func() {
+				_ = grpcServer.Serve(lis)
+			}()
+			defer grpcServer.Stop()
+
+			cfg := &Config{
+				EssURL:            coreHTTP.URL,
+				XidAddr:           lis.Addr().String(),
+				ActuatorURL:       coreHTTP.URL,
+				ReconcilerURL:     coreHTTP.URL,
+				LogMonitorEnabled: tt.logMonitorEnabled,
+				DB:                dbconfig.Config{Backend: dbconfig.BackendSpanner},
+			}
+			if tt.configureURL {
+				cfg.LogMonitorURL = logMonitorHTTP.URL
+			}
+
+			checker, err := NewHealthChecker(HealthCheckerParams{
+				Config: cfg,
+				LazyDB: &mockLazyDB{
+					essHealthClient: &mockSpannerHealthClient{version: mockEssExpectedVersion},
+					xidHealthClient: &mockSpannerHealthClient{version: mockXidExpectedVersion},
+				},
+				RedisClient: &mockRedisClient{},
+			})
+			if err != nil {
+				t.Fatalf("NewHealthChecker failed: %v", err)
+			}
+
+			s := newServer(cfg, checker, &mockAdminRoleGuard{hasRole: true}, nil, nil)
+			defer s.Close()
+
+			resp, err := s.GetHealthStatus(context.Background(), &spb.GetHealthStatusRequest{})
+			if err != nil {
+				t.Fatalf("GetHealthStatus() unexpected error: %v", err)
+			}
+
+			if resp.HealthState != tt.wantOverallState {
+				t.Errorf("GetHealthStatus().HealthState = %v, want %v", resp.HealthState, tt.wantOverallState)
+			}
+
+			var gotLogMonitor *spb.ComponentHealth
+			for _, comp := range resp.Components {
+				if comp.Name == "Log Monitor" {
+					gotLogMonitor = comp
+					break
+				}
+			}
+
+			if diff := cmp.Diff(tt.wantLogMonitorComp, gotLogMonitor, protocmp.Transform()); diff != "" {
+				t.Errorf("Log Monitor component mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
