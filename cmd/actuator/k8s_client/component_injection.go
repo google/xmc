@@ -155,18 +155,28 @@ func addDriftWarningAnnotation(jobSet *jobsetv1alpha2.JobSet, details string) {
 	jobSet.Annotations[constants.ComponentDriftWarningAnnotation] = details
 }
 
-// getComponent retrieves the Component custom resource from the target namespace or falls back to "xmc".
+// fallbackComponentsNamespace returns the configured components namespace or defaults to "xmc".
+func (c *Client) fallbackComponentsNamespace() string {
+	if ns := strings.TrimSpace(c.RuntimeConfig.ComponentsNamespace); ns != "" {
+		return ns
+	}
+	return constants.DefaultComponentsNamespace
+}
+
+// getComponent retrieves the Component custom resource from the target namespace or falls back to
+// the configured components namespace (defaulting to "xmc").
 func (c *Client) getComponent(ctx context.Context, name, targetNamespace string) (*unstructured.Unstructured, error) {
 	comp, err := c.fetchComponentResource(ctx, name, targetNamespace)
-	if err == nil || !apierrors.IsNotFound(err) || targetNamespace == constants.DefaultComponentsNamespace {
+	fallbackNS := c.fallbackComponentsNamespace()
+	if err == nil || !apierrors.IsNotFound(err) || targetNamespace == fallbackNS {
 		return comp, err
 	}
-	logging.Debug(ctx, "Component not found in target namespace, falling back to default components namespace",
+	logging.Debug(ctx, "Component not found in target namespace, falling back to components namespace",
 		"component", name,
 		"targetNamespace", targetNamespace,
-		"fallbackNamespace", constants.DefaultComponentsNamespace,
+		"fallbackNamespace", fallbackNS,
 	)
-	return c.fetchComponentResource(ctx, name, constants.DefaultComponentsNamespace)
+	return c.fetchComponentResource(ctx, name, fallbackNS)
 }
 
 // fetchComponentResource fetches a single Component custom resource by namespace and name.

@@ -294,9 +294,17 @@ class DbConfigChartTest(unittest.TestCase):
                     render_template("templates/ess/configmap.yaml", values),
                 )
         self.assertIn(
-            'ess_dashboard_service_addr: "dashboard-service.xmc.svc.cluster.local:50051"',
+            'ess_dashboard_service_addr: "dashboard-service.default.svc.cluster.local:50051"',
             render_template(
                 "templates/ess/configmap.yaml", {"dashboardServiceDeployment.enabled": "true"}
+            ),
+        )
+        self.assertIn(
+            'ess_dashboard_service_addr: "dashboard-service.xmc.svc.cluster.local:50051"',
+            render_template(
+                "templates/ess/configmap.yaml",
+                {"dashboardServiceDeployment.enabled": "true"},
+                namespace="xmc",
             ),
         )
 
