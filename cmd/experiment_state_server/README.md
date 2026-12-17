@@ -113,9 +113,12 @@ fails with `INVALID_ARGUMENT`. It cannot be used in list filters.
     `docker_image`, `command`, deprecated `args`/`env_vars` maps, and structured `env`
     (`name`/`value`), while other `${...}` expressions (e.g. `${VAR}`, `${HOME}`) pass through
     unchanged.
-  - **Trial value-formatter contract**: during trial dispatch, integral values (including
-    integer-valued `google.protobuf.Struct` numbers) format without `.0`, doubles format in shortest
-    round-trip representation, and categorical values are emitted verbatim.
+
+When trials are dispatched from `trial_template` (both in single-job `--<parameter_id>=<value>`
+append mode and `${trial.<parameter_id>}` substitution mode), parameter values follow a single
+formatting contract: integral values (including integer-valued `google.protobuf.Struct` numbers)
+format without `.0`, doubles format in shortest round-trip representation, and categorical values
+are emitted verbatim.
 
 A study requires the `hpo` component, which depends on `vizier` and `clickhouse`; `hpo` and `vizier`
 ship, disabled by default, in the [`stable-2026b` profile](../../deploy/profiles/stable-2026b/README.md). `CreateExperiment`
