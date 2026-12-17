@@ -155,19 +155,11 @@ func addDriftWarningAnnotation(jobSet *jobsetv1alpha2.JobSet, details string) {
 	jobSet.Annotations[constants.ComponentDriftWarningAnnotation] = details
 }
 
-// fallbackComponentsNamespace returns the configured components namespace or defaults to "xmc".
-func (c *Client) fallbackComponentsNamespace() string {
-	if ns := strings.TrimSpace(c.RuntimeConfig.ComponentsNamespace); ns != "" {
-		return ns
-	}
-	return constants.DefaultComponentsNamespace
-}
-
 // getComponent retrieves the Component custom resource from the target namespace or falls back to
 // the configured components namespace (defaulting to "xmc").
 func (c *Client) getComponent(ctx context.Context, name, targetNamespace string) (*unstructured.Unstructured, error) {
 	comp, err := c.fetchComponentResource(ctx, name, targetNamespace)
-	fallbackNS := c.fallbackComponentsNamespace()
+	fallbackNS := crreader.ResolveNamespace(c.RuntimeConfig.ComponentsNamespace)
 	if err == nil || !apierrors.IsNotFound(err) || targetNamespace == fallbackNS {
 		return comp, err
 	}

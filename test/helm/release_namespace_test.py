@@ -17,7 +17,7 @@
 import re
 import unittest
 
-from chart_test_lib import render_chart, render_template, require_helm
+from chart_test_lib import POSTGRES_REQUIRED_VALUES, render_chart, render_template, require_helm
 
 CUSTOM_NAMESPACE = "custom-xmc-ns"
 DEFAULT_XMC_NAMESPACE = "xmc"
@@ -39,7 +39,53 @@ ENABLE_ALL_VALUES: dict[str, str] = {
     "logMonitorDeployment.enabled": "true",
 }
 
+CONDITIONAL_RENDER_MATRIX: tuple[tuple[str, dict[str, str]], ...] = (
+    (
+        "self-signed-with-optional-deployments",
+        {
+            **ENABLE_ALL_VALUES,
+            "certs.type": "self-signed",
+            "reconciler.monitoring.enabled": "true",
+            "remoteK8s.enabled": "true",
+        },
+    ),
+    (
+        "letsencrypt-certs",
+        {
+            **ENABLE_ALL_VALUES,
+            "certs.type": "letsencrypt",
+            "certs.email": "admin@example.com",
+        },
+    ),
+    (
+        "gts-certs",
+        {
+            **ENABLE_ALL_VALUES,
+            "certs.type": "gts",
+            "certs.email": "admin@example.com",
+            "certs.gts.keyId": "test-key-id",
+            "certs.gts.hmacKey": "test-hmac-key",
+        },
+    ),
+    (
+        "secrets-csi-enabled",
+        {
+            **ENABLE_ALL_VALUES,
+            "secrets.csi.enabled": "true",
+        },
+    ),
+    (
+        "postgres-backend",
+        {
+            **ENABLE_ALL_VALUES,
+            **POSTGRES_REQUIRED_VALUES,
+            "database.postgres.password": "test-password",
+        },
+    ),
+)
+
 HARDCODED_XMC_NAMESPACE_RE = re.compile(r"""(?m)^\s*namespace:\s*["']?xmc["']?\s*$""")
+HARDCODED_XMC_DNS_RE = re.compile(r"\.xmc\.svc\b")
 
 
 class ReleaseNamespaceTest(unittest.TestCase):
@@ -76,7 +122,7 @@ class ReleaseNamespaceTest(unittest.TestCase):
             f'"dashboard-service.{CUSTOM_NAMESPACE}.svc.cluster.local:50051"',
             ess_cm,
         )
-        self.assertNotIn(".xmc.svc.cluster.local", ess_cm)
+        self.assertIsNone(HARDCODED_XMC_DNS_RE.search(ess_cm))
 
         actuator_cm = render_template(
             "templates/actuator/configmap.yaml",
@@ -93,13 +139,18 @@ class ReleaseNamespaceTest(unittest.TestCase):
         self.assertIn(f'components_namespace: "{CUSTOM_NAMESPACE}"', dashboard_cm)
 
     def test_full_chart_render_custom_namespace_has_no_hardcoded_xmc_leaks(self) -> None:
-        """Rendering the entire chart in a custom namespace leaks zero hardcoded xmc references."""
-        manifests = render_chart(ENABLE_ALL_VALUES, namespace=CUSTOM_NAMESPACE)
-        self.assertIsNone(
-            HARDCODED_XMC_NAMESPACE_RE.search(manifests),
-            "Full chart render leaked hardcoded `namespace: xmc`",
-        )
-        self.assertNotIn(".xmc.svc.cluster.local", manifests)
+        """Rendering all conditional chart branches in a custom namespace leaks zero xmc refs."""
+        for scenario, values in CONDITIONAL_RENDER_MATRIX:
+            with self.subTest(scenario=scenario):
+                manifests = render_chart(values, namespace=CUSTOM_NAMESPACE)
+                self.assertIsNone(
+                    HARDCODED_XMC_NAMESPACE_RE.search(manifests),
+                    f"Scenario {scenario!r} leaked hardcoded `namespace: xmc`",
+                )
+                self.assertIsNone(
+                    HARDCODED_XMC_DNS_RE.search(manifests),
+                    f"Scenario {scenario!r} leaked hardcoded `.xmc.svc` DNS reference",
+                )
 
     def test_xmc_namespace_backward_compatibility(self) -> None:
         """Rendering with --namespace xmc keeps identical xmc namespaces and service DNS names."""
