@@ -12,17 +12,9 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
--- Remove TrialTemplate from the SQL-exposed proto bundle (matching 005_urlartifact.down.sql and
--- 006_chartartifact.down.sql). Cloud Spanner only blocks ALTER PROTO BUNDLE DELETE when a SQL
--- schema object (table column, generated column, index, or view) directly uses the deleted type;
--- transitive protobuf field types on bundled messages (such as JobSetExecutable on Executable) stay
--- resolved through Spanner's internal FileDescriptorSet.
---
--- As in 021_experiment_level_charts.down.sql, the backward-compatible StudyConfig descriptor is
--- left as-is because down migrations execute with the embedded ess_messages.pb of the post-022
--- binary (where StudyConfig still declares field 7, so ALTER PROTO BUNDLE UPDATE cannot remove that
--- field). If field 7 must also be stripped from StudyConfig after rolling back binaries, run
--- `ALTER PROTO BUNDLE UPDATE (cloud.xmanager.v1.StudyConfig)` using a pre-022 migrator binary.
+-- Remove TrialTemplate from the SQL proto bundle (as in 005/006). Like 021, StudyConfig's
+-- backward-compatible descriptor is left as-is because down runs with post-022 ess_messages.pb
+-- (to strip field 7 after rolling back binaries, run UPDATE (StudyConfig) with a pre-022 binary).
 ALTER PROTO BUNDLE DELETE (
   cloud.xmanager.v1.TrialTemplate
 );

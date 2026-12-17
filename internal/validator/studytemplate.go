@@ -32,12 +32,10 @@ const (
 	reservedInputPlaceholderPref = "${input."
 )
 
-// safeTrialCategoricalValueRegex restricts categorical parameter values substituted into
-// ${trial.<parameter_id>} placeholders to shell-safe ASCII characters.
+// safeTrialCategoricalValueRegex restricts categorical values substituted into ${trial.<id>} to shell-safe ASCII.
 var safeTrialCategoricalValueRegex = regexp.MustCompile(`^[A-Za-z0-9_.:/=+-]+$`)
 
-// validateStudyTrialTemplate validates StudyConfig.trial_template, including its JobSet executable,
-// optional priority, and ${trial.<parameter_id>} placeholder merge rules.
+// validateStudyTrialTemplate validates StudyConfig.trial_template and its ${trial.<parameter_id>} merge rules.
 func validateStudyTrialTemplate(cfg *essmsgpb.StudyConfig) error {
 	tmpl := cfg.GetTrialTemplate()
 	if tmpl == nil {
@@ -52,8 +50,6 @@ func validateStudyTrialTemplate(cfg *essmsgpb.StudyConfig) error {
 	return validateStudyTrialPlaceholders(cfg.GetParameters(), tmpl.GetExecutable().GetJobset().GetJobs())
 }
 
-// validateStudyTrialPlaceholders enforces the two study parameter-delivery modes across all jobs:
-// single-job append (no placeholders) or explicit ${trial.<parameter_id>} substitution in args_list.
 func validateStudyTrialPlaceholders(params []*essmsgpb.ParameterSpec, jobs []*essmsgpb.KubernetesJob) error {
 	declared := make(map[string]*essmsgpb.ParameterSpec, len(params))
 	for _, p := range params {
@@ -61,8 +57,7 @@ func validateStudyTrialPlaceholders(params []*essmsgpb.ParameterSpec, jobs []*es
 	}
 	referenced := make(map[string]bool, len(params))
 	for i, job := range jobs {
-		jobPrefix := fmt.Sprintf("%s.jobset.jobs[%d]", studyTrialExecutablePrefix, i)
-		if err := scanJobPlaceholders(job, jobPrefix, declared, referenced); err != nil {
+		if err := scanJobPlaceholders(job, fmt.Sprintf("%s.jobset.jobs[%d]", studyTrialExecutablePrefix, i), declared, referenced); err != nil {
 			return err
 		}
 	}
@@ -79,13 +74,15 @@ func scanJobPlaceholders(job *essmsgpb.KubernetesJob, jobPrefix string, declared
 	if err := scanContainerPlaceholders(job.GetSpec(), jobPrefix+".spec", declared, referenced); err != nil {
 		return err
 	}
-	for i, sidecar := range job.GetSidecars() {
-		if err := scanContainerPlaceholders(sidecar, fmt.Sprintf("%s.sidecars[%d]", jobPrefix, i), declared, referenced); err != nil {
-			return err
-		}
+	if err := scanContainerSlice(job.GetSidecars(), jobPrefix+".sidecars", declared, referenced); err != nil {
+		return err
 	}
-	for i, initC := range job.GetInitContainers() {
-		if err := scanContainerPlaceholders(initC, fmt.Sprintf("%s.init_containers[%d]", jobPrefix, i), declared, referenced); err != nil {
+	return scanContainerSlice(job.GetInitContainers(), jobPrefix+".init_containers", declared, referenced)
+}
+
+func scanContainerSlice(specs []*essmsgpb.ExecutableSpec, prefix string, declared map[string]*essmsgpb.ParameterSpec, referenced map[string]bool) error {
+	for i, spec := range specs {
+		if err := scanContainerPlaceholders(spec, fmt.Sprintf("%s[%d]", prefix, i), declared, referenced); err != nil {
 			return err
 		}
 	}
@@ -119,7 +116,15 @@ func validateNoForbiddenPlaceholders(spec *essmsgpb.ExecutableSpec, specPrefix s
 	if err := validateMapNoPlaceholders(spec.GetEnvVars(), specPrefix+".env_vars"); err != nil {
 		return err
 	}
-	return validateEnvListNoPlaceholders(spec.GetEnv(), specPrefix+".env")
+	for i, ev := range spec.GetEnv() {
+		if err := rejectDisallowedPlaceholder(ev.GetName(), fmt.Sprintf("%s.env[%d].name", specPrefix, i)); err != nil {
+			return err
+		}
+		if err := rejectDisallowedPlaceholder(ev.GetValue(), fmt.Sprintf("%s.env[%d].value", specPrefix, i)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateMapNoPlaceholders(m map[string]string, field string) error {
@@ -128,18 +133,6 @@ func validateMapNoPlaceholders(m map[string]string, field string) error {
 			return err
 		}
 		if err := rejectDisallowedPlaceholder(m[k], fmt.Sprintf("%s[%q]", field, k)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func validateEnvListNoPlaceholders(envs []*essmsgpb.EnvVar, field string) error {
-	for i, ev := range envs {
-		if err := rejectDisallowedPlaceholder(ev.GetName(), fmt.Sprintf("%s[%d].name", field, i)); err != nil {
-			return err
-		}
-		if err := rejectDisallowedPlaceholder(ev.GetValue(), fmt.Sprintf("%s[%d].value", field, i)); err != nil {
 			return err
 		}
 	}
@@ -160,8 +153,7 @@ func scanArgPlaceholders(arg, field string, declared map[string]*essmsgpb.Parame
 	if strings.Contains(arg, reservedInputPlaceholderPref) {
 		return fmt.Errorf("%s cannot contain reserved ${input.*} placeholder: %w", field, grpcerr.ErrInvalidArgument)
 	}
-	rest := arg
-	for {
+	for rest := arg; ; {
 		idx := strings.Index(rest, trialPlaceholderPrefix)
 		if idx < 0 {
 			return nil
@@ -189,11 +181,7 @@ func validateReferencedStudyParameters(params []*essmsgpb.ParameterSpec, referen
 		if !referenced[id] {
 			return fmt.Errorf("experiment.study_config.parameters[%d] (%q) is not referenced by any ${trial.%s} placeholder in trial_template: %w", i, id, id, grpcerr.ErrInvalidArgument)
 		}
-		cat := p.GetCategoricalValueSpec()
-		if cat == nil {
-			continue
-		}
-		for j, val := range cat.GetValues() {
+		for j, val := range p.GetCategoricalValueSpec().GetValues() {
 			if !safeTrialCategoricalValueRegex.MatchString(val) {
 				return fmt.Errorf("experiment.study_config.parameters[%d].categorical_value_spec.values[%d] %q must match %s when referenced by ${trial.%s}: %w", i, j, val, safeTrialCategoricalValueRegex.String(), id, grpcerr.ErrInvalidArgument)
 			}

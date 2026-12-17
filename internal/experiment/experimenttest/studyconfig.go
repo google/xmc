@@ -52,28 +52,15 @@ func StudyConfig() *essmsgpb.StudyConfig {
 			Priority: essmsgpb.Priority_NORMAL,
 			Executable: &essmsgpb.Executable{
 				SchedulingConstraints: &essmsgpb.SchedulingConstraints{QueueName: "default-queue"},
-				Type: &essmsgpb.Executable_Jobset{
-					Jobset: &essmsgpb.JobSetExecutable{
-						Jobs: []*essmsgpb.KubernetesJob{
-							{
-								Name:     "trainer",
-								Replicas: 1,
-								Spec: &essmsgpb.ExecutableSpec{
-									DockerImage: "gcr.io/example/trainer:v1",
-									ArgsList:    []string{"--epochs=10"},
-									Resources: &essmsgpb.ResourceSet{
-										Resources: &essmsgpb.ResourceSet_CpuResources{
-											CpuResources: &essmsgpb.CpuResources{
-												CpuMillicores: 1000,
-												MemoryBytes:   1 << 30,
-											},
-										},
-									},
-								},
-							},
-						},
+				Type: &essmsgpb.Executable_Jobset{Jobset: &essmsgpb.JobSetExecutable{Jobs: []*essmsgpb.KubernetesJob{{
+					Name:     "trainer",
+					Replicas: 1,
+					Spec: &essmsgpb.ExecutableSpec{
+						DockerImage: "gcr.io/example/trainer:v1",
+						ArgsList:    []string{"--epochs=10"},
+						Resources:   &essmsgpb.ResourceSet{Resources: &essmsgpb.ResourceSet_CpuResources{CpuResources: &essmsgpb.CpuResources{CpuMillicores: 1000, MemoryBytes: 1 << 30}}},
 					},
-				},
+				}}}},
 			},
 		},
 	}
