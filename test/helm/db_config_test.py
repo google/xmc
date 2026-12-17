@@ -271,6 +271,7 @@ class DbConfigChartTest(unittest.TestCase):
         self.assertNotIn("-quota_project_id", lm_manifest)
 
         health_cm = render_template("templates/health-service/configmap.yaml", {})
+        self.assertIn('health_log_monitor_enabled: "true"', health_cm)
         self.assertIn('health_log_monitor_url: "http://log-monitor-service:8080"', health_cm)
         self.assertNotIn("health_log_monitor_resource_name", health_cm)
 
@@ -278,6 +279,7 @@ class DbConfigChartTest(unittest.TestCase):
             "templates/health-service/configmap.yaml",
             {"logMonitorDeployment.enabled": "false"},
         )
+        self.assertIn('health_log_monitor_enabled: "false"', health_cm_disabled)
         self.assertNotIn("health_log_monitor_resource_name", health_cm_disabled)
         self.assertNotIn("health_log_monitor_url", health_cm_disabled)
 

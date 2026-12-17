@@ -109,6 +109,9 @@ func TestLoadConfig(t *testing.T) {
 			if got.DB != tc.wantDB {
 				t.Errorf("LoadConfig().DB = %+v, want %+v", got.DB, tc.wantDB)
 			}
+			if !got.LogMonitorEnabled {
+				t.Errorf("LoadConfig().LogMonitorEnabled = false, want true")
+			}
 		})
 	}
 }
