@@ -127,21 +127,34 @@ class MainTest(unittest.TestCase):
         mock_run.return_value.returncode = 0
         passwd_entry = mock.Mock(pw_dir="/fake/home")
         cases = [
-            ("default_from_user_home", {}, "/fake/home/.cache/ms-playwright"),
+            ("default_from_user_home_linux", {}, "linux", "/fake/home/.cache/ms-playwright"),
+            (
+                "default_from_user_home_darwin",
+                {},
+                "darwin",
+                "/fake/home/Library/Caches/ms-playwright",
+            ),
+            (
+                "empty_env_falls_back_to_user_home",
+                {"PLAYWRIGHT_BROWSERS_PATH": ""},
+                "linux",
+                "/fake/home/.cache/ms-playwright",
+            ),
             (
                 "preserves_explicit_env",
                 {"PLAYWRIGHT_BROWSERS_PATH": "/custom/pw"},
+                "linux",
                 "/custom/pw",
             ),
         ]
-        for label, base_env, expected_pw_path in cases:
+        for label, base_env, platform_name, expected_pw_path in cases:
             with self.subTest(case=label):
                 mock_run.reset_mock()
                 with (
                     mock.patch.dict(run_ui_tests.os.environ, base_env, clear=True),
                     mock.patch.object(run_ui_tests.pwd, "getpwuid", return_value=passwd_entry),
                     mock.patch.object(run_ui_tests.os.path, "exists", return_value=False),
-                    mock.patch.object(run_ui_tests.sys, "platform", "linux"),
+                    mock.patch.object(run_ui_tests.sys, "platform", platform_name),
                     mock.patch.object(sys, "stdout", io.StringIO()),
                     self.assertRaises(SystemExit) as cm,
                 ):

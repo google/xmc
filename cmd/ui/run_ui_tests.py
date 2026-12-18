@@ -23,9 +23,18 @@ import sys
 SETUP_UI_COMMAND = "npm ci --prefer-offline --no-audit && npx playwright install chromium"
 
 
-def default_playwright_browsers_path(user_home: str, platform: str = sys.platform) -> str:
-    """Returns Playwright's default host browser cache directory for user_home."""
-    if platform == "darwin":
+def default_playwright_browsers_path(user_home: str, platform: str | None = None) -> str:
+    """Returns Playwright's default host browser cache directory for user_home.
+
+    Args:
+        user_home: Real host home directory resolved from passwd or environment.
+        platform: Target `sys.platform` value; defaults to runtime `sys.platform`.
+
+    Returns:
+        Absolute path to Playwright's default browser cache directory.
+    """
+    resolved_platform = sys.platform if platform is None else platform
+    if resolved_platform == "darwin":
         return os.path.join(user_home, "Library", "Caches", "ms-playwright")
     return os.path.join(user_home, ".cache", "ms-playwright")
 
@@ -35,6 +44,12 @@ def missing_dependencies_error(ui_dir: str) -> str | None:
 
     Without this check, a checkout that never ran `npm ci` (e.g. a fresh git worktree) fails
     with an opaque npx error instead of the command that fixes it.
+
+    Args:
+        ui_dir: Physical path to the `cmd/ui` directory.
+
+    Returns:
+        An actionable error message string when Angular CLI is missing, or None if installed.
     """
     if os.path.exists(os.path.join(ui_dir, "node_modules", ".bin", "ng")):
         return None
@@ -66,7 +81,8 @@ def main() -> None:
     current_path = env.get("PATH", "")
     if local_bin not in current_path.split(os.pathsep):
         env["PATH"] = f"{local_bin}{os.pathsep}{current_path}" if current_path else local_bin
-    env.setdefault("PLAYWRIGHT_BROWSERS_PATH", default_playwright_browsers_path(user_home))
+    if not env.get("PLAYWRIGHT_BROWSERS_PATH"):
+        env["PLAYWRIGHT_BROWSERS_PATH"] = default_playwright_browsers_path(user_home)
 
     # Check if NVM exists in the user's real home and source it
     nvm_sh = os.path.join(user_home, ".nvm", "nvm.sh")
