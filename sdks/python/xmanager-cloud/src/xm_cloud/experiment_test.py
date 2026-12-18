@@ -1314,7 +1314,7 @@ class LazyExperimentAndStudyTest(_IsolatedEnvTestCase):
     ) -> None:
         job = xm.Job(
             executable=executables.GoogleContainerRegistryImage(
-                name="trainer",
+                name="My_Trainer.v1",
                 image_path="gcr.io/project/trainer:v1",
             ),
             executor=xm_cloud.KubernetesJobExecutor(xm.JobRequirements(cpu=2, ram=4 * xm.GiB)),
@@ -1346,7 +1346,7 @@ class LazyExperimentAndStudyTest(_IsolatedEnvTestCase):
         self.assertEqual(tmpl.executable.scheduling_constraints.queue_name, "cpu-queue")
         self.assertEqual(len(tmpl.executable.jobset.jobs), 1)
         ess_job = tmpl.executable.jobset.jobs[0]
-        self.assertEqual(ess_job.name, "trainer")
+        self.assertEqual(ess_job.name, "my-trainer-v1")
         self.assertEqual(ess_job.spec.docker_image, "gcr.io/project/trainer:v1")
         self.assertEqual(ess_job.spec.resources.cpu_resources.cpu_millicores, 2000)
         self.assertEqual(dict(ess_job.spec.args), {})
@@ -1380,7 +1380,7 @@ class LazyExperimentAndStudyTest(_IsolatedEnvTestCase):
             ),
             args=[f"--batch_size={xm_cloud.param('batch')}"],
         )
-        job_group = xm.JobGroup(trainer=trainer_job, nested=xm.JobGroup(evaluator=eval_job))
+        job_group = xm.JobGroup(trainer=trainer_job, nested=xm.JobGroup(eval_worker=eval_job))
         problem = _vz.ProblemStatement(
             _vz.SearchSpace(
                 [
@@ -1414,7 +1414,7 @@ class LazyExperimentAndStudyTest(_IsolatedEnvTestCase):
         self.assertEqual(tmpl.priority, priority_pb2.Priority.HIGH)
         self.assertEqual(tmpl.executable.scheduling_constraints.queue_name, "gpu-queue")
         jobs = tmpl.executable.jobset.jobs
-        self.assertEqual([j.name for j in jobs], ["trainer", "nested_evaluator"])
+        self.assertEqual([j.name for j in jobs], ["trainer", "nested-eval-worker"])
         self.assertEqual(jobs[0].replicas, 2)
         self.assertEqual(jobs[0].service_account, "study-ksa")
         self.assertEqual(
@@ -1469,6 +1469,26 @@ class LazyExperimentAndStudyTest(_IsolatedEnvTestCase):
         aux_job = xm.AuxiliaryUnitJob(_create_job(), termination_delay_secs=10)
         with self.assertRaisesRegex(ValueError, "AuxiliaryUnitJob is not supported"):
             xm_cloud.study(aux_job, problem, max_trial_budget=5, algorithm="RANDOM_SEARCH")
+
+        non_dns_exec_job = xm.Job(
+            executable=executables.GoogleContainerRegistryImage(
+                name="___",
+                image_path="gcr.io/project/trainer:v1",
+            ),
+            executor=xm_cloud.KubernetesJobExecutor(xm.JobRequirements(cpu=1, ram=xm.GiB)),
+        )
+        with self.assertRaisesRegex(ValueError, "RFC 1123 DNS label"):
+            xm_cloud.study(non_dns_exec_job, problem, max_trial_budget=5, algorithm="RANDOM_SEARCH")
+
+        long_name_job = xm.Job(
+            executable=executables.GoogleContainerRegistryImage(
+                name="a" * 62 + "_b",
+                image_path="gcr.io/project/trainer:v1",
+            ),
+            executor=xm_cloud.KubernetesJobExecutor(xm.JobRequirements(cpu=1, ram=xm.GiB)),
+        )
+        long_tmpl = experiment.build_trial_template(long_name_job)
+        self.assertEqual(long_tmpl.executable.jobset.jobs[0].name, "a" * 62)
 
         for bad_job in ("not_a_job", 123, _job_gen, xm.JobGroup(bad=_job_gen)):
             with self.subTest(bad_job=bad_job):

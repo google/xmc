@@ -81,6 +81,8 @@ _DEFAULT_RPC_TIMEOUT_SECONDS = 30.0
 _MAX_LIST_PAGES = 1000
 _MAX_INT32 = (1 << 31) - 1
 _MAX_INT64 = (1 << 63) - 1
+_DNS_LABEL_MAX_LEN = 63
+_NON_DNS_LABEL_RE = re.compile(r"[^a-z0-9]+")
 _QUEUE_NAME_RE = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", re.ASCII)
 _EXPERIMENT_NAME_RE = re.compile(r"experiments/([1-9][0-9]{0,18})", re.ASCII)
 _WORK_UNIT_NAME_RE = re.compile(
@@ -1477,6 +1479,30 @@ def _validate_trial_template_settings(
     return resolved
 
 
+def _normalize_dns_job_name(raw_name: str) -> str:
+    """Normalizes a generated job name into an RFC 1123 DNS label (max 63 chars)."""
+    candidate = _NON_DNS_LABEL_RE.sub("-", raw_name.lower()).strip("-")
+    candidate = candidate[:_DNS_LABEL_MAX_LEN].rstrip("-")
+    if not candidate:
+        raise ValueError(
+            f"Cannot derive a valid RFC 1123 DNS label job name from {raw_name!r};"
+            " set xm.Job(..., name=...) explicitly."
+        )
+    return candidate
+
+
+def _populate_trial_job_names(job_type: Any, prefix: tuple[str, ...] = ()) -> None:
+    """Populates empty `xm.Job.name` fields with RFC 1123 DNS-label names."""
+    if isinstance(job_type, xm.Job):
+        if not job_type.name:
+            raw = "-".join(prefix) if prefix else getattr(job_type.executable, "name", "")
+            job_type.name = _normalize_dns_job_name(str(raw))
+        return
+    if isinstance(job_type, xm.JobGroup):
+        for key, child in job_type.jobs.items():
+            _populate_trial_job_names(child, (*prefix, key))
+
+
 def _normalize_trial_job_group(job: Any) -> xm.JobGroup:
     """Validates and normalizes an `xm.Job` or `xm.JobGroup` without mutating inputs."""
     if isinstance(job, xm.AuxiliaryUnitJob):
@@ -1487,7 +1513,7 @@ def _normalize_trial_job_group(job: Any) -> xm.JobGroup:
             " pass an xm.Job or xm.JobGroup."
         )
     copied = xm_job_operators.shallow_copy_job_type(job)
-    xm_job_operators.populate_job_names(copied)
+    _populate_trial_job_names(copied)
     if isinstance(copied, xm.Job):
         return xm.JobGroup(**{copied.name: copied})
     return copied
