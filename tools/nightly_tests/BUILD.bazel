@@ -27,6 +27,8 @@ exports_files([
     "format_visual_audit_summary.js",
     "format_visual_audit_summary_test.js",
     "gallery_template/index.html",
+    "start_port_forwards.py",
+    "start_port_forwards_test.py",
     "weekly_visual_snapshot.py",
     "weekly_visual_snapshot_test.py",
 ])
@@ -182,6 +184,33 @@ py_test(
     imports = ["../.."],
     deps = [
         ":triage_nightly_run_lib",
+        "//tools/common:tool_utils",
+    ],
+)
+
+py_library(
+    name = "start_port_forwards_lib",
+    srcs = ["start_port_forwards.py"],
+    imports = ["../.."],
+    deps = [
+        "//tools/common:tool_utils",
+    ],
+)
+
+py_binary(
+    name = "start_port_forwards",
+    srcs = ["start_port_forwards.py"],
+    imports = ["../.."],
+    deps = [":start_port_forwards_lib"],
+)
+
+py_test(
+    name = "start_port_forwards_test",
+    size = "small",
+    srcs = ["start_port_forwards_test.py"],
+    imports = ["../.."],
+    deps = [
+        ":start_port_forwards_lib",
         "//tools/common:tool_utils",
     ],
 )
