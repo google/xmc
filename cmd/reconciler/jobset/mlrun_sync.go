@@ -209,8 +209,10 @@ func withExistingSessionsOnlyLabel(labels map[string]string) map[string]string {
 // and, if the run is not one we own, updates it with our ManagedXprof fields so
 // enrichment is applied even to runs created by other producers. A run we already
 // own is returned as an idempotent success without an update. It returns the run
-// URL and whether the run was confirmed; on GetMLRun/UpdateMLRun failure it returns
-// a best-effort console URL with false so callers do not cache it.
+// URL and whether the run was confirmed; on GetMLRun failure, or UpdateMLRun failure
+// for a run we do not own, it returns a best-effort console URL with false so
+// callers do not cache it. A run we own already carries our identity, so a failed
+// enrichment update on it is still reported as confirmed.
 func (r *Reconciler) upsertExistingMLRun(ctx context.Context, createErr error, mlRunID, displayName, runGroup string, labels map[string]string, artifacts map[string]string) (string, bool) {
 	existingID := resolveExistingMLRunID(createErr, mlRunID)
 	existing, err := r.MLRunClient.GetMLRun(ctx, existingID)
@@ -231,8 +233,9 @@ func (r *Reconciler) upsertExistingMLRun(ctx context.Context, createErr error, m
 		Artifacts:   artifacts,
 	})
 	if err != nil {
-		logging.Error(ctx, "Failed to update existing MLRun for ManagedXprof execution", "mlRunID", existingID, "error", err)
-		return constructDiagnosticsConsoleURL(r.consoleLocation(), existingID, r.consoleProject()), false
+		owned := mlRunOwnedByXManager(existing)
+		logging.Error(ctx, "Failed to update existing MLRun for ManagedXprof execution", "mlRunID", existingID, "owned", owned, "error", err)
+		return constructDiagnosticsConsoleURL(r.consoleLocation(), existingID, r.consoleProject()), owned
 	}
 	return r.mlRunURL(res, existingID), true
 }
