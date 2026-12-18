@@ -72,27 +72,18 @@ def missing_dependencies_error(ui_dir: str) -> str | None:
     )
 
 
-def main() -> None:
-    """Runs Angular UI unit tests in physical directory."""
-    # Resolve the real physical directory of this script on the host system
-    real_script_path = os.path.realpath(__file__)
-    real_ui_dir = os.path.dirname(real_script_path)
-    if error := missing_dependencies_error(real_ui_dir):
-        print(error, file=sys.stderr)
-        sys.exit(1)
+def _resolve_user_home() -> str:
+    """Returns the real host user's home directory, bypassing Bazel's TEST_TMPDIR HOME."""
+    if pwd is not None and hasattr(os, "getuid"):
+        try:
+            return pwd.getpwuid(os.getuid()).pw_dir
+        except (KeyError, OSError):
+            return os.path.expanduser("~")
+    return os.path.expanduser("~")
 
-    # Query passwd database for the actual host user's home directory when available (Unix).
-    try:
-        user_home = (
-            pwd.getpwuid(os.getuid()).pw_dir
-            if pwd is not None and hasattr(os, "getuid")
-            else os.path.expanduser("~")
-        )
-    except Exception:
-        user_home = os.path.expanduser("~")
 
-    # Ensure ~/.local/bin is in PATH if npx/npm/node are installed there, and point
-    # Playwright at the real host cache because Bazel overrides HOME to TEST_TMPDIR.
+def _build_test_env(user_home: str) -> dict[str, str]:
+    """Builds subprocess env with ~/.local/bin on PATH and host Playwright cache."""
     env = dict(os.environ)
     local_bin = os.path.join(user_home, ".local", "bin")
     current_path = env.get("PATH", "")
@@ -100,27 +91,31 @@ def main() -> None:
         env["PATH"] = f"{local_bin}{os.pathsep}{current_path}" if current_path else local_bin
     if not env.get("PLAYWRIGHT_BROWSERS_PATH"):
         env["PLAYWRIGHT_BROWSERS_PATH"] = default_playwright_browsers_path(user_home)
+    return env
 
-    # Check if NVM exists in the user's real home and source it
+
+def main() -> None:
+    """Runs Angular UI unit tests in physical directory."""
+    real_ui_dir = os.path.dirname(os.path.realpath(__file__))
+    if error := missing_dependencies_error(real_ui_dir):
+        print(error, file=sys.stderr)
+        sys.exit(1)
+
+    user_home = _resolve_user_home()
+    env = _build_test_env(user_home)
+
     nvm_sh = os.path.join(user_home, ".nvm", "nvm.sh")
     if os.path.exists(nvm_sh):
-        cmd_args = [
-            "bash",
-            "-c",
-            f"source {shlex.quote(nvm_sh)} && npx ng test --watch=false",
-        ]
+        cmd_args = ["bash", "-c", f"source {shlex.quote(nvm_sh)} && npx ng test --watch=false"]
     else:
         cmd_args = ["npx", "ng", "test", "--watch=false"]
 
     print(f"Executing Angular tests in physical workspace: {real_ui_dir}")
-
-    # Run without shell=True while sourcing nvm cleanly when present.
-    res = subprocess.run(
-        cmd_args,
-        cwd=real_ui_dir,
-        env=env,
-        check=False,
-    )
+    try:
+        res = subprocess.run(cmd_args, cwd=real_ui_dir, env=env, check=False)
+    except OSError as exc:
+        print(f"Failed to execute {cmd_args[0]!r}: {exc}", file=sys.stderr)
+        sys.exit(1)
     sys.exit(res.returncode)
 
 

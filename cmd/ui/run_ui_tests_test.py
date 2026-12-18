@@ -92,9 +92,10 @@ class MainTest(unittest.TestCase):
             with self.subTest(case=label):
                 mock_run.reset_mock()
                 mock_run.return_value.returncode = 3
-                passwd_entry = mock.Mock(pw_dir="/fake/home")
                 with (
-                    mock.patch.object(run_ui_tests.pwd, "getpwuid", return_value=passwd_entry),
+                    mock.patch.object(
+                        run_ui_tests, "_resolve_user_home", return_value="/fake/home"
+                    ),
                     mock.patch.object(
                         run_ui_tests.os.path, "exists", return_value=nvm_exists
                     ) as mock_exists,
@@ -137,7 +138,6 @@ class MainTest(unittest.TestCase):
     @mock.patch.object(run_ui_tests, "missing_dependencies_error", return_value=None)
     def test_propagates_playwright_browsers_path_without_overriding_explicit_env(self, _, mock_run):
         mock_run.return_value.returncode = 0
-        passwd_entry = mock.Mock(pw_dir="/fake/home")
         cases = [
             ("default_from_user_home_linux", {}, "linux", "/fake/home/.cache/ms-playwright"),
             (
@@ -164,7 +164,9 @@ class MainTest(unittest.TestCase):
                 mock_run.reset_mock()
                 with (
                     mock.patch.dict(run_ui_tests.os.environ, base_env, clear=True),
-                    mock.patch.object(run_ui_tests.pwd, "getpwuid", return_value=passwd_entry),
+                    mock.patch.object(
+                        run_ui_tests, "_resolve_user_home", return_value="/fake/home"
+                    ),
                     mock.patch.object(run_ui_tests.os.path, "exists", return_value=False),
                     mock.patch.object(run_ui_tests.sys, "platform", platform_name),
                     mock.patch.object(sys, "stdout", io.StringIO()),
@@ -176,26 +178,38 @@ class MainTest(unittest.TestCase):
                 passed_env = mock_run.call_args.kwargs["env"]
                 self.assertEqual(passed_env["PLAYWRIGHT_BROWSERS_PATH"], expected_pw_path)
 
-    @mock.patch.object(run_ui_tests.subprocess, "run")
-    @mock.patch.object(run_ui_tests, "missing_dependencies_error", return_value=None)
-    def test_falls_back_to_expanduser_when_pwd_is_unavailable(self, _, mock_run):
-        mock_run.return_value.returncode = 0
+    def test_resolve_user_home_uses_pwd_when_available_and_falls_back_when_none(self):
+        fake_pwd = mock.Mock()
+        fake_pwd.getpwuid.return_value = mock.Mock(pw_dir="/passwd/home")
         with (
-            mock.patch.dict(run_ui_tests.os.environ, {}, clear=True),
+            mock.patch.object(run_ui_tests, "pwd", fake_pwd),
+            mock.patch.object(run_ui_tests.os, "getuid", return_value=1000, create=True),
+        ):
+            self.assertEqual(run_ui_tests._resolve_user_home(), "/passwd/home")
+
+        with (
             mock.patch.object(run_ui_tests, "pwd", None),
             mock.patch.object(run_ui_tests.os.path, "expanduser", return_value="/Users/dev"),
+        ):
+            self.assertEqual(run_ui_tests._resolve_user_home(), "/Users/dev")
+
+    @mock.patch.object(
+        run_ui_tests.subprocess, "run", side_effect=FileNotFoundError("No such file: 'npx'")
+    )
+    @mock.patch.object(run_ui_tests, "missing_dependencies_error", return_value=None)
+    def test_exits_with_error_when_subprocess_raises_os_error(self, _, _mock_run):
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(run_ui_tests, "_resolve_user_home", return_value="/fake/home"),
             mock.patch.object(run_ui_tests.os.path, "exists", return_value=False),
-            mock.patch.object(run_ui_tests.sys, "platform", "win32"),
             mock.patch.object(sys, "stdout", io.StringIO()),
+            mock.patch.object(sys, "stderr", stderr),
             self.assertRaises(SystemExit) as cm,
         ):
             run_ui_tests.main()
 
-        self.assertEqual(cm.exception.code, 0)
-        passed_env = mock_run.call_args.kwargs["env"]
-        self.assertEqual(
-            passed_env["PLAYWRIGHT_BROWSERS_PATH"], "/Users/dev/AppData/Local/ms-playwright"
-        )
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn("Failed to execute 'npx'", stderr.getvalue())
 
 
 if __name__ == "__main__":
