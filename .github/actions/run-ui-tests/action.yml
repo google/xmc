@@ -57,16 +57,12 @@ runs:
     - name: 'Install Playwright Browsers'
       if: steps.scope.outputs.run_ui == 'true'
       shell: bash
-      env:
-        PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: 'ubuntu24.04-x64'
       run: timeout --kill-after=30 300 npx playwright install chromium
       working-directory: ${{ inputs.working-directory }}
 
     - name: 'Run Angular UI Unit Tests'
       if: steps.scope.outputs.run_ui == 'true'
       shell: bash
-      env:
-        PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: 'ubuntu24.04-x64'
       run: npm test -- --watch=false --coverage
       working-directory: ${{ inputs.working-directory }}
 
@@ -101,8 +97,6 @@ runs:
     - name: 'Run Playwright Visual Screenshot Tests'
       if: steps.scope.outputs.run_ui == 'true'
       shell: bash
-      env:
-        PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: 'ubuntu24.04-x64'
       run: npm run test:screenshot
       working-directory: ${{ inputs.working-directory }}
 
