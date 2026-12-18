@@ -187,6 +187,18 @@ class MainTest(unittest.TestCase):
         ):
             self.assertEqual(run_ui_tests._resolve_user_home(), "/passwd/home")
 
+        for exc in (KeyError(1000), OSError("passwd unavailable")):
+            with self.subTest(exc=type(exc).__name__):
+                fake_pwd.getpwuid.side_effect = exc
+                with (
+                    mock.patch.object(run_ui_tests, "pwd", fake_pwd),
+                    mock.patch.object(run_ui_tests.os, "getuid", return_value=1000, create=True),
+                    mock.patch.object(
+                        run_ui_tests.os.path, "expanduser", return_value="/fallback/home"
+                    ),
+                ):
+                    self.assertEqual(run_ui_tests._resolve_user_home(), "/fallback/home")
+
         with (
             mock.patch.object(run_ui_tests, "pwd", None),
             mock.patch.object(run_ui_tests.os.path, "expanduser", return_value="/Users/dev"),
