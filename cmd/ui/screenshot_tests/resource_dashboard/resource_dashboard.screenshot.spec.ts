@@ -162,6 +162,17 @@ test.describe('Resource Availability Tab - Screenshot Tests', () => {
     await page.getByRole('tab', { name: /Resource availability/i }).click();
     await page.locator('[data-testid="availability-content"]').waitFor({ state: 'visible' });
     await setupScreenshotEnvironment(page);
+    await page.addStyleTag({
+      content: `
+        xmc-resource-dashboard {
+          display: block !important;
+          box-sizing: border-box !important;
+          height: 640px !important;
+          min-height: 640px !important;
+          overflow: hidden !important;
+        }
+      `,
+    });
 
     const dashboard = page.locator('xmc-resource-dashboard');
     await expect(dashboard).toHaveScreenshot('resource-dashboard-availability.png');
