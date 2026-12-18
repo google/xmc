@@ -63,6 +63,7 @@ go_binary(
 oci_image_for_service(
     name = "dashboard_service_image",
     binary = ":dashboard_service",
+    schema_versions = {"ess": "//internal/storage/spanner/migrations/version:ess_version_txt"},
 )
 
 go_test(

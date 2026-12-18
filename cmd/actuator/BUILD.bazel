@@ -66,4 +66,5 @@ go_binary(
 oci_image_for_service(
     name = "actuator_image",
     binary = ":actuator",
+    schema_versions = {"ess": "//internal/storage/spanner/migrations/version:ess_version_txt"},
 )

@@ -200,6 +200,7 @@ Before deploying the application Helm chart, build and push all service Docker i
 ```bash
 export XMC_ACR_TARGET="us-docker.pkg.dev/<project_id>/<xmc_registry_name>"
 export XMC_ENV="<environment>"
+export BUILD_TAG="<image_tag>"
 
 bazel run //cmd/actuator:actuator_image_push
 bazel run //cmd/experiment_state_server:experiment_state_server_image_push

@@ -223,6 +223,228 @@ class TestMigrationHelpers(unittest.TestCase):
         mock_status.assert_not_called()
         mock_run_mig.assert_not_called()
 
+    @mock.patch("tools.dev_env.upgrade_dev_env.verify_image_schema_labels")
+    @mock.patch("tools.dev_env.upgrade_dev_env.get_migration_status")
+    def test_verify_schema_version_alignment_success(self, mock_status, mock_verify_labels):
+        mock_status.side_effect = [(3, 3), (1, 1)]
+        config = upgrade_dev_env.UpgradeConfig(
+            project_id="p",
+            deployment_name="d",
+            region="r",
+            environment="dev",
+            namespace="n",
+            config_path="cfg",
+            image_registry="us-docker.pkg.dev/p/xmc",
+            image_tag="v1",
+        )
+        upgrade_dev_env.verify_schema_version_alignment(config)
+        mock_status.assert_has_calls(
+            [
+                mock.call(config, "ess", "xmc-dev", "experiment-db-dev"),
+                mock.call(config, "xid", "xmc-dev", "xids-db-dev"),
+            ]
+        )
+        mock_verify_labels.assert_called_once_with(config, {"ess": 3, "xid": 1})
+
+    @mock.patch("tools.dev_env.upgrade_dev_env.log_error")
+    @mock.patch("tools.dev_env.upgrade_dev_env.get_migration_status")
+    def test_verify_schema_version_alignment_mismatch_cases_exit(self, mock_status, mock_log_err):
+        config = upgrade_dev_env.UpgradeConfig(
+            project_id="p",
+            deployment_name="d",
+            region="r",
+            environment="dev",
+            namespace="n",
+            config_path="cfg",
+            image_registry="us-docker.pkg.dev/p/xmc",
+            image_tag="v1",
+        )
+        cases = (
+            (
+                "ess_behind",
+                [(2, 3)],
+                "ESS database 'experiment-db-dev'",
+                "Apply pending migrations",
+            ),
+            (
+                "xid_behind",
+                [(3, 3), (1, 2)],
+                "XID database 'xids-db-dev'",
+                "Apply pending migrations",
+            ),
+            (
+                "ess_ahead",
+                [(4, 3)],
+                "is ahead of expected repository schema version (3)",
+                "Roll back",
+            ),
+        )
+        for name, statuses, want_db, want_hint in cases:
+            with self.subTest(case=name):
+                mock_log_err.reset_mock()
+                mock_status.side_effect = statuses
+                with self.assertRaises(SystemExit) as cm:
+                    upgrade_dev_env.verify_schema_version_alignment(config)
+                self.assertEqual(cm.exception.code, 1)
+                logged = mock_log_err.call_args[0][0]
+                self.assertIn(want_db, logged)
+                self.assertIn(want_hint, logged)
+
+    @mock.patch("tools.dev_env.upgrade_dev_env.get_migration_status")
+    def test_verify_schema_version_alignment_skips_postgres(self, mock_status):
+        config = upgrade_dev_env.UpgradeConfig(
+            project_id="p",
+            deployment_name="d",
+            region="r",
+            environment="dev",
+            namespace="n",
+            config_path="cfg",
+            image_registry="us-docker.pkg.dev/p/xmc",
+            image_tag="v1",
+            database_backend="postgres",
+        )
+        upgrade_dev_env.verify_schema_version_alignment(config)
+        mock_status.assert_not_called()
+
+    @mock.patch("tools.dev_env.upgrade_dev_env.log_warning")
+    @mock.patch("shutil.which", side_effect=lambda c: "/usr/bin/docker" if c == "docker" else None)
+    @mock.patch("tools.dev_env.upgrade_dev_env.run_command")
+    def test_verify_image_schema_labels_matching_and_unpulled(
+        self, mock_run, _mock_which, mock_warn
+    ):
+        labels_by_ref = {
+            "us-docker.pkg.dev/p/xmc/experiment-state-server-dev:v1": (
+                0,
+                '{"xmc.google.com/ess-schema-version": "3"}\n',
+            ),
+            "us-docker.pkg.dev/p/xmc/health-service-dev:v1": (
+                0,
+                '{"xmc.google.com/ess-schema-version": "3", "xmc.google.com/xid-schema-version": "1"}\n',
+            ),
+        }
+
+        def side_effect(cmd, **_kwargs):
+            code, out = labels_by_ref.get(cmd[3], (1, ""))
+            return subprocess.CompletedProcess(args=cmd, returncode=code, stdout=out, stderr="")
+
+        mock_run.side_effect = side_effect
+        config = upgrade_dev_env.UpgradeConfig(
+            project_id="p",
+            deployment_name="d",
+            region="r",
+            environment="dev",
+            namespace="n",
+            config_path="cfg",
+            image_registry="us-docker.pkg.dev/p/xmc",
+            image_tag="v1",
+        )
+        upgrade_dev_env.verify_image_schema_labels(config, {"ess": 3, "xid": 1})
+        self.assertEqual(mock_run.call_count, len(upgrade_dev_env._SCHEMA_CHECKED_SERVICES))
+        mock_run.assert_any_call(
+            [
+                "docker",
+                "image",
+                "inspect",
+                "us-docker.pkg.dev/p/xmc/experiment-state-server-dev:v1",
+                "--format={{json .Config.Labels}}",
+            ],
+            check=False,
+            capture_output=True,
+            log_on_error=False,
+        )
+        self.assertEqual(mock_warn.call_count, len(upgrade_dev_env._SCHEMA_CHECKED_SERVICES) - 2)
+
+    @mock.patch("tools.dev_env.upgrade_dev_env.log_warning")
+    @mock.patch("shutil.which", return_value=None)
+    @mock.patch("tools.dev_env.upgrade_dev_env.run_command")
+    def test_verify_image_schema_labels_warns_when_no_container_cli(
+        self, mock_run, _mock_which, mock_warn
+    ):
+        config = upgrade_dev_env.UpgradeConfig(
+            project_id="p",
+            deployment_name="d",
+            region="r",
+            environment="dev",
+            namespace="n",
+            config_path="cfg",
+            image_registry="us-docker.pkg.dev/p/xmc",
+            image_tag="v1",
+        )
+        upgrade_dev_env.verify_image_schema_labels(config, {"ess": 3, "xid": 1})
+        mock_run.assert_not_called()
+        mock_warn.assert_called_once()
+
+    @mock.patch("tools.dev_env.upgrade_dev_env.log_error")
+    @mock.patch("shutil.which", side_effect=lambda c: "/usr/bin/podman" if c == "podman" else None)
+    @mock.patch("tools.dev_env.upgrade_dev_env.run_command")
+    def test_verify_image_schema_labels_mismatch_and_missing_label_exit(
+        self, mock_run, _mock_which, mock_log_err
+    ):
+        config = upgrade_dev_env.UpgradeConfig(
+            project_id="p",
+            deployment_name="d",
+            region="r",
+            environment="dev",
+            namespace="n",
+            config_path="cfg",
+            image_registry="us-docker.pkg.dev/p/xmc",
+            image_tag="v1",
+        )
+        for label, stdout_payload, want_text in (
+            ("wrong_version", '{"xmc.google.com/ess-schema-version": "2"}\n', "does not match"),
+            ("missing_label_null", "null\n", "is missing required label"),
+        ):
+            with self.subTest(case=label):
+                mock_log_err.reset_mock()
+                mock_run.return_value = subprocess.CompletedProcess(
+                    args=[], returncode=0, stdout=stdout_payload, stderr=""
+                )
+                with self.assertRaises(SystemExit) as cm:
+                    upgrade_dev_env.verify_image_schema_labels(config, {"ess": 3, "xid": 1})
+                self.assertEqual(cm.exception.code, 1)
+                self.assertEqual(mock_run.call_args[0][0][0], "podman")
+                self.assertIn(want_text, mock_log_err.call_args[0][0])
+
+    @mock.patch("tools.dev_env.upgrade_dev_env.log_error")
+    @mock.patch("shutil.which", side_effect=lambda c: "/usr/bin/docker" if c == "docker" else None)
+    @mock.patch("tools.dev_env.upgrade_dev_env.run_command")
+    def test_verify_image_schema_labels_health_service_second_db_failure(
+        self, mock_run, _mock_which, mock_log_err
+    ):
+        config = upgrade_dev_env.UpgradeConfig(
+            project_id="p",
+            deployment_name="d",
+            region="r",
+            environment="dev",
+            namespace="n",
+            config_path="cfg",
+            image_registry="us-docker.pkg.dev/p/xmc",
+            image_tag="v1",
+        )
+        health_ref = "us-docker.pkg.dev/p/xmc/health-service-dev:v1"
+        for label, payload, want_text in (
+            ("xid_missing", '{"xmc.google.com/ess-schema-version": "3"}\n', "missing required"),
+            (
+                "xid_mismatch",
+                '{"xmc.google.com/ess-schema-version": "3", "xmc.google.com/xid-schema-version": "9"}\n',
+                "does not match",
+            ),
+        ):
+            with self.subTest(case=label):
+                mock_log_err.reset_mock()
+                mock_run.side_effect = lambda cmd, _p=payload, **_kw: subprocess.CompletedProcess(
+                    args=cmd,
+                    returncode=0 if cmd[3] == health_ref else 1,
+                    stdout=_p if cmd[3] == health_ref else "",
+                    stderr="",
+                )
+                with self.assertRaises(SystemExit) as cm:
+                    upgrade_dev_env.verify_image_schema_labels(config, {"ess": 3, "xid": 1})
+                self.assertEqual(cm.exception.code, 1)
+                logged = mock_log_err.call_args[0][0]
+                self.assertIn("xmc.google.com/xid-schema-version", logged)
+                self.assertIn(want_text, logged)
+
 
 class TestDeploymentResolution(unittest.TestCase):
     """Tests Kubernetes deployment name fallback resolution."""
@@ -315,14 +537,26 @@ class TestStepSubprocesses(unittest.TestCase):
         self.assertEqual(mock_run.call_count, 13)
 
     @mock.patch.object(Path, "is_dir", return_value=True)
+    @mock.patch("tools.dev_env.upgrade_dev_env.verify_schema_version_alignment")
     @mock.patch("tools.dev_env.upgrade_dev_env.deploy_component_profile")
     @mock.patch("tools.dev_env.upgrade_dev_env.compile_blueprint")
     @mock.patch("tools.dev_env.upgrade_dev_env.run_command")
-    def test_step_app(self, mock_run, mock_compile, mock_profile, _mock_dir):
+    def test_step_app(self, mock_run, mock_compile, mock_profile, mock_verify_schema, _mock_dir):
         mock_run.return_value = subprocess.CompletedProcess(
             args=[], returncode=0, stdout="", stderr=""
         )
+        order = mock.MagicMock()
+        order.attach_mock(mock_verify_schema, "verify_schema")
+        order.attach_mock(mock_compile, "compile")
+        order.attach_mock(mock_run, "run_cmd")
+        order.attach_mock(mock_profile, "profile")
         upgrade_dev_env.step_app(self.config)
+        self.assertEqual(
+            [c[0] for c in order.mock_calls[:3]],
+            ["verify_schema", "compile", "run_cmd"],
+        )
+        self.assertEqual(order.mock_calls[-1][0], "profile")
+        mock_verify_schema.assert_called_once_with(self.config)
         mock_compile.assert_called_once_with(
             "deploy/ctk_v2/xmanager-cloud-deployment.yaml", "deploy-456"
         )

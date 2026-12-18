@@ -93,4 +93,5 @@ go_binary(
 oci_image_for_service(
     name = "reconciler_image",
     binary = ":reconciler",
+    schema_versions = {"ess": "//internal/storage/spanner/migrations/version:ess_version_txt"},
 )

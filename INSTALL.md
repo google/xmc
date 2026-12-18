@@ -446,6 +446,9 @@ bazel run //cmd/xmc_bridge:xmc_bridge_image_push
 bazel run //internal/storage/postgres/migrations:postgres_migrator_image_push
 ```
 
+> [!IMPORTANT]
+> **Binary-to-Spanner Schema Version Parity**: Database-backed XMC HTTP services with `/readyz` probes (plus `xid-service` via gRPC health checks) compile in the expected migration schema version and enforce exact version parity (`current == expected` and `dirty == false`) before accepting traffic (`health-service` reports schema parity via `GetHealth`), while database-backed service OCI images record `xmc.google.com/ess-schema-version` and/or `xmc.google.com/xid-schema-version` labels. Always apply pending Spanner migrations (Step 3) before rolling out updated workloads (Step 4) so pods pass readiness checks on startup.
+
 #### Step 3: Run Database Schema Migrations
 
 > [!NOTE]

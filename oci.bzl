@@ -61,12 +61,14 @@ def dev_binary_guard_test(name, binary, expect_dev_binary = False):
         data = [":" + query],
     )
 
-def oci_image_for_service(name, binary):
+def oci_image_for_service(name, binary, schema_versions = {}):
     """Defines loadable OCI tarball, push script, and dev-binary guard targets for a service.
 
     Args:
       name: Base name for generated image tarball, push script, and guard test targets.
       binary: Label of the service go_binary target to package.
+      schema_versions: Optional dict mapping database key ("ess", "xid") to a target
+        emitting its expected integer schema version as text.
     """
     dev_binary_guard_test(name = name + "_dev_binary_guard_test", binary = binary)
 
@@ -80,12 +82,29 @@ def oci_image_for_service(name, binary):
         service_name = service_name[:-6]
     service_name = service_name.replace("_", "-")
 
+    srcs = [binary]
+    version_flags = []
+    for db_type in sorted(schema_versions.keys()):
+        if db_type not in ("ess", "xid"):
+            fail("Unsupported schema_versions key %r (expected 'ess' or 'xid')" % db_type)
+        version_target = schema_versions[db_type]
+        srcs.append(version_target)
+        version_flags.append(
+            " --%s-schema-version \"$$(cat $(location %s))\"" % (db_type, version_target),
+        )
+
     # 1. Build the loadable OCI tarball!
     native.genrule(
         name = tarball_target,
-        srcs = [binary],
+        srcs = srcs,
         outs = [tarball_file],
-        cmd = "python3 $(execpath //tools/common:build_oci.py) $< " + binary_name + " " + name + ":latest $@",
+        cmd = (
+            "python3 $(execpath //tools/common:build_oci.py) " +
+            "$(location " + binary + ") " +
+            binary_name + " " +
+            name + ":latest $@" +
+            "".join(version_flags)
+        ),
         tools = ["//tools/common:build_oci.py"],
         visibility = ["//visibility:public"],
     )
@@ -139,7 +158,7 @@ echo "$$LOAD_OUT"
 # Parse loaded image tag
 IMAGE_ID=$$(echo "$$LOAD_OUT" | sed -n 's/^Loaded image: //p')
 if [[ -z "$$IMAGE_ID" ]]; then
-  IMAGE_ID="{service_name}:latest"
+  IMAGE_ID="{name}:latest"
 fi
 
 echo "Tagging image: $$IMAGE_ID -> $${{REPO}}:$${{TAG}}"
@@ -150,6 +169,7 @@ $${{CONTAINER_CMD}} push "$${{REPO}}:$${{TAG}}"
 EOF
 chmod +x $@
 """.format(
+            name = name,
             service_name = service_name,
             tarball_file = tarball_file,
         ),
