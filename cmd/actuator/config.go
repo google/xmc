@@ -54,6 +54,7 @@ type Config struct {
 
 var (
 	port                        string
+	frontendURL                 string
 	createNewNamespaces         bool
 	xmanagerServiceAccount      string
 	audience                    string
@@ -65,7 +66,6 @@ var (
 	metricsEnabled              bool
 	allowPrivilegedContainers   bool
 	allowHostNetwork            bool
-	frontendURL                 string
 	featureFlags                featureflags.Flags
 )
 
@@ -155,11 +155,11 @@ func Load() Config {
 		Port: port,
 		RuntimeConfig: k8sclient.ActuatorRuntimeConfig{
 			CreateNewNamespaces:         createNewNamespaces,
+			FrontendURL:                 resolvedFrontendURL,
 			DefaultExecutionEnvironment: defaultExecutionEnvironment,
 			MetricsEnabled:              metricsEnabled,
 			AllowPrivilegedContainers:   allowPrivilegedContainers,
 			AllowHostNetwork:            allowHostNetwork,
-			FrontendURL:                 resolvedFrontendURL,
 		},
 		Audience:               aud,
 		XManagerServiceAccount: xmanagerServiceAccount,
