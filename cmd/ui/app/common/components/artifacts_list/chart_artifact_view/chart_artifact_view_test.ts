@@ -11,12 +11,12 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 import { TestbedHarnessEnvironment } from '@angular/cdk/testing/testbed';
 import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { of, throwError } from 'rxjs';
+import type { MockedObject } from 'vitest';
 
 import {
   ChartArtifactPayload,
@@ -104,7 +104,7 @@ describe('ChartArtifactView', () => {
   let fixture: ComponentFixture<TestHostComponent>;
   let host: TestHostComponent;
   let harness: ChartArtifactViewHarness;
-  let dashboardServiceSpy: jasmine.SpyObj<DashboardService>;
+  let dashboardServiceSpy: Pick<MockedObject<DashboardService>, 'getChartData'>;
 
   async function setUp(): Promise<void> {
     fixture = TestBed.createComponent(TestHostComponent);
@@ -114,8 +114,10 @@ describe('ChartArtifactView', () => {
   }
 
   beforeEach(async () => {
-    dashboardServiceSpy = jasmine.createSpyObj('DashboardService', ['getChartData']);
-    dashboardServiceSpy.getChartData.and.returnValue(of(MOCK_CHART_DATA));
+    dashboardServiceSpy = {
+      getChartData: vi.fn().mockName('DashboardService.getChartData'),
+    };
+    dashboardServiceSpy.getChartData.mockReturnValue(of(MOCK_CHART_DATA));
 
     await TestBed.configureTestingModule({
       imports: [TestHostComponent, NoopAnimationsModule],
@@ -153,7 +155,7 @@ describe('ChartArtifactView', () => {
         status: 'PROVISIONING',
       }),
     );
-    dashboardServiceSpy.getChartData.calls.reset();
+    dashboardServiceSpy.getChartData.mockClear();
     fixture.detectChanges();
 
     expect(await harness.getNotice()).toContain('still being provisioned');
@@ -217,7 +219,7 @@ describe('ChartArtifactView', () => {
         chart: { name: 'experiments/9001/workUnits/1/charts/empty', xid: 9001, wid: 1, plots: [] },
       }),
     );
-    dashboardServiceSpy.getChartData.calls.reset();
+    dashboardServiceSpy.getChartData.mockClear();
     fixture.detectChanges();
 
     // Nothing would display the response, so the round trip -- and a data engine query per
@@ -237,7 +239,7 @@ describe('ChartArtifactView', () => {
   // against the fallback would pass whether or not the error is ever read. The banner is only
   // reached once loading has finished, so finding it also covers the loading flag clearing.
   it('reports a failed data fetch in an error banner', async () => {
-    dashboardServiceSpy.getChartData.and.returnValue(
+    dashboardServiceSpy.getChartData.mockReturnValue(
       throwError(() => new Error('chart data service is unavailable')),
     );
     await setUp();
@@ -248,7 +250,7 @@ describe('ChartArtifactView', () => {
   });
 
   it('falls back to a generic message when the failure carries none', async () => {
-    dashboardServiceSpy.getChartData.and.returnValue(throwError(() => new Error()));
+    dashboardServiceSpy.getChartData.mockReturnValue(throwError(() => new Error()));
     await setUp();
 
     const banner = await harness.getErrorBanner();
@@ -256,11 +258,11 @@ describe('ChartArtifactView', () => {
   });
 
   it('re-fetches and clears the banner when the retry is taken', async () => {
-    dashboardServiceSpy.getChartData.and.returnValue(throwError(() => new Error('unavailable')));
+    dashboardServiceSpy.getChartData.mockReturnValue(throwError(() => new Error('unavailable')));
     await setUp();
     const banner = await harness.getErrorBanner();
 
-    dashboardServiceSpy.getChartData.and.returnValue(of(MOCK_CHART_DATA));
+    dashboardServiceSpy.getChartData.mockReturnValue(of(MOCK_CHART_DATA));
     await banner!.clickRetry();
 
     expect(dashboardServiceSpy.getChartData).toHaveBeenCalledTimes(2);
@@ -280,9 +282,9 @@ describe('ChartArtifactView', () => {
 
   it('recognises summary boxes by proto JSON name and by enum tag', () => {
     // The numeric tag is what a serializer that did not apply the proto JSON mapping emits.
-    expect(isSummaryBoxPlot({ plotId: 'a', type: PlotType.SUMMARY_BOX })).toBeTrue();
-    expect(isSummaryBoxPlot({ plotId: 'b', type: 1 })).toBeTrue();
-    expect(isSummaryBoxPlot({ plotId: 'c', type: PlotType.SCATTER })).toBeFalse();
-    expect(isSummaryBoxPlot({ plotId: 'd' })).toBeFalse();
+    expect(isSummaryBoxPlot({ plotId: 'a', type: PlotType.SUMMARY_BOX })).toBe(true);
+    expect(isSummaryBoxPlot({ plotId: 'b', type: 1 })).toBe(true);
+    expect(isSummaryBoxPlot({ plotId: 'c', type: PlotType.SCATTER })).toBe(false);
+    expect(isSummaryBoxPlot({ plotId: 'd' })).toBe(false);
   });
 });

@@ -60,10 +60,10 @@ class TestHostComponent {
 
 describe('ResourceAvailabilityComponent', () => {
   const state = cleanState(() => {
-    const resourceService = jasmine.createSpyObj<ResourceService>('ResourceService', [
-      'getClusterQueues',
-    ]);
-    resourceService.getClusterQueues.and.returnValue(of({ queues: [] }));
+    const resourceService = {
+      getClusterQueues: vi.fn().mockName('ResourceService.getClusterQueues'),
+    };
+    resourceService.getClusterQueues.mockReturnValue(of({ queues: [] }));
 
     setupModule({
       imports: [TestHostComponent, NoopAnimationsModule],
@@ -75,25 +75,25 @@ describe('ResourceAvailabilityComponent', () => {
 
   it('should show loading state while fetching cluster queues', async () => {
     const response$ = new Subject<ListClusterQueuesResponse>();
-    state.resourceService.getClusterQueues.and.returnValue(response$.asObservable());
+    state.resourceService.getClusterQueues.mockReturnValue(response$.asObservable());
 
     bootstrap(TestHostComponent);
     await flush();
 
     const harness = await getHarness(ResourceAvailabilityHarness);
-    expect(await harness.isLoading()).toBeTrue();
-    expect(await harness.isRefreshDisabled()).toBeTrue();
+    expect(await harness.isLoading()).toBe(true);
+    expect(await harness.isRefreshDisabled()).toBe(true);
 
     response$.next({ queues: [] });
     response$.complete();
     await flush();
 
-    expect(await harness.isLoading()).toBeFalse();
-    expect(await harness.isEmpty()).toBeTrue();
+    expect(await harness.isLoading()).toBe(false);
+    expect(await harness.isEmpty()).toBe(true);
   });
 
   it('should display empty state when no queues or only cpu/memory resources are returned', async () => {
-    state.resourceService.getClusterQueues.and.returnValue(
+    state.resourceService.getClusterQueues.mockReturnValue(
       of({
         queues: [
           createQueue('cpu-only-queue', [
@@ -109,13 +109,13 @@ describe('ResourceAvailabilityComponent', () => {
     await flush();
 
     const harness = await getHarness(ResourceAvailabilityHarness);
-    expect(await harness.isLoading()).toBeFalse();
-    expect(await harness.isEmpty()).toBeTrue();
-    expect(await harness.hasContent()).toBeFalse();
+    expect(await harness.isLoading()).toBe(false);
+    expect(await harness.isEmpty()).toBe(true);
+    expect(await harness.hasContent()).toBe(false);
   });
 
   it('should render per-accelerator summary cards and accelerator quota table filtered to accelerators and sorted by resourceType then queueName', async () => {
-    state.resourceService.getClusterQueues.and.returnValue(
+    state.resourceService.getClusterQueues.mockReturnValue(
       of({
         queues: [
           createQueue('zeta-h100-queue', [
@@ -147,8 +147,8 @@ describe('ResourceAvailabilityComponent', () => {
     await flush();
 
     const harness = await getHarness(ResourceAvailabilityHarness);
-    expect(await harness.hasContent()).toBeTrue();
-    expect(await harness.isEmpty()).toBeFalse();
+    expect(await harness.hasContent()).toBe(true);
+    expect(await harness.isEmpty()).toBe(false);
 
     const cards = await harness.getAcceleratorCards();
     expect(cards.length).toBe(2);
@@ -197,7 +197,7 @@ describe('ResourceAvailabilityComponent', () => {
   });
 
   it('should clamp negative allocated values to 0 and apply proto3 fallbacks for omitted fields', async () => {
-    state.resourceService.getClusterQueues.and.returnValue(
+    state.resourceService.getClusterQueues.mockReturnValue(
       of({
         queues: [
           {
@@ -243,15 +243,15 @@ describe('ResourceAvailabilityComponent', () => {
   });
 
   it('should format large quota values compactly in KPI cards and table cells with exact hover titles', async () => {
-    state.resourceService.getClusterQueues.and.returnValue(
+    state.resourceService.getClusterQueues.mockReturnValue(
       of({
         queues: [
           createQueue('large-quota-queue', [
             {
               resourceType: 'nvidia.com/gpu: nvidia-h100-80gb',
-              totalCapacity: 100_000_000,
-              freeCapacity: 25_000_000,
-              freeCapacityWithBorrowing: 120_000_000,
+              totalCapacity: 100000000,
+              freeCapacity: 25000000,
+              freeCapacityWithBorrowing: 120000000,
             },
           ]),
         ],
@@ -290,7 +290,7 @@ describe('ResourceAvailabilityComponent', () => {
   });
 
   it('should sort by text and numeric columns with direction toggling and deterministic tie-breaking', async () => {
-    state.resourceService.getClusterQueues.and.returnValue(
+    state.resourceService.getClusterQueues.mockReturnValue(
       of({
         queues: [
           createQueue('b-queue', [
@@ -403,7 +403,7 @@ describe('ResourceAvailabilityComponent', () => {
   });
 
   it('should filter by text query and allow resetting empty filter matches', async () => {
-    state.resourceService.getClusterQueues.and.returnValue(
+    state.resourceService.getClusterQueues.mockReturnValue(
       of({
         queues: [
           createQueue('busy-h100-queue', [
@@ -450,7 +450,7 @@ describe('ResourceAvailabilityComponent', () => {
     // Query with zero matches shows no-matches state while preserving KPI cards.
     await harness.setFilterQuery('nonexistent-accelerator');
     await flush();
-    expect(await harness.hasNoMatches()).toBeTrue();
+    expect(await harness.hasNoMatches()).toBe(true);
     expect((await harness.getTableRows()).length).toBe(0);
     expect((await harness.getAcceleratorCards()).length).toBe(2);
 
@@ -460,8 +460,8 @@ describe('ResourceAvailabilityComponent', () => {
     const cards = await harness.getAcceleratorCards();
     await cards[0].click();
     await flush();
-    expect(await cards[0].isSelected()).toBeTrue();
-    expect(await harness.hasClearFilterButton()).toBeTrue();
+    expect(await cards[0].isSelected()).toBe(true);
+    expect(await harness.hasClearFilterButton()).toBe(true);
     expect((await harness.getTableRows()).length).toBe(2);
 
     await harness.setFilterQuery('borrowable');
@@ -473,14 +473,14 @@ describe('ResourceAvailabilityComponent', () => {
     // Non-matching query while KPI card is selected shows no-matches; Reset filters clears both.
     await harness.setFilterQuery('tpu');
     await flush();
-    expect(await harness.hasNoMatches()).toBeTrue();
+    expect(await harness.hasNoMatches()).toBe(true);
     expect((await harness.getTableRows()).length).toBe(0);
 
     await harness.clickResetFilters();
     await flush();
-    expect(await harness.hasNoMatches()).toBeFalse();
-    expect(await harness.hasClearFilterButton()).toBeFalse();
-    expect(await cards[0].isSelected()).toBeFalse();
+    expect(await harness.hasNoMatches()).toBe(false);
+    expect(await harness.hasClearFilterButton()).toBe(false);
+    expect(await cards[0].isSelected()).toBe(false);
     expect((await harness.getTableRows()).length).toBe(3);
   });
 
@@ -488,15 +488,14 @@ describe('ResourceAvailabilityComponent', () => {
     const first$ = new Subject<ListClusterQueuesResponse>();
     const second$ = new Subject<ListClusterQueuesResponse>();
     const third$ = new Subject<ListClusterQueuesResponse>();
-    state.resourceService.getClusterQueues.and.returnValues(
-      first$.asObservable(),
-      second$.asObservable(),
-      third$.asObservable(),
-    );
+    state.resourceService.getClusterQueues
+      .mockReturnValueOnce(first$.asObservable())
+      .mockReturnValueOnce(second$.asObservable())
+      .mockReturnValueOnce(third$.asObservable());
 
     bootstrap(TestHostComponent);
     await flush();
-    expect(first$.observed).toBeTrue();
+    expect(first$.observed).toBe(true);
 
     // Error on first request must not terminate the outer reload stream.
     first$.error(new Error('first failed'));
@@ -507,18 +506,18 @@ describe('ResourceAvailabilityComponent', () => {
     // Clicking Retry subscribes to second$; emitting an error then retrying again subscribes to third$.
     await harness.clickRetry();
     await flush();
-    expect(second$.observed).toBeTrue();
+    expect(second$.observed).toBe(true);
 
     // Emit on second$ without completing (simulating an open/streaming observable), then click Refresh.
     second$.next({ queues: [createQueue('stale-queue')] });
     await flush();
-    expect(second$.observed).toBeTrue();
+    expect(second$.observed).toBe(true);
 
     await harness.clickRefresh();
     await flush();
     // switchMap must unsubscribe second$ when third$ starts.
-    expect(second$.observed).toBeFalse();
-    expect(third$.observed).toBeTrue();
+    expect(second$.observed).toBe(false);
+    expect(third$.observed).toBe(true);
 
     third$.next({ queues: [createQueue('fresh-queue')] });
     third$.complete();
@@ -527,7 +526,7 @@ describe('ResourceAvailabilityComponent', () => {
   });
 
   it('should display last-updated timestamp after load and inline error banner with retry on failure', async () => {
-    state.resourceService.getClusterQueues.and.returnValue(
+    state.resourceService.getClusterQueues.mockReturnValue(
       throwError(() => new Error('network down')),
     );
 
@@ -537,10 +536,10 @@ describe('ResourceAvailabilityComponent', () => {
     const harness = await getHarness(ResourceAvailabilityHarness);
     expect(await harness.getErrorText()).toContain('Failed to load resource availability.');
     expect(await harness.getLastUpdatedText()).toBeNull();
-    expect(await harness.isEmpty()).toBeFalse();
+    expect(await harness.isEmpty()).toBe(false);
 
     // Retry succeeds and populates timestamp + rows.
-    state.resourceService.getClusterQueues.and.returnValue(of({ queues: [createQueue()] }));
+    state.resourceService.getClusterQueues.mockReturnValue(of({ queues: [createQueue()] }));
     await harness.clickRetry();
     await flush();
 
@@ -549,7 +548,7 @@ describe('ResourceAvailabilityComponent', () => {
     expect((await harness.getTableRows()).length).toBe(1);
 
     // Subsequent refresh error shows banner while preserving already-loaded rows.
-    state.resourceService.getClusterQueues.and.returnValue(
+    state.resourceService.getClusterQueues.mockReturnValue(
       throwError(() => new Error('transient timeout')),
     );
     await harness.clickRefresh();
@@ -560,16 +559,16 @@ describe('ResourceAvailabilityComponent', () => {
   });
 
   it('should refresh availability when refresh button is clicked', async () => {
-    state.resourceService.getClusterQueues.and.returnValue(of({ queues: [createQueue()] }));
+    state.resourceService.getClusterQueues.mockReturnValue(of({ queues: [createQueue()] }));
 
     bootstrap(TestHostComponent);
     await flush();
 
     const harness = await getHarness(ResourceAvailabilityHarness);
-    expect(await harness.isRefreshDisabled()).toBeFalse();
+    expect(await harness.isRefreshDisabled()).toBe(false);
     expect((await harness.getTableRows()).length).toBe(1);
 
-    state.resourceService.getClusterQueues.and.returnValue(
+    state.resourceService.getClusterQueues.mockReturnValue(
       of({
         queues: [createQueue('h100-queue-1'), createQueue('h100-queue-2')],
       }),
@@ -584,21 +583,21 @@ describe('ResourceAvailabilityComponent', () => {
 
   it('should unsubscribe in-flight request when component is destroyed', async () => {
     const response$ = new Subject<ListClusterQueuesResponse>();
-    state.resourceService.getClusterQueues.and.returnValue(response$.asObservable());
+    state.resourceService.getClusterQueues.mockReturnValue(response$.asObservable());
 
     const host = bootstrap(TestHostComponent) as TestHostComponent;
     await flush();
 
-    expect(response$.observed).toBeTrue();
+    expect(response$.observed).toBe(true);
 
     host.show.set(false);
     await flush();
 
-    expect(response$.observed).toBeFalse();
+    expect(response$.observed).toBe(false);
   });
 
   it('should filter table rows when a KPI card is clicked, switch filters across cards, and clear via toggle or clear button', async () => {
-    state.resourceService.getClusterQueues.and.returnValue(
+    state.resourceService.getClusterQueues.mockReturnValue(
       of({
         queues: [
           createQueue('a100-queue', [
@@ -621,18 +620,18 @@ describe('ResourceAvailabilityComponent', () => {
     const harness = await getHarness(ResourceAvailabilityHarness);
     const cards = await harness.getAcceleratorCards();
     expect(cards.length).toBe(2);
-    expect(await cards[0].isSelected()).toBeFalse();
-    expect(await cards[1].isSelected()).toBeFalse();
-    expect(await harness.hasClearFilterButton()).toBeFalse();
+    expect(await cards[0].isSelected()).toBe(false);
+    expect(await cards[1].isSelected()).toBe(false);
+    expect(await harness.hasClearFilterButton()).toBe(false);
     expect((await harness.getTableRows()).length).toBe(3);
 
     // Filter by card 0 (a100)
     await cards[0].click();
     await flush();
 
-    expect(await cards[0].isSelected()).toBeTrue();
-    expect(await cards[1].isSelected()).toBeFalse();
-    expect(await harness.hasClearFilterButton()).toBeTrue();
+    expect(await cards[0].isSelected()).toBe(true);
+    expect(await cards[1].isSelected()).toBe(false);
+    expect(await harness.hasClearFilterButton()).toBe(true);
     const a100Rows = await harness.getTableRows();
     expect(a100Rows.length).toBe(1);
     expect((await a100Rows[0].getCellTexts())[1]).toBe('a100-queue');
@@ -641,9 +640,9 @@ describe('ResourceAvailabilityComponent', () => {
     await cards[1].click();
     await flush();
 
-    expect(await cards[0].isSelected()).toBeFalse();
-    expect(await cards[1].isSelected()).toBeTrue();
-    expect(await harness.hasClearFilterButton()).toBeTrue();
+    expect(await cards[0].isSelected()).toBe(false);
+    expect(await cards[1].isSelected()).toBe(true);
+    expect(await harness.hasClearFilterButton()).toBe(true);
     const h100Rows = await harness.getTableRows();
     expect(h100Rows.length).toBe(2);
     expect((await h100Rows[0].getCellTexts())[1]).toBe('alpha-h100-queue');
@@ -653,8 +652,8 @@ describe('ResourceAvailabilityComponent', () => {
     await cards[1].click();
     await flush();
 
-    expect(await cards[1].isSelected()).toBeFalse();
-    expect(await harness.hasClearFilterButton()).toBeFalse();
+    expect(await cards[1].isSelected()).toBe(false);
+    expect(await harness.hasClearFilterButton()).toBe(false);
     expect((await harness.getTableRows()).length).toBe(3);
 
     // Selecting again and clearing via the clear-filter button restores all rows
@@ -665,13 +664,13 @@ describe('ResourceAvailabilityComponent', () => {
     await harness.clickClearFilter();
     await flush();
 
-    expect(await cards[0].isSelected()).toBeFalse();
-    expect(await harness.hasClearFilterButton()).toBeFalse();
+    expect(await cards[0].isSelected()).toBe(false);
+    expect(await harness.hasClearFilterButton()).toBe(false);
     expect((await harness.getTableRows()).length).toBe(3);
   });
 
   it('should reset accelerator filter on refresh when the selected accelerator disappears', async () => {
-    state.resourceService.getClusterQueues.and.returnValue(
+    state.resourceService.getClusterQueues.mockReturnValue(
       of({
         queues: [
           createQueue('a100-queue', [
@@ -693,10 +692,10 @@ describe('ResourceAvailabilityComponent', () => {
     const cards = await harness.getAcceleratorCards();
     await cards[0].click();
     await flush();
-    expect(await cards[0].isSelected()).toBeTrue();
+    expect(await cards[0].isSelected()).toBe(true);
     expect((await harness.getTableRows()).length).toBe(1);
 
-    state.resourceService.getClusterQueues.and.returnValue(
+    state.resourceService.getClusterQueues.mockReturnValue(
       of({
         queues: [createQueue('h100-queue', [BASE_CAPACITY])],
       }),
@@ -705,10 +704,10 @@ describe('ResourceAvailabilityComponent', () => {
     await harness.clickRefresh();
     await flush();
 
-    expect(await harness.hasClearFilterButton()).toBeFalse();
+    expect(await harness.hasClearFilterButton()).toBe(false);
     const refreshedCards = await harness.getAcceleratorCards();
     expect(refreshedCards.length).toBe(1);
-    expect(await refreshedCards[0].isSelected()).toBeFalse();
+    expect(await refreshedCards[0].isSelected()).toBe(false);
     const refreshedRows = await harness.getTableRows();
     expect(refreshedRows.length).toBe(1);
     expect((await refreshedRows[0].getCellTexts())[1]).toBe('h100-queue');

@@ -28,31 +28,30 @@ import { WorkUnitPage } from './work_unit_page';
 
 describe('WorkUnitPage Component', () => {
   cleanState(() => {
-    const workUnitsService = jasmine.createSpyObj<WorkUnitsService>('WorkUnitsService', [
-      'getWorkUnit',
-      'searchWorkUnits',
-    ]);
-    const experimentService = jasmine.createSpyObj<ExperimentService>('ExperimentService', [
-      'getExperiment',
-    ]);
-    const artifactService = jasmine.createSpyObj<ArtifactService>('ArtifactService', [
-      'listArtifacts',
-    ]);
-    const statusMessageService = jasmine.createSpyObj<StatusMessageService>(
-      'StatusMessageService',
-      ['listStatusMessages'],
-    );
+    const workUnitsService = {
+      getWorkUnit: vi.fn().mockName('WorkUnitsService.getWorkUnit'),
+      searchWorkUnits: vi.fn().mockName('WorkUnitsService.searchWorkUnits'),
+    };
+    const experimentService = {
+      getExperiment: vi.fn().mockName('ExperimentService.getExperiment'),
+    };
+    const artifactService = {
+      listArtifacts: vi.fn().mockName('ArtifactService.listArtifacts'),
+    };
+    const statusMessageService = {
+      listStatusMessages: vi.fn().mockName('StatusMessageService.listStatusMessages'),
+    };
 
-    workUnitsService.getWorkUnit.and.returnValue(
+    workUnitsService.getWorkUnit.mockReturnValue(
       of({ name: 'experiments/123/workUnits/456' }) as unknown as ReturnType<
         WorkUnitsService['getWorkUnit']
       >,
     );
-    experimentService.getExperiment.and.returnValue(
+    experimentService.getExperiment.mockReturnValue(
       of({ name: 'experiments/123' }) as unknown as ReturnType<ExperimentService['getExperiment']>,
     );
-    artifactService.listArtifacts.and.returnValue(of({ artifacts: [] }));
-    statusMessageService.listStatusMessages.and.returnValue(of({ statusMessages: [] }));
+    artifactService.listArtifacts.mockReturnValue(of({ artifacts: [] }));
+    statusMessageService.listStatusMessages.mockReturnValue(of({ statusMessages: [] }));
 
     const mockActivatedRoute = {
       snapshot: {

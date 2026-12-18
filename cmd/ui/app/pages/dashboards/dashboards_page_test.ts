@@ -42,17 +42,19 @@ function mockAddExperimentDialogRef(): MatDialogRef<AddExperimentDialogComponent
 
 describe('DashboardsPage', () => {
   const state = cleanState(() => {
-    const dashboardServiceSpy = jasmine.createSpyObj<DashboardService>('DashboardService', [
-      'getDashboard',
-      'getChartData',
-      'listCharts',
-      'updateDashboard',
-      'createChart',
-    ]);
-    const snackbarServiceSpy = jasmine.createSpyObj<SnackbarService>('SnackbarService', ['open']);
+    const dashboardServiceSpy = {
+      getDashboard: vi.fn().mockName('DashboardService.getDashboard'),
+      getChartData: vi.fn().mockName('DashboardService.getChartData'),
+      listCharts: vi.fn().mockName('DashboardService.listCharts'),
+      updateDashboard: vi.fn().mockName('DashboardService.updateDashboard'),
+      createChart: vi.fn().mockName('DashboardService.createChart'),
+    };
+    const snackbarServiceSpy = {
+      open: vi.fn().mockName('SnackbarService.open'),
+    };
 
-    dashboardServiceSpy.updateDashboard.and.returnValue(of({}));
-    dashboardServiceSpy.createChart.and.returnValue(
+    dashboardServiceSpy.updateDashboard.mockReturnValue(of({}));
+    dashboardServiceSpy.createChart.mockReturnValue(
       of({
         name: 'experiments/234911125/workUnits/1/charts/tuned_v3',
         title: 'VCC tuned_v3',
@@ -60,13 +62,13 @@ describe('DashboardsPage', () => {
         wid: 1,
       }),
     );
-    dashboardServiceSpy.listCharts.and.returnValue(of({ charts: createMockComparisonCharts() }));
-    dashboardServiceSpy.getChartData.and.returnValue(
+    dashboardServiceSpy.listCharts.mockReturnValue(of({ charts: createMockComparisonCharts() }));
+    dashboardServiceSpy.getChartData.mockReturnValue(
       of({
         plotsData: [],
       }),
     );
-    dashboardServiceSpy.getDashboard.and.returnValue(of(createMockComparisonDashboard()));
+    dashboardServiceSpy.getDashboard.mockReturnValue(of(createMockComparisonDashboard()));
 
     setupModule({
       imports: [DashboardsPage, NoopAnimationsModule],
@@ -115,12 +117,12 @@ describe('DashboardsPage', () => {
         plots: [initialPlot],
       },
     ]);
-    spyOn(MatDialog.prototype, 'open').and.returnValue(mockAddExperimentDialogRef());
+    vi.spyOn(MatDialog.prototype, 'open').mockReturnValue(mockAddExperimentDialogRef());
 
     await harness.clickAddExperiment();
 
     expect(MatDialog.prototype.open).toHaveBeenCalled();
-    const requested = state.dashboardServiceSpy.createChart.calls.mostRecent().args[0].chart;
+    const requested = vi.mocked(state.dashboardServiceSpy.createChart).mock.lastCall[0].chart;
     expect(requested.plots).toEqual([initialPlot]);
     expect(requested.plots).not.toBe(pageComponent.charts()[0].plots);
     expect(requested.plots[0]).not.toBe(initialPlot);
@@ -130,12 +132,12 @@ describe('DashboardsPage', () => {
     const pageComponent = bootstrap(DashboardsPage);
     const harness = await getHarness(DashboardsPageHarness);
     pageComponent.charts.set([]);
-    spyOn(MatDialog.prototype, 'open').and.returnValue(mockAddExperimentDialogRef());
+    vi.spyOn(MatDialog.prototype, 'open').mockReturnValue(mockAddExperimentDialogRef());
 
     await harness.clickAddExperiment();
 
     expect(MatDialog.prototype.open).toHaveBeenCalled();
-    expect(state.dashboardServiceSpy.createChart.calls.mostRecent().args[0].chart.plots).toEqual(
+    expect(vi.mocked(state.dashboardServiceSpy.createChart).mock.lastCall[0].chart.plots).toEqual(
       [],
     );
   });
@@ -143,13 +145,13 @@ describe('DashboardsPage', () => {
   it('should persist the comparison chart under its work unit and append the server copy', async () => {
     const pageComponent = bootstrap(DashboardsPage);
     const harness = await getHarness(DashboardsPageHarness);
-    spyOn(MatDialog.prototype, 'open').and.returnValue(mockAddExperimentDialogRef());
+    vi.spyOn(MatDialog.prototype, 'open').mockReturnValue(mockAddExperimentDialogRef());
 
     await harness.clickAddExperiment();
 
     expect(state.dashboardServiceSpy.createChart).toHaveBeenCalledWith({
       parent: 'experiments/234911125/workUnits/1',
-      chart: jasmine.objectContaining({ title: 'VCC tuned_v3', xid: 234911125, wid: 1 }),
+      chart: expect.objectContaining({ title: 'VCC tuned_v3', xid: 234911125, wid: 1 }),
     });
     expect(pageComponent.charts().length).toBe(4);
     expect(pageComponent.charts()[3].name).toBe(
@@ -168,10 +170,10 @@ describe('DashboardsPage', () => {
   });
 
   it('should leave the dashboard untouched when the comparison chart cannot be created', async () => {
-    state.dashboardServiceSpy.createChart.and.returnValue(throwError(() => new Error('boom')));
+    state.dashboardServiceSpy.createChart.mockReturnValue(throwError(() => new Error('boom')));
     const pageComponent = bootstrap(DashboardsPage);
     const harness = await getHarness(DashboardsPageHarness);
-    spyOn(MatDialog.prototype, 'open').and.returnValue(mockAddExperimentDialogRef());
+    vi.spyOn(MatDialog.prototype, 'open').mockReturnValue(mockAddExperimentDialogRef());
 
     await harness.clickAddExperiment();
 
@@ -187,7 +189,7 @@ describe('DashboardsPage', () => {
     const mockDialogRef = {
       afterClosed: () => of(undefined),
     } as MatDialogRef<AddExperimentDialogComponent>;
-    spyOn(TestBed.inject(MatDialog), 'open').and.returnValue(mockDialogRef);
+    vi.spyOn(TestBed.inject(MatDialog), 'open').mockReturnValue(mockDialogRef);
 
     pageComponent.onOpenAddExperiment();
     expect(pageComponent.charts().length).toBe(3);
@@ -199,22 +201,22 @@ describe('DashboardsPage', () => {
       parent: 'dashboards/vcc_comparison',
     });
     expect(pageComponent.charts().length).toBe(3);
-    expect(pageComponent.isLoading()).toBeFalse();
+    expect(pageComponent.isLoading()).toBe(false);
   });
 
   it('should render an empty dashboard and warn when the initial chart load fails', () => {
-    state.dashboardServiceSpy.listCharts.and.returnValue(throwError(() => new Error('boom')));
+    state.dashboardServiceSpy.listCharts.mockReturnValue(throwError(() => new Error('boom')));
     const pageComponent = bootstrap(DashboardsPage);
     expect(pageComponent.charts().length).toBe(0);
-    expect(pageComponent.isLoading()).toBeFalse();
-    expect(pageComponent.dashboardNotFound()).toBeFalse();
+    expect(pageComponent.isLoading()).toBe(false);
+    expect(pageComponent.dashboardNotFound()).toBe(false);
     expect(state.snackbarServiceSpy.open).toHaveBeenCalledWith('Failed to load dashboard charts');
   });
 
   it('should refresh dashboard charts when clicking refresh button', async () => {
     const pageComponent = bootstrap(DashboardsPage);
     const harness = await getHarness(DashboardsPageHarness);
-    state.dashboardServiceSpy.listCharts.and.returnValue(
+    state.dashboardServiceSpy.listCharts.mockReturnValue(
       of({ charts: [{ name: 'charts/refreshed', title: 'Refreshed Chart' }] }),
     );
     await harness.clickRefresh();
@@ -229,37 +231,37 @@ describe('DashboardsPage', () => {
   it('should keep existing charts and warn when refresh fails', async () => {
     const pageComponent = bootstrap(DashboardsPage);
     const harness = await getHarness(DashboardsPageHarness);
-    state.dashboardServiceSpy.listCharts.and.returnValue(throwError(() => new Error('boom')));
+    state.dashboardServiceSpy.listCharts.mockReturnValue(throwError(() => new Error('boom')));
     await harness.clickRefresh();
     expect(pageComponent.charts().length).toBe(3);
     expect(state.snackbarServiceSpy.open).toHaveBeenCalledWith('Failed to refresh dashboard');
   });
 
   it('should show not-found state when dashboard fails to load', async () => {
-    state.dashboardServiceSpy.getDashboard.and.returnValue(
+    state.dashboardServiceSpy.getDashboard.mockReturnValue(
       throwError(() => new Error('Not found')),
     );
     const pageComponent = bootstrap(DashboardsPage);
     const harness = await getHarness(DashboardsPageHarness);
-    expect(await harness.isNotFoundVisible()).toBeTrue();
-    expect(pageComponent.isLoading()).toBeFalse();
+    expect(await harness.isNotFoundVisible()).toBe(true);
+    expect(pageComponent.isLoading()).toBe(false);
   });
 
   it('should show not-found state when no dashboard ID is provided in route', async () => {
     const route = TestBed.inject(ActivatedRoute);
-    spyOn(route.snapshot.paramMap, 'get').and.returnValue(null);
+    vi.spyOn(route.snapshot.paramMap, 'get').mockReturnValue(null);
     bootstrap(DashboardsPage);
     const harness = await getHarness(DashboardsPageHarness);
-    expect(await harness.isNotFoundVisible()).toBeTrue();
+    expect(await harness.isNotFoundVisible()).toBe(true);
   });
 
   it('should display not-found state when dashboard ID does not exist', () => {
-    state.dashboardServiceSpy.getDashboard.and.returnValue(
+    state.dashboardServiceSpy.getDashboard.mockReturnValue(
       throwError(() => new Error('Not found')),
     );
     const comp = bootstrap(DashboardsPage);
     comp.loadDashboard('dashboards/unknown_id');
-    expect(comp.dashboardNotFound()).toBeTrue();
+    expect(comp.dashboardNotFound()).toBe(true);
   });
 
   it('should remove chart from comparison', () => {
@@ -273,7 +275,7 @@ describe('DashboardsPage', () => {
   describe('onShare', () => {
     it('should open success snackbar when clipboard copy succeeds', async () => {
       const clipboard = TestBed.inject(Clipboard);
-      spyOn(clipboard, 'copy').and.returnValue(true);
+      vi.spyOn(clipboard, 'copy').mockReturnValue(true);
       bootstrap(DashboardsPage);
       const harness = await getHarness(DashboardsPageHarness);
 
@@ -287,7 +289,7 @@ describe('DashboardsPage', () => {
 
     it('should open error snackbar when clipboard copy fails', async () => {
       const clipboard = TestBed.inject(Clipboard);
-      spyOn(clipboard, 'copy').and.returnValue(false);
+      vi.spyOn(clipboard, 'copy').mockReturnValue(false);
       bootstrap(DashboardsPage);
       const harness = await getHarness(DashboardsPageHarness);
 
@@ -303,7 +305,7 @@ describe('DashboardsPage', () => {
   it('should persist dashboard update when removing a chart and autosave is enabled', () => {
     const pageComponent = bootstrap(DashboardsPage);
     pageComponent.loadDashboard('dashboards/vcc_comparison');
-    state.dashboardServiceSpy.updateDashboard.calls.reset();
+    state.dashboardServiceSpy.updateDashboard.mockClear();
 
     const grid = getDebugEl(DashboardGridComponent).componentInstance as DashboardGridComponent;
     grid.removeChart.emit('experiments/234911124/charts/tuned_v2');

@@ -28,6 +28,7 @@ import {
   getHarness,
   setupModule,
   setupObservableMatchers,
+  useAutoTick,
 } from 'app/testing/test';
 
 import {
@@ -47,6 +48,7 @@ class TestHostComponent {}
 
 describe('ResourceDashboard Container', () => {
   beforeAll(setupObservableMatchers);
+  useAutoTick();
 
   const mockGpuQueue: QueueOverview = {
     queueName: 'gpu-cluster-queue',
@@ -72,16 +74,16 @@ describe('ResourceDashboard Container', () => {
 
   const state = cleanState(() => {
     window.localStorage.removeItem(JOBS_FULL_WIDTH_STORAGE_KEY);
-    const resourceService = jasmine.createSpyObj<ResourceService>('ResourceService', [
-      'getClusterQueues',
-      'getQueueJobs',
-      'getQueueSecondaryData',
-    ]);
-    resourceService.getClusterQueues.and.returnValue(
+    const resourceService = {
+      getClusterQueues: vi.fn().mockName('ResourceService.getClusterQueues'),
+      getQueueJobs: vi.fn().mockName('ResourceService.getQueueJobs'),
+      getQueueSecondaryData: vi.fn().mockName('ResourceService.getQueueSecondaryData'),
+    };
+    resourceService.getClusterQueues.mockReturnValue(
       of({ queues: [mockGpuQueue, mockCpuQueue] } as ListClusterQueuesResponse),
     );
-    resourceService.getQueueJobs.and.returnValue(of({ jobs: [], totalQueueSize: 0 }));
-    resourceService.getQueueSecondaryData.and.returnValue(of({ queuePredictability: {} }));
+    resourceService.getQueueJobs.mockReturnValue(of({ jobs: [], totalQueueSize: 0 }));
+    resourceService.getQueueSecondaryData.mockReturnValue(of({ queuePredictability: {} }));
 
     let rodResourceAvailabilityScreenEnabled = false;
     const featureFlagService = {
@@ -202,7 +204,7 @@ describe('ResourceDashboard Container', () => {
     await flush();
 
     expect(await queueListHarness.getQueueCardCount()).toBe(0);
-    expect(await queueListHarness.isEmpty()).toBeTrue();
+    expect(await queueListHarness.isEmpty()).toBe(true);
   });
 
   it('should hide Resource availability tab when rod_resource_availability_screen is disabled', async () => {
@@ -225,33 +227,33 @@ describe('ResourceDashboard Container', () => {
     expect(await queueListHarness.getQueueCardCount()).toBe(2);
 
     const tabsHarness = await dashboard.getSubnavTabs();
-    expect(await tabsHarness.isTabActive(0)).toBeTrue();
-    expect(await tabsHarness.isTabActive(1)).toBeFalse();
+    expect(await tabsHarness.isTabActive(0)).toBe(true);
+    expect(await tabsHarness.isTabActive(1)).toBe(false);
 
     await tabsHarness.clickTab(1);
     await flush();
 
-    expect(await tabsHarness.isTabActive(0)).toBeFalse();
-    expect(await tabsHarness.isTabActive(1)).toBeTrue();
+    expect(await tabsHarness.isTabActive(0)).toBe(false);
+    expect(await tabsHarness.isTabActive(1)).toBe(true);
     expect(await dashboard.getQueueList()).toBeNull();
     expect(await dashboard.getQueueJobsTable()).toBeNull();
     const availability = await dashboard.getResourceAvailability();
     expect(availability).not.toBeNull();
-    expect(await availability!.hasContent()).toBeTrue();
+    expect(await availability!.hasContent()).toBe(true);
     expect((await availability!.getTableRows()).length).toBe(1);
 
     await tabsHarness.clickTab(0);
     await flush();
 
-    expect(await tabsHarness.isTabActive(0)).toBeTrue();
-    expect(await tabsHarness.isTabActive(1)).toBeFalse();
+    expect(await tabsHarness.isTabActive(0)).toBe(true);
+    expect(await tabsHarness.isTabActive(1)).toBe(false);
     const restoredQueueList = (await dashboard.getQueueList())!;
     expect(await restoredQueueList.getQueueCardCount()).toBe(2);
     expect(await dashboard.getQueueJobsTable()).not.toBeNull();
   });
 
   it('should update the per-user allocation bar when the dominant resource changes in the picker', async () => {
-    state.resourceService.getQueueJobs.and.returnValue(
+    state.resourceService.getQueueJobs.mockReturnValue(
       of({
         jobs: [],
         totalQueueSize: 0,
@@ -291,11 +293,11 @@ describe('ResourceDashboard Container', () => {
     const queueListHarness = (await dashboard.getQueueList())!;
     const card1 = await queueListHarness.getQueueCard(1);
 
-    expect(await card1.isSelected()).toBeFalse();
+    expect(await card1.isSelected()).toBe(false);
     await card1.click();
     await flush();
 
-    expect(await card1.isSelected()).toBeTrue();
+    expect(await card1.isSelected()).toBe(true);
   });
 
   it('should synthesize generic parent in dropdown and match specific compound queue when selected', async () => {
@@ -309,7 +311,7 @@ describe('ResourceDashboard Container', () => {
         },
       ],
     };
-    state.resourceService.getClusterQueues.and.returnValue(
+    state.resourceService.getClusterQueues.mockReturnValue(
       of({ queues: [mockA100Queue, mockCpuQueue] } as ListClusterQueuesResponse),
     );
 
@@ -357,8 +359,8 @@ describe('ResourceDashboard Container', () => {
     await flush();
 
     const dashboard = await getHarness(ResourceDashboardHarness);
-    expect(await dashboard.isSplitContainerFullWidth()).toBeFalse();
-    expect(readJobsFullWidthPreference()).toBeFalse();
+    expect(await dashboard.isSplitContainerFullWidth()).toBe(false);
+    expect(readJobsFullWidthPreference()).toBe(false);
 
     const { left } = (await dashboard.getSplitContainerDimensions())!;
     const divider = (await dashboard.getResizeDivider())!;
@@ -375,16 +377,16 @@ describe('ResourceDashboard Container', () => {
     expect(toggleBtn).not.toBeNull();
     expect(await toggleBtn.getText()).toContain('View in full width');
     expect(await dashboard.getFullWidthToggleIconName()).toBe('fullscreen');
-    expect(await dashboard.isFullWidthToggleActive()).toBeFalse();
+    expect(await dashboard.isFullWidthToggleActive()).toBe(false);
 
     await toggleBtn.click();
     await flush();
 
-    expect(await dashboard.isSplitContainerFullWidth()).toBeTrue();
-    expect(readJobsFullWidthPreference()).toBeTrue();
+    expect(await dashboard.isSplitContainerFullWidth()).toBe(true);
+    expect(readJobsFullWidthPreference()).toBe(true);
     expect(await toggleBtn.getText()).toContain('Exit full width');
     expect(await dashboard.getFullWidthToggleIconName()).toBe('fullscreen_exit');
-    expect(await dashboard.isFullWidthToggleActive()).toBeTrue();
+    expect(await dashboard.isFullWidthToggleActive()).toBe(true);
     expect(await dashboard.getQueueList()).not.toBeNull();
     expect(await dashboard.getQueueJobsTable()).not.toBeNull();
 
@@ -405,11 +407,11 @@ describe('ResourceDashboard Container', () => {
     await toggleBtn.click();
     await flush();
 
-    expect(await dashboard.isSplitContainerFullWidth()).toBeFalse();
-    expect(readJobsFullWidthPreference()).toBeFalse();
+    expect(await dashboard.isSplitContainerFullWidth()).toBe(false);
+    expect(readJobsFullWidthPreference()).toBe(false);
     expect(await toggleBtn.getText()).toContain('View in full width');
     expect(await dashboard.getFullWidthToggleIconName()).toBe('fullscreen');
-    expect(await dashboard.isFullWidthToggleActive()).toBeFalse();
+    expect(await dashboard.isFullWidthToggleActive()).toBe(false);
     expect(await dashboard.getResizeDivider()).not.toBeNull();
     expect(await dashboard.getLeftPaneStyle()).toContain('20%');
     expect(await dashboard.getRightPaneStyle()).toContain('80%');
@@ -422,12 +424,12 @@ describe('ResourceDashboard Container', () => {
     await flush();
 
     const dashboard = await getHarness(ResourceDashboardHarness);
-    expect(await dashboard.isSplitContainerFullWidth()).toBeTrue();
+    expect(await dashboard.isSplitContainerFullWidth()).toBe(true);
 
     const toggleBtn = (await dashboard.getFullWidthToggleBtn())!;
     expect(await toggleBtn.getText()).toContain('Exit full width');
     expect(await dashboard.getFullWidthToggleIconName()).toBe('fullscreen_exit');
-    expect(await dashboard.isFullWidthToggleActive()).toBeTrue();
+    expect(await dashboard.isFullWidthToggleActive()).toBe(true);
   });
 
   it('should preserve full-width mode across Smart Resource Finder searches and tab switches', async () => {
@@ -440,13 +442,13 @@ describe('ResourceDashboard Container', () => {
 
     await toggleBtn.click();
     await flush();
-    expect(await dashboard.isSplitContainerFullWidth()).toBeTrue();
+    expect(await dashboard.isSplitContainerFullWidth()).toBe(true);
 
     const finderHarness = (await dashboard.getSmartResourceFinder())!;
     await finderHarness.setAmountValue('100');
     await flush();
-    expect(await dashboard.isSplitContainerFullWidth()).toBeTrue();
-    expect(readJobsFullWidthPreference()).toBeTrue();
+    expect(await dashboard.isSplitContainerFullWidth()).toBe(true);
+    expect(readJobsFullWidthPreference()).toBe(true);
 
     const tabsHarness = await dashboard.getSubnavTabs();
     await tabsHarness.clickTab(1);
@@ -454,7 +456,7 @@ describe('ResourceDashboard Container', () => {
     await tabsHarness.clickTab(0);
     await flush();
 
-    expect(await dashboard.isSplitContainerFullWidth()).toBeTrue();
-    expect(readJobsFullWidthPreference()).toBeTrue();
+    expect(await dashboard.isSplitContainerFullWidth()).toBe(true);
+    expect(readJobsFullWidthPreference()).toBe(true);
   });
 });

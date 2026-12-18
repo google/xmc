@@ -37,10 +37,10 @@ describe('SidePanel Component', () => {
   });
 
   const state = cleanState(async () => {
-    const mockExperimentService = jasmine.createSpyObj<ExperimentService>('ExperimentService', [
-      'getExperiment',
-    ]);
-    mockExperimentService.getExperiment.and.returnValue(of(EXPERIMENT_1));
+    const mockExperimentService = {
+      getExperiment: vi.fn().mockName('ExperimentService.getExperiment'),
+    };
+    mockExperimentService.getExperiment.mockReturnValue(of(EXPERIMENT_1));
 
     setupModule({
       imports: [SidePanel, NoopAnimationsModule],
@@ -63,7 +63,7 @@ describe('SidePanel Component', () => {
 
   it('should have the sidenav closed by default', async () => {
     const sidenavHarness = await getHarness(MatSidenavHarness);
-    expect(await sidenavHarness.isOpen()).toBeFalse();
+    expect(await sidenavHarness.isOpen()).toBe(false);
   });
 
   it('should open the sidenav and load the edit experiment form when EditExperimentFormData is added to the store', async () => {
@@ -72,8 +72,8 @@ describe('SidePanel Component', () => {
     await flush();
 
     const sidenavHarness = await getHarness(MatSidenavHarness);
-    expect(await sidenavHarness.isOpen()).toBeTrue();
-    expect(hasEl('xmc-edit-experiment-form')).toBeTrue();
+    expect(await sidenavHarness.isOpen()).toBe(true);
+    expect(hasEl('xmc-edit-experiment-form')).toBe(true);
   });
 
   it('should close the sidenav when closeSidePanel is called', async () => {
@@ -85,6 +85,6 @@ describe('SidePanel Component', () => {
     await flush();
 
     const sidenavHarness = await getHarness(MatSidenavHarness);
-    expect(await sidenavHarness.isOpen()).toBeFalse();
+    expect(await sidenavHarness.isOpen()).toBe(false);
   });
 });

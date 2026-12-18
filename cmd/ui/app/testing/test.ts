@@ -14,15 +14,8 @@
 
 import { TestbedHarnessEnvironment } from '@angular/cdk/testing/testbed';
 import { Component } from '@angular/core';
-import { getTestBed, TestBed, TestModuleMetadata } from '@angular/core/testing';
+import { TestBed, TestModuleMetadata } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import {
-  BrowserDynamicTestingModule,
-  platformBrowserDynamicTesting,
-} from '@angular/platform-browser-dynamic/testing';
-
-// 1. Initialize the Angular testing environment.
-getTestBed().initTestEnvironment(BrowserDynamicTestingModule, platformBrowserDynamicTesting());
 
 let currentFixture: any = null;
 
@@ -174,7 +167,7 @@ export async function trigger(el: HTMLElement, eventName: string, eventData?: an
 
 export function bootstrapTemplate(template: string, options?: any): any {
   @Component({
-    template: template,
+    template: '',
     standalone: false,
   })
   class DynamicHostComponent {
@@ -197,16 +190,17 @@ export function bootstrapTemplate(template: string, options?: any): any {
   TestBed.configureTestingModule({
     declarations: [DynamicHostComponent],
   });
+  TestBed.overrideComponent(DynamicHostComponent, { set: { template } });
 
   return bootstrap(DynamicHostComponent);
 }
 
 export function useAutoTick() {
   beforeEach(() => {
-    jasmine.clock().install();
+    vi.useFakeTimers();
   });
   afterEach(() => {
-    jasmine.clock().uninstall();
+    vi.useRealTimers();
   });
 }
 
@@ -219,94 +213,79 @@ export async function markForCheckAndFlush() {
 
 // 10. Define setupObservableMatchers and async matchers
 export function setupObservableMatchers() {
-  jasmine.addAsyncMatchers({
-    toEmit(util: any, customEqualityTesters: any): any {
-      return {
-        compare(actual: any, expected: any): any {
-          return new Promise<any>(async (resolve) => {
-            let emitted = false;
-            let emittedValue: any = undefined;
+  expect.extend({
+    async toEmit(actual: any, expected: any) {
+      let emitted = false;
+      let emittedValue: any = undefined;
 
-            const sub = actual.subscribe({
-              next: (val: any) => {
-                emitted = true;
-                emittedValue = val;
-              },
-            });
-
-            await Promise.resolve();
-            sub.unsubscribe();
-
-            if (!emitted) {
-              resolve({
-                pass: false,
-                message: `Expected Observable to emit ${JSON.stringify(expected)} but it did not emit any value.`,
-              });
-              return;
-            }
-
-            const pass = util.equals(emittedValue, expected, customEqualityTesters);
-            resolve({
-              pass,
-              message: pass
-                ? `Expected Observable not to emit ${JSON.stringify(expected)}`
-                : `Expected Observable to emit ${JSON.stringify(expected)} but it emitted ${JSON.stringify(emittedValue)}`,
-            });
-          });
+      const sub = actual.subscribe({
+        next: (val: any) => {
+          emitted = true;
+          emittedValue = val;
         },
+      });
+
+      await Promise.resolve();
+      sub.unsubscribe();
+
+      if (!emitted) {
+        return {
+          pass: false,
+          message: () =>
+            `Expected Observable to emit ${JSON.stringify(expected)} but it did not emit any value.`,
+        };
+      }
+
+      const pass = this.equals(emittedValue, expected);
+      return {
+        pass,
+        message: () =>
+          pass
+            ? `Expected Observable not to emit ${JSON.stringify(expected)}`
+            : `Expected Observable to emit ${JSON.stringify(expected)} but it emitted ${JSON.stringify(emittedValue)}`,
       };
     },
-    toEmitSequence(util: any, customEqualityTesters: any): any {
-      return {
-        compare(actual: any, expectedSequence: any[]): any {
-          return new Promise<any>(async (resolve) => {
-            const emittedValues: any[] = [];
-            const sub = actual.subscribe({
-              next: (val: any) => {
-                emittedValues.push(val);
-              },
-            });
-
-            await Promise.resolve();
-            sub.unsubscribe();
-
-            const pass = util.equals(emittedValues, expectedSequence, customEqualityTesters);
-            resolve({
-              pass,
-              message: pass
-                ? `Expected Observable not to emit sequence ${JSON.stringify(expectedSequence)}`
-                : `Expected Observable to emit sequence ${JSON.stringify(expectedSequence)} but it emitted ${JSON.stringify(emittedValues)}`,
-            });
-          });
+    async toEmitSequence(actual: any, expectedSequence: any[]) {
+      const emittedValues: any[] = [];
+      const sub = actual.subscribe({
+        next: (val: any) => {
+          emittedValues.push(val);
         },
+      });
+
+      await Promise.resolve();
+      sub.unsubscribe();
+
+      const pass = this.equals(emittedValues, expectedSequence);
+      return {
+        pass,
+        message: () =>
+          pass
+            ? `Expected Observable not to emit sequence ${JSON.stringify(expectedSequence)}`
+            : `Expected Observable to emit sequence ${JSON.stringify(expectedSequence)} but it emitted ${JSON.stringify(emittedValues)}`,
       };
     },
-    toHaveNeverEmitted(_util: any, _customEqualityTesters: any): any {
-      return {
-        compare(actual: any): any {
-          return new Promise<any>(async (resolve) => {
-            let emitted = false;
-            let emittedValue: any = undefined;
+    async toHaveNeverEmitted(actual: any) {
+      let emitted = false;
+      let emittedValue: any = undefined;
 
-            const sub = actual.subscribe({
-              next: (val: any) => {
-                emitted = true;
-                emittedValue = val;
-              },
-            });
-
-            await Promise.resolve();
-            sub.unsubscribe();
-
-            resolve({
-              pass: !emitted,
-              message: !emitted
-                ? `Expected Observable to have emitted a value but it did not.`
-                : `Expected Observable not to have emitted any values but it emitted ${JSON.stringify(emittedValue)}`,
-            });
-          });
+      const sub = actual.subscribe({
+        next: (val: any) => {
+          emitted = true;
+          emittedValue = val;
         },
+      });
+
+      await Promise.resolve();
+      sub.unsubscribe();
+
+      return {
+        pass: !emitted,
+        message: () =>
+          !emitted
+            ? `Expected Observable to have emitted a value but it did not.`
+            : `Expected Observable not to have emitted any values but it emitted ${JSON.stringify(emittedValue)}`,
       };
     },
-  } as any);
+  });
 }

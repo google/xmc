@@ -151,7 +151,7 @@ describe('ConfigEntriesCardComponent', () => {
     const isCollapsed = await harness.isGroupCollapsed(0);
     const collapsedEntries = await harness.getConfigEntries();
 
-    expect(isCollapsed).toBeTrue();
+    expect(isCollapsed).toBe(true);
     expect(collapsedEntries.length).toBe(2);
     expect(collapsedEntries[0]).toEqual({ key: 'port', value: '8080' });
 
@@ -160,7 +160,7 @@ describe('ConfigEntriesCardComponent', () => {
     const isExpanded = !(await harness.isGroupCollapsed(0));
     const expandedEntries = await harness.getConfigEntries();
 
-    expect(isExpanded).toBeTrue();
+    expect(isExpanded).toBe(true);
     expect(expandedEntries.length).toBe(4);
   });
 
@@ -186,7 +186,7 @@ describe('ConfigEntriesCardComponent', () => {
     const entries = await harness.getConfigEntries();
 
     expect(names).toEqual(['Configuration', 'Named Group']);
-    expect(isCollapsed).toBeTrue();
+    expect(isCollapsed).toBe(true);
     expect(entries).toEqual([{ key: 'named.key', value: 'named.value' }]);
   });
 
@@ -197,7 +197,7 @@ describe('ConfigEntriesCardComponent', () => {
     await flush();
 
     const harness = await getHarness(ConfigEntriesCardHarness);
-    expect(await harness.hasErrorBanner()).toBeTrue();
+    expect(await harness.hasErrorBanner()).toBe(true);
     expect(await harness.getErrorBannerText()).toContain('Failed to load configuration entries.');
   });
 
@@ -207,8 +207,8 @@ describe('ConfigEntriesCardComponent', () => {
     await flush();
 
     const harness = await getHarness(ConfigEntriesCardHarness);
-    expect(await harness.hasErrorBanner()).toBeTrue();
-    expect(await harness.hasRetryButton()).toBeTrue();
+    expect(await harness.hasErrorBanner()).toBe(true);
+    expect(await harness.hasRetryButton()).toBe(true);
 
     await harness.clickRetry();
     await flush();
@@ -222,8 +222,8 @@ describe('ConfigEntriesCardComponent', () => {
     await flush();
 
     const harness = await getHarness(ConfigEntriesCardHarness);
-    expect(await harness.hasSpinner()).toBeTrue();
-    expect(await harness.hasErrorBanner()).toBeFalse();
+    expect(await harness.hasSpinner()).toBe(true);
+    expect(await harness.hasErrorBanner()).toBe(false);
   });
 
   it('should collapse and expand identically named groups independently', async () => {
@@ -247,8 +247,8 @@ describe('ConfigEntriesCardComponent', () => {
     await harness.toggleGroup(0);
     await flush();
 
-    expect(await harness.isGroupCollapsed(0)).toBeTrue();
-    expect(await harness.isGroupCollapsed(1)).toBeFalse();
+    expect(await harness.isGroupCollapsed(0)).toBe(true);
+    expect(await harness.isGroupCollapsed(1)).toBe(false);
 
     const entries = await harness.getConfigEntries();
     expect(entries).toEqual([{ key: 'second.key', value: 'second.value' }]);
@@ -257,16 +257,16 @@ describe('ConfigEntriesCardComponent', () => {
     await harness.toggleGroup(1);
     await flush();
 
-    expect(await harness.isGroupCollapsed(0)).toBeTrue();
-    expect(await harness.isGroupCollapsed(1)).toBeTrue();
+    expect(await harness.isGroupCollapsed(0)).toBe(true);
+    expect(await harness.isGroupCollapsed(1)).toBe(true);
     expect(await harness.getConfigEntries()).toEqual([]);
 
     // Expand only the first group back
     await harness.toggleGroup(0);
     await flush();
 
-    expect(await harness.isGroupCollapsed(0)).toBeFalse();
-    expect(await harness.isGroupCollapsed(1)).toBeTrue();
+    expect(await harness.isGroupCollapsed(0)).toBe(false);
+    expect(await harness.isGroupCollapsed(1)).toBe(true);
     expect(await harness.getConfigEntries()).toEqual([{ key: 'first.key', value: 'first.value' }]);
   });
 });

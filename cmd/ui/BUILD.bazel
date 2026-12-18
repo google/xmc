@@ -143,9 +143,7 @@ py_test(
         "*.html",
         "*.json",
         "*.svg",
-    ]) + [
-        "karma.conf.js",
-    ],
+    ]),
     main = "run_ui_tests.py",
     tags = [
         "local",

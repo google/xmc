@@ -75,7 +75,7 @@ describe('HomePage Component', () => {
   });
 
   it('should redirect user to login endpoint when login is called', () => {
-    const openSpy = spyOn(window, 'open').and.stub();
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
 
     const comp = bootstrap(HomePage);
     comp.login();

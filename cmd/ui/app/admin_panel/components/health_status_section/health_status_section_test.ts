@@ -103,7 +103,7 @@ describe('HealthStatusSectionComponent', () => {
     expect(dependenciesCardItems.length).toBe(1);
     expect(dependenciesCardItems[0]).toContain('db-conn');
     expect(dependenciesCardItems[0]).toContain('Degraded');
-    expect(await cards[1].hasErrorDetails()).toBeTrue();
+    expect(await cards[1].hasErrorDetails()).toBe(true);
     expect(await cards[1].getErrorDetailsText()).toContain('View Error Details');
   });
 
@@ -115,7 +115,7 @@ describe('HealthStatusSectionComponent', () => {
     await harness.clickRefresh();
     await flush();
 
-    expect(host.refreshCalled).toBeTrue();
+    expect(host.refreshCalled).toBe(true);
   });
 
   it('should disable refresh button and show loading text when loading is true', async () => {
@@ -124,7 +124,7 @@ describe('HealthStatusSectionComponent', () => {
     await flush();
 
     const harness = await getHarness(HealthStatusSectionHarness);
-    expect(await harness.isRefreshDisabled()).toBeTrue();
+    expect(await harness.isRefreshDisabled()).toBe(true);
     expect(await harness.getRefreshButtonText()).toContain('Refreshing...');
   });
 
@@ -166,10 +166,10 @@ describe('HealthStatusSectionComponent', () => {
     await flush();
 
     const harness = await getHarness(HealthStatusSectionHarness);
-    expect(await harness.hasSchedulingPauseCard()).toBeTrue();
-    expect(await harness.isSchedulingPauseCardPaused()).toBeFalse();
-    expect(await harness.isPauseToggleChecked()).toBeFalse();
-    expect(await harness.isPauseToggleDisabled()).toBeFalse();
+    expect(await harness.hasSchedulingPauseCard()).toBe(true);
+    expect(await harness.isSchedulingPauseCardPaused()).toBe(false);
+    expect(await harness.isPauseToggleChecked()).toBe(false);
+    expect(await harness.isPauseToggleDisabled()).toBe(false);
   });
 
   it('should render pause scheduling toggle in paused state', async () => {
@@ -178,9 +178,9 @@ describe('HealthStatusSectionComponent', () => {
     await flush();
 
     const harness = await getHarness(HealthStatusSectionHarness);
-    expect(await harness.hasSchedulingPauseCard()).toBeTrue();
-    expect(await harness.isSchedulingPauseCardPaused()).toBeTrue();
-    expect(await harness.isPauseToggleChecked()).toBeTrue();
+    expect(await harness.hasSchedulingPauseCard()).toBe(true);
+    expect(await harness.isSchedulingPauseCardPaused()).toBe(true);
+    expect(await harness.isPauseToggleChecked()).toBe(true);
   });
 
   it('should not render pause scheduling toggle when isPauseSchedulingEnabled is false', async () => {
@@ -190,7 +190,7 @@ describe('HealthStatusSectionComponent', () => {
     await flush();
 
     const harness = await getHarness(HealthStatusSectionHarness);
-    expect(await harness.hasSchedulingPauseCard()).toBeFalse();
+    expect(await harness.hasSchedulingPauseCard()).toBe(false);
   });
 
   it('should open confirmation modal dialog when toggle is clicked with pause warning', async () => {
@@ -199,12 +199,12 @@ describe('HealthStatusSectionComponent', () => {
     await flush();
 
     const harness = await getHarness(HealthStatusSectionHarness);
-    expect(await harness.hasConfirmationModal()).toBeFalse();
+    expect(await harness.hasConfirmationModal()).toBe(false);
 
     await harness.togglePause();
     await flush();
 
-    expect(await harness.hasConfirmationModal()).toBeTrue();
+    expect(await harness.hasConfirmationModal()).toBe(true);
     const msg = await harness.getModalMessageText();
     expect(msg).toContain('Are you sure you want to pause all scheduling?');
     expect(msg).toContain('stop the actuator from interacting with the control plane');
@@ -219,7 +219,7 @@ describe('HealthStatusSectionComponent', () => {
     await harness.togglePause();
     await flush();
 
-    expect(await harness.hasConfirmationModal()).toBeTrue();
+    expect(await harness.hasConfirmationModal()).toBe(true);
     const msg = await harness.getModalMessageText();
     expect(msg).toContain('Are you sure you want to resume all scheduling?');
     expect(msg).toContain('resume normal scheduling operations');
@@ -233,12 +233,12 @@ describe('HealthStatusSectionComponent', () => {
     const harness = await getHarness(HealthStatusSectionHarness);
     await harness.togglePause();
     await flush();
-    expect(await harness.hasConfirmationModal()).toBeTrue();
+    expect(await harness.hasConfirmationModal()).toBe(true);
 
     await harness.clickModalCancel();
     await flush();
 
-    expect(await harness.hasConfirmationModal()).toBeFalse();
+    expect(await harness.hasConfirmationModal()).toBe(false);
     expect(host.lastToggledState).toBeNull();
   });
 
@@ -254,7 +254,7 @@ describe('HealthStatusSectionComponent', () => {
     await harness.clickModalConfirm();
     await flush();
 
-    expect(await harness.hasConfirmationModal()).toBeFalse();
-    expect(host.lastToggledState).toBeTrue();
+    expect(await harness.hasConfirmationModal()).toBe(false);
+    expect(host.lastToggledState).toBe(true);
   });
 });

@@ -131,7 +131,7 @@ describe('AdminPanelPage Component', () => {
 
   it('should not display system observability link if observabilityUrl is missing', async () => {
     const healthService = get(HealthService);
-    spyOn(healthService, 'getHealthStatus').and.returnValue(of(buildHealthStatus()));
+    vi.spyOn(healthService, 'getHealthStatus').mockReturnValue(of(buildHealthStatus()));
 
     bootstrap(AdminPanelPage);
     await flush();
@@ -144,7 +144,7 @@ describe('AdminPanelPage Component', () => {
 
   it('should display error message if health status fails to load', async () => {
     const healthService = get(HealthService);
-    spyOn(healthService, 'getHealthStatus').and.returnValue(
+    vi.spyOn(healthService, 'getHealthStatus').mockReturnValue(
       throwError(() => new Error('Mock error')),
     );
 
@@ -153,14 +153,14 @@ describe('AdminPanelPage Component', () => {
 
     const harness = await getHarness(AdminPanelHarness);
     expect(await harness.getErrorText()).toContain('Failed to load admin panel');
-    expect(await harness.hasPageErrorBanner()).toBeTrue();
+    expect(await harness.hasPageErrorBanner()).toBe(true);
   });
 
   it('should retry loading health status when clicking retry on page error banner', async () => {
     const healthService = get(HealthService);
     let attempts = 0;
     const mockStatus = buildHealthStatus({ components: [] });
-    spyOn(healthService, 'getHealthStatus').and.callFake(() => {
+    vi.spyOn(healthService, 'getHealthStatus').mockImplementation(() => {
       attempts++;
       if (attempts === 1) {
         return throwError(() => new Error('Initial load failed'));
@@ -172,26 +172,25 @@ describe('AdminPanelPage Component', () => {
     await flush();
 
     const harness = await getHarness(AdminPanelHarness);
-    expect(await harness.hasPageErrorBanner()).toBeTrue();
+    expect(await harness.hasPageErrorBanner()).toBe(true);
     expect(await harness.getErrorText()).toContain('Failed to load admin panel.');
 
     await harness.clickPageErrorRetry();
     await flush();
 
     expect(attempts).toBe(2);
-    expect(await harness.hasPageErrorBanner()).toBeFalse();
+    expect(await harness.hasPageErrorBanner()).toBe(false);
     expect(await harness.getHealthStatusSection()).not.toBeNull();
   });
 
   it('should display toast and preserve old health status if subsequent refresh fails', async () => {
     const healthService = get(HealthService);
     const snackbarService = get(SnackbarService);
-    const openSpy = spyOn(snackbarService, 'open');
+    const openSpy = vi.spyOn(snackbarService, 'open').mockReturnValue(undefined);
     const firstStatus = buildHealthStatus({ components: [] });
-    spyOn(healthService, 'getHealthStatus').and.returnValues(
-      of(firstStatus),
-      throwError(() => new Error('Refresh error')),
-    );
+    vi.spyOn(healthService, 'getHealthStatus')
+      .mockReturnValueOnce(of(firstStatus))
+      .mockReturnValueOnce(throwError(() => new Error('Refresh error')));
 
     bootstrap(AdminPanelPage);
     await flush();
@@ -210,19 +209,19 @@ describe('AdminPanelPage Component', () => {
   it('should display progress spinner while loading', async () => {
     const healthService = get(HealthService);
     // Never emit to keep isLoading true
-    spyOn(healthService, 'getHealthStatus').and.returnValue(new Subject<HealthStatusResponse>());
+    vi.spyOn(healthService, 'getHealthStatus').mockReturnValue(new Subject<HealthStatusResponse>());
 
     bootstrap(AdminPanelPage);
     // Flush microtasks without completing observable
     await flush();
 
     const harness = await getHarness(AdminPanelHarness);
-    expect(await harness.hasSpinner()).toBeTrue();
+    expect(await harness.hasSpinner()).toBe(true);
   });
 
   it('should display error banner in config entries card if health configs fail to load', async () => {
     const healthService = get(HealthService);
-    spyOn(healthService, 'getHealthConfigs').and.returnValue(
+    vi.spyOn(healthService, 'getHealthConfigs').mockReturnValue(
       throwError(() => new Error('Configs load failed')),
     );
 
@@ -232,7 +231,7 @@ describe('AdminPanelPage Component', () => {
     const harness = await getHarness(AdminPanelHarness);
     const configEntriesCardHarness = await harness.getConfigEntriesCard();
     expect(configEntriesCardHarness).not.toBeNull();
-    expect(await configEntriesCardHarness!.hasErrorBanner()).toBeTrue();
+    expect(await configEntriesCardHarness!.hasErrorBanner()).toBe(true);
     expect(await configEntriesCardHarness!.getErrorBannerText()).toContain(
       'Failed to load configuration entries.',
     );
@@ -241,7 +240,7 @@ describe('AdminPanelPage Component', () => {
   it('should retry fetching health configs when clicking retry in config entries error banner', async () => {
     const healthService = get(HealthService);
     let attempts = 0;
-    spyOn(healthService, 'getHealthConfigs').and.callFake(() => {
+    vi.spyOn(healthService, 'getHealthConfigs').mockImplementation(() => {
       attempts++;
       if (attempts === 1) {
         return throwError(() => new Error('First attempt failed'));
@@ -262,21 +261,21 @@ describe('AdminPanelPage Component', () => {
     const harness = await getHarness(AdminPanelHarness);
     const cardHarness = await harness.getConfigEntriesCard();
     expect(cardHarness).not.toBeNull();
-    expect(await cardHarness!.hasErrorBanner()).toBeTrue();
-    expect(await cardHarness!.hasRetryButton()).toBeTrue();
+    expect(await cardHarness!.hasErrorBanner()).toBe(true);
+    expect(await cardHarness!.hasRetryButton()).toBe(true);
 
     await cardHarness!.clickRetry();
     await flush();
 
     expect(attempts).toBe(2);
-    expect(await cardHarness!.hasErrorBanner()).toBeFalse();
+    expect(await cardHarness!.hasErrorBanner()).toBe(false);
     expect(await cardHarness!.getGroupDisplayNames()).toEqual(['Retried Config Group']);
   });
 
   it('should not re-fetch configs when refreshing health status', async () => {
     const healthService = get(HealthService);
     let configFetchCount = 0;
-    spyOn(healthService, 'getHealthConfigs').and.callFake(() => {
+    vi.spyOn(healthService, 'getHealthConfigs').mockImplementation(() => {
       configFetchCount++;
       return of({
         configGroups: [
@@ -307,7 +306,7 @@ describe('AdminPanelPage Component', () => {
 
   it('should display N/A for build version in footer when buildVersion is empty or undefined', async () => {
     const healthService = get(HealthService);
-    spyOn(healthService, 'getHealthStatus').and.returnValue(of(buildHealthStatus()));
+    vi.spyOn(healthService, 'getHealthStatus').mockReturnValue(of(buildHealthStatus()));
 
     bootstrap(AdminPanelPage);
     await flush();
@@ -318,7 +317,7 @@ describe('AdminPanelPage Component', () => {
 
   it('should display build version in footer when buildVersion is provided', async () => {
     const healthService = get(HealthService);
-    spyOn(healthService, 'getHealthStatus').and.returnValue(
+    vi.spyOn(healthService, 'getHealthStatus').mockReturnValue(
       of(buildHealthStatus({}, { buildVersion: 'v2026.09.01-prod' })),
     );
 
@@ -331,7 +330,7 @@ describe('AdminPanelPage Component', () => {
 
   it('should not display footer when systemInfo is missing', async () => {
     const healthService = get(HealthService);
-    spyOn(healthService, 'getHealthStatus').and.returnValue(
+    vi.spyOn(healthService, 'getHealthStatus').mockReturnValue(
       of(buildHealthStatus({ systemInfo: undefined })),
     );
 
@@ -349,13 +348,13 @@ describe('AdminPanelPage Component', () => {
     const harness = await getHarness(AdminPanelHarness);
     const healthSection = await harness.getHealthStatusSection();
     expect(healthSection).not.toBeNull();
-    expect(await healthSection!.isSchedulingPauseCardPaused()).toBeFalse();
-    expect(await healthSection!.isPauseToggleChecked()).toBeFalse();
+    expect(await healthSection!.isSchedulingPauseCardPaused()).toBe(false);
+    expect(await healthSection!.isPauseToggleChecked()).toBe(false);
   });
 
   it('should render scheduling pause card in paused state when isSchedulingPaused is true', async () => {
     const healthService = get(HealthService);
-    spyOn(healthService, 'getHealthStatus').and.returnValue(
+    vi.spyOn(healthService, 'getHealthStatus').mockReturnValue(
       of(buildHealthStatus({}, { isSchedulingPaused: true })),
     );
 
@@ -365,15 +364,15 @@ describe('AdminPanelPage Component', () => {
     const harness = await getHarness(AdminPanelHarness);
     const healthSection = await harness.getHealthStatusSection();
     expect(healthSection).not.toBeNull();
-    expect(await healthSection!.isSchedulingPauseCardPaused()).toBeTrue();
-    expect(await healthSection!.isPauseToggleChecked()).toBeTrue();
+    expect(await healthSection!.isSchedulingPauseCardPaused()).toBe(true);
+    expect(await healthSection!.isPauseToggleChecked()).toBe(true);
   });
 
   it('should call pauseScheduling, update scheduling pause state, and open snackbar when pause confirmed', async () => {
     const healthService = get(HealthService);
     const snackbarService = get(SnackbarService);
-    const pauseSpy = spyOn(healthService, 'pauseScheduling').and.callThrough();
-    const snackbarSpy = spyOn(snackbarService, 'open');
+    const pauseSpy = vi.spyOn(healthService, 'pauseScheduling');
+    const snackbarSpy = vi.spyOn(snackbarService, 'open').mockReturnValue(undefined);
 
     bootstrap(AdminPanelPage);
     await flush();
@@ -381,18 +380,18 @@ describe('AdminPanelPage Component', () => {
     const harness = await getHarness(AdminPanelHarness);
     const healthSection = await harness.getHealthStatusSection();
     expect(healthSection).not.toBeNull();
-    expect(await healthSection!.isSchedulingPauseCardPaused()).toBeFalse();
+    expect(await healthSection!.isSchedulingPauseCardPaused()).toBe(false);
 
     await healthSection!.togglePause();
     await flush();
 
-    expect(await healthSection!.hasConfirmationModal()).toBeTrue();
+    expect(await healthSection!.hasConfirmationModal()).toBe(true);
     await healthSection!.clickModalConfirm();
     await flush();
 
     expect(pauseSpy).toHaveBeenCalledTimes(1);
-    expect(await healthSection!.isSchedulingPauseCardPaused()).toBeTrue();
-    expect(await healthSection!.isPauseToggleChecked()).toBeTrue();
+    expect(await healthSection!.isSchedulingPauseCardPaused()).toBe(true);
+    expect(await healthSection!.isPauseToggleChecked()).toBe(true);
     expect(snackbarSpy).toHaveBeenCalledWith('All scheduling has been paused.');
   });
 
@@ -400,8 +399,8 @@ describe('AdminPanelPage Component', () => {
     const healthService = get(HealthService) as MockHealthService;
     healthService.isSchedulingPaused = true;
     const snackbarService = get(SnackbarService);
-    const resumeSpy = spyOn(healthService, 'resumeScheduling').and.callThrough();
-    const snackbarSpy = spyOn(snackbarService, 'open');
+    const resumeSpy = vi.spyOn(healthService, 'resumeScheduling');
+    const snackbarSpy = vi.spyOn(snackbarService, 'open').mockReturnValue(undefined);
 
     bootstrap(AdminPanelPage);
     await flush();
@@ -409,28 +408,28 @@ describe('AdminPanelPage Component', () => {
     const harness = await getHarness(AdminPanelHarness);
     const healthSection = await harness.getHealthStatusSection();
     expect(healthSection).not.toBeNull();
-    expect(await healthSection!.isSchedulingPauseCardPaused()).toBeTrue();
+    expect(await healthSection!.isSchedulingPauseCardPaused()).toBe(true);
 
     await healthSection!.togglePause();
     await flush();
 
-    expect(await healthSection!.hasConfirmationModal()).toBeTrue();
+    expect(await healthSection!.hasConfirmationModal()).toBe(true);
     await healthSection!.clickModalConfirm();
     await flush();
 
     expect(resumeSpy).toHaveBeenCalledTimes(1);
-    expect(await healthSection!.isSchedulingPauseCardPaused()).toBeFalse();
-    expect(await healthSection!.isPauseToggleChecked()).toBeFalse();
+    expect(await healthSection!.isSchedulingPauseCardPaused()).toBe(false);
+    expect(await healthSection!.isPauseToggleChecked()).toBe(false);
     expect(snackbarSpy).toHaveBeenCalledWith('Scheduling has been resumed.');
   });
 
   it('should show error snackbar and not mutate state when pauseScheduling fails', async () => {
     const healthService = get(HealthService);
     const snackbarService = get(SnackbarService);
-    spyOn(healthService, 'pauseScheduling').and.returnValue(
+    vi.spyOn(healthService, 'pauseScheduling').mockReturnValue(
       throwError(() => new Error('Server error')),
     );
-    const snackbarSpy = spyOn(snackbarService, 'open');
+    const snackbarSpy = vi.spyOn(snackbarService, 'open').mockReturnValue(undefined);
 
     bootstrap(AdminPanelPage);
     await flush();
@@ -438,7 +437,7 @@ describe('AdminPanelPage Component', () => {
     const harness = await getHarness(AdminPanelHarness);
     const healthSection = await harness.getHealthStatusSection();
     expect(healthSection).not.toBeNull();
-    expect(await healthSection!.isSchedulingPauseCardPaused()).toBeFalse();
+    expect(await healthSection!.isSchedulingPauseCardPaused()).toBe(false);
 
     await healthSection!.togglePause();
     await flush();
@@ -446,14 +445,14 @@ describe('AdminPanelPage Component', () => {
     await healthSection!.clickModalConfirm();
     await flush();
 
-    expect(await healthSection!.isSchedulingPauseCardPaused()).toBeFalse();
+    expect(await healthSection!.isSchedulingPauseCardPaused()).toBe(false);
     expect(snackbarSpy).toHaveBeenCalledWith('Failed to pause scheduling.');
   });
 
   it('should sync pause state when fresh health status is fetched', async () => {
     const healthService = get(HealthService);
     let pausedOnBackend = false;
-    spyOn(healthService, 'getHealthStatus').and.callFake(() => {
+    vi.spyOn(healthService, 'getHealthStatus').mockImplementation(() => {
       return of(buildHealthStatus({}, { isSchedulingPaused: pausedOnBackend }));
     });
 
@@ -462,22 +461,22 @@ describe('AdminPanelPage Component', () => {
 
     const harness = await getHarness(AdminPanelHarness);
     const healthSection = await harness.getHealthStatusSection();
-    expect(await healthSection!.isSchedulingPauseCardPaused()).toBeFalse();
+    expect(await healthSection!.isSchedulingPauseCardPaused()).toBe(false);
 
     pausedOnBackend = true;
     await healthSection!.clickRefresh();
     await flush();
-    expect(await healthSection!.isSchedulingPauseCardPaused()).toBeTrue();
+    expect(await healthSection!.isSchedulingPauseCardPaused()).toBe(true);
 
     pausedOnBackend = false;
     await healthSection!.clickRefresh();
     await flush();
-    expect(await healthSection!.isSchedulingPauseCardPaused()).toBeFalse();
+    expect(await healthSection!.isSchedulingPauseCardPaused()).toBe(false);
   });
 
   it('should preserve paused state if subsequent refresh fails', async () => {
     const healthService = get(HealthService) as MockHealthService;
-    spyOn(healthService, 'pauseScheduling').and.callThrough();
+    vi.spyOn(healthService, 'pauseScheduling');
 
     bootstrap(AdminPanelPage);
     await flush();
@@ -489,10 +488,10 @@ describe('AdminPanelPage Component', () => {
     await healthSection!.clickModalConfirm();
     await flush();
 
-    expect(await healthSection!.isSchedulingPauseCardPaused()).toBeTrue();
+    expect(await healthSection!.isSchedulingPauseCardPaused()).toBe(true);
 
     // Subsequent refresh fails
-    spyOn(healthService, 'getHealthStatus').and.returnValue(
+    vi.spyOn(healthService, 'getHealthStatus').mockReturnValue(
       throwError(() => new Error('Network error')),
     );
 
@@ -500,13 +499,13 @@ describe('AdminPanelPage Component', () => {
     await flush();
 
     // State preserves paused: true across refresh failures
-    expect(await healthSection!.isSchedulingPauseCardPaused()).toBeTrue();
+    expect(await healthSection!.isSchedulingPauseCardPaused()).toBe(true);
   });
 
   it('should disable toggle while pauseScheduling is in flight', async () => {
     const healthService = get(HealthService);
     const pauseSubject$ = new Subject<void>();
-    spyOn(healthService, 'pauseScheduling').and.returnValue(pauseSubject$);
+    vi.spyOn(healthService, 'pauseScheduling').mockReturnValue(pauseSubject$);
 
     bootstrap(AdminPanelPage);
     await flush();
@@ -514,7 +513,7 @@ describe('AdminPanelPage Component', () => {
     const harness = await getHarness(AdminPanelHarness);
     const healthSection = await harness.getHealthStatusSection();
     const pauseBtn = await healthSection!.getSchedulingPauseButton();
-    expect(await pauseBtn!.isDisabled()).toBeFalse();
+    expect(await pauseBtn!.isDisabled()).toBe(false);
 
     await healthSection!.togglePause();
     await flush();
@@ -522,20 +521,20 @@ describe('AdminPanelPage Component', () => {
     await flush();
 
     // While request is pending, button is disabled
-    expect(await pauseBtn!.isDisabled()).toBeTrue();
+    expect(await pauseBtn!.isDisabled()).toBe(true);
 
     pauseSubject$.next();
     pauseSubject$.complete();
     await flush();
 
-    expect(await pauseBtn!.isDisabled()).toBeFalse();
-    expect(await healthSection!.isSchedulingPauseCardPaused()).toBeTrue();
+    expect(await pauseBtn!.isDisabled()).toBe(false);
+    expect(await healthSection!.isSchedulingPauseCardPaused()).toBe(true);
   });
 
   it('should disable toggle and show warning banner when schedulingPauseError is present', async () => {
     const healthService = get(HealthService);
-    const pauseSpy = spyOn(healthService, 'pauseScheduling');
-    spyOn(healthService, 'getHealthStatus').and.returnValue(
+    const pauseSpy = vi.spyOn(healthService, 'pauseScheduling').mockReturnValue(undefined);
+    vi.spyOn(healthService, 'getHealthStatus').mockReturnValue(
       of(
         buildHealthStatus(
           {},
@@ -552,11 +551,11 @@ describe('AdminPanelPage Component', () => {
     expect(await healthSection!.getErrorBannerText()).toContain(
       'Unable to fetch current pause scheduling state. Please try again.',
     );
-    expect(await healthSection!.isPauseToggleDisabled()).toBeTrue();
+    expect(await healthSection!.isPauseToggleDisabled()).toBe(true);
 
     await healthSection!.togglePause();
     await flush();
-    expect(await healthSection!.hasConfirmationModal()).toBeFalse();
+    expect(await healthSection!.hasConfirmationModal()).toBe(false);
     expect(pauseSpy).not.toHaveBeenCalled();
   });
 });
