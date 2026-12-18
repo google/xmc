@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Command multikueue_dispatcher runs the standalone, Kueue-native External MultiKueue
+// Dispatcher daemon with Lease leader election, health probes, and Prometheus metrics.
 package main
 
 import (
@@ -35,7 +37,10 @@ func runWith(args []string, logOut io.Writer, getConfig func() (*rest.Config, er
 	logger := slog.New(slog.NewJSONHandler(logOut, nil))
 	slog.SetDefault(logger)
 	ctrl.SetLogger(logr.FromSlogHandler(logger.Handler()))
-	fail := func(msg string, err error, code int) int { logger.Error(msg, "error", err); return code }
+	fail := func(msg string, err error, code int) int {
+		logger.Error(msg, "error", err)
+		return code
+	}
 	cfg, err := dispatcher.ParseFlags(args)
 	if errors.Is(err, flag.ErrHelp) {
 		return 0
@@ -66,4 +71,6 @@ func runWith(args []string, logOut io.Writer, getConfig func() (*rest.Config, er
 	return 0
 }
 
-func main() { os.Exit(runWith(os.Args[1:], os.Stderr, ctrl.GetConfig, dispatcher.RuntimeOptions{})) }
+func main() {
+	os.Exit(runWith(os.Args[1:], os.Stderr, ctrl.GetConfig, dispatcher.RuntimeOptions{}))
+}
