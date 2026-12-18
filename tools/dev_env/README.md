@@ -325,6 +325,29 @@ python3 tools/dev_env/dev_env.py upgrade --target gke --config ...
 
 ---
 
+#### 12. `cleanup-gateway` (Cleanup Orphaned Gateway Forwarding Rules)
+Identifies and deletes stale GCP global forwarding rules (`gkegw1-*`) left behind by the GKE Gateway controller that retain `xmc-gateway-static-ip-<environment>` and block `primary` teardown or cluster redeployment.
+
+```bash
+# Preview orphaned forwarding rules without deleting them
+python3 tools/dev_env/dev_env.py cleanup-gateway \
+  --config deploy/ctk_v2/xmanager-cloud-deployment.yaml \
+  --dry-run
+
+# Delete orphaned forwarding rules using explicit project/environment overrides
+python3 tools/dev_env/dev_env.py cleanup-gateway \
+  --project-id <PROJECT_ID> \
+  --environment <ENV_NAME>
+```
+
+##### Options
+- `--config`, `-c`: Path to deployment YAML configuration file.
+- `--project-id`, `-p`: Google Cloud project ID override.
+- `--environment`, `-e`: Target environment override.
+- `--dry-run`: Print orphaned rules that would be deleted without deleting them.
+
+---
+
 ## Helm Deployment Layer (`HelmDeployer`)
 
 The `tools/dev_env/helm_deployer.py` module encapsulates Helm chart rendering, local values generation, and rollout orchestration for the XMC application stack on Kubernetes.

@@ -27,6 +27,7 @@ Before starting the teardown, verify you are operating on the correct environmen
     *   Present a clear plan to the user listing exactly what will be deleted:
         *   **Cloud Spanner**: The instance `xmc-<environment>`, all databases, and **all active backups** (backups must be deleted first to allow instance teardown).
         *   **GKE Cluster**: The GKE cluster and all running applications.
+        *   **GCP Load Balancer**: Orphaned GKE Gateway global forwarding rules (gkegw1-*) holding the static IP.
         *   **VPC Network**: VPC network, subnetworks, routers, and static IPs.
         *   **Local Config / Deployment Directory** (e.g., `ctk-out/<deployment_name>` and Kubeconfig contexts)
     *   Ask for explicit user approval on this plan using the `ask_question` tool before executing any destructive commands.
@@ -66,9 +67,25 @@ Attempt to run the standard Toolkit destroy command:
 ./cluster-toolkit/gcluster destroy ctk-out/<deployment_name> --auto-approve
 ```
 
-Wait until the command completes successfully. If it succeeds, proceed to **Step 3 (Delete Cloud DNS Records)**. If it fails, follow the mitigations in **Section 3 (Mitigations for Teardown Failures)**.
+Wait until the command completes. If it succeeds, `xmc-gateway-static-ip-<environment>` and its forwarding rules were cleaned up cleanly — proceed to **Step 4 (Delete Cloud DNS Records)**. If it fails (for example, if `xmc_gateway_ip` in `primary` cannot be deleted because orphaned `gkegw1-*` forwarding rules still hold it), follow **Section 3 (Mitigations for Teardown Failures)** and **Step 3 (Cleanup Orphaned Gateway Forwarding Rules)** before retrying `gcluster destroy`.
 
-### Step 3: Delete Cloud DNS Records (Mandatory for Automated Setup)
+### Step 3: Cleanup Orphaned Gateway Forwarding Rules (Before `primary` Teardown)
+
+When the GKE cluster is destroyed abruptly (or deleted manually during teardown failure mitigation), the Gateway controller cannot clean up the GCP load balancer forwarding rules it created. Because `xmc-gateway-static-ip-<environment>` is provisioned in the `primary` group, stale `gkegw1-*` rules retain the static IP and block `gcluster destroy` from deleting `xmc_gateway_ip` (as well as future redeployments to the same environment).
+
+Run this **before** `primary` is destroyed (after the GKE cluster/workload teardown, or during Section 3 mitigations before retrying `gcluster destroy`):
+
+1.  Inspect orphaned rules first with `--dry-run` (using your deployment config, e.g., `deploy/ctk_v2/xmanager-cloud-deployment.yaml`, or `-p <project_id> -e <environment>`):
+    ```bash
+    python3 tools/dev_env/dev_env.py cleanup-gateway -c <deployment_config_path> --dry-run
+    ```
+2.  Delete the orphaned `gkegw1-*` global forwarding rules holding the static IP:
+    ```bash
+    python3 tools/dev_env/dev_env.py cleanup-gateway -c <deployment_config_path>
+    ```
+    This command automatically finds the static IP for the environment and deletes any orphaned `gkegw1-*` global forwarding rules holding it.
+
+### Step 4: Delete Cloud DNS Records (Mandatory for Automated Setup)
 
 The automated deployment script (`deploy_dev_env.py`) creates Cloud DNS A records using `gcloud dns` CLI transactions. These are not managed by Terraform. To prevent resource leakage, you must delete them manually after destroying the cluster.
 
@@ -89,7 +106,7 @@ The automated deployment script (`deploy_dev_env.py`) creates Cloud DNS A record
     gcloud dns record-sets delete grpc.<environment>.<domain_name>. --type=A --zone=<dns_zone_name> --project=<dns_project_id> --quiet
     ```
 
-### Step 4: Local Configurations & Files Cleanup
+### Step 5: Local Configurations & Files Cleanup
 
 1.  **Kubeconfig Contexts**: The local kubeconfig will still have the context entry for the deleted cluster. Clean it up:
     ```bash
@@ -123,7 +140,24 @@ If the destroy fails because GKE node pools are stuck deleting (which prevents s
     ```bash
     gcloud container clusters delete xmc-<deployment_name>-<environment> --location=<location> --project=<project_id> --quiet
     ```
-2.  **Retry destroy** skipping both `xmc_app` and `kubernetes_prereqs` (since the cluster is already gone):
+2.  **Clean up any orphaned Gateway forwarding rules** holding the static IP (see **Step 3**):
+    ```bash
+    python3 tools/dev_env/dev_env.py cleanup-gateway -c <deployment_config_path> --dry-run
+    python3 tools/dev_env/dev_env.py cleanup-gateway -c <deployment_config_path>
+    ```
+3.  **Retry destroy** skipping both `xmc_app` and `kubernetes_prereqs` (since the cluster is already gone):
     ```bash
     ./cluster-toolkit/gcluster destroy ctk-out/<deployment_name> --auto-approve --skip xmc_app,kubernetes_prereqs
+    ```
+
+### Scenario C: `xmc_gateway_ip` in `primary` fails to delete (`resourceInUseByAnotherResource`)
+If `gcluster destroy` fails deleting `xmc_gateway_ip` because orphaned `gkegw1-*` global forwarding rules still reference `xmc-gateway-static-ip-<environment>`:
+1.  **Clean up orphaned Gateway forwarding rules** (see **Step 3**):
+    ```bash
+    python3 tools/dev_env/dev_env.py cleanup-gateway -c <deployment_config_path> --dry-run
+    python3 tools/dev_env/dev_env.py cleanup-gateway -c <deployment_config_path>
+    ```
+2.  **Retry destroy**:
+    ```bash
+    ./cluster-toolkit/gcluster destroy ctk-out/<deployment_name> --auto-approve
     ```
