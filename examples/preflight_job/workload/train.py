@@ -115,8 +115,9 @@ def _run_training_loop(jax_mod: Any, features: Any, targets: Any, steps: int) ->
     for step in range(1, steps + 1):
         start = time.monotonic()
         weights, loss = jitted_step(weights, features, targets)
+        loss_value = float(jax_mod.block_until_ready(loss))
         dt = time.monotonic() - start
-        _LOGGER.info("step=%d/%d loss=%.6f step_time_s=%.4f", step, steps, float(loss), dt)
+        _LOGGER.info("step=%d/%d loss=%.6f step_time_s=%.4f", step, steps, loss_value, dt)
 
 
 def run_workload(

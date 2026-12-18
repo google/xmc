@@ -77,6 +77,7 @@ def _make_fake_jax(
 
     fake_jax.value_and_grad.side_effect = _value_and_grad
     fake_jax.numpy.mean.return_value = 0.25
+    fake_jax.block_until_ready.side_effect = lambda value: value
     fake_jax.device_put.side_effect = lambda arr, _sharding: arr
     return fake_jax
 
@@ -215,7 +216,25 @@ class WorkloadRuntimeTest(unittest.TestCase):
         self.assertIn("step=1/2", step_lines[0])
         self.assertIn("step=2/2", step_lines[1])
         self.assertIn("step_time_s=", step_lines[1])
+        self.assertEqual(fake_jax.block_until_ready.call_count, 2)
         fake_jax.sharding.Mesh.assert_not_called()
+
+    def test_step_timing_blocks_until_ready_before_elapsed_time(self) -> None:
+        events: list[str] = []
+        fake_jax = _make_fake_jax(backend="cpu", device_count=1)
+
+        def _fake_block(value: object) -> object:
+            events.append("block_until_ready")
+            return value
+
+        def _fake_monotonic() -> float:
+            events.append("monotonic")
+            return float(len(events))
+
+        fake_jax.block_until_ready.side_effect = _fake_block
+        with mock.patch.object(train.time, "monotonic", side_effect=_fake_monotonic):
+            train.run_workload(fake_jax, _make_args(steps=1), env={})
+        self.assertEqual(events, ["monotonic", "block_until_ready", "monotonic"])
 
     def test_simulate_failure_raises_runtime_error(self) -> None:
         fake_jax = _make_fake_jax(backend="cpu")

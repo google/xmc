@@ -78,6 +78,8 @@ def build_workload_command(no_inline_workload: bool) -> list[str]:
     """Returns container command for inline or image-baked workload execution."""
     if no_inline_workload:
         return ["python3", "-u", "/app/train.py"]
+    if not _WORKLOAD_PATH.is_file():
+        raise FileNotFoundError(f"{_WORKLOAD_PATH} not found; use --no-inline-workload.")
     return ["python3", "-u", "-c", _WORKLOAD_PATH.read_text(encoding="utf-8")]
 
 
@@ -146,6 +148,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     work_unit = build_production_work_unit(args)
     with xm_cloud.create_experiment(experiment_title=args.experiment_title) as experiment:
+        # Direct WorkUnit submission via ESS stub; matches examples/*_job/launch.py.
         stub = experiment._experiment_state_stub  # pylint: disable=protected-access
         parent = experiment.resource_name
         req = ess_api_pb2.CreateWorkUnitRequest(parent=parent, work_unit=work_unit)
