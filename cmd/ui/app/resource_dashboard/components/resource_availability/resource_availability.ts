@@ -247,22 +247,6 @@ export class ResourceAvailabilityComponent implements OnInit, OnDestroy {
     );
   });
 
-  protected readonly stateMessage = computed(() => {
-    if (this.rows().length > 0) return null;
-    if (this.loading()) {
-      return {
-        testId: 'availability-loading',
-        text: 'Loading accelerator quota and availability...',
-      };
-    }
-    return this.errorMessage()
-      ? null
-      : {
-          testId: 'availability-empty',
-          text: 'No accelerator resources found across ClusterQueues.',
-        };
-  });
-
   protected readonly selectedAccelerator = linkedSignal<AcceleratorCardSummary[], string | null>({
     source: this.acceleratorCards,
     computation: (cards, previous) => {

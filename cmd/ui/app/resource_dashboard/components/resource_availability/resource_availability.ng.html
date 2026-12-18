@@ -194,18 +194,17 @@
                 <td class="num-col" [attr.title]="row.freeCapacityWithBorrowing | number">
                   <span class="headroom-cell">
                     <span [class]="row.headroomClass">{{ row.headroomLabel }}</span>
-                    @if (row.headroomIcon) {
-                      <button
-                        type="button"
-                        [class]="'tip-trigger-btn ' + row.headroomClass"
-                        [attr.aria-label]="row.headroomTooltip"
-                        [matTooltip]="row.headroomTooltip"
-                      >
-                        <mat-icon class="tip-icon" aria-hidden="true">{{
-                          row.headroomIcon
-                        }}</mat-icon>
-                      </button>
-                    }
+                    <button
+                      type="button"
+                      [class]="'tip-trigger-btn ' + row.headroomClass"
+                      [hidden]="!row.headroomIcon"
+                      [attr.aria-label]="row.headroomTooltip"
+                      [matTooltip]="row.headroomTooltip"
+                    >
+                      <mat-icon class="tip-icon" aria-hidden="true">{{
+                        row.headroomIcon
+                      }}</mat-icon>
+                    </button>
                   </span>
                 </td>
                 <td class="actions-col">
@@ -242,7 +241,7 @@
         </table>
       </div>
     </div>
-  } @else {
+  } @else if (loading()) {
     <div class="availability-header">
       <button
         class="refresh-btn"
@@ -256,12 +255,25 @@
         Refresh
       </button>
     </div>
-    <div
-      class="state-message"
-      [hidden]="!stateMessage()"
-      [attr.data-testid]="stateMessage()?.testId ?? null"
-    >
-      {{ stateMessage()?.text }}
+    <div class="state-message" data-testid="availability-loading">
+      Loading accelerator quota and availability...
+    </div>
+  } @else if (!errorMessage()) {
+    <div class="availability-header">
+      <button
+        class="refresh-btn"
+        mat-stroked-button
+        type="button"
+        data-testid="availability-refresh-btn"
+        [disabled]="loading()"
+        (click)="loadAvailability()"
+      >
+        <mat-icon aria-hidden="true">refresh</mat-icon>
+        Refresh
+      </button>
+    </div>
+    <div class="state-message" data-testid="availability-empty">
+      No accelerator resources found across ClusterQueues.
     </div>
   }
 </div>
