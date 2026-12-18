@@ -73,9 +73,9 @@ runs:
       uses: 'actions/cache/restore@d4323d4df104b026a6aa633fdb11d772146be0bf' # v4.2.2
       with:
         path: ~/.cache/bazel-disk
-        key: bazel-disk-v2-${{ runner.os }}-${{ github.sha }}
+        key: bazel-disk-v3-${{ runner.os }}-${{ github.sha }}
         restore-keys: |
-          bazel-disk-v2-${{ runner.os }}-
+          bazel-disk-v3-${{ runner.os }}-
 
     - name: 'Check Protobuf Breaking-Change Coverage'
       if: steps.classify.outputs.run_backend == 'true'
@@ -195,12 +195,16 @@ runs:
     - name: 'Prune Bazel Disk Cache'
       if: (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || steps.cache-bazel-disk-restore.outputs.cache-matched-key == '') && steps.classify.outputs.run_backend == 'true' && steps.cache-bazel-disk-restore.outputs.cache-hit != 'true'
       shell: bash
-      # Shut down the Bazel server before archiving and evict oldest-accessed blobs beyond 2 GiB
-      # so the cache stays fast to transfer and does not thrash GitHub's 10 GB repo cache cap.
+      # Shut down the Bazel server before archiving, drop blobs not accessed in >3 days, and
+      # cap uncompressed disk size at 5 GiB (~1-1.5 GB zstd-compressed in Actions cache) so the
+      # full single-build working set (~3 GiB uncompressed) stays 100% warm without thrashing
+      # GitHub's 10 GB repo cache cap.
       run: |
         bazel shutdown || true
         if [[ -d "${HOME}/.cache/bazel-disk" ]]; then
-          max_bytes=$((2 * 1024 * 1024 * 1024))
+          echo "Bazel disk cache before prune: $(du -sh "${HOME}/.cache/bazel-disk" | awk '{print $1}')"
+          find "${HOME}/.cache/bazel-disk" -type f -atime +3 -delete
+          max_bytes=$((5 * 1024 * 1024 * 1024))
           total_bytes="$(du -sb "${HOME}/.cache/bazel-disk" | awk '{print $1}')"
           if [[ "${total_bytes}" -gt "${max_bytes}" ]]; then
             find "${HOME}/.cache/bazel-disk" -type f -printf '%A@ %s %p\n' \
@@ -210,7 +214,7 @@ runs:
                 ' \
               | xargs -r rm -f
           fi
-          du -sh "${HOME}/.cache/bazel-disk"
+          echo "Bazel disk cache after prune: $(du -sh "${HOME}/.cache/bazel-disk" | awk '{print $1}')"
         fi
 
     - name: 'Save Bazel Disk Cache'
@@ -218,7 +222,7 @@ runs:
       if: (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || steps.cache-bazel-disk-restore.outputs.cache-matched-key == '') && steps.classify.outputs.run_backend == 'true' && steps.cache-bazel-disk-restore.outputs.cache-hit != 'true'
       with:
         path: ~/.cache/bazel-disk
-        key: bazel-disk-v2-${{ runner.os }}-${{ github.sha }}
+        key: bazel-disk-v3-${{ runner.os }}-${{ github.sha }}
 
     - name: 'Log Backend Test Skip Summary'
       if: steps.classify.outputs.run_backend != 'true'

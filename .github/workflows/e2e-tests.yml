@@ -141,9 +141,9 @@ jobs:
         uses: 'actions/cache/restore@d4323d4df104b026a6aa633fdb11d772146be0bf' # v4.2.2
         with:
           path: ~/.cache/bazel-disk
-          key: bazel-disk-v2-${{ runner.os }}-${{ github.sha }}
+          key: bazel-disk-v3-${{ runner.os }}-${{ github.sha }}
           restore-keys: |
-            bazel-disk-v2-${{ runner.os }}-
+            bazel-disk-v3-${{ runner.os }}-
 
       - name: 'Configure Bazel Cache Settings'
         run: |
