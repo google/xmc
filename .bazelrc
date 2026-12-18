@@ -13,7 +13,7 @@ build --incompatible_exclude_starlark_flags_from_exec_config=true
 
 # Use official SHA-256-verified prebuilt protoc binaries from @com_google_protobuf
 # instead of compiling ~700 C++ protoc files from source on cold builds.
-build --@com_google_protobuf//bazel/toolchains:prefer_prebuilt_protoc
+build --@com_google_protobuf//bazel/toolchains:prefer_prebuilt_protoc=true
 
 # Configure workspace status command for version stamping
 build --workspace_status_command="python3 tools/common/workspace_status.py"
