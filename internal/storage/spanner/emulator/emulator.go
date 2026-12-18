@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,11 +56,10 @@ const (
 	instanceURI          = "projects/test-project/instances/test-instance"
 	defaultEmulatorHost  = "localhost:9010"
 	dialTimeout          = 2 * time.Second
+	instanceSetupTimeout = 10 * time.Second
 	databaseSetupTimeout = 30 * time.Second
 	cleanupTimeout       = 10 * time.Second
 )
-
-var instanceSetupTimeout = 10 * time.Second
 
 func RandomSuffix() string {
 	b := make([]byte, 4)
@@ -71,7 +71,12 @@ func RandomSuffix() string {
 
 type Options struct{}
 
+var startMu sync.Mutex
+
 func Start(ctx context.Context, opts Options) (*Emulator, error) {
+	startMu.Lock()
+	defer startMu.Unlock()
+
 	addr := os.Getenv("SPANNER_EMULATOR_HOST")
 	unset := addr == ""
 	if unset {

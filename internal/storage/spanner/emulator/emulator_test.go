@@ -264,12 +264,11 @@ func TestCreateInstance_StalledEndpointTimeout(t *testing.T) {
 		}
 	})
 
-	origTimeout := instanceSetupTimeout
-	instanceSetupTimeout = 250 * time.Millisecond
-	t.Cleanup(func() { instanceSetupTimeout = origTimeout })
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
 
 	start := time.Now()
-	err = createInstance(context.Background(), &Emulator{addr: ln.Addr().String()})
+	err = createInstance(ctx, &Emulator{addr: ln.Addr().String()})
 	elapsed := time.Since(start)
 
 	if err == nil {
