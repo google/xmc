@@ -602,8 +602,9 @@ CREATE TABLE PausedTasks (
   ResumptionRunId STRING(64),
   -- TRUE while pending, NULL once processed. Backs the null-filtered PausedTasksUnprocessed index.
   IsPending BOOL AS (IF(ProcessedTime IS NULL, TRUE, NULL)) STORED,
-  -- Expiration time for automatic row pruning via TTL policy (7 days after resolution; NULL while pending).
-  ExpirationTime TIMESTAMP AS (TIMESTAMP_ADD(ProcessedTime, INTERVAL 7 DAY)) STORED,
+  -- Expiration time for automatic row pruning via TTL policy (7 days after resolution, falling back to
+  -- buffering time so rows abandoned by a failed resumption run are still reclaimed).
+  ExpirationTime TIMESTAMP AS (TIMESTAMP_ADD(COALESCE(ProcessedTime, CreateTime), INTERVAL 7 DAY)) STORED,
 ) PRIMARY KEY (BitReversedXid, WorkUnitId, TaskId),
   INTERLEAVE IN PARENT WorkUnits
   ON DELETE CASCADE,
