@@ -268,6 +268,11 @@ message KubernetesJob {
   // injection on the JobSpec. This allows standard Kubernetes backoff retries and absorbs
   // expected non-zero exits (e.g. for worker daemons in multi-component JobSets).
   optional bool disable_pod_failure_policy = 20;
+
+  // Requests cluster-side preemption protection (transparent checkpoint and
+  // restore across Spot or queue preemptions) for this job when enabled on the
+  // target queue. Only supported on single-pod GPU work units.
+  optional bool preemption_protection = 21;
 }
 
 // Represents a volume that can be mounted by containers in a KubernetesJob.
