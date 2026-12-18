@@ -16,6 +16,7 @@ syntax = "proto3";
 package cloud.xmanager.v1;
 
 import "google/api/field_behavior.proto";
+import "xmanager_cloud/experiment_state_server/proto/work_unit.proto";
 
 option go_package = "xmanager_cloud/api/protos/experiment";
 option java_multiple_files = true;
@@ -47,6 +48,17 @@ message StudyConfig {
   // It may exceed max_trial_budget: the effective parallelism never exceeds
   // the remaining budget.
   int32 max_parallel_trials = 6 [(google.api.field_behavior) = REQUIRED];
+
+  // The executable that every trial work unit runs. Must be a JobSet
+  // executable. Its container args_list entries may reference trial
+  // parameters as `${trial.<parameter_id>}`; the placeholders are kept in the
+  // stored work unit and substituted when the work unit's JobSet is built.
+  // When no placeholder is used and the JobSet has a single job, every
+  // parameter is appended to the primary container's arguments as
+  // `--<parameter_id>=<value>`, sorted by parameter ID. A JobSet with more than
+  // one job must use placeholders. Placeholders are allowed only in args_list.
+  // `${input.<name>}` is reserved and not supported yet.
+  Executable trial_template = 7 [(google.api.field_behavior) = OPTIONAL];
 }
 
 // An objective metric of a study.

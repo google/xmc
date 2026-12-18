@@ -10,7 +10,12 @@ metadata:
 rules:
 - apiGroups: ["xmc.dev"]
   resources: ["components"]
-  resourceNames: ["vizier"]
+  resourceNames: ["vizier", "clickhouse"]
+  verbs: ["get"]
+# Reads the ClickHouse password to query trial objectives. A missing Secret means no password.
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames: ["clickhouse-secret"]
   verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

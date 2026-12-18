@@ -53,14 +53,18 @@ func (h *ExperimentHandler) UpdateExperimentLaunchState(ctx context.Context, req
 		return nil, fmt.Errorf("invalid launch state: %v, must be COMPLETED or FAILED: %w", req.GetLaunchState(), grpcerr.ErrInvalidArgument)
 	}
 
-	// 3. Authorize the user to update the experiment.
-	isAuthorized, err := h.checkUserAuthorization(ctx, validator.ConstructXIDName(xid), email, xidmsgpb.XidAcls_WRITER.Enum())
+	// 3. Authorize the user to update the experiment. The study controller may update the launch
+	// state of STUDY experiments.
+	denied := fmt.Errorf("user not authorized to update experiment %s: %w", name, grpcerr.ErrPermissionDenied)
+	viaController, err := h.authorizeUserOrStudyController(ctx, xid, email, xidmsgpb.XidAcls_WRITER, denied)
 	if err != nil {
+		logging.Warn(ctx, "User not authorized to update experiment", "error", err)
 		return nil, err
 	}
-	if !isAuthorized {
-		logging.Warn(ctx, "User not authorized to update experiment", "error", err)
-		return nil, fmt.Errorf("user not authorized to update experiment %s: %w", name, grpcerr.ErrPermissionDenied)
+	if !viaController && req.GetLaunchState() == msgpb.ExperimentStatus_COMPLETED {
+		if err := h.rejectUserStudyCompletion(ctx, xid); err != nil {
+			return nil, err
+		}
 	}
 
 	// 4. Update the experiment status in the storage layer.
@@ -77,7 +81,12 @@ func (h *ExperimentHandler) UpdateExperimentLaunchState(ctx context.Context, req
 	}
 
 	// 5. Retrieve the XID entry from the XID service. This is required to populate the ACLs in the
-	// response.
+	// response. The study controller holds no XID role, so it gets the experiment without ACLs, as
+	// from GetExperiment.
+	if viaController {
+		logging.Info(ctx, "Study controller updated experiment launch state", "launch_state", req.GetLaunchState())
+		return exp, nil
+	}
 	xidEntry, err := h.getXid(ctx, validator.ConstructXIDName(xid))
 	if err != nil {
 		if status.Code(err) == codes.PermissionDenied {

@@ -75,6 +75,18 @@ func (f *fakeExperimentReader) GetExperiment(_ context.Context, name string) (*s
 	return f.exp, nil
 }
 
+func (f *fakeExperimentReader) ListAllWorkUnits(context.Context, string) ([]*spb.WorkUnit, error) {
+	return nil, nil
+}
+
+func (f *fakeExperimentReader) BatchCreateWorkUnits(context.Context, string, []*spb.WorkUnit) error {
+	return nil
+}
+
+func (f *fakeExperimentReader) UpdateExperimentLaunchState(context.Context, string, spb.ExperimentStatus_LaunchState) error {
+	return nil
+}
+
 type fakeStudyEngine struct {
 	calls    int
 	xid      int64
@@ -96,17 +108,41 @@ func (f *fakeStudyEngine) CreateStudy(_ context.Context, xid int64, cfg *spb.Stu
 	return fmt.Sprintf("owners/xmc/studies/study-%d", xid), nil
 }
 
+func (f *fakeStudyEngine) ListTrials(context.Context, int64) ([]study.Trial, error) { return nil, nil }
+
+func (f *fakeStudyEngine) CompleteStudy(context.Context, int64) error { return nil }
+
+func (f *fakeStudyEngine) IsStudyCompleted(context.Context, int64) (bool, error) { return false, nil }
+
+// noObjectives is an ObjectiveReader for studies whose trials never complete.
+type noObjectives struct{}
+
+func (noObjectives) LatestObjective(context.Context, int64, int64, int64, string) (float64, bool, error) {
+	return 0, false, nil
+}
+
+func (f *fakeStudyEngine) SuggestTrials(context.Context, int64, int, string) ([]study.Trial, error) {
+	return nil, nil
+}
+
+func (f *fakeStudyEngine) CompleteTrial(context.Context, int64, string, study.TrialOutcome) error {
+	return nil
+}
+
 func TestNewESSReconciler_RejectsNilDependencies(t *testing.T) {
 	t.Parallel()
 	sched := redisclient.NewFakeClient()
-	if _, err := NewESSReconciler(nil, &fakeStudyEngine{}, sched); err == nil {
-		t.Fatal("NewESSReconciler(nil, engine, sched) error = nil, want error")
+	if _, err := NewESSReconciler(nil, noObjectives{}, &fakeStudyEngine{}, sched); err == nil {
+		t.Fatal("NewESSReconciler(nil, objectives, engine, sched) error = nil, want error")
 	}
-	if _, err := NewESSReconciler(&fakeExperimentReader{}, nil, sched); err == nil {
-		t.Fatal("NewESSReconciler(reader, nil, sched) error = nil, want error")
+	if _, err := NewESSReconciler(&fakeExperimentReader{}, nil, &fakeStudyEngine{}, sched); err == nil {
+		t.Fatal("NewESSReconciler(reader, nil, engine, sched) error = nil, want error")
 	}
-	if _, err := NewESSReconciler(&fakeExperimentReader{}, &fakeStudyEngine{}, nil); err == nil {
-		t.Fatal("NewESSReconciler(reader, engine, nil) error = nil, want error")
+	if _, err := NewESSReconciler(&fakeExperimentReader{}, noObjectives{}, nil, sched); err == nil {
+		t.Fatal("NewESSReconciler(reader, objectives, nil, sched) error = nil, want error")
+	}
+	if _, err := NewESSReconciler(&fakeExperimentReader{}, noObjectives{}, &fakeStudyEngine{}, nil); err == nil {
+		t.Fatal("NewESSReconciler(reader, objectives, engine, nil) error = nil, want error")
 	}
 }
 
@@ -276,7 +312,7 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 					scheduledBeforeCreate = sched.AddDelayedMessageCalls > 0
 				},
 			}
-			reconcile, err := NewESSReconciler(reader, engine, sched)
+			reconcile, err := NewESSReconciler(reader, noObjectives{}, engine, sched)
 			if err != nil {
 				t.Fatalf("NewESSReconciler() error = %v", err)
 			}
@@ -360,7 +396,7 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 		reader := &fakeExperimentReader{err: essErr}
 		sched := redisclient.NewFakeClient()
 		sched.AddDelayedMessageError = schedErr
-		reconcile, err := NewESSReconciler(reader, &fakeStudyEngine{}, sched)
+		reconcile, err := NewESSReconciler(reader, noObjectives{}, &fakeStudyEngine{}, sched)
 		if err != nil {
 			t.Fatalf("NewESSReconciler() error = %v", err)
 		}
@@ -389,7 +425,7 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 				var events []string
 				recSched := &recordingScheduler{inner: sched, onAdd: func() { events = append(events, "schedule") }}
 				lease := &hookLease{onRelease: func() { events = append(events, "release") }}
-				reconcile, err := NewESSReconciler(reader, &fakeStudyEngine{}, recSched)
+				reconcile, err := NewESSReconciler(reader, noObjectives{}, &fakeStudyEngine{}, recSched)
 				if err != nil {
 					t.Fatalf("NewESSReconciler() error = %v", err)
 				}
@@ -431,7 +467,7 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 				if tc.prePending {
 					sched.DelayedMessages["42"] = redisclient.FakeDelayedMessage{Data: `{"experiment":"experiments/42"}`, Delay: 10 * time.Second, DedupKey: "42"}
 				}
-				reconcile, err := NewESSReconciler(reader, &fakeStudyEngine{}, sched)
+				reconcile, err := NewESSReconciler(reader, noObjectives{}, &fakeStudyEngine{}, sched)
 				if err != nil {
 					t.Fatalf("NewESSReconciler() error = %v", err)
 				}
@@ -453,7 +489,7 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 		sched := redisclient.NewFakeClient()
 		sched.AddDelayedMessageError = errors.New("transient pre-arm error")
 		engine := &fakeStudyEngine{}
-		reconcile, err := NewESSReconciler(reader, engine, sched)
+		reconcile, err := NewESSReconciler(reader, noObjectives{}, engine, sched)
 		if err != nil {
 			t.Fatalf("NewESSReconciler() error = %v", err)
 		}
@@ -505,7 +541,7 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 					contendedRes = contendedH.HandleTask(context.Background(), "worker-2", `{"experiment":"experiments/42"}`)
 				},
 			}
-			reconcile, err := NewESSReconciler(reader, engine, recSched)
+			reconcile, err := NewESSReconciler(reader, noObjectives{}, engine, recSched)
 			if err != nil {
 				t.Fatalf("NewESSReconciler() error = %v", err)
 			}
@@ -549,7 +585,7 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 					err:      tc.createErr,
 					onCreate: func() { sched.AddDelayedMessageError = rearmErr },
 				}
-				reconcile, err := NewESSReconciler(reader, engine, sched)
+				reconcile, err := NewESSReconciler(reader, noObjectives{}, engine, sched)
 				if err != nil {
 					t.Fatalf("NewESSReconciler() error = %v", err)
 				}
@@ -575,7 +611,7 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 			err:      fmt.Errorf("%w: SECRET_PAYLOAD", study.ErrInvalidStudyConfig),
 			onCreate: cancel,
 		}
-		reconcile, err := NewESSReconciler(reader, engine, sched)
+		reconcile, err := NewESSReconciler(reader, noObjectives{}, engine, sched)
 		if err != nil {
 			t.Fatalf("NewESSReconciler() error = %v", err)
 		}
@@ -600,7 +636,7 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 		reader := &fakeExperimentReader{exp: activeStudy}
 		engine := &fakeStudyEngine{}
 		sched := redisclient.NewFakeClient()
-		reconcile, err := NewESSReconciler(reader, engine, sched)
+		reconcile, err := NewESSReconciler(reader, noObjectives{}, engine, sched)
 		if err != nil {
 			t.Fatalf("NewESSReconciler() error = %v", err)
 		}

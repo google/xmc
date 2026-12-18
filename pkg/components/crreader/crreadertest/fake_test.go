@@ -143,8 +143,8 @@ func TestFakeSecretReader(t *testing.T) {
 	if _, err := fake.GetSecretValue(ctx, "xmc", "clickhouse-secret", "missing-key"); err == nil {
 		t.Errorf("GetSecretValue(missing-key) succeeded, want error")
 	}
-	if _, err := fake.GetSecretValue(ctx, "xmc", "missing-secret", "clickhouse-password"); err == nil {
-		t.Errorf("GetSecretValue(missing-secret) succeeded, want error")
+	if _, err := fake.GetSecretValue(ctx, "xmc", "missing-secret", "clickhouse-password"); !apierrors.IsNotFound(err) {
+		t.Errorf("GetSecretValue(missing-secret) error = %v, want NotFound", err)
 	}
 	if _, err := (&FakeSecretReader{}).GetSecretValue(ctx, "xmc", "s", "k"); err == nil {
 		t.Errorf("empty FakeSecretReader.GetSecretValue() succeeded, want error")

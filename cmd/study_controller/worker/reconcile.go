@@ -51,11 +51,16 @@ type StudyReconcileScheduler interface {
 }
 
 // NewESSReconciler returns a ReconcileFunc that re-reads each ticked experiment from ESS using
-// reader, gates reconciliation on experiment_type == STUDY and status.active_state == ACTIVE,
-// schedules the next periodic reconcile tick, and idempotently registers active studies in engine.
-func NewESSReconciler(reader ExperimentReader, engine study.StudyEngine, scheduler StudyReconcileScheduler) (ReconcileFunc, error) {
-	if reader == nil {
+// ess, gates reconciliation on experiment_type == STUDY and status.active_state == ACTIVE,
+// schedules the next periodic reconcile tick, idempotently registers active studies in engine, and
+// advances the trials of studies that have a trial_template, reading their objectives through
+// objectives.
+func NewESSReconciler(ess StudyESS, objectives ObjectiveReader, engine study.StudyEngine, scheduler StudyReconcileScheduler) (ReconcileFunc, error) {
+	if ess == nil {
 		return nil, errors.New("experiment reader must not be nil")
+	}
+	if objectives == nil {
+		return nil, errors.New("objective reader must not be nil")
 	}
 	if engine == nil {
 		return nil, errors.New("study engine must not be nil")
@@ -63,9 +68,10 @@ func NewESSReconciler(reader ExperimentReader, engine study.StudyEngine, schedul
 	if scheduler == nil {
 		return nil, errors.New("study reconcile scheduler must not be nil")
 	}
+	loop := trialLoop{ess: ess, engine: engine, outcomes: trialOutcomeReader{objectives: objectives, now: time.Now}}
 	return func(ctx context.Context, xid int64) (time.Duration, error) {
 		name := validator.ConstructExperimentName(xid)
-		exp, err := reader.GetExperiment(ctx, name)
+		exp, err := ess.GetExperiment(ctx, name)
 		if s, ok := status.FromError(err); ok && s.Code() == codes.NotFound {
 			logging.Info(ctx, "Skipping study reconcile tick: experiment not found")
 			return 0, nil
@@ -98,6 +104,16 @@ func NewESSReconciler(reader ExperimentReader, engine study.StudyEngine, schedul
 			"vizier_study", studyName,
 			"launch_state", exp.GetStatus().GetLaunchState().String(),
 			"max_trial_budget", exp.GetStudyConfig().GetMaxTrialBudget())
+		studyCompleted, err := loop.reconcile(ctx, xid, exp)
+		if err != nil {
+			return defaultReconcileTickDelay, fmt.Errorf("reconcile trials of %s: %w", name, err)
+		}
+		if studyCompleted {
+			// The study ends once its work units are terminal, which they are; drop the tick armed
+			// above so the next one does not re-read a finished study.
+			cancelReconcileTick(ctx, scheduler, xid)
+			return 0, nil
+		}
 		return defaultReconcileTickDelay, nil
 	}, nil
 }

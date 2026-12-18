@@ -31,6 +31,7 @@ import (
 
 	"xmanager_cloud/cmd/study_controller/config"
 	"xmanager_cloud/cmd/study_controller/essclient"
+	"xmanager_cloud/cmd/study_controller/objective"
 	"xmanager_cloud/cmd/study_controller/worker"
 	"xmanager_cloud/internal/kubernetes/common/constants"
 	"xmanager_cloud/internal/logging"
@@ -97,12 +98,23 @@ func listenAndServe(ctx context.Context, cfg config.Config) error {
 	}()
 	consumerClient := worker.NewRedisConsumer(cfg.RedisAddr)
 	scheduler := redisclient.NewDelayedPublisherWithClient(consumerClient.Client, constants.RedisStudyReconcileStream)
+	// The objective reader is created with the reconciler, once Vizier is resolved, and closed on
+	// shutdown.
+	var objectives *objective.ClickHouseReader
+	defer func() {
+		if objectives != nil {
+			_ = objectives.Close()
+		}
+	}()
 	newReconciler := func(vc *vizier.Client) (worker.ReconcileFunc, error) {
 		engine, err := vizier.NewEngine(vc)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create Vizier engine: %w", err)
 		}
-		return worker.NewESSReconciler(essClient, engine, scheduler)
+		if objectives, err = newObjectiveReader(cfg.ComponentsNamespace, crreader.NewK8sGetter, crreader.NewK8sSecretReader); err != nil {
+			return nil, err
+		}
+		return worker.NewESSReconciler(essClient, objectives, engine, scheduler)
 	}
 	return serveWithClient(ctx, lis, consumerClient, newReconciler, cfg.ComponentsNamespace, crreader.NewK8sGetter)
 }
@@ -176,6 +188,20 @@ func closeRedisClient(ctx context.Context, client *redisclient.ConsumerClient) {
 	if client != nil && client.Client != nil {
 		_ = client.Close(context.WithoutCancel(ctx))
 	}
+}
+
+// newObjectiveReader returns the reader of trial objectives from the ClickHouse that the clickhouse
+// Component CR in ns describes, with Kubernetes clients from newGetter and newSecrets.
+func newObjectiveReader(ns string, newGetter func() (crreader.Getter, error), newSecrets func() (crreader.SecretReader, error)) (*objective.ClickHouseReader, error) {
+	getter, err := newGetter()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create component getter for ClickHouse: %w", err)
+	}
+	secrets, err := newSecrets()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create secret reader for ClickHouse: %w", err)
+	}
+	return objective.NewClickHouseReader(ns, getter, secrets), nil
 }
 
 func resolveAndDialVizier(ctx context.Context, ns string, newGetter func() (crreader.Getter, error)) (*vizier.Client, error) {

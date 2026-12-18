@@ -50,6 +50,9 @@ EXEMPT_EXAMPLES: tuple[str, ...] = (
     "components",
     # Targets experimental xm_local Lite execution rather than the GKE control plane and Kueue ClusterQueue.
     "xmc_lite_job",
+    # Prototype study example that needs the hpo and vizier components, which the nightly cluster
+    # does not enable.
+    "hpo_rl_chain",
 )
 
 

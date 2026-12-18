@@ -26,6 +26,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"xmanager_cloud/pkg/components/crreader"
 )
 
@@ -74,7 +75,8 @@ type FakeSecretReader struct {
 
 var _ crreader.SecretReader = (*FakeSecretReader)(nil)
 
-// GetSecretValue returns the configured error or looks up key in Secrets["namespace/name"] or Secrets["name"].
+// GetSecretValue returns the configured error or looks up key in Secrets["namespace/name"] or
+// Secrets["name"]. A missing Secret is a Kubernetes NotFound error, as from the API server.
 func (f *FakeSecretReader) GetSecretValue(_ context.Context, namespace, name, key string) (string, error) {
 	if f == nil {
 		return "", fmt.Errorf("secret reader is nil")
@@ -87,7 +89,7 @@ func (f *FakeSecretReader) GetSecretValue(_ context.Context, namespace, name, ke
 	}
 	data := f.lookupSecret(namespace, name)
 	if data == nil {
-		return "", fmt.Errorf("secret %s/%s not found", namespace, name)
+		return "", apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, name)
 	}
 	val, ok := data[key]
 	if !ok {

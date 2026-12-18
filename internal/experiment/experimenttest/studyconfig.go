@@ -51,6 +51,41 @@ func StudyConfig() *essmsgpb.StudyConfig {
 	}
 }
 
+// TrialTemplate returns a new valid two-job trial template for StudyConfig whose args_list
+// placeholders reference every parameter: the "trainer" job gets learning_rate and batch_size,
+// the "eval" job depends on it and gets optimizer and dropout. Derive variants with
+// prototest.Modify.
+func TrialTemplate() *essmsgpb.Executable {
+	return &essmsgpb.Executable{
+		SchedulingConstraints: &essmsgpb.SchedulingConstraints{QueueName: "queue"},
+		Type: &essmsgpb.Executable_Jobset{Jobset: &essmsgpb.JobSetExecutable{Jobs: []*essmsgpb.KubernetesJob{
+			{
+				Name:     "trainer",
+				Replicas: 1,
+				Spec:     trialContainerSpec("--learning_rate=${trial.learning_rate}", "--batch_size=${trial.batch_size}"),
+			},
+			{
+				Name:            "eval",
+				Replicas:        1,
+				Spec:            trialContainerSpec("--optimizer=${trial.optimizer}", "--dropout=${trial.dropout}"),
+				DependencyOrder: &essmsgpb.KubernetesJob_DependencyOrder{JobName: "trainer", JobDependencyState: essmsgpb.KubernetesJob_DependencyOrder_COMPLETED},
+			},
+		}}},
+	}
+}
+
+// trialContainerSpec returns a CPU container spec with argsList.
+func trialContainerSpec(argsList ...string) *essmsgpb.ExecutableSpec {
+	return &essmsgpb.ExecutableSpec{
+		DockerImage: "image",
+		Resources: &essmsgpb.ResourceSet{Resources: &essmsgpb.ResourceSet_CpuResources{CpuResources: &essmsgpb.CpuResources{
+			CpuMillicores: 100,
+			MemoryBytes:   1 << 20,
+		}}},
+		ArgsList: argsList,
+	}
+}
+
 // TrialParameters returns new valid trial parameters for StudyConfig, one value per parameter.
 func TrialParameters() *structpb.Struct {
 	return &structpb.Struct{Fields: map[string]*structpb.Value{

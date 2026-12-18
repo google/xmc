@@ -79,7 +79,7 @@ func validateStudyConfig(cfg *essmsgpb.StudyConfig) error {
 	if cfg.GetMaxParallelTrials() <= 0 {
 		return fmt.Errorf("max_parallel_trials must be positive, got %d: %w", cfg.GetMaxParallelTrials(), grpcerr.ErrInvalidArgument)
 	}
-	return nil
+	return validateTrialTemplate(cfg)
 }
 
 // validateStudyMetrics requires exactly one metric, because studies support a single objective.

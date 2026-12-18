@@ -21,6 +21,7 @@ go_library(
     srcs = [
         "adapter.go",
         "convert.go",
+        "trials.go",
         "vizier.go",
     ],
     importpath = "xmanager_cloud/pkg/study/vizier",
@@ -36,6 +37,8 @@ go_library(
         "@org_golang_google_grpc//credentials/insecure",
         "@org_golang_google_grpc//health/grpc_health_v1",
         "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//types/known/structpb",
     ],
 )
 
@@ -46,6 +49,7 @@ go_test(
         "adapter_test.go",
         "convert_test.go",
         "resolver_test.go",
+        "trials_test.go",
         "vizier_test.go",
     ],
     embed = [":vizier"],
@@ -59,7 +63,9 @@ go_test(
         "//pkg/study",
         "//pkg/study/vizierpb",
         "@com_github_google_go_cmp//cmp",
+        "@com_google_cloud_go_longrunning//autogen/longrunningpb",
         "@io_k8s_apimachinery//pkg/apis/meta/v1/unstructured",
+        "@org_golang_google_genproto_googleapis_rpc//status",
         "@org_golang_google_grpc//:grpc",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//health",
@@ -68,5 +74,7 @@ go_test(
         "@org_golang_google_grpc//test/bufconn",
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//testing/protocmp",
+        "@org_golang_google_protobuf//types/known/anypb",
+        "@org_golang_google_protobuf//types/known/structpb",
     ],
 )

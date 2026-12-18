@@ -95,6 +95,13 @@ unless:
   double bounds are finite. Categorical and discrete parameters have 1 to 1000 unique values.
   `LOG` and `REVERSE_LOG` scales require positive values, and categorical parameters take no scale.
 - `max_trial_budget` and `max_parallel_trials` are positive.
+- `trial_template`, when set, is a valid JobSet executable, as for `CreateWorkUnit`. Its container
+  `args_list` entries may reference parameters as `${trial.<parameter_id>}`; other `${...}` text is
+  passed through. A placeholder must name a study parameter, and once any placeholder is used every
+  parameter must be referenced. `${input.<name>}` is reserved and rejected. Placeholders in
+  `command`, `env`, `env_vars`, `docker_image`, or the deprecated `args` map are rejected. A template
+  with more than one job must use placeholders; a single-job template without placeholders gets
+  every parameter appended to its primary container as `--<parameter_id>=<value>`.
 
 A study requires the `hpo` component, which depends on `vizier` and `clickhouse`; `hpo` and `vizier`
 ship, disabled by default, in the [`stable-2026b` profile](../../deploy/profiles/stable-2026b/README.md). `CreateExperiment`
@@ -169,6 +176,16 @@ the experiment from storage directly and returns it (with `acls` unset) only whe
 if the experiment does not exist). When the `hpo` component is missing, disabled, unacknowledged, or
 the parameter is empty, the XID error is returned (fail closed).
 
+`ListWorkUnits` ([`server/listworkunits.go`](server/listworkunits.go)) and
+`UpdateExperimentLaunchState` ([`server/updateexperimentlaunchstate.go`](server/updateexperimentlaunchstate.go))
+fall back to the same study controller check when the XID service does not authorize the caller
+(`READER` and `WRITER` respectively), so the controller can read a study's trial work units and
+complete the study. `SearchWorkUnits` does not fall back. The fallback applies only to `STUDY`
+experiments (`NOT_FOUND` if the experiment does not exist, `INTERNAL` on other storage errors);
+`UpdateExperimentLaunchState` returns the experiment to the controller with `acls` unset. Other
+callers keep the XID result, and their `UpdateExperimentLaunchState` to `COMPLETED` on a `STUDY`
+experiment returns `FAILED_PRECONDITION`.
+
 #### Creating Trials: `BatchCreateWorkUnits`
 
 The study controller creates trials with `BatchCreateWorkUnits` (AIP-233, `POST
@@ -211,9 +228,13 @@ every other user, calls with their own identity. The email comes from the Google
 that ESS verifies (the `x-goog-user-email` header is not trusted), so it never matches the
 configured study controller, and `BatchCreateWorkUnits` fails with `PERMISSION_DENIED`. XID ACLs
 grant nothing there. Conversely, the configured `parameters.studyControllerServiceAccount` identity
-bypasses deployment admission and XID ACLs to call `GetExperiment` and `BatchCreateWorkUnits` on all
-`STUDY` experiments (on non-`STUDY` experiments, `GetExperiment` returns `PERMISSION_DENIED` and
-`BatchCreateWorkUnits` returns `UNIMPLEMENTED`).
+bypasses deployment admission and XID ACLs to call `GetExperiment`, `BatchCreateWorkUnits`,
+`ListWorkUnits` and `UpdateExperimentLaunchState` on all `STUDY` experiments (on non-`STUDY`
+experiments, `GetExperiment`, `ListWorkUnits` and `UpdateExperimentLaunchState` return
+`PERMISSION_DENIED` and `BatchCreateWorkUnits` returns `UNIMPLEMENTED`). `SearchWorkUnits` keeps the
+plain XID check. Only the study controller completes a study: `UpdateExperimentLaunchState` to
+`COMPLETED` on a `STUDY` experiment returns `FAILED_PRECONDITION` for every other caller, while
+`FAILED` stays allowed for XID writers.
 
 The check is only as strong as control over the configured identity. These principals can pass it:
 

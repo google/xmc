@@ -23,6 +23,8 @@ go_library(
         "handler.go",
         "payload.go",
         "reconcile.go",
+        "trialoutcome.go",
+        "trials.go",
     ],
     importpath = "xmanager_cloud/cmd/study_controller/worker",
     deps = [
@@ -31,6 +33,7 @@ go_library(
         "//internal/kubernetes/common/constants",
         "//internal/logging",
         "//internal/redislock",
+        "//internal/storage/state",
         "//internal/task_queue_redis/redisclient",
         "//internal/validator",
         "//pkg/study",
@@ -50,6 +53,8 @@ go_test(
         "handler_test.go",
         "payload_test.go",
         "reconcile_test.go",
+        "trialoutcome_test.go",
+        "trials_test.go",
     ],
     embed = [":worker"],
     deps = [
@@ -58,6 +63,7 @@ go_test(
         "//internal/experiment/experimenttest",
         "//internal/kubernetes/common/constants",
         "//internal/logging",
+        "//internal/prototest",
         "//internal/redislock",
         "//internal/task_queue_redis/redisclient",
         "//pkg/study",
@@ -68,5 +74,7 @@ go_test(
         "@org_golang_google_grpc//status",
         "@org_golang_google_protobuf//encoding/protojson",
         "@org_golang_google_protobuf//testing/protocmp",
+        "@org_golang_google_protobuf//types/known/structpb",
+        "@org_golang_google_protobuf//types/known/timestamppb",
     ],
 )

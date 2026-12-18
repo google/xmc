@@ -27,6 +27,7 @@ go_library(
     deps = [
         "//cmd/study_controller/config",
         "//cmd/study_controller/essclient",
+        "//cmd/study_controller/objective",
         "//cmd/study_controller/worker",
         "//internal/kubernetes/common/constants",
         "//internal/logging",

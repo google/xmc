@@ -221,6 +221,9 @@ func (c *Client) constructJobSet(ctx context.Context, workUnit *esspb.WorkUnit, 
 	meta := buildJobSetLabelsAndAnnotations(workUnit, xid, wid, eid, author, namespace, operationTime, priorities)
 	xprofObjectPath := c.resolveManagedXprofObjectPath(ctx, xid, wid, operationTime)
 	replicatedJobs := c.buildReplicatedJobs(ctx, workUnit, meta.jobLabels, meta.defaultAnnotations, xprofObjectPath)
+	if err := renderTrialParameters(workUnit, replicatedJobs); err != nil {
+		return nil, fmt.Errorf("failed to render trial parameters: %w", err)
+	}
 	jobSet := buildBaseJobSet(workUnit, buildJobSetName(target), namespace, meta, replicatedJobs)
 
 	return c.finalizeAndValidateJobSet(ctx, workUnit, namespace, jobSet)
