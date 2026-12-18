@@ -58,6 +58,10 @@ def _coerce_int(val: Any) -> int:
         return val
     if hasattr(val, "item"):
         val = val.item()
+    if isinstance(val, bool):
+        raise TypeError(f"Step must be an integer, not bool (got {val!r}).")
+    if isinstance(val, float) and (not math.isfinite(val) or not val.is_integer()):
+        raise ValueError(f"Step must be an integer, got non-integral float {val!r}.")
     return int(val)
 
 
@@ -77,7 +81,7 @@ def _validate_and_coerce_inputs(name: Any, value: Any, step: Any) -> tuple[str, 
     if not math.isfinite(c_val):
         raise ValueError(f"Metric value for '{name}' must be finite (got {c_val}).")
 
-    c_step = _coerce_int(step)
+    c_step = 0 if step is None else _coerce_int(step)
     if c_step < 0:
         raise ValueError(f"Step for '{name}' must be a non-negative integer (got {c_step}).")
 
@@ -137,7 +141,7 @@ class BoundedMetricsBuffer:
         self,
         name: str,
         value: Any,
-        step: Any,
+        step: Any = None,
         timestamp: Any | None = None,
     ) -> None:
         """Appends a single metric to the buffer with immediate type coercion.
@@ -145,7 +149,7 @@ class BoundedMetricsBuffer:
         Args:
             name: Metric name.
             value: Metric value (coerced to float).
-            step: Step number (coerced to int).
+            step: Optional step number (coerced to int; defaults to 0 when None).
             timestamp: Timestamp in seconds (coerced to float/int). Defaults to current time.
         """
         c_name, c_value, c_step = _validate_and_coerce_inputs(name, value, step)
@@ -164,7 +168,8 @@ class BoundedMetricsBuffer:
     ) -> None:
         """Appends multiple metrics to the buffer with immediate type coercion.
 
-        Each element in metrics should be a tuple of (name, value, step[, timestamp]).
+        Each element in metrics should be a tuple of (name, value, step[, timestamp]),
+        where step defaults to 0 when None.
         """
         coerced_items = []
         now = time.time()  # noqa: TID251

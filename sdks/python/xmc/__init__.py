@@ -59,7 +59,13 @@ def init(*args, **kwargs) -> None:
 
 
 def log_metric(name: str, value: float | int, step: int | None = None) -> None:
-    """Logs a metric to the background flusher daemon. Auto-initializes if needed."""
+    """Logs a metric to the background flusher daemon. Auto-initializes if needed.
+
+    Args:
+        name: Metric name string.
+        value: Numeric metric value (coerced to float).
+        step: Optional training step index (>= 0; defaults to 0 when None).
+    """
     global _global_flusher
     if _global_flusher is None:
         init()
@@ -68,7 +74,13 @@ def log_metric(name: str, value: float | int, step: int | None = None) -> None:
 
 
 def log(name: str, value: float | int, step: int | None = None) -> None:
-    """Alias for log_metric."""
+    """Alias for log_metric.
+
+    Args:
+        name: Metric name string.
+        value: Numeric metric value (coerced to float).
+        step: Optional training step index (>= 0; defaults to 0 when None).
+    """
     log_metric(name, value, step)
 
 

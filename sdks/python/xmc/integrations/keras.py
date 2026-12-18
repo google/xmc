@@ -66,7 +66,8 @@ class XmcKerasCallback(keras.callbacks.Callback):  # type: ignore[misc]
         Args:
             prefix: Optional string prefix to prepend to metric names.
             log_batch_frequency: Interval of training batches between metric logging calls.
-            client: Optional explicit Client instance. Defaults to global xmc flusher.
+            client: Optional explicit MetricsFlusher (or compatible logger exposing log_metric).
+                Defaults to global xmc flusher.
         """
         super().__init__()
         self.prefix = prefix

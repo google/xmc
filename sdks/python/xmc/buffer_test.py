@@ -146,6 +146,50 @@ class TestBoundedMetricsBuffer(unittest.TestCase):
         # Negative step
         with self.assertRaises(ValueError):
             buf.put("loss", 0.5, -1)
+        with self.assertRaises(ValueError):
+            buf.put("loss", 0.5, -1.0)
+        with self.assertRaises(ValueError):
+            buf.put("loss", 0.5, "-1")
+        with self.assertRaises(ValueError):
+            buf.put("loss", 0.5, MockTensor(-5))
+
+        # Fractional and non-finite float steps (including -0.5, which must not truncate to 0)
+        for bad_float in (-0.5, 1.5, float("nan"), float("inf"), float("-inf")):
+            with self.subTest(step=bad_float), self.assertRaises(ValueError):
+                buf.put("loss", 0.5, bad_float)
+        with self.assertRaises(ValueError):
+            buf.put("loss", 0.5, MockTensor(-0.5))
+
+        # Boolean steps must be rejected rather than coerced to 0 or 1
+        for bad_bool in (True, False, MockTensor(True), MockTensor(False)):
+            with self.subTest(step=bad_bool), self.assertRaises(TypeError):
+                buf.put("loss", 0.5, bad_bool)
+            with self.subTest(step=bad_bool), self.assertRaises(TypeError):
+                buf.put_many([("loss", 0.5, bad_bool)])
+
+    def test_put_and_put_many_step_none_and_integral_float(self) -> None:
+        """Verifies step=None and omitted step coerce to 0, and integral floats coerce cleanly."""
+        buf = BoundedMetricsBuffer(capacity=10)
+        buf.put("loss", 0.5, None, timestamp=100.0)
+        buf.put("accuracy", 0.95, timestamp=101.0)
+        buf.put("integral_float_step", 0.8, 7.0, timestamp=102.0)
+        buf.put_many(
+            [
+                ("m1", 1.0, None, 103.0),
+                ("m2", 2.0, None),
+                ("m3", 3.0, 5, 104.0),
+            ]
+        )
+
+        items = buf.pop_all()
+        self.assertEqual(len(items), 6)
+        self.assertEqual(items[0], ("loss", 0.5, 0, 100.0))
+        self.assertIs(type(items[0][2]), int)
+        self.assertEqual(items[1], ("accuracy", 0.95, 0, 101.0))
+        self.assertEqual(items[2], ("integral_float_step", 0.8, 7, 102.0))
+        self.assertEqual(items[3], ("m1", 1.0, 0, 103.0))
+        self.assertEqual(items[4][:3], ("m2", 2.0, 0))
+        self.assertEqual(items[5], ("m3", 3.0, 5, 104.0))
 
     def test_tensor_detachment(self) -> None:
         """Verifies immediate type coercion detaches PyTorch/JAX computation graph references."""
