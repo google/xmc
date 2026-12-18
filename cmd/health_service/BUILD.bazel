@@ -80,6 +80,10 @@ go_binary(
 oci_image_for_service(
     name = "health_service_image",
     binary = ":health_service",
+    schema_versions = {
+        "ess": "//internal/storage/spanner/migrations/version:ess_version_txt",
+        "xid": "//internal/storage/spanner/migrations/version:xid_version_txt",
+    },
 )
 
 go_test(

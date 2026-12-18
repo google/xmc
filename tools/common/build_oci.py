@@ -32,7 +32,13 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from tools.common.tool_utils import HandledError, run_tool  # noqa: E402
+from tools.common.tool_utils import (  # noqa: E402
+    HandledError,
+    parse_positive_int,
+    positive_int_arg,
+    run_tool,
+    schema_version_label,
+)
 
 # Permission modes for files in the container layer.
 # 0o755 represents owner read/write/execute, group/others read/execute.
@@ -142,46 +148,21 @@ def resolve_ca_bundle_path(
     )
 
 
-def extract_migration_version(migration_files: list[str] | None) -> int:
-    """Extracts the highest numeric migration version from SQL file paths."""
-    if not migration_files:
-        return 0
-    return max(
-        (
-            int(prefix)
-            for path in migration_files
-            if (prefix := Path(path).name.partition("_")[0]).isdigit()
-        ),
-        default=0,
-    )
-
-
-def _resolve_version_arg(explicit_version: int | None, migration_files: list[str] | None) -> int:
-    """Resolves a positive integer schema version from an explicit value or file list."""
-    if explicit_version is not None:
-        return max(explicit_version, 0)
-    if migration_files:
-        return extract_migration_version(migration_files)
-    return 0
-
-
 def build_schema_labels(args: argparse.Namespace) -> dict[str, str]:
-    """Builds OCI image schema version labels from CLI arguments."""
+    """Builds OCI image schema version labels from parsed CLI arguments."""
     labels: dict[str, str] = {}
-    ess_ver = _resolve_version_arg(
-        getattr(args, "ess_schema_version", None),
-        getattr(args, "ess_migrations", None),
-    )
-    if ess_ver > 0:
-        labels["xmc.google.com/ess-schema-version"] = str(ess_ver)
-
-    xid_ver = _resolve_version_arg(
-        getattr(args, "xid_schema_version", None),
-        getattr(args, "xid_migrations", None),
-    )
-    if xid_ver > 0:
-        labels["xmc.google.com/xid-schema-version"] = str(xid_ver)
-
+    for db_type, flag, val in (
+        ("ess", "--ess-schema-version", args.ess_schema_version),
+        ("xid", "--xid-schema-version", args.xid_schema_version),
+    ):
+        if val is None:
+            continue
+        parsed = parse_positive_int(val)
+        if parsed is None:
+            raise HandledError(
+                f"Invalid {flag} value {val!r}: must be >= 1.", f"Pass an int >= 1 to {flag}."
+            )
+        labels[schema_version_label(db_type)] = str(parsed)
     return labels
 
 
@@ -306,8 +287,8 @@ def build_oci(args: argparse.Namespace) -> dict[str, object]:
     }
 
 
-def main() -> None:
-    """Main entrypoint parsing CLI arguments and executing OCI build."""
+def _build_parser() -> argparse.ArgumentParser:
+    """Constructs the CLI argument parser for build_oci."""
     parser = argparse.ArgumentParser(
         description=(
             "Build a loadable OCI container image tarball containing a binary and"
@@ -330,11 +311,19 @@ def main() -> None:
             " host system CA bundle)."
         ),
     )
-    parser.add_argument("--ess-migrations", nargs="*", default=None)
-    parser.add_argument("--xid-migrations", nargs="*", default=None)
-    parser.add_argument("--ess-schema-version", type=int, default=None)
-    parser.add_argument("--xid-schema-version", type=int, default=None)
-    run_tool(parser, build_oci)
+    for db in ("ess", "xid"):
+        parser.add_argument(
+            f"--{db}-schema-version",
+            type=positive_int_arg,
+            default=None,
+            help=f"Optional {db.upper()} database schema version (>= 1) for OCI image labels.",
+        )
+    return parser
+
+
+def main() -> None:
+    """Main entrypoint parsing CLI arguments and executing OCI build."""
+    run_tool(_build_parser(), build_oci)
 
 
 if __name__ == "__main__":

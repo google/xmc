@@ -36,6 +36,7 @@ from tools.common.tool_utils import (
     DEFAULT_COMPONENT_PROFILE,
     PROFILE_STATUS_PREVIEW,
     PROFILE_STATUS_STABLE,
+    XMC_SERVICE_IMAGES,
     DeploymentConfig,
     HandledError,
     _bootstrap_venv,
@@ -45,6 +46,7 @@ from tools.common.tool_utils import (
     configure_docker_auth,
     deploy_component_profile,
     ensure_venv,
+    extract_migration_version,
     load_and_validate_config,
     log_info,
     parse_bool_flag,
@@ -53,6 +55,7 @@ from tools.common.tool_utils import (
     positive_int_arg,
     run_command,
     run_tool,
+    schema_version_label,
     select_component_profile,
     verify_helm_min_version,
 )
@@ -83,6 +86,41 @@ class TestPositiveIntParsing(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaisesRegex(argparse.ArgumentTypeError, "integer >= 1"):
                     positive_int_arg(value)
+
+
+class TestSchemaVersionHelpers(unittest.TestCase):
+    """Tests for shared schema version label, migration extraction, and service registry."""
+
+    def test_schema_version_label(self):
+        self.assertEqual(schema_version_label("ess"), "xmc.google.com/ess-schema-version")
+        self.assertEqual(schema_version_label("xid"), "xmc.google.com/xid-schema-version")
+        with self.assertRaises(ValueError):
+            schema_version_label("postgres")
+
+    def test_extract_migration_version(self):
+        self.assertEqual(extract_migration_version(None), 0)
+        self.assertEqual(extract_migration_version([]), 0)
+        self.assertEqual(extract_migration_version(["README.md", "invalid_name.up.sql"]), 0)
+        self.assertEqual(
+            extract_migration_version(
+                [
+                    Path("internal/storage/spanner/migrations/ess/001_baseline.up.sql"),
+                    "internal/storage/spanner/migrations/ess/012_latest.up.sql",
+                    "internal/storage/spanner/migrations/ess/003_middle.up.sql",
+                ]
+            ),
+            12,
+        )
+
+    def test_xmc_service_images_registry_invariants(self):
+        self.assertEqual(XMC_SERVICE_IMAGES[0].deployment_name, "xmc-bridge")
+        by_name = {spec.name: spec for spec in XMC_SERVICE_IMAGES}
+        self.assertEqual(len(by_name), 13)
+        self.assertEqual(by_name["health_service"].schema_dbs, ("ess", "xid"))
+        self.assertEqual(by_name["xid_service"].schema_dbs, ("xid",))
+        self.assertEqual(by_name["rod_data_provider"].schema_dbs, ("ess",))
+        self.assertEqual(by_name["postgres_migrator"].schema_dbs, ())
+        self.assertIsNone(by_name["postgres_migrator"].deployment_name)
 
 
 class TestToolUtils(unittest.TestCase):

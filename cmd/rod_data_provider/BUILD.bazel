@@ -84,6 +84,7 @@ go_binary(
 oci_image_for_service(
     name = "rod_data_provider_image",
     binary = ":rod_data_provider",
+    schema_versions = {"ess": "//internal/storage/spanner/migrations/version:ess_version_txt"},
 )
 
 go_test(

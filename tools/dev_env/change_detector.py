@@ -65,21 +65,12 @@ POSTGRES_MIGRATIONS_PREFIX: str = "internal/storage/postgres/migrations/"
 
 
 def has_spanner_migration_changes(files: list[str]) -> bool:
-    """Returns True if any modified file path is a Spanner SQL migration or schema file.
-
-    Args:
-        files: List of modified repository-relative file paths.
-
-    Returns:
-        True if any path under SPANNER_MIGRATION_PREFIXES ends with '.sql'.
-    """
-    for f in files:
-        clean_f = f.strip().replace("\\", "/")
-        if clean_f.endswith(".sql") and any(
-            clean_f.startswith(p) for p in SPANNER_MIGRATION_PREFIXES
-        ):
-            return True
-    return False
+    """Returns True if any modified file path is a Spanner SQL migration or schema file."""
+    return any(
+        (clean := f.strip().replace("\\", "/")).endswith(".sql")
+        and clean.startswith(SPANNER_MIGRATION_PREFIXES)
+        for f in files
+    )
 
 
 @dataclasses.dataclass(kw_only=True)

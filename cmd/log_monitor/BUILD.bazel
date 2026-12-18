@@ -55,6 +55,7 @@ go_binary(
 oci_image_for_service(
     name = "log_monitor_image",
     binary = ":log_monitor",
+    schema_versions = {"ess": "//internal/storage/spanner/migrations/version:ess_version_txt"},
 )
 
 go_test(

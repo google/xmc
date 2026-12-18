@@ -882,7 +882,10 @@ image_tag: latest
         deploy_dev_env.step_app(self.valid_config, self.dns_project, self.dns_zone)
         manager.assert_has_calls(
             [
-                call.verify_schema(self.valid_config),
+                call.verify_schema(
+                    self.valid_config,
+                    migrate_hint="omit --skip-migrations or run '--only migrate'",
+                ),
                 call.deploy(self.valid_config.deployment_name, "xmc_app"),
                 call.creds(self.valid_config),
                 call.profile(self.valid_config),
@@ -890,6 +893,35 @@ image_tag: latest
             ],
             any_order=False,
         )
+
+    @patch("tools.dev_env.upgrade_dev_env.log_error")
+    @patch("tools.dev_env.upgrade_dev_env.get_migration_status", side_effect=[(1, 2)])
+    @patch("tools.dev_env.deploy_dev_env.run_gcluster_deploy")
+    @patch("tools.dev_env.deploy_dev_env.run_checks")
+    @patch("tools.dev_env.deploy_dev_env.load_and_validate_config")
+    def test_main_skip_migrations_still_blocks_unaligned_app_rollout(
+        self, mock_load_config, _mock_checks, mock_deploy, _mock_status, mock_log_err
+    ):
+        mock_load_config.return_value = self.valid_config
+        with self.assertRaises(SystemExit) as cm:
+            deploy_dev_env.main(
+                [
+                    "--config",
+                    "config.yaml",
+                    "--dns-project",
+                    "p",
+                    "--dns-zone",
+                    "z",
+                    "--skip-migrations",
+                    "--start-from",
+                    "migrate",
+                    "--stop-after",
+                    "app",
+                ]
+            )
+        self.assertEqual(cm.exception.code, 1)
+        mock_deploy.assert_not_called()
+        self.assertIn("omit --skip-migrations", mock_log_err.call_args[0][0])
 
     @patch("tools.dev_env.deploy_dev_env.run_command")
     @patch("tools.dev_env.deploy_dev_env.apply_dns_records")
@@ -984,7 +1016,10 @@ image_tag: latest
         )
         manager.assert_has_calls(
             [
-                call.verify_schema(self.valid_config),
+                call.verify_schema(
+                    self.valid_config,
+                    migrate_hint="omit --skip-migrations or run '--only migrate'",
+                ),
                 call.gcluster(self.valid_config.deployment_name, "xmc_app"),
                 call.creds(self.valid_config),
                 call.profile(self.valid_config),

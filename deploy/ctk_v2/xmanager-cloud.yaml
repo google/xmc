@@ -225,6 +225,7 @@ deployment_groups:
       instance_name: $(db_spanner.instance_name)
       database_name: $(db_spanner.database_ids.ess)
       schema_file: $(ghpc_stage("../../internal/storage/spanner/schema/ess-schema.sql"))
+      migrations_dir_path: $(ghpc_stage("../../internal/storage/spanner/migrations/ess"))
       db_type: ess
 
   - id: apply_xid_schema
@@ -236,6 +237,7 @@ deployment_groups:
       instance_name: $(db_spanner.instance_name)
       database_name: $(db_spanner.database_ids.xid)
       schema_file: $(ghpc_stage("../../internal/storage/spanner/schema/xid-schema.sql"))
+      migrations_dir_path: $(ghpc_stage("../../internal/storage/spanner/migrations/xid"))
       db_type: xid
       # Both appliers reach the same Spanner instance, so they run one after the
       # other rather than at once.

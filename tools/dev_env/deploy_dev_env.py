@@ -133,7 +133,11 @@ def parse_args(args: list[str]) -> argparse.Namespace:
         help="Stop execution after completing this step.",
     )
     p.add_argument("--only", choices=STEPS, help="Execute ONLY this step and exit.")
-    p.add_argument("--skip-migrations", action="store_true", help="Skip Spanner migrations.")
+    p.add_argument(
+        "--skip-migrations",
+        action="store_true",
+        help="Skip 'migrate' step (Spanner schemas must still match expected versions in 'app').",
+    )
     p.add_argument("--skip-verification", action="store_true", help="Skip health verification.")
     p.add_argument(
         "--profile-values",
@@ -748,7 +752,9 @@ def step_app(
         _dns_project: GCP Project ID hosting the DNS zone (unused).
         _dns_zone: Cloud DNS Managed Zone name (unused).
     """
-    verify_schema_version_alignment(config)
+    verify_schema_version_alignment(
+        config, migrate_hint="omit --skip-migrations or run '--only migrate'"
+    )
     log_info("Deploying xmc_app group (Helm release)...")
     run_gcluster_deploy(config.deployment_name, "xmc_app")
     log_success("XMC application Helm release deployed successfully.")

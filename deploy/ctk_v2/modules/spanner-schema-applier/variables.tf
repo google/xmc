@@ -38,7 +38,11 @@ variable "schema_file" {
   description = "Path to the schema SQL file"
 }
 
-
+variable "migrations_dir_path" {
+  type        = string
+  default     = ""
+  description = "Optional staged directory containing *.up.sql migration files used to re-trigger incremental migrations."
+}
 
 variable "db_type" {
   type        = string

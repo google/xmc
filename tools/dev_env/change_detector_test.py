@@ -235,6 +235,7 @@ class ChangeDetectorTest(unittest.TestCase):
             "api/protos/rod/v1/rod.proto",
             "pkg/apis/v1/types.go",
         ]
+        expected_migrations = {"internal/storage/spanner/migrations/ess/001.sql"}
         for f in shared_files:
             result = self.detector.detect_changes(files=[f])
             self.assertEqual(
@@ -242,10 +243,21 @@ class ChangeDetectorTest(unittest.TestCase):
                 set(self.detector.enabled_services),
             )
             self.assertFalse(result.helm_upgrade_needed)
-            self.assertEqual(
-                result.migrations_needed,
-                f.endswith(".sql") and f.startswith("internal/storage/spanner/"),
-            )
+            self.assertEqual(result.migrations_needed, f in expected_migrations)
+
+    def test_has_spanner_migration_changes(self) -> None:
+        """Verifies has_spanner_migration_changes against explicit path cases."""
+        cases: tuple[tuple[list[str], bool], ...] = (
+            (["internal/storage/spanner/migrations/ess/002_x.up.sql"], True),
+            (["internal/storage/spanner/schema/ess-schema.sql"], True),
+            (["internal/storage/spanner/migrations/runner.go"], False),
+            (["internal/storage/spanner/migrations\\ess\\002_x.up.sql"], True),
+            (["internal/storage/postgres/migrations/001_x.up.sql"], False),
+            ([], False),
+        )
+        for paths, expected in cases:
+            with self.subTest(paths=paths):
+                self.assertEqual(change_detector.has_spanner_migration_changes(paths), expected)
 
     def test_detect_changes_shared_root_files(self) -> None:
         """Verifies changes to root and shared build files trigger all enabled services."""

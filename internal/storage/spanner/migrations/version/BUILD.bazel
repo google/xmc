@@ -28,11 +28,27 @@ genrule(
 )
 
 genrule(
+    name = "ess_version_txt",
+    srcs = [":ess_version_gen"],
+    outs = ["ess_version.txt"],
+    cmd = "sed -n 's/^[[:space:]]*essMigrationVersion = \\([0-9][0-9]*\\)$$/\\1/p' $< > $@ && test -s $@",
+    visibility = ["//:__subpackages__"],
+)
+
+genrule(
     name = "xid_version_gen",
     srcs = ["//internal/storage/spanner/migrations:xid_migrations"],
     outs = ["xid_version_gen.go"],
     cmd = "python3 $(execpath :generate_version.py) xidMigrationVersion $@ $(SRCS)",
     tools = [":generate_version.py"],
+)
+
+genrule(
+    name = "xid_version_txt",
+    srcs = [":xid_version_gen"],
+    outs = ["xid_version.txt"],
+    cmd = "sed -n 's/^[[:space:]]*xidMigrationVersion = \\([0-9][0-9]*\\)$$/\\1/p' $< > $@ && test -s $@",
+    visibility = ["//:__subpackages__"],
 )
 
 go_library(
