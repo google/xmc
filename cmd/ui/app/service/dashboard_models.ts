@@ -202,7 +202,9 @@ export interface ChartData {
  *    `isBaseline`, `seriesLabel`).
  * 2. **Multi-Series Overlay (`seriesList`)**: The canonical `messages.proto` `PlotData` defines
  *    a single `scatter_series`. The client view model adds `seriesList?: SeriesData[]` to support
- *    multi-run overlay comparisons (e.g., Run 1 vs Run 2 vs Baseline on the same chart).
+ *    multi-run overlay comparisons (e.g., Run 1 vs Run 2 vs Baseline on the same chart). The
+ *    Dashboard Service returns one `PlotData` per metric, all sharing the plot's `plot_id`, so
+ *    `normalizeChartData` folds those entries into one, with every series in `seriesList`.
  * 3. **Flexible Type Unification (`PlotType | string | number`)**: Unifies wire JSON strings
  *    (`'SCATTER'`), integer tags (`2`), and TypeScript `PlotType` constants.
  */
@@ -213,6 +215,8 @@ export interface PlotData {
   scatterSeries?: SeriesData;
   barData?: BarData;
   seriesList?: SeriesData[];
+  /** Every metric's summary for a SUMMARY_BOX plot, one per metric in the plot's data spec. */
+  summaryList?: SummaryBoxValue[];
   content?: {
     summaryData?: SummaryBoxValue;
     scatterSeries?: SeriesData;

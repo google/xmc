@@ -82,10 +82,19 @@ export class PlotCardComponent implements OnDestroy {
     );
   });
 
-  protected readonly summaryValue = computed<SummaryBoxValue | undefined>(() => {
+  /** One summary per metric; a multi-metric SUMMARY_BOX plot shows a box for each. */
+  protected readonly summaryValues = computed<SummaryBoxValue[]>(() => {
     const pd = this.plotData();
-    return pd?.summaryData || pd?.content?.summaryData;
+    if (pd?.summaryList?.length) return pd.summaryList;
+    const single = pd?.summaryData || pd?.content?.summaryData;
+    return single ? [single] : [];
   });
+
+  /** The plot title, qualified by metric name when the plot shows more than one summary. */
+  protected summaryTitle(summary: SummaryBoxValue): string | undefined {
+    if (this.summaryValues().length < 2 || !summary.metricName) return this.plotTitle();
+    return `${this.plotTitle()} · ${summary.metricName}`;
+  }
 
   protected readonly plotTitle = computed(() => {
     return this.plotSpec().title || this.plotSpec().plotId;
