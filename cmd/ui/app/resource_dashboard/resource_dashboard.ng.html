@@ -63,7 +63,7 @@
     </div>
   } @else if (isResourceAvailabilityEnabled && activeTab() === TAB_RESOURCE_AVAILABILITY) {
     <div class="resource-availability-container">
-      <xmc-rod-resource-availability />
+      <xmc-rod-resource-availability (selectQueue)="onAvailabilityQueueSelect($event)" />
     </div>
   }
 </div>

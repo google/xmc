@@ -84,6 +84,16 @@ describe('ResourceService', () => {
       expect(response.queues).toEqual([]);
       await flush();
     });
+
+    it('should rethrow HTTP error when rethrowErrors is true', async () => {
+      const responsePromise = firstValueFrom(state.service.getClusterQueues(true));
+
+      const req = state.httpMock.expectOne(`${XMC_API_DOMAIN}/clusterqueues`);
+      req.flush('Server error', { status: 500, statusText: 'Internal Server Error' });
+
+      await expectAsync(responsePromise).toBeRejected();
+      await flush();
+    });
   });
 
   describe('getQueueJobs', () => {

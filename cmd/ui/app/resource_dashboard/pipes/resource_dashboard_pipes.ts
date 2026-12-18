@@ -183,6 +183,14 @@ const COMPACT_NUMBER_FORMATTER = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 1,
 });
 
+/** Formats large quota counts compactly (e.g. 100000000 -> "100M"). */
+export function formatCompactNumber(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) {
+    return '';
+  }
+  return COMPACT_NUMBER_FORMATTER.format(value);
+}
+
 /**
  * Pure Angular pipe to format large quota counts compactly (e.g. 100000000 -> "100M").
  */
@@ -193,9 +201,6 @@ const COMPACT_NUMBER_FORMATTER = new Intl.NumberFormat('en-US', {
 })
 export class CompactNumberPipe implements PipeTransform {
   transform(value: number | null | undefined): string {
-    if (value == null || !Number.isFinite(value)) {
-      return '';
-    }
-    return COMPACT_NUMBER_FORMATTER.format(value);
+    return formatCompactNumber(value);
   }
 }

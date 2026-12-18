@@ -457,4 +457,49 @@ describe('ResourceDashboard Container', () => {
     expect(await dashboard.isSplitContainerFullWidth()).toBeTrue();
     expect(readJobsFullWidthPreference()).toBeTrue();
   });
+
+  it('should clear stale finder filters, switch back to Smart Resource Finder, and select target queue from Resource Availability', async () => {
+    const secondGpuQueue: QueueOverview = {
+      queueName: 'h100-training-queue',
+      queueCapacity: [
+        {
+          resourceType: 'nvidia.com/gpu: nvidia-h100',
+          totalCapacity: 32,
+          freeCapacity: 16,
+          freeCapacityWithBorrowing: 24,
+        },
+      ],
+    };
+    state.resourceService.getClusterQueues.and.returnValue(
+      of({ queues: [mockGpuQueue, mockCpuQueue, secondGpuQueue] } as ListClusterQueuesResponse),
+    );
+    state.setRodResourceAvailabilityScreenEnabled(true);
+    bootstrap(TestHostComponent);
+    await flush();
+
+    const dashboard = await getHarness(ResourceDashboardHarness);
+    // Apply a Smart Resource Finder filter that hides h100-training-queue.
+    const finderHarness = (await dashboard.getSmartResourceFinder())!;
+    await finderHarness.setAmountValue('100');
+    await finderHarness.selectResourceType(0, 'cpu');
+    await flush();
+    expect(await (await dashboard.getQueueList())!.getQueueCardCount()).toBe(1);
+
+    const tabsHarness = await dashboard.getSubnavTabs();
+    await tabsHarness.clickTab(1);
+    await flush();
+
+    const availability = (await dashboard.getResourceAvailability())!;
+    const rows = await availability.getTableRows();
+    // Row 0 is nvidia.com/gpu (gpu-cluster-queue), Row 1 is nvidia.com/gpu: nvidia-h100 (h100-training-queue).
+    await rows[1].clickViewJobs();
+    await flush();
+
+    expect(await tabsHarness.isTabActive(0)).toBeTrue();
+    const restoredQueueList = (await dashboard.getQueueList())!;
+    expect(await restoredQueueList.getQueueCardCount()).toBe(3);
+    const targetCard = await restoredQueueList.getQueueCard(2);
+    expect(await targetCard.getQueueName()).toBe('h100-training-queue');
+    expect(await targetCard.isSelected()).toBeTrue();
+  });
 });
