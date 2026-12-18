@@ -24,8 +24,8 @@ The implementation rolls out incrementally across a vertical PR stack:
 
 | Slice | Scope | Status in Tree |
 | :--- | :--- | :--- |
-| **PR 1a** | Standalone entrypoint (`cmd/multikueue_dispatcher`), Bazel binary & OCI image target, 18 CLI flags & validation, and Tier 2 `Runtime` composition root (`pkg/multikueue_dispatcher/config.go`). | **Current PR** — starts the standalone manager shell (probes, metrics, `Lease` leader election) and logs a `WARN` fallback when `RuntimeOptions.Setup` is `nil` without mutating `Workload` nominations. |
-| **PR 1b** | Per-pod resource extractor (GPU in `Limits`, native sidecars, GCS FUSE overhead) and 7-guard base `Workload` reconciler wired into `RuntimeOptions.Setup`. | Follow-up |
+| **PR 1a** | Standalone entrypoint (`cmd/multikueue_dispatcher`), Bazel binary & OCI image target, 18 CLI flags & validation, and Tier 2 `Runtime` composition root (`pkg/multikueue_dispatcher/config.go`). | Landed ([PR #1901](https://github.com/google/xmc/pull/1901)) |
+| **PR 1b** | Per-pod resource extractor (GPU in `Limits`, native sidecars, GCS FUSE overhead) and 7-guard base `Workload` reconciler wired into `RuntimeOptions.Setup` with explicit `slog.Warn` no-op fallbacks and a temporary stepping-stone selector. | **Current PR** |
 | **PR 1c** | Virtual gang node-fit simulator, 4-level placement scorer (`pack-first` / `tier-first`), Prometheus metrics, and 9-region synthetic test suite. | Follow-up |
 | **PR 2** | Unstructured `kueue-admission` Server-Side Apply patcher, `<prefix>/state` JSON codec with eviction dedup, monotonic widening, and in-flight reservation ledger. | Follow-up |
 | **PR 3** | Dynamic read-only worker informer pool (`cache.Transform`, Secret loading, `ResourceFlavor` matching, `403` degradation, unscheduled stockout watcher) and multi-cluster `envtest` suite. | Follow-up |
