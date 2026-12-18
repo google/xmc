@@ -173,7 +173,8 @@ class SPAHandlerTest(unittest.TestCase):
                 "expected": (
                     'window.XMC_FEATURE_FLAGS={"adminPanelEnabled": true,'
                     ' "resourceDashboardEnabled": true, "performanceDashboardEnabled":'
-                    ' false, "isNonProdAuth": false, "pauseSchedulingEnabled": true, "rodResourceAvailabilityScreen": false};'
+                    ' false, "isNonProdAuth": false, "pauseSchedulingEnabled": true,'
+                    ' "rodResourceAvailabilityScreen": true};'
                 ),
             },
             {
@@ -182,7 +183,8 @@ class SPAHandlerTest(unittest.TestCase):
                 "expected": (
                     'window.XMC_FEATURE_FLAGS={"adminPanelEnabled": true,'
                     ' "resourceDashboardEnabled": true, "performanceDashboardEnabled":'
-                    ' false, "isNonProdAuth": false, "pauseSchedulingEnabled": true, "rodResourceAvailabilityScreen": false};'
+                    ' false, "isNonProdAuth": false, "pauseSchedulingEnabled": true,'
+                    ' "rodResourceAvailabilityScreen": true};'
                 ),
             },
             {
@@ -191,7 +193,8 @@ class SPAHandlerTest(unittest.TestCase):
                 "expected": (
                     'window.XMC_FEATURE_FLAGS={"adminPanelEnabled": false,'
                     ' "resourceDashboardEnabled": true, "performanceDashboardEnabled":'
-                    ' false, "isNonProdAuth": false, "pauseSchedulingEnabled": true, "rodResourceAvailabilityScreen": false};'
+                    ' false, "isNonProdAuth": false, "pauseSchedulingEnabled": true,'
+                    ' "rodResourceAvailabilityScreen": true};'
                 ),
             },
             {
@@ -200,7 +203,8 @@ class SPAHandlerTest(unittest.TestCase):
                 "expected": (
                     'window.XMC_FEATURE_FLAGS={"adminPanelEnabled": true,'
                     ' "resourceDashboardEnabled": true, "performanceDashboardEnabled":'
-                    ' false, "isNonProdAuth": false, "pauseSchedulingEnabled": true, "rodResourceAvailabilityScreen": false};'
+                    ' false, "isNonProdAuth": false, "pauseSchedulingEnabled": true,'
+                    ' "rodResourceAvailabilityScreen": true};'
                 ),
             },
             {
@@ -209,7 +213,8 @@ class SPAHandlerTest(unittest.TestCase):
                 "expected": (
                     'window.XMC_FEATURE_FLAGS={"adminPanelEnabled": true,'
                     ' "resourceDashboardEnabled": false, "performanceDashboardEnabled":'
-                    ' false, "isNonProdAuth": false, "pauseSchedulingEnabled": true, "rodResourceAvailabilityScreen": false};'
+                    ' false, "isNonProdAuth": false, "pauseSchedulingEnabled": true,'
+                    ' "rodResourceAvailabilityScreen": true};'
                 ),
             },
             {
@@ -218,7 +223,8 @@ class SPAHandlerTest(unittest.TestCase):
                 "expected": (
                     'window.XMC_FEATURE_FLAGS={"adminPanelEnabled": true,'
                     ' "resourceDashboardEnabled": true, "performanceDashboardEnabled":'
-                    ' true, "isNonProdAuth": false, "pauseSchedulingEnabled": true, "rodResourceAvailabilityScreen": false};'
+                    ' true, "isNonProdAuth": false, "pauseSchedulingEnabled": true,'
+                    ' "rodResourceAvailabilityScreen": true};'
                 ),
             },
             {
@@ -227,7 +233,8 @@ class SPAHandlerTest(unittest.TestCase):
                 "expected": (
                     'window.XMC_FEATURE_FLAGS={"adminPanelEnabled": true,'
                     ' "resourceDashboardEnabled": true, "performanceDashboardEnabled":'
-                    ' false, "isNonProdAuth": false, "pauseSchedulingEnabled": true, "rodResourceAvailabilityScreen": false};'
+                    ' false, "isNonProdAuth": false, "pauseSchedulingEnabled": true,'
+                    ' "rodResourceAvailabilityScreen": true};'
                 ),
             },
             {
@@ -236,7 +243,8 @@ class SPAHandlerTest(unittest.TestCase):
                 "expected": (
                     'window.XMC_FEATURE_FLAGS={"adminPanelEnabled": true,'
                     ' "resourceDashboardEnabled": true, "performanceDashboardEnabled":'
-                    ' false, "isNonProdAuth": true, "pauseSchedulingEnabled": true, "rodResourceAvailabilityScreen": false};'
+                    ' false, "isNonProdAuth": true, "pauseSchedulingEnabled": true,'
+                    ' "rodResourceAvailabilityScreen": true};'
                 ),
             },
             {
@@ -245,7 +253,8 @@ class SPAHandlerTest(unittest.TestCase):
                 "expected": (
                     'window.XMC_FEATURE_FLAGS={"adminPanelEnabled": true,'
                     ' "resourceDashboardEnabled": true, "performanceDashboardEnabled":'
-                    ' false, "isNonProdAuth": true, "pauseSchedulingEnabled": true, "rodResourceAvailabilityScreen": false};'
+                    ' false, "isNonProdAuth": true, "pauseSchedulingEnabled": true,'
+                    ' "rodResourceAvailabilityScreen": true};'
                 ),
             },
             {
@@ -254,7 +263,8 @@ class SPAHandlerTest(unittest.TestCase):
                 "expected": (
                     'window.XMC_FEATURE_FLAGS={"adminPanelEnabled": true,'
                     ' "resourceDashboardEnabled": true, "performanceDashboardEnabled":'
-                    ' false, "isNonProdAuth": true, "pauseSchedulingEnabled": true, "rodResourceAvailabilityScreen": false};'
+                    ' false, "isNonProdAuth": true, "pauseSchedulingEnabled": true,'
+                    ' "rodResourceAvailabilityScreen": true};'
                 ),
             },
             {
@@ -263,7 +273,8 @@ class SPAHandlerTest(unittest.TestCase):
                 "expected": (
                     'window.XMC_FEATURE_FLAGS={"adminPanelEnabled": true,'
                     ' "resourceDashboardEnabled": true, "performanceDashboardEnabled":'
-                    ' false, "isNonProdAuth": true, "pauseSchedulingEnabled": true, "rodResourceAvailabilityScreen": false};'
+                    ' false, "isNonProdAuth": true, "pauseSchedulingEnabled": true,'
+                    ' "rodResourceAvailabilityScreen": true};'
                 ),
             },
             {
@@ -272,7 +283,8 @@ class SPAHandlerTest(unittest.TestCase):
                 "expected": (
                     'window.XMC_FEATURE_FLAGS={"adminPanelEnabled": true,'
                     ' "resourceDashboardEnabled": true, "performanceDashboardEnabled":'
-                    ' false, "isNonProdAuth": false, "pauseSchedulingEnabled": true, "rodResourceAvailabilityScreen": false};'
+                    ' false, "isNonProdAuth": false, "pauseSchedulingEnabled": true,'
+                    ' "rodResourceAvailabilityScreen": true};'
                 ),
             },
             {
@@ -282,7 +294,7 @@ class SPAHandlerTest(unittest.TestCase):
                     'window.XMC_FEATURE_FLAGS={"adminPanelEnabled": true,'
                     ' "resourceDashboardEnabled": true, "performanceDashboardEnabled":'
                     ' false, "isNonProdAuth": false, "pauseSchedulingEnabled": false,'
-                    ' "rodResourceAvailabilityScreen": false};'
+                    ' "rodResourceAvailabilityScreen": true};'
                 ),
             },
             {
