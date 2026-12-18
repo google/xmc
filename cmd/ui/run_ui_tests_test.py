@@ -205,6 +205,34 @@ class MainTest(unittest.TestCase):
         ):
             self.assertEqual(run_ui_tests._resolve_user_home(), "/Users/dev")
 
+        fake_pwd.getpwuid.side_effect = None
+        fake_pwd.getpwuid.return_value = mock.Mock(pw_dir="")
+        with (
+            mock.patch.object(run_ui_tests, "pwd", fake_pwd),
+            mock.patch.object(run_ui_tests.os, "getuid", return_value=1000, create=True),
+            mock.patch.object(run_ui_tests.os.path, "expanduser", return_value="~"),
+        ):
+            self.assertIsNone(run_ui_tests._resolve_user_home())
+
+    @mock.patch.object(run_ui_tests.subprocess, "run")
+    @mock.patch.object(run_ui_tests, "missing_dependencies_error", return_value=None)
+    def test_skips_relative_home_paths_when_user_home_unavailable(self, _, mock_run):
+        mock_run.return_value.returncode = 0
+        with (
+            mock.patch.dict(run_ui_tests.os.environ, {"PATH": "/usr/bin"}, clear=True),
+            mock.patch.object(run_ui_tests, "_resolve_user_home", return_value=None),
+            mock.patch.object(run_ui_tests.os.path, "exists") as mock_exists,
+            mock.patch.object(sys, "stdout", io.StringIO()),
+            self.assertRaises(SystemExit) as cm,
+        ):
+            run_ui_tests.main()
+
+        self.assertEqual(cm.exception.code, 0)
+        mock_exists.assert_not_called()
+        passed_env = mock_run.call_args.kwargs["env"]
+        self.assertEqual(passed_env["PATH"], "/usr/bin")
+        self.assertNotIn("PLAYWRIGHT_BROWSERS_PATH", passed_env)
+
     @mock.patch.object(
         run_ui_tests.subprocess, "run", side_effect=FileNotFoundError("No such file: 'npx'")
     )

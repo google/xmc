@@ -72,19 +72,24 @@ def missing_dependencies_error(ui_dir: str) -> str | None:
     )
 
 
-def _resolve_user_home() -> str:
-    """Returns the real host user's home directory, bypassing Bazel's TEST_TMPDIR HOME."""
+def _resolve_user_home() -> str | None:
+    """Returns the real host user's absolute home directory, or None if unavailable."""
     if pwd is not None and hasattr(os, "getuid"):
         try:
-            return pwd.getpwuid(os.getuid()).pw_dir
+            pw_dir = pwd.getpwuid(os.getuid()).pw_dir
         except (KeyError, OSError):
-            return os.path.expanduser("~")
-    return os.path.expanduser("~")
+            pw_dir = ""
+        if pw_dir and os.path.isabs(pw_dir):
+            return pw_dir
+    expanded = os.path.expanduser("~")
+    return expanded if os.path.isabs(expanded) else None
 
 
-def _build_test_env(user_home: str) -> dict[str, str]:
+def _build_test_env(user_home: str | None) -> dict[str, str]:
     """Builds subprocess env with ~/.local/bin on PATH and host Playwright cache."""
     env = dict(os.environ)
+    if not user_home or not os.path.isabs(user_home):
+        return env
     local_bin = os.path.join(user_home, ".local", "bin")
     current_path = env.get("PATH", "")
     if local_bin not in current_path.split(os.pathsep):
@@ -104,8 +109,8 @@ def main() -> None:
     user_home = _resolve_user_home()
     env = _build_test_env(user_home)
 
-    nvm_sh = os.path.join(user_home, ".nvm", "nvm.sh")
-    if os.path.exists(nvm_sh):
+    nvm_sh = os.path.join(user_home, ".nvm", "nvm.sh") if user_home else None
+    if nvm_sh and os.path.exists(nvm_sh):
         cmd_args = ["bash", "-c", f"source {shlex.quote(nvm_sh)} && npx ng test --watch=false"]
     else:
         cmd_args = ["npx", "ng", "test", "--watch=false"]
