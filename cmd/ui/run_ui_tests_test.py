@@ -120,6 +120,18 @@ class MainTest(unittest.TestCase):
             run_ui_tests.default_playwright_browsers_path("/Users/dev", platform="darwin"),
             "/Users/dev/Library/Caches/ms-playwright",
         )
+        with mock.patch.dict(run_ui_tests.os.environ, {}, clear=True):
+            self.assertEqual(
+                run_ui_tests.default_playwright_browsers_path("/Users/dev", platform="win32"),
+                "/Users/dev/AppData/Local/ms-playwright",
+            )
+        with mock.patch.dict(
+            run_ui_tests.os.environ, {"LOCALAPPDATA": "/custom/localappdata"}, clear=True
+        ):
+            self.assertEqual(
+                run_ui_tests.default_playwright_browsers_path("/Users/dev", platform="win32"),
+                "/custom/localappdata/ms-playwright",
+            )
 
     @mock.patch.object(run_ui_tests.subprocess, "run")
     @mock.patch.object(run_ui_tests, "missing_dependencies_error", return_value=None)

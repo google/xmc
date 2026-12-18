@@ -36,6 +36,11 @@ def default_playwright_browsers_path(user_home: str, platform: str | None = None
     resolved_platform = sys.platform if platform is None else platform
     if resolved_platform == "darwin":
         return os.path.join(user_home, "Library", "Caches", "ms-playwright")
+    if resolved_platform == "win32":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            return os.path.join(local_app_data, "ms-playwright")
+        return os.path.join(user_home, "AppData", "Local", "ms-playwright")
     return os.path.join(user_home, ".cache", "ms-playwright")
 
 
