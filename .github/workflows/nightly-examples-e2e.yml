@@ -316,7 +316,6 @@ jobs:
             args: '--endpoint="localhost:50051" --create-experiments'
             verify_module: 'tools.nightly_tests.examples_verification.xdash_dashboard_test'
             expected_queue: ''
-            requires_clickhouse: true
             requires_dashboard_grpc: true
           - id: 'resource_dashboard_ui'
             name: 'Resource Observability Dashboard (Playwright UI)'
@@ -446,10 +445,10 @@ jobs:
           set -euo pipefail
           pf_args=()
           if [ "${REQUIRES_DASHBOARD_GRPC:-}" = "true" ]; then
-            pf_args+=("--dashboard-grpc")
+            pf_args+=("--target" "Dashboard Service gRPC=xmc/dashboard-service:50051")
           fi
           if [ "${REQUIRES_CLICKHOUSE:-}" = "true" ]; then
-            pf_args+=("--clickhouse-http")
+            pf_args+=("--target" "ClickHouse HTTP=xmc-metrics/clickhouse:8123")
           fi
           python3 tools/nightly_tests/start_port_forwards.py "${pf_args[@]}"
 
