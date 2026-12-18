@@ -45,6 +45,10 @@ func (*stubCache) GetInformer(_ context.Context, _ client.Object, _ ...cache.Inf
 	return nil, nil
 }
 
+func (*stubCache) IndexField(_ context.Context, _ client.Object, _ string, _ client.IndexerFunc) error {
+	return nil
+}
+
 func (*stubCache) WaitForCacheSync(_ context.Context) bool { return true }
 
 type stubManager struct {
@@ -60,6 +64,7 @@ type stubManager struct {
 func (s *stubManager) GetScheme() *runtime.Scheme                        { return s.scheme }
 func (s *stubManager) GetClient() client.Client                          { return s.client }
 func (s *stubManager) GetCache() cache.Cache                             { return s.cache }
+func (s *stubManager) GetFieldIndexer() client.FieldIndexer              { return s.cache }
 func (s *stubManager) GetLogger() logr.Logger                            { return logr.Discard() }
 func (s *stubManager) GetEventRecorder(string) events.EventRecorder      { return s.recorder }
 func (s *stubManager) AddHealthzCheck(_ string, _ healthz.Checker) error { return nil }

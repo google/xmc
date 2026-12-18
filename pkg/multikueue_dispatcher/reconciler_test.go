@@ -124,19 +124,34 @@ func (e *errClient) List(ctx context.Context, list client.ObjectList, opts ...cl
 	return e.Client.List(ctx, list, opts...)
 }
 
+type stubFieldIndexer struct {
+	err     error
+	indexed []string
+}
+
+func (f *stubFieldIndexer) IndexField(_ context.Context, _ client.Object, field string, _ client.IndexerFunc) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.indexed = append(f.indexed, field)
+	return nil
+}
+
 type setupStubManager struct {
 	manager.Manager
 	scheme   *runtime.Scheme
 	client   client.Client
 	cache    cache.Cache
+	indexer  client.FieldIndexer
 	recorder events.EventRecorder
 	added    int
 }
 
-func (s *setupStubManager) GetScheme() *runtime.Scheme { return s.scheme }
-func (s *setupStubManager) GetClient() client.Client   { return s.client }
-func (s *setupStubManager) GetCache() cache.Cache      { return s.cache }
-func (s *setupStubManager) GetLogger() logr.Logger     { return logr.Discard() }
+func (s *setupStubManager) GetScheme() *runtime.Scheme           { return s.scheme }
+func (s *setupStubManager) GetClient() client.Client             { return s.client }
+func (s *setupStubManager) GetCache() cache.Cache                { return s.cache }
+func (s *setupStubManager) GetFieldIndexer() client.FieldIndexer { return s.indexer }
+func (s *setupStubManager) GetLogger() logr.Logger               { return logr.Discard() }
 func (s *setupStubManager) GetEventRecorder(string) events.EventRecorder {
 	return s.recorder
 }
@@ -243,10 +258,18 @@ type testHarness struct {
 	logs      *bytes.Buffer
 }
 
+func newIndexedFakeClient(t *testing.T, objs ...client.Object) client.Client {
+	t.Helper()
+	return fake.NewClientBuilder().
+		WithScheme(testScheme(t)).
+		WithIndex(&kueuev1beta2.Workload{}, WorkloadOwnerUIDIndex, ExtractWorkloadOwnerUIDs).
+		WithObjects(objs...).
+		Build()
+}
+
 func newTestHarness(t *testing.T, objs []client.Object, snaps map[string]WorkerSnapshot, snapErrs map[string]error) *testHarness {
 	t.Helper()
-	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(objs...).Build()
-	return newTestHarnessWithClient(t, cl, snaps, snapErrs)
+	return newTestHarnessWithClient(t, newIndexedFakeClient(t, objs...), snaps, snapErrs)
 }
 
 func newTestHarnessWithClient(t *testing.T, cl client.Client, snaps map[string]WorkerSnapshot, snapErrs map[string]error) *testHarness {
@@ -381,10 +404,10 @@ func TestReconcile_EligibilityGuards(t *testing.T) {
 			wl.Status.Conditions = append(wl.Status.Conditions, metav1.Condition{Type: kueuev1beta2.WorkloadFinished, Status: metav1.ConditionTrue})
 		}), snaps: healthy, wantRelease: []types.NamespacedName{req.NamespacedName}},
 		{name: "guard 1: status.clusterName set releases ledger", objs: wlObjs(func(wl *kueuev1beta2.Workload) { wl.Status.ClusterName = &assigned }), snaps: healthy, wantRelease: []types.NamespacedName{req.NamespacedName}},
-		{name: "guard 2: QuotaReserved missing skips", objs: wlObjs(func(wl *kueuev1beta2.Workload) { wl.Status.Conditions = nil }), snaps: healthy},
-		{name: "guard 3: Evicted=True skips", objs: wlObjs(func(wl *kueuev1beta2.Workload) {
+		{name: "guard 2: QuotaReserved missing releases ledger", objs: wlObjs(func(wl *kueuev1beta2.Workload) { wl.Status.Conditions = nil }), snaps: healthy, wantRelease: []types.NamespacedName{req.NamespacedName}},
+		{name: "guard 3: Evicted=True releases ledger", objs: wlObjs(func(wl *kueuev1beta2.Workload) {
 			wl.Status.Conditions = append(wl.Status.Conditions, metav1.Condition{Type: kueuev1beta2.WorkloadEvicted, Status: metav1.ConditionTrue})
-		}), snaps: healthy},
+		}), snaps: healthy, wantRelease: []types.NamespacedName{req.NamespacedName}},
 		{name: "existing nominatedClusterNames preserved as idempotent no-op", objs: wlObjs(func(wl *kueuev1beta2.Workload) { wl.Status.NominatedClusterNames = []string{"us-west1"} }), snaps: healthy},
 		{name: "guard 4: MultiKueue check Ready skips", objs: wlObjs(func(wl *kueuev1beta2.Workload) { wl.Status.AdmissionChecks[0].State = kueuev1beta2.CheckStateReady }), snaps: healthy},
 		{name: "guard 4: other AdmissionCheck Pending skips", objs: wlObjs(func(wl *kueuev1beta2.Workload) {
@@ -407,8 +430,18 @@ func TestReconcile_EligibilityGuards(t *testing.T) {
 			wl.OwnerReferences = []metav1.OwnerReference{{UID: "owner-uid-1"}}
 		}, siblingWith(&assigned)), snaps: healthy},
 		{name: "guard 5: unassigned sibling sharing OwnerReference UID is eligible", objs: wlObjs(func(wl *kueuev1beta2.Workload) {
-			wl.OwnerReferences = []metav1.OwnerReference{{UID: "owner-uid-1"}}
+			wl.OwnerReferences = []metav1.OwnerReference{{UID: ""}, {UID: "owner-uid-1"}}
 		}, siblingWith(nil)), snaps: healthy, wantPatch: [][]string{{"us-east1"}}},
+		{name: "guard 5: assigned workload with different OwnerReference UID does not block", objs: wlObjs(func(wl *kueuev1beta2.Workload) {
+			wl.OwnerReferences = []metav1.OwnerReference{{UID: "owner-uid-1"}}
+		}, &kueuev1beta2.Workload{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            "unrelated-wl",
+				Namespace:       "team-a",
+				OwnerReferences: []metav1.OwnerReference{{UID: "other-owner-uid"}},
+			},
+			Status: kueuev1beta2.WorkloadStatus{ClusterName: &assigned},
+		}), snaps: healthy, wantPatch: [][]string{{"us-east1"}}},
 		{
 			name: "guard 6: inactive, cordoned, and missing clusters excluded",
 			objs: []client.Object{
@@ -608,9 +641,9 @@ func TestReconcile_ErrorPropagation(t *testing.T) {
 	t.Run("client get and list errors propagate", func(t *testing.T) {
 		wl := baseEligibleWorkload()
 		wl.OwnerReferences = []metav1.OwnerReference{{UID: "uid-1"}}
-		base := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(
+		base := newIndexedFakeClient(t,
 			wl, mkAdmissionCheck("mk-check", "mk-cfg"), mkConfig("mk-cfg", "c1"), mkCluster("c1", true, nil),
-		).Build()
+		)
 
 		cases := []struct {
 			name string
@@ -671,7 +704,10 @@ func TestReconcile_ErrorPropagation(t *testing.T) {
 				if _, err := h.r.Reconcile(context.Background(), req); !errors.Is(err, boom) {
 					t.Fatalf("Reconcile() err = %v, want boom", err)
 				}
-				if mode != "save" && len(h.ledger.reserved) != 0 {
+				if mode != "patch" && len(h.patcher.patched) != 0 {
+					t.Errorf("expected no nomination patch on %s error, got %v", mode, h.patcher.patched)
+				}
+				if len(h.ledger.reserved) != 0 {
 					t.Errorf("expected no reservation on %s error, got %v", mode, h.ledger.reserved)
 				}
 				if len(h.rec.Events) != 0 {
@@ -687,28 +723,43 @@ func TestSetupWithManagerAndReconcilerSetup(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).Build()
 	rec := events.NewFakeRecorder(4)
 
+	ctx := context.Background()
 	var r *Reconciler
-	if err := r.SetupWithManager(nil); err == nil {
+	if err := r.SetupWithManager(ctx, nil); err == nil {
 		t.Error("SetupWithManager(nil) expected error")
 	}
-	if err := NewReconcilerSetup(Collaborators{})(context.Background(), nil, cfg); err == nil {
+	if err := r.SetupWithManager(ctx, &setupStubManager{}); err == nil {
+		t.Error("SetupWithManager with nil field indexer expected error")
+	}
+	if err := r.SetupWithManager(ctx, &setupStubManager{indexer: &stubFieldIndexer{err: errors.New("index fail")}}); err == nil {
+		t.Error("SetupWithManager with failing field indexer expected error")
+	}
+	if err := NewReconcilerSetup(Collaborators{})(ctx, nil, cfg); err == nil {
 		t.Error("NewReconcilerSetup with nil manager expected error")
+	}
+	if got := ExtractWorkloadOwnerUIDs(&corev1.Pod{}); got != nil {
+		t.Errorf("ExtractWorkloadOwnerUIDs(non-workload) = %v, want nil", got)
 	}
 
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	indexer := &stubFieldIndexer{}
 	mgr := &setupStubManager{
 		scheme:   testScheme(t),
 		client:   cl,
 		cache:    &fakeCache{},
+		indexer:  indexer,
 		recorder: rec,
 	}
-	if err := NewReconcilerSetup(Collaborators{Logger: logger})(context.Background(), mgr, cfg); err != nil {
+	if err := NewReconcilerSetup(Collaborators{Logger: logger})(ctx, mgr, cfg); err != nil {
 		t.Fatalf("NewReconcilerSetup() error = %v", err)
+	}
+	if diff := cmp.Diff([]string{WorkloadOwnerUIDIndex}, indexer.indexed); diff != "" {
+		t.Errorf("registered field indexes mismatch (-want +got):\n%s", diff)
 	}
 	badCfg := cfg
 	badCfg.OrderingMode = "invalid"
-	if err := NewReconcilerSetup(Collaborators{Logger: logger})(context.Background(), mgr, badCfg); err == nil {
+	if err := NewReconcilerSetup(Collaborators{Logger: logger})(ctx, mgr, badCfg); err == nil {
 		t.Error("NewReconcilerSetup with invalid config expected error")
 	}
 	if mgr.added != 1 {

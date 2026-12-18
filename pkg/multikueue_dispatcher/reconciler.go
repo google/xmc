@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,7 +27,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -43,6 +41,8 @@ const (
 	EventReasonClusterNominated = "ClusterNominated"
 	// EventActionNominate is the Normal Event action emitted after nominating clusters.
 	EventActionNominate = "Nominate"
+	// WorkloadOwnerUIDIndex is the controller-runtime cache field index mapping Workloads by OwnerReference UID.
+	WorkloadOwnerUIDIndex = ".metadata.ownerReferences.uid"
 
 	annotationWorkloadSliceReplacementFor = "kueue.x-k8s.io/workload-slice-replacement-for"
 	annotationComponentWorkloadIndex      = "kueue.x-k8s.io/component-workload-index"
@@ -150,10 +150,28 @@ func NewReconciler(p ReconcilerParams) (*Reconciler, error) {
 	}, nil
 }
 
-// SetupWithManager registers the Workload reconciler with mgr.
-func (r *Reconciler) SetupWithManager(mgr manager.Manager) error {
-	if mgr == nil {
-		return errors.New("controller manager must not be nil")
+// ExtractWorkloadOwnerUIDs indexes a Workload by its non-empty OwnerReference UIDs.
+func ExtractWorkloadOwnerUIDs(obj client.Object) []string {
+	wl, ok := obj.(*kueuev1beta2.Workload)
+	if !ok || len(wl.OwnerReferences) == 0 {
+		return nil
+	}
+	uids := make([]string, 0, len(wl.OwnerReferences))
+	for _, ref := range wl.OwnerReferences {
+		if ref.UID != "" {
+			uids = append(uids, string(ref.UID))
+		}
+	}
+	return uids
+}
+
+// SetupWithManager registers the owner-UID cache index and Workload reconciler with mgr.
+func (r *Reconciler) SetupWithManager(ctx context.Context, mgr manager.Manager) error {
+	if mgr == nil || mgr.GetFieldIndexer() == nil {
+		return errors.New("controller manager and field indexer must not be nil")
+	}
+	if err := mgr.GetFieldIndexer().IndexField(ctx, &kueuev1beta2.Workload{}, WorkloadOwnerUIDIndex, ExtractWorkloadOwnerUIDs); err != nil {
+		return fmt.Errorf("register workload owner UID index: %w", err)
 	}
 	return builder.ControllerManagedBy(mgr).
 		Named("multikueue-dispatcher").
@@ -171,13 +189,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		}
 		return reconcile.Result{}, fmt.Errorf("get workload %s: %w", req.NamespacedName, err)
 	}
-	if !isWorkloadActive(&wl) {
+	if !isWorkloadActive(&wl) ||
+		!meta.IsStatusConditionTrue(wl.Status.Conditions, kueuev1beta2.WorkloadQuotaReserved) ||
+		meta.IsStatusConditionTrue(wl.Status.Conditions, kueuev1beta2.WorkloadEvicted) {
 		r.p.Ledger.Release(req.NamespacedName)
 		return reconcile.Result{}, nil
 	}
-	if !meta.IsStatusConditionTrue(wl.Status.Conditions, kueuev1beta2.WorkloadQuotaReserved) ||
-		meta.IsStatusConditionTrue(wl.Status.Conditions, kueuev1beta2.WorkloadEvicted) ||
-		len(wl.Status.NominatedClusterNames) > 0 {
+	if len(wl.Status.NominatedClusterNames) > 0 {
 		return reconcile.Result{}, nil
 	}
 	mkAC, eligible, err := r.resolveMultiKueueCheck(ctx, &wl)
@@ -241,28 +259,27 @@ func (r *Reconciler) shouldSkipSliceOrSecondary(ctx context.Context, wl *kueuev1
 	if idx, err := strconv.Atoi(strings.TrimSpace(wl.Annotations[annotationComponentWorkloadIndex])); err == nil && idx > 0 {
 		return true, nil
 	}
-	if len(wl.OwnerReferences) == 0 {
-		return false, nil
-	}
-	var list kueuev1beta2.WorkloadList
-	if err := r.p.Client.List(ctx, &list, client.InNamespace(wl.Namespace)); err != nil {
-		return false, fmt.Errorf("list sibling workloads in %s: %w", wl.Namespace, err)
-	}
-	for i := range list.Items {
-		other := &list.Items[i]
-		if other.Name != wl.Name && hasAssignedCluster(other) && sharesOwnerUID(wl.OwnerReferences, other.OwnerReferences) {
-			return true, nil
+	for _, ref := range wl.OwnerReferences {
+		if ref.UID == "" {
+			continue
+		}
+		var list kueuev1beta2.WorkloadList
+		err := r.p.Client.List(
+			ctx,
+			&list,
+			client.InNamespace(wl.Namespace),
+			client.MatchingFields{WorkloadOwnerUIDIndex: string(ref.UID)},
+		)
+		if err != nil {
+			return false, fmt.Errorf("list sibling workloads in %s: %w", wl.Namespace, err)
+		}
+		for i := range list.Items {
+			if other := &list.Items[i]; other.Name != wl.Name && hasAssignedCluster(other) {
+				return true, nil
+			}
 		}
 	}
 	return false, nil
-}
-
-func sharesOwnerUID(a, b []metav1.OwnerReference) bool {
-	return slices.ContainsFunc(a, func(x metav1.OwnerReference) bool {
-		return x.UID != "" && slices.ContainsFunc(b, func(y metav1.OwnerReference) bool {
-			return y.UID == x.UID
-		})
-	})
 }
 
 func (r *Reconciler) resolveCandidates(ctx context.Context, wl *kueuev1beta2.Workload, mkAC *kueuev1beta2.AdmissionCheck, accKey string) ([]CandidateCluster, error) {
@@ -381,15 +398,15 @@ func (r *Reconciler) nominate(ctx context.Context, key types.NamespacedName, wl 
 		return fmt.Errorf("load workload state for %s: %w", key, err)
 	}
 	nominated := []string{selected.Name}
-	if err := r.p.Patcher.PatchNominatedClusters(ctx, wl, nominated); err != nil {
-		return fmt.Errorf("patch nominated clusters for %s: %w", key, err)
-	}
-	r.p.Ledger.Reserve(key, selected.Name, nil, "", demand.Total)
 	state.NominatedClusters = nominated
 	state.NominatedAt = r.p.Now()
 	if err := r.p.StateStore.Save(ctx, wl, state); err != nil {
 		return fmt.Errorf("save workload state for %s: %w", key, err)
 	}
+	if err := r.p.Patcher.PatchNominatedClusters(ctx, wl, nominated); err != nil {
+		return fmt.Errorf("patch nominated clusters for %s: %w", key, err)
+	}
+	r.p.Ledger.Reserve(key, selected.Name, nil, "", demand.Total)
 	r.p.Recorder.Eventf(
 		wl,
 		nil,
@@ -406,7 +423,7 @@ func (r *Reconciler) nominate(ctx context.Context, key types.NamespacedName, wl 
 
 // NewReconcilerSetup returns a RuntimeOptions.Setup hook wiring Reconciler and SetupWithManager.
 func NewReconcilerSetup(c Collaborators) func(ctx context.Context, mgr manager.Manager, cfg Config) error {
-	return func(_ context.Context, mgr manager.Manager, cfg Config) error {
+	return func(ctx context.Context, mgr manager.Manager, cfg Config) error {
 		if mgr == nil {
 			return errors.New("controller manager must not be nil")
 		}
@@ -440,7 +457,7 @@ func NewReconcilerSetup(c Collaborators) func(ctx context.Context, mgr manager.M
 		if err != nil {
 			return err
 		}
-		return rec.SetupWithManager(mgr)
+		return rec.SetupWithManager(ctx, mgr)
 	}
 }
 
