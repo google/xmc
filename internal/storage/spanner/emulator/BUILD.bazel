@@ -73,5 +73,7 @@ go_test(
     deps = [
         "@com_google_cloud_go_spanner//:spanner",
         "@org_golang_google_api//iterator",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
     ],
 )

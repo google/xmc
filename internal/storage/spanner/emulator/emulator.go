@@ -19,8 +19,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"os"
 	"testing"
+	"time"
 
 	_ "embed"
 
@@ -47,11 +49,17 @@ var (
 )
 
 const (
-	projectID   = "test-project"
-	instanceID  = "test-instance"
-	projectURI  = "projects/test-project"
-	instanceURI = "projects/test-project/instances/test-instance"
+	projectID            = "test-project"
+	instanceID           = "test-instance"
+	projectURI           = "projects/test-project"
+	instanceURI          = "projects/test-project/instances/test-instance"
+	defaultEmulatorHost  = "localhost:9010"
+	dialTimeout          = 2 * time.Second
+	databaseSetupTimeout = 30 * time.Second
+	cleanupTimeout       = 10 * time.Second
 )
+
+var instanceSetupTimeout = 10 * time.Second
 
 func RandomSuffix() string {
 	b := make([]byte, 4)
@@ -65,9 +73,25 @@ type Options struct{}
 
 func Start(ctx context.Context, opts Options) (*Emulator, error) {
 	addr := os.Getenv("SPANNER_EMULATOR_HOST")
-	if addr == "" {
-		addr = "localhost:9010"
-		os.Setenv("SPANNER_EMULATOR_HOST", addr)
+	unset := addr == ""
+	if unset {
+		addr = defaultEmulatorHost
+	}
+
+	dialer := &net.Dialer{Timeout: dialTimeout}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"spanner emulator unreachable at %s (start one with `docker run -d --rm --name spanner-emulator -p 9010:9010 gcr.io/cloud-spanner-emulator/emulator:1.5.56` or set SPANNER_EMULATOR_HOST): %w",
+			addr, err,
+		)
+	}
+	_ = conn.Close()
+
+	if unset {
+		if err := os.Setenv("SPANNER_EMULATOR_HOST", addr); err != nil {
+			return nil, fmt.Errorf("failed to set SPANNER_EMULATOR_HOST: %w", err)
+		}
 	}
 	return &Emulator{addr: addr}, nil
 }
@@ -107,16 +131,13 @@ func SetupEmpty(ctx context.Context, t *testing.T) EmulatorClients {
 	return setup(ctx, t, false)
 }
 
-func setup(ctx context.Context, t *testing.T, applySchema bool) EmulatorClients {
+func setup(ctx context.Context, t testing.TB, applySchema bool) EmulatorClients {
 	t.Helper()
 
-	addr := os.Getenv("SPANNER_EMULATOR_HOST")
-	if addr == "" {
-		addr = "localhost:9010"
-		os.Setenv("SPANNER_EMULATOR_HOST", addr)
+	emu, err := Start(ctx, Options{})
+	if err != nil {
+		t.Fatalf("failed to start spanner emulator: %v", err)
 	}
-
-	emu := &Emulator{addr: addr}
 
 	if err := createInstance(ctx, emu); err != nil {
 		t.Fatalf("failed to create instance: %v", err)
@@ -145,22 +166,11 @@ func setup(ctx context.Context, t *testing.T, applySchema bool) EmulatorClients 
 	}
 	essClient, err := spanner.NewClient(ctx, essDBURI, emu.ClientOptions()...)
 	if err != nil {
+		xidClient.Close()
 		t.Fatalf("failed to create spanner client: %v", err)
 	}
 
-	t.Cleanup(func() { xidClient.Close() })
-	t.Cleanup(func() { essClient.Close() })
-
-	t.Cleanup(func() {
-		cleanupCtx := context.WithoutCancel(ctx)
-		dba, err := database.NewDatabaseAdminClient(cleanupCtx, emu.ClientOptions()...)
-		if err != nil {
-			return
-		}
-		defer dba.Close()
-		_ = dba.DropDatabase(cleanupCtx, &dbadminpb.DropDatabaseRequest{Database: xidDBURI})
-		_ = dba.DropDatabase(cleanupCtx, &dbadminpb.DropDatabaseRequest{Database: essDBURI})
-	})
+	registerCleanup(ctx, t, emu, xidClient, essClient, xidDBURI, essDBURI)
 
 	return EmulatorClients{
 		XIDClient: xidClient,
@@ -169,19 +179,39 @@ func setup(ctx context.Context, t *testing.T, applySchema bool) EmulatorClients 
 	}
 }
 
+func registerCleanup(ctx context.Context, t testing.TB, emu *Emulator, xidClient, essClient *spanner.Client, xidDBURI, essDBURI string) {
+	t.Helper()
+	t.Cleanup(func() { xidClient.Close() })
+	t.Cleanup(func() { essClient.Close() })
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+		dba, err := database.NewDatabaseAdminClient(cleanupCtx, emu.ClientOptions()...)
+		if err != nil {
+			return
+		}
+		defer dba.Close()
+		_ = dba.DropDatabase(cleanupCtx, &dbadminpb.DropDatabaseRequest{Database: xidDBURI})
+		_ = dba.DropDatabase(cleanupCtx, &dbadminpb.DropDatabaseRequest{Database: essDBURI})
+	})
+}
+
 func createInstance(ctx context.Context, emu *Emulator) error {
-	i, err := instance.NewInstanceAdminClient(ctx, emu.ClientOptions()...)
+	instCtx, cancel := context.WithTimeout(ctx, instanceSetupTimeout)
+	defer cancel()
+
+	i, err := instance.NewInstanceAdminClient(instCtx, emu.ClientOptions()...)
 	if err != nil {
 		return err
 	}
 	defer i.Close()
 
-	_, err = i.GetInstance(ctx, &instancepb.GetInstanceRequest{Name: instanceURI})
+	_, err = i.GetInstance(instCtx, &instancepb.GetInstanceRequest{Name: instanceURI})
 	if err == nil {
 		return nil
 	}
 
-	op, err := i.CreateInstance(ctx, &instancepb.CreateInstanceRequest{
+	op, err := i.CreateInstance(instCtx, &instancepb.CreateInstanceRequest{
 		Parent:     projectURI,
 		InstanceId: instanceID,
 		Instance: &instancepb.Instance{
@@ -193,29 +223,32 @@ func createInstance(ctx context.Context, emu *Emulator) error {
 		if status.Code(err) == codes.AlreadyExists {
 			return nil
 		}
-		return fmt.Errorf("CreateInstance failed: %w", err)
+		return fmt.Errorf("failed to create instance: %w", err)
 	}
-	_, err = op.Wait(ctx)
+	_, err = op.Wait(instCtx)
 	return err
 }
 
 func createDatabase(ctx context.Context, emu *Emulator, databaseID string, databaseURI string, schema string, descriptors []byte, applySchema bool) error {
-	dba, err := database.NewDatabaseAdminClient(ctx, emu.ClientOptions()...)
+	dbCtx, cancel := context.WithTimeout(ctx, databaseSetupTimeout)
+	defer cancel()
+
+	dba, err := database.NewDatabaseAdminClient(dbCtx, emu.ClientOptions()...)
 	if err != nil {
 		return err
 	}
 	defer dba.Close()
 
-	_ = dba.DropDatabase(ctx, &dbadminpb.DropDatabaseRequest{Database: databaseURI})
+	_ = dba.DropDatabase(dbCtx, &dbadminpb.DropDatabaseRequest{Database: databaseURI})
 
-	op, err := dba.CreateDatabase(ctx, &dbadminpb.CreateDatabaseRequest{
+	op, err := dba.CreateDatabase(dbCtx, &dbadminpb.CreateDatabaseRequest{
 		Parent:          instanceURI,
 		CreateStatement: "CREATE DATABASE `" + databaseID + "`",
 	})
 	if err != nil {
 		return err
 	}
-	if _, err = op.Wait(ctx); err != nil {
+	if _, err = op.Wait(dbCtx); err != nil {
 		return err
 	}
 
@@ -224,7 +257,7 @@ func createDatabase(ctx context.Context, emu *Emulator, databaseID string, datab
 	}
 
 	statements := spannerutils.ParseDDL(schema)
-	updateOp, err := dba.UpdateDatabaseDdl(ctx, &dbadminpb.UpdateDatabaseDdlRequest{
+	updateOp, err := dba.UpdateDatabaseDdl(dbCtx, &dbadminpb.UpdateDatabaseDdlRequest{
 		Database:         databaseURI,
 		Statements:       statements,
 		ProtoDescriptors: descriptors,
@@ -232,5 +265,5 @@ func createDatabase(ctx context.Context, emu *Emulator, databaseID string, datab
 	if err != nil {
 		return err
 	}
-	return updateOp.Wait(ctx)
+	return updateOp.Wait(dbCtx)
 }
