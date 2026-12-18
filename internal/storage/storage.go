@@ -263,8 +263,8 @@ type ActiveWorkUnitResources struct {
 type WorkUnitSnapshotRepository interface {
 	FetchActiveWorkUnitsByQueues(ctx context.Context, queueNames []string, pageSize int32, pageToken string, query ActiveWorkUnitQuery) (*ActiveWorkUnitsResult, error)
 	// FetchActiveWorkUnitResources returns the creator, executable and state of every active work
-	// unit (SCHEDULING, INITIALIZING, STARTING or RUNNING) in the requested queues. The result is
-	// unordered and not paginated; empty queueNames returns an empty slice.
+	// unit (SCHEDULING, INITIALIZING, STARTING, RUNNING or DESCHEDULING) in the requested queues.
+	// The result is unordered and not paginated; empty queueNames returns an empty slice.
 	FetchActiveWorkUnitResources(ctx context.Context, queueNames []string) ([]ActiveWorkUnitResources, error)
 }
 

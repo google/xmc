@@ -35,6 +35,7 @@ func TestParseJobsFilter(t *testing.T) {
 		{name: "author has substring", input: `author : "alice"`, want: storage.ActiveWorkUnitFilter{AuthorSubstring: "alice", HasAuthor: true}},
 		{name: "author quoted space", input: `author = "alice bob"`, want: storage.ActiveWorkUnitFilter{AuthorSubstring: "alice bob", HasAuthor: true}},
 		{name: "status", input: `status = RUNNING`, want: storage.ActiveWorkUnitFilter{Status: essmsgpb.WorkUnitStatus_RUNNING}},
+		{name: "descheduling status", input: `status = DESCHEDULING`, want: storage.ActiveWorkUnitFilter{Status: essmsgpb.WorkUnitStatus_DESCHEDULING}},
 		{name: "author and status", input: `author = "alice@example.com" AND status = SCHEDULING`, want: storage.ActiveWorkUnitFilter{AuthorSubstring: "alice@example.com", HasAuthor: true, Status: essmsgpb.WorkUnitStatus_SCHEDULING}},
 		{name: "unquoted author", input: `author = alice`, wantErr: true},
 		{name: "duplicate author", input: `author = "a" AND author = "b"`, wantErr: true},

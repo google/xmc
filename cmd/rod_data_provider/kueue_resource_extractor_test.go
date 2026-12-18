@@ -15,6 +15,7 @@
 package main
 
 import (
+	"cmp"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -248,6 +249,52 @@ func TestResolveResourceType(t *testing.T) {
 			got := resolveResourceType(tt.resourceName, tt.flavorName, tt.rfMap)
 			if got != tt.want {
 				t.Errorf("resolveResourceType(%q, %q, ...) = %q, want %q", tt.resourceName, tt.flavorName, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestResolveResourceType_ComputeClassFlavor(t *testing.T) {
+	const gpu = "nvidia.com/gpu"
+	computeClass := func(name string) map[string]string {
+		return map[string]string{"cloud.google.com/compute-class": name}
+	}
+	acceleratorType := func(model string) map[string]string {
+		return map[string]string{"xmc.google.com/accelerator-type": model}
+	}
+	tests := []struct {
+		name        string
+		flavorName  string
+		nodeLabels  map[string]string
+		annotations map[string]string
+		want        string
+	}{
+		{name: "annotation names the accelerator", nodeLabels: computeClass("xmc-gpu"), annotations: acceleratorType("nvidia-h100-80gb"), want: "nvidia.com/gpu: nvidia-h100-80gb"},
+		{name: "annotation value is trimmed", annotations: acceleratorType(" nvidia-l4\n"), want: "nvidia.com/gpu: nvidia-l4"},
+		{name: "annotation wins over the compute class", nodeLabels: computeClass("xmc-l4"), annotations: acceleratorType("nvidia-tesla-t4"), want: "nvidia.com/gpu: nvidia-tesla-t4"},
+		{name: "blank annotation falls back to the compute class", nodeLabels: computeClass("xmc-l4"), annotations: acceleratorType(" "), want: "nvidia.com/gpu: nvidia-l4"},
+		{name: "accelerator node label wins over the annotation", nodeLabels: map[string]string{"cloud.google.com/gke-accelerator": "nvidia-l4"}, annotations: acceleratorType("nvidia-tesla-t4"), want: "nvidia.com/gpu: nvidia-l4"},
+		{name: "compute class suffix l4", nodeLabels: computeClass("xmc-spot-l4"), want: "nvidia.com/gpu: nvidia-l4"},
+		{name: "compute class suffix h100-mega", nodeLabels: computeClass("xmc-h100-mega"), want: "nvidia.com/gpu: nvidia-h100-mega-80gb"},
+		{name: "compute class suffix h100", nodeLabels: computeClass("xmc-h100"), want: "nvidia.com/gpu: nvidia-h100-80gb"},
+		{name: "compute class suffix h200", nodeLabels: computeClass("xmc-h200"), want: "nvidia.com/gpu: nvidia-h200-141gb"},
+		{name: "compute class suffix b200", nodeLabels: computeClass("xmc-b200"), want: "nvidia.com/gpu: nvidia-b200"},
+		{name: "compute class suffix a100-80gb", nodeLabels: computeClass("xmc-a100-80gb"), want: "nvidia.com/gpu: nvidia-a100-80gb"},
+		{name: "compute class suffix a100", nodeLabels: computeClass("xmc-a100"), want: "nvidia.com/gpu: nvidia-tesla-a100"},
+		{name: "compute class suffix rtx-pro-6000", nodeLabels: computeClass("xmc-rtx-pro-6000"), want: "nvidia.com/gpu: nvidia-rtx-pro-6000"},
+		{name: "suffix must follow a hyphen", nodeLabels: computeClass("xmcl4"), want: gpu},
+		{name: "unknown compute class stays generic", nodeLabels: computeClass("xmc-general"), want: gpu},
+		{name: "unknown compute class falls back to a specific flavor name", flavorName: "nvidia-tesla-t4", nodeLabels: computeClass("xmc-general"), want: "nvidia.com/gpu: nvidia-tesla-t4"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			flavorName := cmp.Or(tt.flavorName, "gpu-flavor")
+			rf := &kueuev1beta1.ResourceFlavor{Spec: kueuev1beta1.ResourceFlavorSpec{NodeLabels: tt.nodeLabels}}
+			rf.Annotations = tt.annotations
+			got := resolveResourceType(gpu, flavorName, map[string]*kueuev1beta1.ResourceFlavor{flavorName: rf})
+			if got != tt.want {
+				t.Errorf("resolveResourceType(%q, %q, ...) = %q, want %q", gpu, flavorName, got, tt.want)
 			}
 		})
 	}

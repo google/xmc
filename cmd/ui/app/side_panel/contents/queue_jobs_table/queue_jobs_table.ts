@@ -106,6 +106,7 @@ export class QueueJobsTable implements BaseSidePanelContent<QueueJobsTableData> 
   protected readonly status = signal('');
   protected readonly statuses = [
     JOB_STATUS_STRINGS.RUNNING,
+    JOB_STATUS_STRINGS.DESCHEDULING,
     JOB_STATUS_STRINGS.STARTING,
     JOB_STATUS_STRINGS.INITIALIZING,
     JOB_STATUS_STRINGS.SCHEDULING,
