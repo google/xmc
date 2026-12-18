@@ -14,7 +14,7 @@
 
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRouteSnapshot, Router, RouterStateSnapshot } from '@angular/router';
-import { Observable, of, throwError } from 'rxjs';
+import { firstValueFrom, Observable, of, throwError } from 'rxjs';
 
 import { authGuard } from './auth.guard';
 import { AuthService, UserResponse } from './service/auth.service';
@@ -59,10 +59,9 @@ describe('authGuard', () => {
       authGuard({} as ActivatedRouteSnapshot, {} as RouterStateSnapshot),
     );
 
-    (result as Observable<boolean>).subscribe((res: boolean) => {
-      expect(res).toBe(true);
-      expect(state.routerSpy.navigate).not.toHaveBeenCalled();
-    });
+    const res = await firstValueFrom(result as Observable<boolean>);
+    expect(res).toBe(true);
+    expect(state.routerSpy.navigate).not.toHaveBeenCalled();
   });
 
   it('should redirect to / and return false if user is not logged in', async () => {
@@ -72,10 +71,9 @@ describe('authGuard', () => {
       authGuard({} as ActivatedRouteSnapshot, {} as RouterStateSnapshot),
     );
 
-    (result as Observable<boolean>).subscribe((res: boolean) => {
-      expect(res).toBe(false);
-      expect(state.routerSpy.navigate).toHaveBeenCalledWith(['/']);
-    });
+    const res = await firstValueFrom(result as Observable<boolean>);
+    expect(res).toBe(false);
+    expect(state.routerSpy.navigate).toHaveBeenCalledWith(['/']);
   });
 
   it('should redirect to / and return false if auth service throws an error', async () => {
@@ -85,9 +83,8 @@ describe('authGuard', () => {
       authGuard({} as ActivatedRouteSnapshot, {} as RouterStateSnapshot),
     );
 
-    (result as Observable<boolean>).subscribe((res: boolean) => {
-      expect(res).toBe(false);
-      expect(state.routerSpy.navigate).toHaveBeenCalledWith(['/']);
-    });
+    const res = await firstValueFrom(result as Observable<boolean>);
+    expect(res).toBe(false);
+    expect(state.routerSpy.navigate).toHaveBeenCalledWith(['/']);
   });
 });

@@ -19,8 +19,15 @@ import shlex
 import subprocess
 import sys
 
-# Installs the UI dependencies the same way as .github/actions/run-ui-tests.
-NPM_CI_COMMAND = "npm ci --legacy-peer-deps"
+# Installs UI dependencies and Playwright Chromium matching .github/actions/run-ui-tests.
+SETUP_UI_COMMAND = "npm ci --prefer-offline --no-audit && npx playwright install chromium"
+
+
+def default_playwright_browsers_path(user_home: str, platform: str = sys.platform) -> str:
+    """Returns Playwright's default host browser cache directory for user_home."""
+    if platform == "darwin":
+        return os.path.join(user_home, "Library", "Caches", "ms-playwright")
+    return os.path.join(user_home, ".cache", "ms-playwright")
 
 
 def missing_dependencies_error(ui_dir: str) -> str | None:
@@ -33,7 +40,7 @@ def missing_dependencies_error(ui_dir: str) -> str | None:
         return None
     return (
         f"The UI dependencies are not installed: {ui_dir}/node_modules/.bin/ng is missing. "
-        f"Run `cd {ui_dir} && {NPM_CI_COMMAND}`, then re-run the UI tests."
+        f"Run `cd {ui_dir} && {SETUP_UI_COMMAND}`, then re-run the UI tests."
     )
 
 
@@ -52,12 +59,14 @@ def main() -> None:
     except Exception:
         user_home = os.path.expanduser("~")
 
-    # Ensure ~/.local/bin is in PATH if npx/npm/node are installed there
+    # Ensure ~/.local/bin is in PATH if npx/npm/node are installed there, and point
+    # Playwright at the real host cache because Bazel overrides HOME to TEST_TMPDIR.
     env = dict(os.environ)
     local_bin = os.path.join(user_home, ".local", "bin")
     current_path = env.get("PATH", "")
     if local_bin not in current_path.split(os.pathsep):
         env["PATH"] = f"{local_bin}{os.pathsep}{current_path}" if current_path else local_bin
+    env.setdefault("PLAYWRIGHT_BROWSERS_PATH", default_playwright_browsers_path(user_home))
 
     # Check if NVM exists in the user's real home and source it
     nvm_sh = os.path.join(user_home, ".nvm", "nvm.sh")

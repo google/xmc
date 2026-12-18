@@ -145,6 +145,7 @@ py_test(
         "*.svg",
     ]),
     main = "run_ui_tests.py",
+    precompile = "disabled",
     tags = [
         "local",
     ],

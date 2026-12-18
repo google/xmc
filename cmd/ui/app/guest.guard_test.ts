@@ -14,7 +14,7 @@
 
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRouteSnapshot, Router, RouterStateSnapshot, UrlTree } from '@angular/router';
-import { Observable, of } from 'rxjs';
+import { firstValueFrom, Observable, of } from 'rxjs';
 
 import { guestGuard } from './guest.guard';
 import { AuthService, UserResponse } from './service/auth.service';
@@ -61,10 +61,9 @@ describe('guestGuard', () => {
       guestGuard({} as ActivatedRouteSnapshot, {} as RouterStateSnapshot),
     );
 
-    (result as Observable<boolean | UrlTree>).subscribe((res: boolean | UrlTree) => {
-      expect(res).toBe(mockUrlTree);
-      expect(state.routerSpy.parseUrl).toHaveBeenCalledWith('/experiments');
-    });
+    const res = await firstValueFrom(result as Observable<boolean | UrlTree>);
+    expect(res).toBe(mockUrlTree);
+    expect(state.routerSpy.parseUrl).toHaveBeenCalledWith('/experiments');
   });
 
   it('should return true if user is not logged in', async () => {
@@ -74,9 +73,8 @@ describe('guestGuard', () => {
       guestGuard({} as ActivatedRouteSnapshot, {} as RouterStateSnapshot),
     );
 
-    (result as Observable<boolean | UrlTree>).subscribe((res: boolean | UrlTree) => {
-      expect(res).toBe(true);
-      expect(state.routerSpy.parseUrl).not.toHaveBeenCalled();
-    });
+    const res = await firstValueFrom(result as Observable<boolean | UrlTree>);
+    expect(res).toBe(true);
+    expect(state.routerSpy.parseUrl).not.toHaveBeenCalled();
   });
 });

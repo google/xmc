@@ -49,8 +49,8 @@ class MissingDependenciesErrorTest(unittest.TestCase):
         self.assertEqual(
             error,
             f"The UI dependencies are not installed: {self.ui_dir}/node_modules/.bin/ng is "
-            f"missing. Run `cd {self.ui_dir} && npm ci --legacy-peer-deps`, then re-run the "
-            "UI tests.",
+            f"missing. Run `cd {self.ui_dir} && npm ci --prefer-offline --no-audit && "
+            "npx playwright install chromium`, then re-run the UI tests.",
         )
 
     def test_reports_partial_install_without_angular_cli(self):
@@ -110,6 +110,46 @@ class MainTest(unittest.TestCase):
                 self.assertIsInstance(cmd_args, list)
                 self.assertEqual(cmd_args, expected_cmd)
                 self.assertFalse(mock_run.call_args.kwargs.get("shell", False))
+
+    def test_default_playwright_browsers_path_by_platform(self):
+        self.assertEqual(
+            run_ui_tests.default_playwright_browsers_path("/fake/home", platform="linux"),
+            "/fake/home/.cache/ms-playwright",
+        )
+        self.assertEqual(
+            run_ui_tests.default_playwright_browsers_path("/Users/dev", platform="darwin"),
+            "/Users/dev/Library/Caches/ms-playwright",
+        )
+
+    @mock.patch.object(run_ui_tests.subprocess, "run")
+    @mock.patch.object(run_ui_tests, "missing_dependencies_error", return_value=None)
+    def test_propagates_playwright_browsers_path_without_overriding_explicit_env(self, _, mock_run):
+        mock_run.return_value.returncode = 0
+        passwd_entry = mock.Mock(pw_dir="/fake/home")
+        cases = [
+            ("default_from_user_home", {}, "/fake/home/.cache/ms-playwright"),
+            (
+                "preserves_explicit_env",
+                {"PLAYWRIGHT_BROWSERS_PATH": "/custom/pw"},
+                "/custom/pw",
+            ),
+        ]
+        for label, base_env, expected_pw_path in cases:
+            with self.subTest(case=label):
+                mock_run.reset_mock()
+                with (
+                    mock.patch.dict(run_ui_tests.os.environ, base_env, clear=True),
+                    mock.patch.object(run_ui_tests.pwd, "getpwuid", return_value=passwd_entry),
+                    mock.patch.object(run_ui_tests.os.path, "exists", return_value=False),
+                    mock.patch.object(run_ui_tests.sys, "platform", "linux"),
+                    mock.patch.object(sys, "stdout", io.StringIO()),
+                    self.assertRaises(SystemExit) as cm,
+                ):
+                    run_ui_tests.main()
+
+                self.assertEqual(cm.exception.code, 0)
+                passed_env = mock_run.call_args.kwargs["env"]
+                self.assertEqual(passed_env["PLAYWRIGHT_BROWSERS_PATH"], expected_pw_path)
 
 
 if __name__ == "__main__":
