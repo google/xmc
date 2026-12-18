@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { ResourceType } from 'app/common/components/resource_chip/resource_chip';
 import { QueueResourceCapacity } from 'app/protos/rod';
 import {
   COHORT_STATE_BORROWING,
@@ -19,6 +20,7 @@ import {
   formatCompactNumber,
   getCohortStateInfo,
 } from 'app/resource_dashboard/pipes/resource_dashboard_pipes';
+import { classifyResourceType } from 'app/side_panel/contents/queue_jobs_table/queue_jobs_pipes';
 
 export interface AcceleratorDisplayLabel {
   title: string;
@@ -35,11 +37,11 @@ export interface HeadroomDisplay {
 }
 
 const VENDOR_PREFIX_RE = /^(?:nvidia|tesla|google|amd|cloud|gpu|tpu)[-_]+/i;
-const GPU_HINT_RE = /(?:gpu|nvidia|amd|h100|h200|a100|l4|t4|v100|b200)/i;
 
 function detectKind(raw: string): { kind: string; unitPlural: string; isTpu: boolean } {
-  if (/tpu/i.test(raw)) return { kind: 'TPU', unitPlural: 'TPUs', isTpu: true };
-  if (GPU_HINT_RE.test(raw)) return { kind: 'GPU', unitPlural: 'GPUs', isTpu: false };
+  const type = classifyResourceType(raw);
+  if (type === ResourceType.TPU) return { kind: 'TPU', unitPlural: 'TPUs', isTpu: true };
+  if (type === ResourceType.GPU) return { kind: 'GPU', unitPlural: 'GPUs', isTpu: false };
   return { kind: '', unitPlural: '', isTpu: false };
 }
 
