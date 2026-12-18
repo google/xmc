@@ -386,7 +386,7 @@ class EnvAndResourceConversionTest(_IsolatedEnvTestCase):
             ["--pre=1", "python3", "train.py", "--lr=0.01", "--epochs=10"],
         )
 
-        # Explicit None args_view entry falls back to executable + job.args without TypeError.
+        # Explicit None or empty-collection args_view entries work, while falsy invalid types fail.
         ess_jobs_none = experiment._convert_job_group_to_ess_job_set(
             xm.JobGroup(worker=job),
             {"worker": None},
@@ -395,6 +395,19 @@ class EnvAndResourceConversionTest(_IsolatedEnvTestCase):
             list(ess_jobs_none[0].spec.args_list),
             ["--pre=1", "python3", "train.py", "--lr=0.01"],
         )
+        ess_jobs_empty = experiment._convert_job_group_to_ess_job_set(
+            xm.JobGroup(worker=job),
+            {"worker": {}},
+        )
+        self.assertEqual(
+            list(ess_jobs_empty[0].spec.args_list),
+            ["--pre=1", "python3", "train.py", "--lr=0.01"],
+        )
+        with self.assertRaisesRegex(ValueError, "SequentialArgs from string"):
+            experiment._convert_job_group_to_ess_job_set(
+                xm.JobGroup(worker=job),
+                {"worker": ""},
+            )
 
         # Unsupported executable type fails cleanly.
         bad_exec_job = xm.Job(
@@ -1461,6 +1474,16 @@ class LazyExperimentAndStudyTest(_IsolatedEnvTestCase):
             with self.subTest(bad_job=bad_job):
                 with self.assertRaises(TypeError):
                     xm_cloud.study(bad_job, problem, max_trial_budget=5, algorithm="RANDOM_SEARCH")
+
+        # Empty default metadata collections/strings (e.g. proto3 defaults) are accepted.
+        empty_meta_study = xm_cloud.study(
+            _create_job(),
+            problem,
+            max_trial_budget=5,
+            algorithm="RANDOM_SEARCH",
+            settings=experiment.WorkUnitSettings(tags=[], notes="", urls=[]),
+        )
+        self.assertTrue(empty_meta_study.to_proto().HasField("trial_template"))
 
         bad_settings_cases: tuple[tuple[str, Any, str], ...] = (
             ("wrong_type", "not_settings", 'Only WorkUnitSettings values for "settings"'),

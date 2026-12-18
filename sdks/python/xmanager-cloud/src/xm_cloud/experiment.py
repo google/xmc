@@ -1418,7 +1418,7 @@ def _collect_args_for_job(job: xm.Job, args_view: Mapping[str, Any]) -> list[str
     )
     merged = xm.merge_args(exec_args, job.args)
     raw_override = args_view.get(job.name)
-    if raw_override:
+    if raw_override is not None:
         if (
             isinstance(raw_override, Mapping)
             and set(raw_override.keys()) <= {"args", "env_vars"}
@@ -1427,7 +1427,7 @@ def _collect_args_for_job(job: xm.Job, args_view: Mapping[str, Any]) -> list[str
             override_args = raw_override.get("args")
         else:
             override_args = raw_override
-        if override_args:
+        if override_args is not None:
             merged = xm.merge_args(merged, override_args)
     return list(merged.to_list(xm_utils.ARGV_ESCAPER))
 
@@ -1469,7 +1469,7 @@ def _validate_trial_template_settings(
     resolved = settings if settings is not None else WorkUnitSettings()
     if resolved.work_unit_type != work_unit_pb2.WorkUnit.WorkUnitType.STANDARD:
         raise ValueError("Study trial templates only support STANDARD work_unit_type.")
-    if resolved.tags is not None or resolved.notes is not None or resolved.urls is not None:
+    if resolved.tags or resolved.notes or resolved.urls:
         raise ValueError(
             "Study trial templates only support scheduling_constraints and priority in"
             " WorkUnitSettings; tags, notes, and urls are not supported."
