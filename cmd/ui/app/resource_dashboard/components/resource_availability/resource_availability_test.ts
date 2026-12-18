@@ -31,6 +31,15 @@ const BASE_CAPACITY: QueueResourceCapacity = {
   freeCapacityWithBorrowing: 24,
 };
 
+function cap(
+  resourceType: string,
+  totalCapacity?: number,
+  freeCapacity?: number,
+  freeCapacityWithBorrowing?: number,
+): QueueResourceCapacity {
+  return { resourceType, totalCapacity, freeCapacity, freeCapacityWithBorrowing };
+}
+
 function createQueue(
   queueName = 'h100-queue',
   capacities: QueueResourceCapacity[] = [BASE_CAPACITY],
@@ -159,7 +168,7 @@ describe('ResourceAvailabilityComponent', () => {
     expect(cards.length).toBe(2);
 
     // Card 0: H100 (sorted available-first, then totalCapacity desc)
-    expect(await cards[0].getTitle()).toBe('ALL GPU H100 (nvidia-tesla-h100)');
+    expect(await cards[0].getTitle()).toBe('NVIDIA Tesla H100');
     expect(await cards[0].hasAvailableAccent()).toBeTrue();
     expect(await cards[0].getQueuesText()).toBe('2 queues');
     expect(await cards[0].getAllocatedText()).toBe('30 Allocated');
@@ -167,7 +176,7 @@ describe('ResourceAvailabilityComponent', () => {
     expect(await cards[0].getTotalText()).toBe('/ 48 Nominal');
 
     // Card 1: A100
-    expect(await cards[1].getTitle()).toBe('ALL GPU A100 (nvidia-tesla-a100)');
+    expect(await cards[1].getTitle()).toBe('NVIDIA Tesla A100');
     expect(await cards[1].hasAvailableAccent()).toBeTrue();
     expect(await cards[1].getQueuesText()).toBe('1 queue');
     expect(await cards[1].getAllocatedText()).toBe('6 Allocated');
@@ -180,30 +189,30 @@ describe('ResourceAvailabilityComponent', () => {
     expect(rows.length).toBe(3);
 
     expect(await rows[0].getCellTexts()).toEqual([
-      'GPU A100nvidia.com/gpu: nvidia-tesla-a100',
+      'NVIDIA Tesla A100nvidia.com/gpu: nvidia-tesla-a100',
       'a100-queue',
       '6 allocated',
       '2',
       '8',
-      '+12 GPUsbolt',
+      '12 GPUsbolt',
       'View jobs & users →',
     ]);
     expect(await rows[1].getCellTexts()).toEqual([
-      'GPU H100nvidia.com/gpu: nvidia-tesla-h100',
+      'NVIDIA Tesla H100nvidia.com/gpu: nvidia-tesla-h100',
       'alpha-h100-queue',
       '6 allocated',
       '10',
       '16',
-      '+16 GPUsbolt',
+      '16 GPUsbolt',
       'View jobs & users →',
     ]);
     expect(await rows[2].getCellTexts()).toEqual([
-      'GPU H100nvidia.com/gpu: nvidia-tesla-h100',
+      'NVIDIA Tesla H100nvidia.com/gpu: nvidia-tesla-h100',
       'zeta-h100-queue',
       '24 allocated',
       '8',
       '32',
-      '+40 GPUsbolt',
+      '40 GPUsbolt',
       'View jobs & users →',
     ]);
   });
@@ -235,13 +244,13 @@ describe('ResourceAvailabilityComponent', () => {
     const cards = await harness.getAcceleratorCards();
     expect(cards.length).toBe(2);
 
-    expect(await cards[0].getTitle()).toBe('ALL GPU H100 (nvidia-tesla-h100)');
+    expect(await cards[0].getTitle()).toBe('NVIDIA Tesla H100');
     expect(await cards[0].getQueuesText()).toBe('1 queue');
     expect(await cards[0].getAllocatedText()).toBe('0 Allocated');
     expect(await cards[0].getFreeText()).toBe('12 Free');
     expect(await cards[0].getTotalText()).toBe('/ 8 Nominal');
 
-    expect(await cards[1].getTitle()).toBe('ALL TPU v5p (tpu-v5p)');
+    expect(await cards[1].getTitle()).toBe('TPU v5p');
     expect(await cards[1].getQueuesText()).toBe('1 queue');
     expect(await cards[1].getAllocatedText()).toBe('0 Allocated');
     expect(await cards[1].getFreeText()).toBe('0 Free');
@@ -251,12 +260,12 @@ describe('ResourceAvailabilityComponent', () => {
     expect(rows.length).toBe(2);
 
     expect(await rows[0].getCellTexts()).toEqual([
-      'GPU H100nvidia-tesla-h100',
+      'NVIDIA Tesla H100nvidia-tesla-h100',
       '—',
       '0 allocated',
       '12',
       '8',
-      '+12 GPUs',
+      '12 GPUs',
       '',
     ]);
     expect(await rows[1].getCellTexts()).toEqual([
@@ -300,12 +309,12 @@ describe('ResourceAvailabilityComponent', () => {
     const rows = await harness.getTableRows();
     expect(rows.length).toBe(1);
     expect(await rows[0].getCellTexts()).toEqual([
-      'GPU H100 80GBnvidia.com/gpu: nvidia-h100-80gb',
+      'NVIDIA H100 80GBnvidia.com/gpu: nvidia-h100-80gb',
       'large-quota-queue',
       '75M allocated',
       '25M',
       '100M',
-      '+120M GPUsbolt',
+      '120M GPUsbolt',
       'View jobs & users →',
     ]);
     expect(await rows[0].getCellTitles()).toEqual([
@@ -323,30 +332,9 @@ describe('ResourceAvailabilityComponent', () => {
     state.resourceService.getClusterQueues.and.returnValue(
       of({
         queues: [
-          createQueue('b-queue', [
-            {
-              resourceType: 'tpu-v5p',
-              totalCapacity: 16,
-              freeCapacity: 8,
-              freeCapacityWithBorrowing: 16,
-            },
-          ]),
-          createQueue('a-queue', [
-            {
-              resourceType: 'tpu-v5p',
-              totalCapacity: 16,
-              freeCapacity: 8,
-              freeCapacityWithBorrowing: 8,
-            },
-          ]),
-          createQueue('c-queue', [
-            {
-              resourceType: 'a100',
-              totalCapacity: 32,
-              freeCapacity: 4,
-              freeCapacityWithBorrowing: 32,
-            },
-          ]),
+          createQueue('b-queue', [cap('tpu-v5p', 16, 8, 16)]),
+          createQueue('a-queue', [cap('tpu-v5p', 16, 8, 8)]),
+          createQueue('c-queue', [cap('a100', 32, 4, 32)]),
         ],
       }),
     );
@@ -413,30 +401,9 @@ describe('ResourceAvailabilityComponent', () => {
     state.resourceService.getClusterQueues.and.returnValue(
       of({
         queues: [
-          createQueue('busy-h100-queue', [
-            {
-              resourceType: 'nvidia-h100',
-              totalCapacity: 16,
-              freeCapacity: 0,
-              freeCapacityWithBorrowing: 0,
-            },
-          ]),
-          createQueue('borrowable-h100-queue', [
-            {
-              resourceType: 'nvidia-h100',
-              totalCapacity: 16,
-              freeCapacity: 0,
-              freeCapacityWithBorrowing: 4,
-            },
-          ]),
-          createQueue('free-tpu-queue', [
-            {
-              resourceType: 'tpu-v5p',
-              totalCapacity: 8,
-              freeCapacity: 4,
-              freeCapacityWithBorrowing: 4,
-            },
-          ]),
+          createQueue('busy-h100-queue', [cap('nvidia-h100', 16, 0, 0)]),
+          createQueue('borrowable-h100-queue', [cap('nvidia-h100', 16, 0, 4)]),
+          createQueue('free-tpu-queue', [cap('tpu-v5p', 8, 4, 4)]),
         ],
       }),
     );
@@ -723,5 +690,20 @@ describe('ResourceAvailabilityComponent', () => {
     const refreshedRows = await harness.getTableRows();
     expect(refreshedRows.length).toBe(1);
     expect((await refreshedRows[0].getCellTexts())[1]).toBe('h100-queue');
+  });
+
+  it('should sort Accelerator column by visible displayTitle instead of raw resourceType', async () => {
+    state.resourceService.getClusterQueues.and.returnValue(
+      of({
+        queues: [
+          createQueue('tpu-q', [cap('google.com/tpu: tpu-v5p', 32, 18, 10)]),
+          createQueue('h100-q', [cap('nvidia.com/gpu: nvidia-h100', 16, 8, 8)]),
+        ],
+      }),
+    );
+    bootstrap(TestHostComponent);
+    await flush();
+    const harness = await getHarness(ResourceAvailabilityHarness);
+    expect((await getRowMatrix(harness)).map((r) => r[1])).toEqual(['h100-q', 'tpu-q']);
   });
 });

@@ -39,10 +39,14 @@ import { CompactNumberPipe } from 'app/resource_dashboard/pipes/resource_dashboa
 import { ResourceService } from 'app/service/resource_service';
 
 import {
+  AcceleratorCardSummary,
+  aggregateAcceleratorCards,
   buildHeadroomDisplay,
   formatAcceleratorDisplay,
   HeadroomDisplay,
 } from './availability_formatting';
+
+export type { AcceleratorCardSummary };
 
 /** Flattened accelerator quota & availability row for a single (Accelerator Type, Queue) pair. */
 export interface AcceleratorQuotaRow extends HeadroomDisplay {
@@ -55,16 +59,6 @@ export interface AcceleratorQuotaRow extends HeadroomDisplay {
   freeCapacity: number;
   totalCapacity: number;
   freeCapacityWithBorrowing: number;
-}
-
-/** Aggregated Kueue quota & availability metrics for a single accelerator type. */
-export interface AcceleratorCardSummary {
-  resourceType: string;
-  cardHeader: string;
-  allocated: number;
-  freeCapacity: number;
-  totalCapacity: number;
-  queueCount: number;
 }
 
 /** Sortable columns in the accelerator quota & availability table. */
@@ -151,13 +145,19 @@ function compareQuotaRows(
   direction: SortDirection,
 ): number {
   const primary =
-    column === 'resourceType' || column === 'queueName'
-      ? a[column].localeCompare(b[column])
-      : a[column] - b[column];
+    column === 'resourceType'
+      ? a.displayTitle.localeCompare(b.displayTitle) || a.resourceType.localeCompare(b.resourceType)
+      : column === 'queueName'
+        ? a.queueName.localeCompare(b.queueName)
+        : a[column] - b[column];
   if (primary !== 0) {
     return direction === 'asc' ? primary : -primary;
   }
-  return a.resourceType.localeCompare(b.resourceType) || a.queueName.localeCompare(b.queueName);
+  return (
+    a.displayTitle.localeCompare(b.displayTitle) ||
+    a.resourceType.localeCompare(b.resourceType) ||
+    a.queueName.localeCompare(b.queueName)
+  );
 }
 
 /**
@@ -222,30 +222,9 @@ export class ResourceAvailabilityComponent implements OnInit, OnDestroy {
     return items;
   });
 
-  protected readonly acceleratorCards = computed<AcceleratorCardSummary[]>(() => {
-    const byType = new Map<string, AcceleratorCardSummary>();
-    for (const row of this.rows()) {
-      const card = byType.get(row.resourceType) ?? {
-        resourceType: row.resourceType,
-        cardHeader: formatAcceleratorDisplay(row.resourceType).cardHeader,
-        allocated: 0,
-        freeCapacity: 0,
-        totalCapacity: 0,
-        queueCount: 0,
-      };
-      card.allocated += row.allocated;
-      card.freeCapacity += row.freeCapacity;
-      card.totalCapacity += row.totalCapacity;
-      card.queueCount += 1;
-      byType.set(row.resourceType, card);
-    }
-    return Array.from(byType.values()).sort(
-      (a, b) =>
-        Number(b.freeCapacity > 0) - Number(a.freeCapacity > 0) ||
-        b.totalCapacity - a.totalCapacity ||
-        a.resourceType.localeCompare(b.resourceType),
-    );
-  });
+  protected readonly acceleratorCards = computed<AcceleratorCardSummary[]>(() =>
+    aggregateAcceleratorCards(this.rows()),
+  );
 
   protected readonly selectedAccelerator = linkedSignal<AcceleratorCardSummary[], string | null>({
     source: this.acceleratorCards,
@@ -255,6 +234,12 @@ export class ResourceAvailabilityComponent implements OnInit, OnDestroy {
         ? current
         : null;
     },
+  });
+
+  protected readonly selectedAcceleratorLabel = computed(() => {
+    const selected = this.selectedAccelerator();
+    if (!selected) return null;
+    return this.acceleratorCards().find((c) => c.resourceType === selected)?.cardHeader ?? selected;
   });
 
   protected readonly displayedRows = computed<AcceleratorQuotaRow[]>(() => {

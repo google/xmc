@@ -27,6 +27,7 @@
             class="kpi-card"
             data-testid="accelerator-card"
             [class.kpi-card-available]="card.freeCapacity > 0"
+            [class.kpi-card-squeezed]="card.hasSqueezedQueue && card.freeCapacity > 0"
             [class.selected]="selectedAccelerator() === card.resourceType"
             [attr.aria-pressed]="selectedAccelerator() === card.resourceType"
             (click)="toggleAcceleratorFilter(card.resourceType)"
@@ -39,7 +40,7 @@
                 class="kpi-free-badge"
                 data-testid="kpi-free"
                 [class.kpi-free-badge-empty]="card.freeCapacity === 0"
-                [title]="card.freeCapacity + ' Free Nominal'"
+                [title]="card.freeTooltip"
                 >{{ card.freeCapacity | compactNumber }} Free</span
               >
             </span>
@@ -63,6 +64,15 @@
               <span data-testid="card-queues"
                 >{{ card.queueCount }} {{ card.queueCount === 1 ? 'queue' : 'queues' }}</span
               >
+              <span
+                class="kpi-squeezed-note"
+                data-testid="card-squeezed-note"
+                [hidden]="!card.hasSqueezedQueue"
+                [matTooltip]="card.freeTooltip"
+              >
+                <mat-icon class="kpi-squeezed-icon" aria-hidden="true">warning</mat-icon>
+                Cohort squeezed
+              </span>
             </span>
           </button>
         }
@@ -101,10 +111,10 @@
         </div>
       </div>
 
-      @if (selectedAccelerator(); as activeFilter) {
+      @if (selectedAcceleratorLabel(); as activeFilterLabel) {
         <div class="active-filter-bar" data-testid="active-accelerator-filter">
           <span class="active-filter-label">
-            Filtered by <span class="mono">{{ activeFilter }}</span>
+            Filtered by <strong>{{ activeFilterLabel }}</strong>
           </span>
           <button
             mat-stroked-button
@@ -192,7 +202,7 @@
                   {{ row.totalCapacity | compactNumber }}
                 </td>
                 <td class="num-col" [attr.title]="row.freeCapacityWithBorrowing | number">
-                  <span class="headroom-cell">
+                  <span class="headroom-cell" [matTooltip]="row.headroomTooltip">
                     <span [class]="row.headroomClass">{{ row.headroomLabel }}</span>
                     <button
                       type="button"

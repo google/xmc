@@ -25,7 +25,7 @@ import { classifyResourceType } from 'app/side_panel/contents/queue_jobs_table/q
 export interface AcceleratorDisplayLabel {
   title: string;
   subtitle: string;
-  cardHeader: string;
+  rawModel: string;
   unitPlural: string;
 }
 
@@ -36,24 +36,77 @@ export interface HeadroomDisplay {
   headroomTooltip: string;
 }
 
-const VENDOR_PREFIX_RE = /^(?:nvidia|tesla|google|amd|cloud|gpu|tpu)[-_]+/i;
-
-function detectKind(raw: string): { kind: string; unitPlural: string; isTpu: boolean } {
-  const type = classifyResourceType(raw);
-  if (type === ResourceType.TPU) return { kind: 'TPU', unitPlural: 'TPUs', isTpu: true };
-  if (type === ResourceType.GPU) return { kind: 'GPU', unitPlural: 'GPUs', isTpu: false };
-  return { kind: '', unitPlural: '', isTpu: false };
+/** Aggregated Kueue quota & availability metrics for a single accelerator type. */
+export interface AcceleratorCardSummary {
+  resourceType: string;
+  cardHeader: string;
+  rawModel: string;
+  allocated: number;
+  freeCapacity: number;
+  totalCapacity: number;
+  queueCount: number;
+  hasSqueezedQueue: boolean;
+  freeTooltip: string;
 }
 
-function extractModel(raw: string, colonIdx: number, rawModel: string, isTpu: boolean): string {
-  if (colonIdx < 0 && raw.includes('/')) return '';
-  let s = rawModel;
-  while (VENDOR_PREFIX_RE.test(s)) s = s.replace(VENDOR_PREFIX_RE, '');
-  if (isTpu && /^tpu(?=\d)/i.test(s)) s = s.slice(3);
-  return s
+/** Minimal row fields needed to aggregate per-accelerator KPI cards. */
+export interface CardSourceRow {
+  resourceType: string;
+  displayTitle: string;
+  allocated: number;
+  freeCapacity: number;
+  totalCapacity: number;
+  headroomClass: string;
+}
+
+const KNOWN_PREFIX_RE = /^(?:nvidia|amd|gpu|tpu)\b/i;
+
+function detectKind(raw: string): {
+  kind: string;
+  unitPlural: string;
+  isTpu: boolean;
+  vendorPrefix: string;
+} {
+  const type = classifyResourceType(raw);
+  const lower = raw.toLowerCase();
+  if (type === ResourceType.TPU) {
+    return { kind: 'TPU', unitPlural: 'TPUs', isTpu: true, vendorPrefix: 'TPU' };
+  }
+  const vendor = lower.includes('nvidia') ? 'NVIDIA' : lower.includes('amd') ? 'AMD' : '';
+  if (type === ResourceType.GPU) {
+    return { kind: 'GPU', unitPlural: 'GPUs', isTpu: false, vendorPrefix: vendor || 'GPU' };
+  }
+  return { kind: '', unitPlural: '', isTpu: false, vendorPrefix: vendor };
+}
+
+function formatToken(token: string, isTpu: boolean): string {
+  if (isTpu && /^v\d/i.test(token)) return token.toLowerCase();
+  if (/\d/.test(token) || token.length <= 3 || /^(?:nvidia|rtx)$/i.test(token)) {
+    return token.toUpperCase();
+  }
+  return token.charAt(0).toUpperCase() + token.slice(1).toLowerCase();
+}
+
+function formatModelTokens(rawModel: string, isTpu: boolean): string {
+  const spaced = (isTpu ? rawModel.replace(/^tpu(?=\d)/i, 'tpu ') : rawModel)
     .replace(/[-_]+/g, ' ')
-    .trim()
-    .replace(/\b[a-z0-9]+\b/gi, (t) => (/^v\d/i.test(t) ? t.toLowerCase() : t.toUpperCase()));
+    .trim();
+  return spaced
+    ? spaced
+        .split(/\s+/)
+        .map((t) => formatToken(t, isTpu))
+        .join(' ')
+    : '';
+}
+
+function resolveBareTitle(vendorPrefix: string, kind: string, raw: string): string {
+  if (vendorPrefix && kind && vendorPrefix !== kind) return `${vendorPrefix} ${kind}`;
+  return kind || vendorPrefix || raw;
+}
+
+function resolveModelTitle(model: string, vendorPrefix: string, kind: string, raw: string): string {
+  if (!model) return kind || raw;
+  return KNOWN_PREFIX_RE.test(model) || !vendorPrefix ? model : `${vendorPrefix} ${model}`;
 }
 
 /** Formats a raw Kubernetes/Kueue accelerator resource string into friendly display labels. */
@@ -61,15 +114,64 @@ export function formatAcceleratorDisplay(resourceType: string): AcceleratorDispl
   const raw = resourceType.trim();
   const colonIdx = raw.indexOf(':');
   const rawModel = colonIdx >= 0 ? raw.slice(colonIdx + 1).trim() : raw;
-  const { kind, unitPlural, isTpu } = detectKind(raw);
-  const model = extractModel(raw, colonIdx, rawModel, isTpu);
-  const title = [kind, model].filter(Boolean).join(' ') || raw;
+  const { kind, unitPlural, isTpu, vendorPrefix } = detectKind(raw);
+  const title =
+    colonIdx < 0 && raw.includes('/')
+      ? resolveBareTitle(vendorPrefix, kind, raw)
+      : resolveModelTitle(formatModelTokens(rawModel, isTpu), vendorPrefix, kind, raw);
+  return { title, subtitle: raw === title ? '' : raw, rawModel, unitPlural };
+}
+
+function finalizeCardHeaders(cards: AcceleratorCardSummary[]): void {
+  const counts = new Map<string, number>();
+  for (const c of cards) counts.set(c.cardHeader, (counts.get(c.cardHeader) ?? 0) + 1);
+  for (const c of cards) {
+    if ((counts.get(c.cardHeader) ?? 0) > 1 && c.rawModel) {
+      c.cardHeader = `${c.cardHeader} (${c.rawModel})`;
+    }
+    c.freeTooltip = c.hasSqueezedQueue
+      ? `${c.freeCapacity} Free Nominal (cohort demand limits immediate headroom)`
+      : `${c.freeCapacity} Free Nominal`;
+  }
+}
+
+function createCard(row: CardSourceRow): AcceleratorCardSummary {
   return {
-    title,
-    subtitle: raw === title ? '' : raw,
-    cardHeader: `ALL ${title} (${rawModel || raw})`,
-    unitPlural,
+    resourceType: row.resourceType,
+    cardHeader: row.displayTitle,
+    rawModel: formatAcceleratorDisplay(row.resourceType).rawModel,
+    allocated: 0,
+    freeCapacity: 0,
+    totalCapacity: 0,
+    queueCount: 0,
+    hasSqueezedQueue: false,
+    freeTooltip: '',
   };
+}
+
+/** Aggregates quota rows into per-accelerator KPI cards sorted available-first. */
+export function aggregateAcceleratorCards(
+  rows: readonly CardSourceRow[],
+): AcceleratorCardSummary[] {
+  const byType = new Map<string, AcceleratorCardSummary>();
+  for (const row of rows) {
+    const card = byType.get(row.resourceType) ?? createCard(row);
+    card.allocated += row.allocated;
+    card.freeCapacity += row.freeCapacity;
+    card.totalCapacity += row.totalCapacity;
+    card.queueCount += 1;
+    card.hasSqueezedQueue ||= row.headroomClass === 'headroom-squeezed';
+    byType.set(row.resourceType, card);
+  }
+  const cards = Array.from(byType.values());
+  finalizeCardHeaders(cards);
+  return cards.sort(
+    (a, b) =>
+      Number(b.freeCapacity > 0) - Number(a.freeCapacity > 0) ||
+      b.totalCapacity - a.totalCapacity ||
+      a.cardHeader.localeCompare(b.cardHeader) ||
+      a.resourceType.localeCompare(b.resourceType),
+  );
 }
 
 function mkHeadroom(l: string, c: string, i = '', t = ''): HeadroomDisplay {
@@ -97,14 +199,14 @@ export function buildHeadroomDisplay(
   if (headroom <= 0) return mkHeadroom('0', 'headroom-empty');
   if (freeCapacity <= 0) {
     return mkHeadroom(
-      `+${withUnit}`,
+      withUnit,
       'headroom-borrowing-only',
       'bolt',
       cohort.tooltip ?? `Can borrow up to +${compact} from cohort.`,
     );
   }
   if (cohort.state === COHORT_STATE_BORROWING) {
-    return mkHeadroom(`+${withUnit}`, 'headroom-positive', 'bolt', cohort.tooltip);
+    return mkHeadroom(withUnit, 'headroom-positive', 'bolt', cohort.tooltip);
   }
-  return mkHeadroom(`+${withUnit}`, 'headroom-positive');
+  return mkHeadroom(withUnit, 'headroom-positive');
 }
