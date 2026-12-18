@@ -20,6 +20,7 @@
   margin: 0 auto;
   max-width: 100%;
   box-sizing: border-box;
+  overflow: hidden;
   font-family: Roboto, sans-serif;
   color: var(--mat-sys-on-surface, #202124);
 }
@@ -51,7 +52,7 @@ mat-card.mat-mdc-card {
   background-color: #ffffff;
   border: 1px solid var(--mat-sys-outline-variant, #dadce0);
   box-shadow: none;
-  overflow: auto;
+  overflow: hidden;
 
   ::ng-deep .mat-mdc-card-content,
   ::ng-deep .mat-mdc-card-content:first-child,
