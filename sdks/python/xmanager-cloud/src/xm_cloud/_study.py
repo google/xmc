@@ -16,11 +16,13 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import enum
 import math
-from typing import Any
+from typing import Any, overload
 
+_UNSET = object()
 _XMC_STUDY_CONFIG_NAME = "cloud.xmanager.v1.StudyConfig"
 _INT32_MAX = 2**31 - 1
 _INT64_MIN = -(2**63)
@@ -42,6 +44,13 @@ def _load_study_pb2() -> Any:
     from xmanager_cloud.experiment_state_server.proto import study_pb2
 
     return study_pb2
+
+
+def _build_trial_template(job: Any, settings: Any) -> Any:
+    """Lazily delegates trial workload conversion to ``xm_cloud.experiment``."""
+    from xm_cloud import experiment
+
+    return experiment.build_trial_template(job, settings=settings)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -90,6 +99,30 @@ def _check_parameter_id(pid: Any) -> str:
             " supported; use a bare parameter name."
         )
     return pid
+
+
+def param(parameter_id: str) -> str:
+    """Formats ``parameter_id`` as a ``${trial.<parameter_id>}`` placeholder.
+
+    Args:
+        parameter_id: Declared study parameter identifier.
+
+    Returns:
+        The ``${trial.<parameter_id>}`` placeholder token for container
+        arguments.
+
+    Raises:
+        ValueError: If ``parameter_id`` is not a non-empty string, contains
+            whitespace or placeholder delimiters (``{``, ``}``, ``$``), or uses
+            a disallowed ``args.*`` / ``env_vars.*`` prefix.
+    """
+    checked = _check_parameter_id(parameter_id)
+    if not checked or any(ch.isspace() or ch in "{}$" for ch in checked):
+        raise ValueError(
+            f"Invalid parameter_id {parameter_id!r}: must be a non-empty string"
+            " without whitespace or '{', '}', '$' characters."
+        )
+    return f"${{trial.{checked}}}"
 
 
 def _finite_float(name: str, val: Any) -> float:
@@ -286,6 +319,7 @@ def _from_pyvizier(
     budget: int | None,
     parallel: int | None,
     algo: str | enum.Enum | None,
+    trial_template: Any,
 ) -> Study:
     """Translates a duck-typed PyVizier study definition into a ``Study``."""
     _reject_unsupported_study_features(src)
@@ -302,20 +336,160 @@ def _from_pyvizier(
             max_trial_budget=valid_budget,
             max_parallel_trials=valid_parallel,
             algorithm=resolved_algo,
+            trial_template=trial_template,
         )
     )
 
 
+def _is_xmc_study_proto(obj: Any) -> bool:
+    desc = None if isinstance(obj, type) else getattr(obj, "DESCRIPTOR", None)
+    return getattr(desc, "full_name", None) == _XMC_STUDY_CONFIG_NAME
+
+
+def _is_pyvizier_study(obj: Any) -> bool:
+    desc = None if isinstance(obj, type) else getattr(obj, "DESCRIPTOR", None)
+    return (
+        not isinstance(obj, type)
+        and desc is None
+        and hasattr(obj, "search_space")
+        and hasattr(obj, "metric_information")
+    )
+
+
+def _has_trial_template(proto: Any) -> bool:
+    has_field = getattr(proto, "HasField", None)
+    if callable(has_field):
+        return bool(has_field("trial_template"))
+    return getattr(proto, "trial_template", None) is not None
+
+
+def _with_trial_template(proto: Any, trial_template: Any) -> Study:
+    copy_from = getattr(proto, "CopyFrom", None)
+    if callable(copy_from):
+        cloned = type(proto)()
+        cloned.CopyFrom(proto)
+        cloned.trial_template.CopyFrom(trial_template)
+        return Study(cloned)
+    cloned = copy.copy(proto)
+    cloned.trial_template = trial_template
+    return Study(cloned)
+
+
+def _unsupported_study_type_error(study_config: Any) -> TypeError:
+    return TypeError(
+        f"Unsupported study definition type {type(study_config).__qualname__!r};"
+        " pass a PyVizier ProblemStatement or StudyConfig (with an xm.Job or"
+        " xm.JobGroup), a cloud.xmanager.v1.StudyConfig proto, or an"
+        " xm_cloud.Study."
+    )
+
+
+def _passthrough_study(
+    study_config: Any,
+    budget: int | None,
+    parallel: int | None,
+    algo: str | enum.Enum | None,
+) -> Study:
+    if isinstance(study_config, Study):
+        _reject_conflicting_overrides(study_config.to_proto(), budget, parallel, algo)
+        return study_config
+    if _is_xmc_study_proto(study_config):
+        _reject_conflicting_overrides(study_config, budget, parallel, algo)
+        for param_spec in study_config.parameters:
+            _check_parameter_id(param_spec.parameter_id)
+        return Study(study_config)
+    if _is_pyvizier_study(study_config):
+        raise TypeError(
+            "PyVizier study definitions require a trial workload; pass"
+            " xm_cloud.study(job, study_config, ...)."
+        )
+    raise _unsupported_study_type_error(study_config)
+
+
+def _study_with_job(
+    job: Any,
+    study_config: Any,
+    budget: int | None,
+    parallel: int | None,
+    algo: str | enum.Enum | None,
+    settings: Any,
+) -> Study:
+    trial_template = _build_trial_template(job, settings)
+    if isinstance(study_config, Study):
+        proto = study_config.to_proto()
+        if _has_trial_template(proto):
+            raise ValueError(
+                "study_config already sets trial_template; omit job or clear trial_template."
+            )
+        _reject_conflicting_overrides(proto, budget, parallel, algo)
+        return _with_trial_template(proto, trial_template)
+    if _is_xmc_study_proto(study_config):
+        if _has_trial_template(study_config):
+            raise ValueError(
+                "study_config already sets trial_template; omit job or clear trial_template."
+            )
+        _reject_conflicting_overrides(study_config, budget, parallel, algo)
+        for param_spec in study_config.parameters:
+            _check_parameter_id(param_spec.parameter_id)
+        return _with_trial_template(study_config, trial_template)
+    if _is_pyvizier_study(study_config):
+        return _from_pyvizier(study_config, budget, parallel, algo, trial_template)
+    raise _unsupported_study_type_error(study_config)
+
+
+@overload
 def study(
+    study_config: Study | Any,
+    /,
+    *,
+    max_trial_budget: int | None = None,
+    num_parallel_work_units: int | None = None,
+    algorithm: str | enum.Enum | None = None,
+) -> Study: ...
+
+
+@overload
+def study(
+    *,
+    study_config: Study | Any,
+    max_trial_budget: int | None = None,
+    num_parallel_work_units: int | None = None,
+    algorithm: str | enum.Enum | None = None,
+) -> Study: ...
+
+
+@overload
+def study(
+    job: Any,
     study_config: Any,
     *,
     max_trial_budget: int | None = None,
     num_parallel_work_units: int | None = None,
     algorithm: str | enum.Enum | None = None,
+    settings: Any = None,
+) -> Study: ...
+
+
+def study(
+    job: Any = _UNSET,
+    study_config: Any = _UNSET,
+    *,
+    max_trial_budget: int | None = None,
+    num_parallel_work_units: int | None = None,
+    algorithm: str | enum.Enum | None = None,
+    settings: Any = None,
 ) -> Study:
-    """Builds an ``xm_cloud.Study`` from PyVizier, an XMC proto, or a ``Study``.
+    """Builds an ``xm_cloud.Study`` from a trial workload and study definition.
+
+    Call as ``xm_cloud.study(job, study_config, ...)`` to populate
+    ``StudyConfig.trial_template`` from an ``xm.Job`` or ``xm.JobGroup``, or as
+    ``xm_cloud.study(study_config, ...)`` to pass through a pre-built
+    ``cloud.xmanager.v1.StudyConfig`` proto or ``xm_cloud.Study``.
 
     Args:
+        job: Trial workload (``xm.Job`` or ``xm.JobGroup``) when called with two
+            positional arguments, or a pre-built ``Study`` / ``StudyConfig``
+            proto in the single-argument passthrough form.
         study_config: A PyVizier ``ProblemStatement`` or ``StudyConfig``, a
             ``cloud.xmanager.v1.StudyConfig`` proto, or an ``xm_cloud.Study``.
         max_trial_budget: Maximum number of trials (required for PyVizier
@@ -326,44 +500,38 @@ def study(
         algorithm: Search algorithm name or enum; overrides
             ``study_config.algorithm`` on PyVizier inputs and must match on an
             existing ``Study`` or proto.
+        settings: Optional ``xm_cloud.WorkUnitSettings`` supplying trial
+            ``scheduling_constraints`` and optional ``priority`` when ``job`` is
+            provided.
 
     Returns:
         The ``xm_cloud.Study`` wrapper.
 
     Raises:
         ValueError: If ``study_config`` uses an unsupported PyVizier feature or
-            disallowed parameter prefix, or the keyword arguments are missing,
-            invalid, or conflict with ``study_config``.
-        TypeError: If ``study_config`` has an unsupported type.
-        ImportError: If ``study_config`` is a PyVizier object and the compiled
-            ``xmanager_cloud.experiment_state_server.proto.study_pb2`` module
-            is unavailable.
+            disallowed parameter prefix, ``settings`` has an unsupported value,
+            or the arguments are missing, invalid, or conflict with
+            ``study_config`` (such as passing ``job`` when ``trial_template`` is
+            already set).
+        TypeError: If ``job`` or ``study_config`` has an unsupported type, or a
+            PyVizier ``study_config`` is passed without ``job``.
+        ImportError: If ``xm_cloud.experiment`` or compiled
+            ``xmanager_cloud.experiment_state_server.proto.study_pb2`` is
+            unavailable when converting ``job`` or a PyVizier study.
     """
-    if isinstance(study_config, Study):
-        _reject_conflicting_overrides(
-            study_config.to_proto(),
-            max_trial_budget,
-            num_parallel_work_units,
-            algorithm,
-        )
-        return study_config
-    desc = None if isinstance(study_config, type) else getattr(study_config, "DESCRIPTOR", None)
-    if getattr(desc, "full_name", None) == _XMC_STUDY_CONFIG_NAME:
-        _reject_conflicting_overrides(
+    if job is _UNSET and study_config is _UNSET:
+        raise TypeError("study() missing required argument: 'study_config'.")
+    if study_config is _UNSET:
+        study_config, job = job, _UNSET
+    if job is _UNSET:
+        if settings is not None:
+            raise ValueError(
+                "settings requires passing an xm.Job or xm.JobGroup to"
+                " xm_cloud.study(job, study_config, ...)."
+            )
+        return _passthrough_study(
             study_config, max_trial_budget, num_parallel_work_units, algorithm
         )
-        for param in study_config.parameters:
-            _check_parameter_id(param.parameter_id)
-        return Study(study_config)
-    if (
-        not isinstance(study_config, type)
-        and desc is None
-        and hasattr(study_config, "search_space")
-        and hasattr(study_config, "metric_information")
-    ):
-        return _from_pyvizier(study_config, max_trial_budget, num_parallel_work_units, algorithm)
-    raise TypeError(
-        f"Unsupported study definition type {type(study_config).__qualname__!r};"
-        " pass a PyVizier ProblemStatement or StudyConfig, a"
-        " cloud.xmanager.v1.StudyConfig proto, or an xm_cloud.Study."
+    return _study_with_job(
+        job, study_config, max_trial_budget, num_parallel_work_units, algorithm, settings
     )

@@ -20,7 +20,7 @@ import importlib
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-from xm_cloud._study import Study, study
+from xm_cloud._study import Study, param, study
 
 if TYPE_CHECKING:
     from xmanager_cloud.experiment_state_server.proto import (
@@ -132,6 +132,7 @@ __all__ = [
     "get_work_unit",
     "list_dashboards",
     "list_experiments",
+    "param",
     "study",
     "update_artifact",
 ]
