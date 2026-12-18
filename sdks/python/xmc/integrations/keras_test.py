@@ -15,9 +15,13 @@
 """Unit tests for XMC Keras integration subpackage."""
 
 import importlib
+import json
+import os
 import sys
 import unittest
 from unittest.mock import MagicMock, patch
+
+import xmc
 
 
 class DummyCallback:
@@ -180,6 +184,81 @@ class KerasIntegrationTest(unittest.TestCase):
 
             callback.on_epoch_begin(epoch=1)
             self.assertEqual(callback._batch_count, 0)
+
+    @patch("urllib.request.urlopen")
+    def test_callback_without_optimizer_iterations_with_real_flusher(
+        self, mock_urlopen: MagicMock
+    ) -> None:
+        """Verifies batch/epoch hooks without optimizer iterations flush step=0 cleanly."""
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = b"{}"
+        mock_resp.__enter__.return_value = mock_resp
+        mock_urlopen.return_value = mock_resp
+
+        pod_env = {
+            "XMC_GATEWAY_URL": "https://gateway.example.com/v1/metrics",
+            "XMC_XID": "1001",
+            "XMC_WORK_UNIT_ID": "2002",
+            "XMC_EXECUTION_ID": "3003",
+        }
+        mock_keras = _create_mock_keras()
+        with patch.dict(sys.modules, {"keras": mock_keras}):
+            mod = importlib.import_module("xmc.integrations.keras")
+            flusher = xmc.MetricsFlusher(
+                client=xmc.Client(env=pod_env), env=pod_env, flush_interval=60.0, batch_size=10
+            )
+            self.assertFalse(flusher.is_silenced)
+            callback = mod.XmcKerasCallback(prefix="keras/", client=flusher)
+            callback.on_train_batch_end(batch=0, logs={"loss": 0.45})
+
+            callback.model = type("ModelWithoutIterations", (), {"optimizer": object()})()
+            callback.on_epoch_end(epoch=0, logs={"val_loss": 0.35})
+            flusher.shutdown()
+
+        mock_urlopen.assert_called_once()
+        payload = json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
+        self.assertEqual(
+            [(item["metric_name"], item["metric_value"], item["step"]) for item in payload],
+            [("keras/loss", 0.45, 0), ("keras/val_loss", 0.35, 0)],
+        )
+
+    @patch("urllib.request.urlopen")
+    def test_callback_without_optimizer_iterations_with_real_global_flusher(
+        self, mock_urlopen: MagicMock
+    ) -> None:
+        """Verifies callback without optimizer iterations works with unmocked global xmc flusher."""
+        xmc.shutdown()
+        self.addCleanup(xmc.shutdown)
+
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = b"{}"
+        mock_resp.__enter__.return_value = mock_resp
+        mock_urlopen.return_value = mock_resp
+
+        pod_env = {
+            "XMC_GATEWAY_URL": "https://gateway.example.com/v1/metrics",
+            "XMC_XID": "1001",
+            "XMC_WORK_UNIT_ID": "2002",
+            "XMC_EXECUTION_ID": "3003",
+        }
+        mock_keras = _create_mock_keras()
+        with (
+            patch.dict(os.environ, pod_env, clear=True),
+            patch.dict(sys.modules, {"keras": mock_keras}),
+        ):
+            mod = importlib.import_module("xmc.integrations.keras")
+            callback = mod.XmcKerasCallback()
+            callback.on_epoch_end(epoch=1, logs={"loss": 0.12})
+            assert xmc._global_flusher is not None
+            self.assertFalse(xmc._global_flusher.is_silenced)
+            xmc.shutdown()
+
+        mock_urlopen.assert_called_once()
+        payload = json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
+        self.assertEqual(len(payload), 1)
+        self.assertEqual(payload[0]["metric_name"], "loss")
+        self.assertEqual(payload[0]["metric_value"], 0.12)
+        self.assertEqual(payload[0]["step"], 0)
 
 
 if __name__ == "__main__":
