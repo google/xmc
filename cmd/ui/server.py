@@ -48,9 +48,7 @@ def generate_runtime_config(
         "isNonProdAuth": get_bool_env("XMC_NON_PROD_AUTH", False)
         or get_bool_env("SHOW_SAFETY_WARNING", False),
         "pauseSchedulingEnabled": get_bool_env("XMC_PAUSE_SCHEDULING_ENABLED", True),
-        "rodResourceAvailabilityScreen": get_bool_env(
-            "XMC_ROD_RESOURCE_AVAILABILITY_SCREEN", True
-        ),
+        "rodResourceAvailabilityScreen": get_bool_env("XMC_ROD_RESOURCE_AVAILABILITY_SCREEN", True),
     }
 
     return (
