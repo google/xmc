@@ -65,6 +65,8 @@ runs:
     - name: 'Run Angular UI Unit Tests'
       if: steps.scope.outputs.run_ui == 'true'
       shell: bash
+      env:
+        PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: 'ubuntu24.04-x64'
       run: npm test -- --watch=false --coverage
       working-directory: ${{ inputs.working-directory }}
 

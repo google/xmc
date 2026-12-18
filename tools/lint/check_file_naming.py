@@ -96,7 +96,7 @@ LEGACY_UNPAIRED_ALLOWLIST: frozenset[str] = frozenset(
 _TS_EXT_RE = re.compile(r"\.[cm]?tsx?$")
 _SCREENSHOT_BAD_SPEC_RE = re.compile(r"(?:_test|_spec|\.test|\.spec)\.[cm]?tsx?$")
 _NON_SCREENSHOT_BAD_TS_RE = re.compile(r"(?:\.spec|_spec|\.test)\.[cm]?tsx?$")
-_KARMA_TS_TEST_RE = re.compile(r"_test\.[cm]?tsx?$")
+_VITEST_TS_TEST_RE = re.compile(r"_test\.[cm]?tsx?$")
 _BAD_WORKFLOW_TEST_RE = re.compile(
     r"(?:_test|_spec|\.spec)\.[cm]?[jt]sx?$"
     r"|(?:\.test)\.(?:[cm]js|[cm]?tsx?)$"
@@ -182,11 +182,11 @@ def _check_ts_test_outside_screenshots(path: str) -> str | None:
         )
     if not path.startswith("cmd/ui/"):
         return None
-    if _KARMA_TS_TEST_RE.search(path) and not (
+    if _VITEST_TS_TEST_RE.search(path) and not (
         path.startswith("cmd/ui/app/") and path.endswith("_test.ts")
     ):
         return (
-            "Angular Karma unit test specs must live under cmd/ui/app/ and use "
+            "Angular Vitest unit test specs must live under cmd/ui/app/ and use "
             "*_test.ts (cmd/ui/angular.json runs only app/**/*_test.ts)."
         )
     return None

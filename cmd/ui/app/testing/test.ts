@@ -28,6 +28,7 @@ afterEach(() => {
     currentFixture.destroy();
     currentFixture = null;
   }
+  vi.restoreAllMocks();
 });
 
 // 2. Define cleanState helper

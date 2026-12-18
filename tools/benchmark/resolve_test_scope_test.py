@@ -152,7 +152,7 @@ class TestResolveTestScope(unittest.TestCase):
         self.assertEqual(scope["backend_mode"], "all")
 
     def test_full_backend_suite_excludes_only_npm_ui_tests(self):
-        # Every full-suite path selects the //cmd/ui py_tests but not the npm/Karma wrapper.
+        # Every full-suite path selects the //cmd/ui py_tests but not the npm/Vitest wrapper.
         scopes = {
             "main push": resolve_test_scope([], event_name="push", ref="refs/heads/main"),
             "no files": resolve_test_scope([""]),
