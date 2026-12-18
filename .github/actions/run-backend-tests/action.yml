@@ -45,10 +45,12 @@ runs:
     - name: 'Reclaim Unused Runner Disk Space'
       if: steps.classify.outputs.run_backend == 'true'
       shell: bash
-      # Standard ubuntu-latest runners have ~18 GB free on / because Android SDK,
-      # .NET, GHC, and Boost consume ~28 GB. Reclaim them before building all Go targets.
+      # Standard ubuntu-latest runners start with ~18 GB free on / because Android SDK,
+      # .NET, GHC, and Boost consume ~28 GB. Reclaim them in parallel in the background at
+      # idle I/O priority so we do not block the critical path for 1.5-3.5 min before Bazel starts.
       run: |
-        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost
+        sudo bash -c 'for d in "$@"; do [[ -d "$d" ]] && ionice -c 3 nice -n 19 rm -rf "$d" & done' _ \
+          /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost </dev/null >/dev/null 2>&1 &
         df -h /
 
     - name: 'Set up Bazel'
@@ -71,9 +73,9 @@ runs:
       uses: 'actions/cache/restore@d4323d4df104b026a6aa633fdb11d772146be0bf' # v4.2.2
       with:
         path: ~/.cache/bazel-disk
-        key: bazel-disk-${{ runner.os }}-${{ github.sha }}
+        key: bazel-disk-v4-${{ runner.os }}-${{ github.sha }}
         restore-keys: |
-          bazel-disk-${{ runner.os }}-
+          bazel-disk-v4-${{ runner.os }}-
 
     - name: 'Check Protobuf Breaking-Change Coverage'
       if: steps.classify.outputs.run_backend == 'true'
@@ -190,12 +192,37 @@ runs:
         path: ~/.cache/bazel-repo
         key: bazel-repo-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', 'go.mod', 'go.sum') }}
 
+    - name: 'Prune Bazel Disk Cache'
+      if: (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || steps.cache-bazel-disk-restore.outputs.cache-matched-key == '') && steps.classify.outputs.run_backend == 'true' && steps.cache-bazel-disk-restore.outputs.cache-hit != 'true'
+      shell: bash
+      # Shut down the Bazel server before archiving, drop blobs not accessed in >2 days, and
+      # cap uncompressed disk size at 12 GiB (above the ~9.2 GiB single-build working set,
+      # ~2.5 GB zstd-compressed in Actions cache) so 100% of current-build blobs stay warm
+      # while stale cross-commit bloat cannot grow back toward GitHub's 10 GB repo cache cap.
+      run: |
+        bazel shutdown || true
+        if [[ -d "${HOME}/.cache/bazel-disk" ]]; then
+          echo "Bazel disk cache before prune: $(du -sh "${HOME}/.cache/bazel-disk" | awk '{print $1}')"
+          find "${HOME}/.cache/bazel-disk" -type f -atime +2 -delete
+          max_bytes=$((12 * 1024 * 1024 * 1024))
+          total_bytes="$(du -sb "${HOME}/.cache/bazel-disk" | awk '{print $1}')"
+          if [[ "${total_bytes}" -gt "${max_bytes}" ]]; then
+            find "${HOME}/.cache/bazel-disk" -type f -printf '%A@ %s %p\n' \
+              | sort -n \
+              | awk -v excess="$((total_bytes - max_bytes))" '
+                  excess > 0 { print $3; excess -= $2 }
+                ' \
+              | xargs -r rm -f
+          fi
+          echo "Bazel disk cache after prune: $(du -sh "${HOME}/.cache/bazel-disk" | awk '{print $1}')"
+        fi
+
     - name: 'Save Bazel Disk Cache'
       uses: 'actions/cache/save@d4323d4df104b026a6aa633fdb11d772146be0bf' # v4.2.2
       if: (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || steps.cache-bazel-disk-restore.outputs.cache-matched-key == '') && steps.classify.outputs.run_backend == 'true' && steps.cache-bazel-disk-restore.outputs.cache-hit != 'true'
       with:
         path: ~/.cache/bazel-disk
-        key: bazel-disk-${{ runner.os }}-${{ github.sha }}
+        key: bazel-disk-v4-${{ runner.os }}-${{ github.sha }}
 
     - name: 'Log Backend Test Skip Summary'
       if: steps.classify.outputs.run_backend != 'true'
