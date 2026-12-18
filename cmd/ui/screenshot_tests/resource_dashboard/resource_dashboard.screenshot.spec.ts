@@ -89,3 +89,81 @@ test.describe('Resource Dashboard (ROD) Container - Screenshot Tests', () => {
     await expect(dashboard).toHaveScreenshot('resource-dashboard-full-width.png');
   });
 });
+
+test.describe('Resource Availability Tab - Screenshot Tests', () => {
+  test.use({ timezoneId: 'UTC' });
+
+  test('should match baseline screenshot for resource availability inventory', async ({ page }) => {
+    await page.clock.setFixedTime('2026-03-01T12:00:00Z');
+    await page.setViewportSize({ width: 1680, height: 960 });
+    await setupMockRoutes(page);
+    await page.route(/\/clusterqueues(?:\?.*)?$/, async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fallback();
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          queues: [
+            {
+              queueName: 'gpu-cluster-queue',
+              queueCapacity: [
+                {
+                  resourceType: 'nvidia.com/gpu: nvidia-h100',
+                  totalCapacity: 16,
+                  freeCapacity: 0,
+                  freeCapacityWithBorrowing: 8,
+                },
+                {
+                  resourceType: 'nvidia.com/gpu: nvidia-l4',
+                  totalCapacity: 16,
+                  freeCapacity: 10,
+                  freeCapacityWithBorrowing: 18,
+                },
+              ],
+            },
+            {
+              queueName: 'shared-research-queue',
+              queueCapacity: [
+                {
+                  resourceType: 'nvidia.com/gpu: nvidia-h100',
+                  totalCapacity: 64,
+                  freeCapacity: 32,
+                  freeCapacityWithBorrowing: 48,
+                },
+                {
+                  resourceType: 'nvidia.com/gpu: nvidia-a100-80gb',
+                  totalCapacity: 64,
+                  freeCapacity: 0,
+                  freeCapacityWithBorrowing: 0,
+                },
+              ],
+            },
+            {
+              queueName: 'tpu-training-queue',
+              queueCapacity: [
+                {
+                  resourceType: 'google.com/tpu: tpu-v5p',
+                  totalCapacity: 32,
+                  freeCapacity: 18,
+                  freeCapacityWithBorrowing: 10,
+                },
+              ],
+            },
+          ],
+        }),
+      });
+    });
+
+    await page.goto('/resources');
+    await page.waitForSelector('xmc-resource-dashboard');
+    await page.getByRole('tab', { name: /Resource availability/i }).click();
+    await page.locator('[data-testid="availability-content"]').waitFor({ state: 'visible' });
+    await setupScreenshotEnvironment(page);
+
+    const dashboard = page.locator('xmc-resource-dashboard');
+    await expect(dashboard).toHaveScreenshot('resource-dashboard-availability.png');
+  });
+});

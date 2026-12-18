@@ -246,6 +246,12 @@ export class ResourceDashboard implements OnInit, OnDestroy {
     this.selectedQueue.set(queueName);
   }
 
+  protected onAvailabilityQueueSelect(queueName: string) {
+    this.activeQuery.set(null);
+    this.selectedQueue.set(queueName);
+    this.activeTab.set(TAB_SMART_FINDER);
+  }
+
   protected onTabChange(tab: DashboardTab) {
     if (tab === TAB_RESOURCE_AVAILABILITY && !this.isResourceAvailabilityEnabled) {
       return;

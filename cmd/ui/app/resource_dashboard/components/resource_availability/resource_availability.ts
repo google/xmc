@@ -20,24 +20,38 @@ import {
   DestroyRef,
   inject,
   linkedSignal,
+  OnDestroy,
   OnInit,
+  output,
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
+import { MatTooltipModule } from '@angular/material/tooltip';
 import { catchError, EMPTY, Subject, switchMap } from 'rxjs';
 
+import { AutoReloadService } from 'app/common/components/autoreloader/autoreloader_service';
 import { ErrorBannerComponent } from 'app/common/components/error_banner/error_banner';
 import { QueueOverview, QueueResourceCapacity } from 'app/protos/rod';
+import { ROD_TERM_TOOLTIPS } from 'app/resource_dashboard/constants/rod_tooltips';
 import { CompactNumberPipe } from 'app/resource_dashboard/pipes/resource_dashboard_pipes';
 import { ResourceService } from 'app/service/resource_service';
 
+import {
+  buildHeadroomDisplay,
+  formatAcceleratorDisplay,
+  HeadroomDisplay,
+} from './availability_formatting';
+
 /** Flattened accelerator quota & availability row for a single (Accelerator Type, Queue) pair. */
-export interface AcceleratorQuotaRow {
+export interface AcceleratorQuotaRow extends HeadroomDisplay {
   resourceType: string;
+  displayTitle: string;
+  displaySubtitle: string;
   queueName: string;
   allocated: number;
+  allocatedPercent: number;
   freeCapacity: number;
   totalCapacity: number;
   freeCapacityWithBorrowing: number;
@@ -46,6 +60,7 @@ export interface AcceleratorQuotaRow {
 /** Aggregated Kueue quota & availability metrics for a single accelerator type. */
 export interface AcceleratorCardSummary {
   resourceType: string;
+  cardHeader: string;
   allocated: number;
   freeCapacity: number;
   totalCapacity: number;
@@ -53,7 +68,13 @@ export interface AcceleratorCardSummary {
 }
 
 /** Sortable columns in the accelerator quota & availability table. */
-export type AvailabilitySortColumn = keyof AcceleratorQuotaRow;
+export type AvailabilitySortColumn =
+  | 'resourceType'
+  | 'queueName'
+  | 'allocated'
+  | 'freeCapacity'
+  | 'totalCapacity'
+  | 'freeCapacityWithBorrowing';
 
 /** Sort direction for table columns. */
 export type SortDirection = 'asc' | 'desc';
@@ -62,13 +83,29 @@ const TABLE_COLUMNS: readonly {
   readonly key: AvailabilitySortColumn;
   readonly label: string;
   readonly numeric: boolean;
+  readonly tooltip?: string;
 }[] = [
-  { key: 'resourceType', label: 'Accelerator Type', numeric: false },
+  { key: 'resourceType', label: 'Accelerator', numeric: false },
   { key: 'queueName', label: 'Queue', numeric: false },
   { key: 'allocated', label: 'Allocated', numeric: true },
-  { key: 'freeCapacity', label: 'Free Nominal Quota', numeric: true },
-  { key: 'totalCapacity', label: 'Total Nominal Quota', numeric: true },
-  { key: 'freeCapacityWithBorrowing', label: 'Headroom w/ Cohort Borrowing', numeric: true },
+  {
+    key: 'freeCapacity',
+    label: 'Free Nominal Quota',
+    numeric: true,
+    tooltip: ROD_TERM_TOOLTIPS.freeNominalQuota,
+  },
+  {
+    key: 'totalCapacity',
+    label: 'Total Nominal Quota',
+    numeric: true,
+    tooltip: ROD_TERM_TOOLTIPS.totalNominalQuota,
+  },
+  {
+    key: 'freeCapacityWithBorrowing',
+    label: 'Headroom w/ Cohort Borrowing',
+    numeric: true,
+    tooltip: ROD_TERM_TOOLTIPS.headroomWithCohortBorrowing,
+  },
 ];
 
 const NUMERIC_SORT_COLUMNS = new Set(TABLE_COLUMNS.filter((c) => c.numeric).map((c) => c.key));
@@ -86,33 +123,25 @@ function isAcceleratorResource(resourceType: string | undefined): resourceType i
 }
 
 function toQuotaRow(queueName: string, cap: QueueResourceCapacity): AcceleratorQuotaRow {
+  const resourceType = cap.resourceType!.trim();
+  const display = formatAcceleratorDisplay(resourceType);
   const totalCapacity = cap.totalCapacity ?? 0;
   const freeCapacity = cap.freeCapacity ?? 0;
-  return {
-    resourceType: cap.resourceType!.trim(),
-    queueName,
-    allocated: Math.max(0, totalCapacity - freeCapacity),
-    freeCapacity,
-    totalCapacity,
-    freeCapacityWithBorrowing: cap.freeCapacityWithBorrowing ?? freeCapacity,
-  };
-}
-
-function createEmptyCard(resourceType: string): AcceleratorCardSummary {
+  const allocated = Math.max(0, totalCapacity - freeCapacity);
+  const headroom = Math.max(0, cap.freeCapacityWithBorrowing ?? freeCapacity);
   return {
     resourceType,
-    allocated: 0,
-    freeCapacity: 0,
-    totalCapacity: 0,
-    queueCount: 0,
+    displayTitle: display.title,
+    displaySubtitle: display.subtitle,
+    queueName,
+    allocated,
+    allocatedPercent:
+      totalCapacity > 0 ? Math.min(100, Math.round((allocated / totalCapacity) * 100)) : 0,
+    freeCapacity,
+    totalCapacity,
+    freeCapacityWithBorrowing: headroom,
+    ...buildHeadroomDisplay(cap, freeCapacity, headroom, display.unitPlural),
   };
-}
-
-function addRowToCard(card: AcceleratorCardSummary, row: AcceleratorQuotaRow): void {
-  card.allocated += row.allocated;
-  card.freeCapacity += row.freeCapacity;
-  card.totalCapacity += row.totalCapacity;
-  card.queueCount += 1;
 }
 
 function compareQuotaRows(
@@ -138,15 +167,25 @@ function compareQuotaRows(
 @Component({
   selector: 'xmc-rod-resource-availability',
   standalone: true,
-  imports: [CompactNumberPipe, DecimalPipe, ErrorBannerComponent, MatButtonModule, MatIconModule],
+  imports: [
+    CompactNumberPipe,
+    DecimalPipe,
+    ErrorBannerComponent,
+    MatButtonModule,
+    MatIconModule,
+    MatTooltipModule,
+  ],
   templateUrl: './resource_availability.ng.html',
   styleUrl: './resource_availability.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class ResourceAvailabilityComponent implements OnInit {
+export class ResourceAvailabilityComponent implements OnInit, OnDestroy {
   private readonly resourceService = inject(ResourceService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly reloadTrigger$ = new Subject<void>();
+  private readonly reloader = inject(AutoReloadService).createReloader({ emitOnStart: false });
+
+  readonly selectQueue = output<string>();
 
   protected readonly loading = signal(true);
   protected readonly queues = signal<QueueOverview[]>([]);
@@ -186,11 +225,42 @@ export class ResourceAvailabilityComponent implements OnInit {
   protected readonly acceleratorCards = computed<AcceleratorCardSummary[]>(() => {
     const byType = new Map<string, AcceleratorCardSummary>();
     for (const row of this.rows()) {
-      const card = byType.get(row.resourceType) ?? createEmptyCard(row.resourceType);
+      const card = byType.get(row.resourceType) ?? {
+        resourceType: row.resourceType,
+        cardHeader: formatAcceleratorDisplay(row.resourceType).cardHeader,
+        allocated: 0,
+        freeCapacity: 0,
+        totalCapacity: 0,
+        queueCount: 0,
+      };
+      card.allocated += row.allocated;
+      card.freeCapacity += row.freeCapacity;
+      card.totalCapacity += row.totalCapacity;
+      card.queueCount += 1;
       byType.set(row.resourceType, card);
-      addRowToCard(card, row);
     }
-    return Array.from(byType.values()).sort((a, b) => a.resourceType.localeCompare(b.resourceType));
+    return Array.from(byType.values()).sort(
+      (a, b) =>
+        Number(b.freeCapacity > 0) - Number(a.freeCapacity > 0) ||
+        b.totalCapacity - a.totalCapacity ||
+        a.resourceType.localeCompare(b.resourceType),
+    );
+  });
+
+  protected readonly stateMessage = computed(() => {
+    if (this.rows().length > 0) return null;
+    if (this.loading()) {
+      return {
+        testId: 'availability-loading',
+        text: 'Loading accelerator quota and availability...',
+      };
+    }
+    return this.errorMessage()
+      ? null
+      : {
+          testId: 'availability-empty',
+          text: 'No accelerator resources found across ClusterQueues.',
+        };
   });
 
   protected readonly selectedAccelerator = linkedSignal<AcceleratorCardSummary[], string | null>({
@@ -214,6 +284,7 @@ export class ResourceAvailabilityComponent implements OnInit {
         const matchesQuery =
           !query ||
           row.resourceType.toLowerCase().includes(query) ||
+          row.displayTitle.toLowerCase().includes(query) ||
           row.queueName.toLowerCase().includes(query);
         return matchesAccelerator && matchesQuery;
       })
@@ -224,7 +295,7 @@ export class ResourceAvailabilityComponent implements OnInit {
     this.reloadTrigger$
       .pipe(
         switchMap(() =>
-          this.resourceService.getClusterQueues().pipe(
+          this.resourceService.getClusterQueues(true).pipe(
             catchError(() => {
               this.errorMessage.set('Failed to load resource availability.');
               this.loading.set(false);
@@ -239,7 +310,15 @@ export class ResourceAvailabilityComponent implements OnInit {
         this.lastUpdatedText.set(`Updated ${TIME_FORMATTER.format(new Date())}`);
         this.loading.set(false);
       });
+    this.reloader.reloader$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.loadAvailability());
+    this.reloader.start();
     this.loadAvailability();
+  }
+
+  ngOnDestroy(): void {
+    this.reloader.stop();
   }
 
   protected toggleSort(column: AvailabilitySortColumn): void {

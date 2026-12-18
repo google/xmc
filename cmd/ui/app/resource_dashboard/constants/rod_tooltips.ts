@@ -22,6 +22,14 @@ export const ROD_TERM_TOOLTIPS = {
   freeTotalCapacity:
     "Nominal Queue Quota (Free / Total)\n\nFree: Unused portion of this queue's guaranteed nominal quota.\n\nTotal: The baseline nominal quota configured for this queue.",
 
+  freeNominalQuota:
+    "Free Nominal Quota\n\nUnused portion of this queue's guaranteed nominal quota.",
+
+  totalNominalQuota: 'Total Nominal Quota\n\nBaseline nominal quota configured for this queue.',
+
+  headroomWithCohortBorrowing:
+    'Headroom w/ Cohort Borrowing\n\nImmediate capacity available for a workload right now, accounting for cohort borrowing or cohort-wide demand.',
+
   resourceVelocity:
     'The rate at which hardware resources (e.g., GPUs) are being assigned to new workloads.\n\nIt represents the volume of hardware turning over to serve new requests over the selected timeframe (1h / 24h / 7d). A high Resource Velocity means large blocks of hardware are freeing up, which is useful for gauging if there is room for large-scale multi-node jobs.',
 
