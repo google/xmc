@@ -24,11 +24,14 @@ from __future__ import annotations
 import asyncio
 import datetime
 import importlib
+import importlib.util
 import io
 import os
+import sys
 import threading
 import types
 import unittest
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
@@ -201,6 +204,7 @@ class PublicExportsAndShimTest(_IsolatedEnvTestCase):
 
     def test_reexports_all_public_symbols_on_xm_cloud_and_compat_shim(self) -> None:
         self.assertIs(xm_cloud.Study, _study.Study)
+        self.assertIs(xm_cloud.param, _study.param)
         self.assertIs(xm_cloud.study, _study.study)
         self.assertIs(xm_cloud.StructuredMessage, structured_message_pb2.StructuredMessage)
         from xmanager import xm_cloud as legacy_xm_cloud
@@ -326,12 +330,16 @@ class EnvAndResourceConversionTest(_IsolatedEnvTestCase):
             experiment._convert_requirements_to_resource_set(tpu_no_topo)
 
     def test_convert_xm_job_to_ess_job_and_job_group(self) -> None:
+        executable = executables.GoogleContainerRegistryImage(
+            name="my_img",
+            image_path="gcr.io/project/img:v1",
+            args=xm.SequentialArgs.from_collection(["python3", "train.py"]),
+            env_vars={"BASE_ENV": "base", "ENV": "overridden"},
+        )
+        executable.args_list = ["--pre=1"]
         job = xm.Job(
             name="worker",
-            executable=executables.GoogleContainerRegistryImage(
-                name="my_img",
-                image_path="gcr.io/project/img:v1",
-            ),
+            executable=executable,
             executor=xm_cloud_executor.KubernetesJobExecutor(
                 requirements=xm.JobRequirements(cpu=2, ram=2 * xm.GiB, replicas=3),
                 replica_retry_limit=1,
@@ -361,15 +369,32 @@ class EnvAndResourceConversionTest(_IsolatedEnvTestCase):
         self.assertEqual(dict(ess_job.annotations), {"k": "v"})
         self.assertEqual(ess_job.dependency_order.job_name, "server")
         self.assertEqual(ess_job.spec.docker_image, "gcr.io/project/img:v1")
-        self.assertEqual(dict(ess_job.spec.args), {"lr": "0.01", "batch": "32"})
-        self.assertEqual(dict(ess_job.spec.env_vars), {"ENV": "prod"})
+        self.assertEqual(dict(ess_job.spec.args), {})
+        self.assertEqual(
+            list(ess_job.spec.args_list),
+            ["--pre=1", "python3", "train.py", "--lr=0.01", "--batch=32"],
+        )
+        self.assertEqual(dict(ess_job.spec.env_vars), {"BASE_ENV": "base", "ENV": "prod"})
 
-        # Explicit None args_view entry falls back to job.args without TypeError.
+        # Nested {"args": ...} shape from ExperimentUnit._work_unit_arguments works cleanly.
+        ess_jobs_nested = experiment._convert_job_group_to_ess_job_set(
+            xm.JobGroup(worker=job),
+            {"worker": {"args": {"epochs": 10}}},
+        )
+        self.assertEqual(
+            list(ess_jobs_nested[0].spec.args_list),
+            ["--pre=1", "python3", "train.py", "--lr=0.01", "--epochs=10"],
+        )
+
+        # Explicit None args_view entry falls back to executable + job.args without TypeError.
         ess_jobs_none = experiment._convert_job_group_to_ess_job_set(
             xm.JobGroup(worker=job),
             {"worker": None},
         )
-        self.assertEqual(dict(ess_jobs_none[0].spec.args), {"lr": "0.01"})
+        self.assertEqual(
+            list(ess_jobs_none[0].spec.args_list),
+            ["--pre=1", "python3", "train.py", "--lr=0.01"],
+        )
 
         # Unsupported executable type fails cleanly.
         bad_exec_job = xm.Job(
@@ -636,6 +661,21 @@ class AddAndWaitTest(_IsolatedEnvTestCase):
 
         with self.assertRaisesRegex(RuntimeError, r"await experiment\.add"):
             asyncio.run(_add_and_wait_in_async_context())
+
+
+def _load_pyvizier_fakes() -> Any:
+    """Loads sibling `_pyvizier_fakes_test.py` even under `python -I`."""
+    fakes_path = Path(__file__).with_name("_pyvizier_fakes_test.py")
+    spec = importlib.util.spec_from_file_location("_xm_cloud_exp_pyvizier_fakes_test", fakes_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not load {fakes_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_vz = _load_pyvizier_fakes()
 
 
 def _study_spec() -> _study.Study:
@@ -1255,6 +1295,196 @@ class LazyExperimentAndStudyTest(_IsolatedEnvTestCase):
         self.assertTrue(callable(xm_cloud.study))
         cfg = _study_spec()
         self.assertIs(xm_cloud.study(cfg), cfg)
+
+    def test_study_with_single_unnamed_job_populates_trial_template_without_mutating_job(
+        self,
+    ) -> None:
+        job = xm.Job(
+            executable=executables.GoogleContainerRegistryImage(
+                name="trainer",
+                image_path="gcr.io/project/trainer:v1",
+            ),
+            executor=xm_cloud.KubernetesJobExecutor(xm.JobRequirements(cpu=2, ram=4 * xm.GiB)),
+            args={"epochs": 10},
+        )
+        problem = _vz.ProblemStatement(
+            _vz.SearchSpace([_vz.double("lr", 1e-4, 1e-1, _vz.ScaleType.LOG)]),
+            [_vz.objective("accuracy")],
+        )
+
+        with xm_cloud.create_experiment(experiment_title="single-job study") as exp:
+            exp.add(
+                xm_cloud.study(
+                    job,
+                    problem,
+                    max_trial_budget=20,
+                    num_parallel_work_units=4,
+                    algorithm="RANDOM_SEARCH",
+                )
+            )
+
+        self.assertEqual(job.name, "")
+        sent_cfg = self._sent_experiment().study_config
+        self.assertEqual(sent_cfg.max_trial_budget, 20)
+        self.assertEqual(sent_cfg.max_parallel_trials, 4)
+        self.assertTrue(sent_cfg.HasField("trial_template"))
+        tmpl = sent_cfg.trial_template
+        self.assertEqual(tmpl.priority, priority_pb2.Priority.PRIORITY_UNSPECIFIED)
+        self.assertEqual(tmpl.executable.scheduling_constraints.queue_name, "cpu-queue")
+        self.assertEqual(len(tmpl.executable.jobset.jobs), 1)
+        ess_job = tmpl.executable.jobset.jobs[0]
+        self.assertEqual(ess_job.name, "trainer")
+        self.assertEqual(ess_job.spec.docker_image, "gcr.io/project/trainer:v1")
+        self.assertEqual(ess_job.spec.resources.cpu_resources.cpu_millicores, 2000)
+        self.assertEqual(dict(ess_job.spec.args), {})
+        self.assertEqual(list(ess_job.spec.args_list), ["--epochs=10"])
+
+    def test_study_with_multi_job_group_placeholders_and_settings_populates_trial_template(
+        self,
+    ) -> None:
+        trainer_job = xm.Job(
+            executable=executables.GoogleContainerRegistryImage(
+                name="trainer-img",
+                image_path="gcr.io/project/trainer:v2",
+            ),
+            executor=xm_cloud.KubernetesJobExecutor(
+                requirements=xm.JobRequirements(cpu=4, ram=8 * xm.GiB, replicas=2),
+                service_account="study-ksa",
+            ),
+            args={"learning_rate": xm_cloud.param("lr"), "opt": xm_cloud.param("opt")},
+        )
+        eval_job = xm.Job(
+            executable=executables.GoogleContainerRegistryImage(
+                name="eval-img",
+                image_path="gcr.io/project/eval:v2",
+            ),
+            executor=xm_cloud.KubernetesJobExecutor(
+                requirements=xm.JobRequirements(cpu=1, ram=2 * xm.GiB),
+                dependency=xm_cloud_executor.Dependency(
+                    job_name="trainer",
+                    state=xm_cloud_executor.JobDependencyState.COMPLETED,
+                ),
+            ),
+            args=[f"--batch_size={xm_cloud.param('batch')}"],
+        )
+        job_group = xm.JobGroup(trainer=trainer_job, nested=xm.JobGroup(evaluator=eval_job))
+        problem = _vz.ProblemStatement(
+            _vz.SearchSpace(
+                [
+                    _vz.double("lr", 1e-4, 1e-1),
+                    _vz.categorical("opt", ["adam", "sgd"]),
+                    _vz.integer("batch", 16, 64),
+                ]
+            ),
+            [_vz.objective("loss", _vz.ObjectiveMetricGoal.MINIMIZE)],
+        )
+        settings = xm_cloud.WorkUnitSettings(
+            scheduling_constraints=xm_cloud.SchedulingConstraints(queue_name="gpu-queue"),
+            priority=xm_cloud.Priority.HIGH,
+        )
+
+        with xm_cloud.create_experiment(experiment_title="multi-job study") as exp:
+            exp.add(
+                xm_cloud.study(
+                    job_group,
+                    problem,
+                    max_trial_budget=12,
+                    num_parallel_work_units=3,
+                    algorithm="QUASI_RANDOM_SEARCH",
+                    settings=settings,
+                )
+            )
+
+        self.assertEqual(trainer_job.name, "")
+        self.assertEqual(eval_job.name, "")
+        tmpl = self._sent_experiment().study_config.trial_template
+        self.assertEqual(tmpl.priority, priority_pb2.Priority.HIGH)
+        self.assertEqual(tmpl.executable.scheduling_constraints.queue_name, "gpu-queue")
+        jobs = tmpl.executable.jobset.jobs
+        self.assertEqual([j.name for j in jobs], ["trainer", "nested_evaluator"])
+        self.assertEqual(jobs[0].replicas, 2)
+        self.assertEqual(jobs[0].service_account, "study-ksa")
+        self.assertEqual(
+            list(jobs[0].spec.args_list),
+            ["--learning_rate=${trial.lr}", "--opt=${trial.opt}"],
+        )
+        self.assertEqual(jobs[1].dependency_order.job_name, "trainer")
+        self.assertEqual(list(jobs[1].spec.args_list), ["--batch_size=${trial.batch}"])
+
+    def test_study_attaches_job_to_proto_or_study_and_rejects_conflicting_trial_template(
+        self,
+    ) -> None:
+        raw_proto = study_pb2.StudyConfig(
+            parameters=[
+                study_pb2.ParameterSpec(
+                    parameter_id="lr",
+                    double_value_spec=study_pb2.DoubleValueSpec(min_value=0.01, max_value=0.1),
+                )
+            ],
+            metrics=[
+                study_pb2.MetricSpec(metric_id="acc", goal=study_pb2.MetricSpec.MAXIMIZE),
+            ],
+            max_trial_budget=8,
+            max_parallel_trials=2,
+            algorithm="RANDOM_SEARCH",
+        )
+        job = _create_job()
+
+        from_proto = xm_cloud.study(job, raw_proto, max_trial_budget=8)
+        self.assertFalse(raw_proto.HasField("trial_template"))
+        self.assertTrue(from_proto.to_proto().HasField("trial_template"))
+        self.assertEqual(from_proto.to_proto().trial_template.executable.jobset.jobs[0].name, "job")
+
+        partial_study = xm_cloud.study(raw_proto)
+        from_study = xm_cloud.study(job, partial_study)
+        self.assertFalse(raw_proto.HasField("trial_template"))
+        self.assertTrue(from_study.to_proto().HasField("trial_template"))
+
+        with self.assertRaisesRegex(ValueError, "already sets trial_template"):
+            xm_cloud.study(job, from_proto.to_proto())
+        with self.assertRaisesRegex(ValueError, "already sets trial_template"):
+            xm_cloud.study(job, from_proto)
+
+    def test_study_rejects_invalid_job_and_settings_inputs(self) -> None:
+        async def _job_gen(work_unit: xm.WorkUnit) -> None:
+            del work_unit
+
+        problem = _vz.ProblemStatement(
+            _vz.SearchSpace([_vz.integer("p", 0, 1)]),
+            [_vz.objective("accuracy")],
+        )
+        aux_job = xm.AuxiliaryUnitJob(_create_job(), termination_delay_secs=10)
+        with self.assertRaisesRegex(ValueError, "AuxiliaryUnitJob is not supported"):
+            xm_cloud.study(aux_job, problem, max_trial_budget=5, algorithm="RANDOM_SEARCH")
+
+        for bad_job in ("not_a_job", 123, _job_gen, xm.JobGroup(bad=_job_gen)):
+            with self.subTest(bad_job=bad_job):
+                with self.assertRaises(TypeError):
+                    xm_cloud.study(bad_job, problem, max_trial_budget=5, algorithm="RANDOM_SEARCH")
+
+        bad_settings_cases: tuple[tuple[str, Any, str], ...] = (
+            ("wrong_type", "not_settings", 'Only WorkUnitSettings values for "settings"'),
+            (
+                "auxiliary_type",
+                experiment.WorkUnitSettings(
+                    work_unit_type=work_unit_pb2.WorkUnit.WorkUnitType.AUXILIARY
+                ),
+                "only support STANDARD work_unit_type",
+            ),
+            ("tags", experiment.WorkUnitSettings(tags=["t1"]), "tags, notes, and urls"),
+            ("notes", experiment.WorkUnitSettings(notes="note"), "tags, notes, and urls"),
+            ("urls", experiment.WorkUnitSettings(urls=[_URL_A]), "tags, notes, and urls"),
+        )
+        for label, bad_settings, expected_err in bad_settings_cases:
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(ValueError, expected_err):
+                    xm_cloud.study(
+                        _create_job(),
+                        problem,
+                        max_trial_budget=5,
+                        algorithm="RANDOM_SEARCH",
+                        settings=bad_settings,
+                    )
 
 
 class PaginationStubAndTopLevelApisTest(_IsolatedEnvTestCase):

@@ -37,7 +37,13 @@ import termcolor
 from google.longrunning import operations_pb2
 from google.protobuf import field_mask_pb2
 from xmanager import xm
-from xmanager.xm import async_packager, id_predictor as xm_id_predictor, job_blocks as xm_job_blocks
+from xmanager.xm import (
+    async_packager,
+    id_predictor as xm_id_predictor,
+    job_blocks as xm_job_blocks,
+    job_operators as xm_job_operators,
+    utils as xm_utils,
+)
 from xmanager.xm_local import executables
 from xmanager_cloud.experiment_state_server import experiment_state_api
 from xmanager_cloud.experiment_state_server.proto import (
@@ -49,6 +55,7 @@ from xmanager_cloud.experiment_state_server.proto import (
     status_message_pb2,
     status_pb2,
     structured_message_pb2,
+    study_pb2,
     url_pb2,
     work_unit_pb2,
 )
@@ -1369,11 +1376,21 @@ def _convert_xm_job_to_ess_job(
     executable_proto_kwargs = _extract_extra_proto_fields(
         job.executable, work_unit_pb2.ExecutableSpec.DESCRIPTOR, _EXPLICIT_EXECUTABLE_FIELDS
     )
+    resolved_args = (
+        list(args)
+        if isinstance(args, list) and all(isinstance(item, str) for item in args)
+        else list(xm.SequentialArgs.from_collection(args).to_list(xm_utils.ARGV_ESCAPER))
+    )
+    extra_args_list = list(executable_proto_kwargs.pop("args_list", ()))
+    merged_env_vars = {
+        **{str(k): str(v) for k, v in (job.executable.env_vars or {}).items()},
+        **{str(k): str(v) for k, v in job.env_vars.items()},
+    }
     spec = work_unit_pb2.ExecutableSpec(
         resources=resources,
         docker_image=job.executable.image_path,
-        args=args,
-        env_vars=job.env_vars,
+        args_list=[*extra_args_list, *resolved_args],
+        env_vars=merged_env_vars,
         **executable_proto_kwargs,
     )
 
@@ -1392,13 +1409,27 @@ def _convert_xm_job_to_ess_job(
     )
 
 
-def _collect_args_for_job(job: xm.Job, args_view: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Collects the args for a job from the job itself and the job group args."""
-    job_args = args_view.get(job.name) or {}
-    return {
-        **job.args.to_dict(),
-        **job_args,
-    }
+def _collect_args_for_job(job: xm.Job, args_view: Mapping[str, Any]) -> list[str]:
+    """Collects ordered CLI arguments for `job` from its executable, job, and group args."""
+    exec_args = (
+        job.executable.args
+        if isinstance(job.executable, executables.GoogleContainerRegistryImage)
+        else None
+    )
+    merged = xm.merge_args(exec_args, job.args)
+    raw_override = args_view.get(job.name)
+    if raw_override:
+        if (
+            isinstance(raw_override, Mapping)
+            and set(raw_override.keys()) <= {"args", "env_vars"}
+            and ("args" in raw_override or "env_vars" in raw_override)
+        ):
+            override_args = raw_override.get("args")
+        else:
+            override_args = raw_override
+        if override_args:
+            merged = xm.merge_args(merged, override_args)
+    return list(merged.to_list(xm_utils.ARGV_ESCAPER))
 
 
 def _convert_job_group_to_ess_job_set(
@@ -1408,8 +1439,95 @@ def _convert_job_group_to_ess_job_set(
     """Converts a JobGroup to a list of ESS KubernetesJobs."""
     return [
         _convert_xm_job_to_ess_job(job, _collect_args_for_job(job, args_view))
-        for job in job_group.jobs.values()
+        for job in xm_job_operators.flatten_jobs(job_group)
     ]
+
+
+def _build_job_set_executable(
+    job_group: xm.JobGroup,
+    args_view: Mapping[str, Any],
+    scheduling_constraints: work_unit_pb2.SchedulingConstraints,
+) -> work_unit_pb2.Executable:
+    """Builds an ESS `Executable` from an `xm.JobGroup` and scheduling constraints."""
+    return work_unit_pb2.Executable(
+        scheduling_constraints=scheduling_constraints,
+        jobset=work_unit_pb2.JobSetExecutable(
+            jobs=_convert_job_group_to_ess_job_set(job_group, args_view)
+        ),
+    )
+
+
+def _validate_trial_template_settings(
+    settings: WorkUnitSettings | None,
+) -> WorkUnitSettings:
+    """Validates `WorkUnitSettings` for a study `TrialTemplate` without translation loss."""
+    if settings is not None and not isinstance(settings, WorkUnitSettings):
+        raise ValueError(
+            'Only WorkUnitSettings values for "settings" are supported, got'
+            f" {type(settings).__name__}."
+        )
+    resolved = settings if settings is not None else WorkUnitSettings()
+    if resolved.work_unit_type != work_unit_pb2.WorkUnit.WorkUnitType.STANDARD:
+        raise ValueError("Study trial templates only support STANDARD work_unit_type.")
+    if resolved.tags is not None or resolved.notes is not None or resolved.urls is not None:
+        raise ValueError(
+            "Study trial templates only support scheduling_constraints and priority in"
+            " WorkUnitSettings; tags, notes, and urls are not supported."
+        )
+    return resolved
+
+
+def _normalize_trial_job_group(job: Any) -> xm.JobGroup:
+    """Validates and normalizes an `xm.Job` or `xm.JobGroup` without mutating inputs."""
+    if isinstance(job, xm.AuxiliaryUnitJob):
+        raise ValueError("AuxiliaryUnitJob is not supported by XManagerCloudExperiment.")
+    if not isinstance(job, (xm.Job, xm.JobGroup)):
+        raise TypeError(
+            f"Unsupported trial template job type {type(job).__qualname__!r};"
+            " pass an xm.Job or xm.JobGroup."
+        )
+    copied = xm_job_operators.shallow_copy_job_type(job)
+    xm_job_operators.populate_job_names(copied)
+    if isinstance(copied, xm.Job):
+        return xm.JobGroup(**{copied.name: copied})
+    return copied
+
+
+def build_trial_template(
+    job: xm.Job | xm.JobGroup,
+    *,
+    settings: WorkUnitSettings | None = None,
+) -> study_pb2.TrialTemplate:
+    """Builds a `cloud.xmanager.v1.TrialTemplate` from an `xm.Job` or `xm.JobGroup`.
+
+    Args:
+        job: Single `xm.Job` or multi-job `xm.JobGroup` defining each trial.
+        settings: Optional `WorkUnitSettings` supplying `scheduling_constraints`
+            and optional trial `priority`.
+
+    Returns:
+        The populated `study_pb2.TrialTemplate` protobuf message.
+
+    Raises:
+        TypeError: If `job` (or any leaf in a `JobGroup`) is not an `xm.Job`
+            or `xm.JobGroup`.
+        ValueError: If `job` is an `AuxiliaryUnitJob`, uses an unsupported
+            executor/executable, or `settings` has an invalid type or sets
+            unsupported work-unit metadata (`work_unit_type`, `tags`, `notes`,
+            `urls`).
+    """
+    resolved_settings = _validate_trial_template_settings(settings)
+    job_group = _normalize_trial_job_group(job)
+    template_kwargs: dict[str, Any] = {
+        "executable": _build_job_set_executable(
+            job_group,
+            {},
+            resolved_settings.scheduling_constraints,
+        ),
+    }
+    if resolved_settings.priority is not None:
+        template_kwargs["priority"] = resolved_settings.priority
+    return study_pb2.TrialTemplate(**template_kwargs)
 
 
 class XManagerCloudWorkUnit(xm.WorkUnit):
@@ -1702,11 +1820,10 @@ class XManagerCloudWorkUnit(xm.WorkUnit):
             parent=self._experiment.resource_name,
             work_unit_id=self._work_unit_id,
             work_unit=work_unit_pb2.WorkUnit(
-                executable=work_unit_pb2.Executable(
-                    scheduling_constraints=self._settings.scheduling_constraints,
-                    jobset=work_unit_pb2.JobSetExecutable(
-                        jobs=_convert_job_group_to_ess_job_set(job_group, args_view)
-                    ),
+                executable=_build_job_set_executable(
+                    job_group,
+                    args_view,
+                    self._settings.scheduling_constraints,
                 ),
                 priority=self._settings.priority
                 if self._settings.priority is not None
