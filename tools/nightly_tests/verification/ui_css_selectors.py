@@ -14,9 +14,9 @@
 
 """CSS selector constants for XMC Playwright UI E2E verifiers."""
 
-DASHBOARD_ROOT_SEL, WIP_BANNER_SEL = (
+DASHBOARD_ROOT_SEL, AVAILABILITY_READY_SEL = (
     '[data-testid="resource-dashboard"]',
-    '[data-testid="wip-banner"]',
+    '[data-testid="availability-content"], [data-testid="availability-empty"]',
 )
 QUEUE_CARD_SEL, RESOURCE_OPTION_SEL = (
     '[data-testid="queue-card"]',

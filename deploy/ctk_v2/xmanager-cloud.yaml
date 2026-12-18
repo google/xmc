@@ -92,7 +92,7 @@ vars:
   health_scheduling_resume_batch_size: 100
   health_scheduling_resume_max_backlog: 500
   pause_scheduling_enabled: true
-  rod_resource_availability_screen: false
+  rod_resource_availability_screen: true
   # SHA-256 of the deploy/helm chart contents, recorded in the umbrella Helm release description.
   # Terraform does not detect template-only chart changes; a changed hash forces a real Helm upgrade
   # so removed templates are pruned. Set automatically by tools/dev_env; optional elsewhere.
