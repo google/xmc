@@ -14,10 +14,18 @@
 """Bazel test runner for Angular UI unit tests."""
 
 import os
-import pwd
 import shlex
 import subprocess
 import sys
+from types import ModuleType
+
+pwd: ModuleType | None
+try:
+    import pwd as _pwd
+
+    pwd = _pwd
+except ImportError:
+    pwd = None
 
 # Installs UI dependencies and Playwright Chromium matching .github/actions/run-ui-tests.
 SETUP_UI_COMMAND = "npm ci --prefer-offline --no-audit && npx playwright install chromium"
@@ -73,9 +81,13 @@ def main() -> None:
         print(error, file=sys.stderr)
         sys.exit(1)
 
-    # Query passwd database for the actual host user's home directory
+    # Query passwd database for the actual host user's home directory when available (Unix).
     try:
-        user_home = pwd.getpwuid(os.getuid()).pw_dir
+        user_home = (
+            pwd.getpwuid(os.getuid()).pw_dir
+            if pwd is not None and hasattr(os, "getuid")
+            else os.path.expanduser("~")
+        )
     except Exception:
         user_home = os.path.expanduser("~")
 

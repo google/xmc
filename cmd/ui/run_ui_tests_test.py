@@ -176,6 +176,27 @@ class MainTest(unittest.TestCase):
                 passed_env = mock_run.call_args.kwargs["env"]
                 self.assertEqual(passed_env["PLAYWRIGHT_BROWSERS_PATH"], expected_pw_path)
 
+    @mock.patch.object(run_ui_tests.subprocess, "run")
+    @mock.patch.object(run_ui_tests, "missing_dependencies_error", return_value=None)
+    def test_falls_back_to_expanduser_when_pwd_is_unavailable(self, _, mock_run):
+        mock_run.return_value.returncode = 0
+        with (
+            mock.patch.dict(run_ui_tests.os.environ, {}, clear=True),
+            mock.patch.object(run_ui_tests, "pwd", None),
+            mock.patch.object(run_ui_tests.os.path, "expanduser", return_value="/Users/dev"),
+            mock.patch.object(run_ui_tests.os.path, "exists", return_value=False),
+            mock.patch.object(run_ui_tests.sys, "platform", "win32"),
+            mock.patch.object(sys, "stdout", io.StringIO()),
+            self.assertRaises(SystemExit) as cm,
+        ):
+            run_ui_tests.main()
+
+        self.assertEqual(cm.exception.code, 0)
+        passed_env = mock_run.call_args.kwargs["env"]
+        self.assertEqual(
+            passed_env["PLAYWRIGHT_BROWSERS_PATH"], "/Users/dev/AppData/Local/ms-playwright"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
