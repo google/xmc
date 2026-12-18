@@ -49,13 +49,13 @@ describe('ExperimentsListPage Component', () => {
   useAutoTick();
 
   const state = cleanState(() => {
-    const experimentService = jasmine.createSpyObj<ExperimentService>('ExperimentService', [
-      'searchExperiments',
-    ]);
-    const healthService = jasmine.createSpyObj<HealthService>('HealthService', [
-      'getSchedulingStatus',
-    ]);
-    healthService.getSchedulingStatus.and.returnValue(of({ isSchedulingPaused: false }));
+    const experimentService = {
+      searchExperiments: vi.fn().mockName('ExperimentService.searchExperiments'),
+    };
+    const healthService = {
+      getSchedulingStatus: vi.fn().mockName('HealthService.getSchedulingStatus'),
+    };
+    healthService.getSchedulingStatus.mockReturnValue(of({ isSchedulingPaused: false }));
 
     let pauseSchedulingEnabled = false;
     const featureFlagService = {
@@ -94,7 +94,7 @@ describe('ExperimentsListPage Component', () => {
   }, beforeEach);
 
   it('should show a list of experiments', async () => {
-    state.experimentService.searchExperiments.and.returnValues(of(MOCK_PAGE_RESULT_1));
+    state.experimentService.searchExperiments.mockReturnValueOnce(of(MOCK_PAGE_RESULT_1));
 
     bootstrap(ExperimentsListPage);
 
@@ -104,10 +104,9 @@ describe('ExperimentsListPage Component', () => {
   });
 
   it('should call the ExperimentService#searchExperiments correctly when the user clicks on the next page', async () => {
-    state.experimentService.searchExperiments.and.returnValues(
-      of(MOCK_PAGE_RESULT_1),
-      of(MOCK_PAGE_RESULT_2),
-    );
+    state.experimentService.searchExperiments
+      .mockReturnValueOnce(of(MOCK_PAGE_RESULT_1))
+      .mockReturnValueOnce(of(MOCK_PAGE_RESULT_2));
 
     bootstrap(ExperimentsListPage);
 
@@ -125,11 +124,10 @@ describe('ExperimentsListPage Component', () => {
   });
 
   it('should call the ExperimentService#searchExperiments correctly when the user clicks on the previous page, given user is already on the second page', async () => {
-    state.experimentService.searchExperiments.and.returnValues(
-      of(MOCK_PAGE_RESULT_1),
-      of(MOCK_PAGE_RESULT_2),
-      of(MOCK_PAGE_RESULT_1),
-    );
+    state.experimentService.searchExperiments
+      .mockReturnValueOnce(of(MOCK_PAGE_RESULT_1))
+      .mockReturnValueOnce(of(MOCK_PAGE_RESULT_2))
+      .mockReturnValueOnce(of(MOCK_PAGE_RESULT_1));
 
     bootstrap(ExperimentsListPage);
 
@@ -153,7 +151,7 @@ describe('ExperimentsListPage Component', () => {
 
   it('should call the ExperimentService#searchExperiments correctly when the filter is set in the url', async () => {
     state.queryParams.next({ filter: 'xid:123' });
-    state.experimentService.searchExperiments.and.returnValues(of(MOCK_PAGE_RESULT_1));
+    state.experimentService.searchExperiments.mockReturnValueOnce(of(MOCK_PAGE_RESULT_1));
 
     bootstrap(ExperimentsListPage);
 
@@ -167,34 +165,34 @@ describe('ExperimentsListPage Component', () => {
 
   it('should not display the scheduling paused banner when scheduling is not paused', () => {
     state.setPauseSchedulingEnabled(true);
-    state.healthService.getSchedulingStatus.and.returnValue(of({ isSchedulingPaused: false }));
-    state.experimentService.searchExperiments.and.returnValues(of(MOCK_PAGE_RESULT_1));
+    state.healthService.getSchedulingStatus.mockReturnValue(of({ isSchedulingPaused: false }));
+    state.experimentService.searchExperiments.mockReturnValueOnce(of(MOCK_PAGE_RESULT_1));
 
     bootstrap(ExperimentsListPage);
 
-    expect(hasEl('xmc-scheduling-paused-banner')).toBeFalse();
+    expect(hasEl('xmc-scheduling-paused-banner')).toBe(false);
   });
 
   it('should display the scheduling paused banner when pause scheduling is enabled and active', () => {
     state.setPauseSchedulingEnabled(true);
-    state.healthService.getSchedulingStatus.and.returnValue(of({ isSchedulingPaused: true }));
-    state.experimentService.searchExperiments.and.returnValues(of(MOCK_PAGE_RESULT_1));
+    state.healthService.getSchedulingStatus.mockReturnValue(of({ isSchedulingPaused: true }));
+    state.experimentService.searchExperiments.mockReturnValueOnce(of(MOCK_PAGE_RESULT_1));
 
     bootstrap(ExperimentsListPage);
 
-    expect(hasEl('xmc-scheduling-paused-banner')).toBeTrue();
+    expect(hasEl('xmc-scheduling-paused-banner')).toBe(true);
   });
 
   it('should render experiments while the scheduling status request is still pending', async () => {
     state.setPauseSchedulingEnabled(true);
-    state.healthService.getSchedulingStatus.and.returnValue(NEVER);
-    state.experimentService.searchExperiments.and.returnValues(of(MOCK_PAGE_RESULT_1));
+    state.healthService.getSchedulingStatus.mockReturnValue(NEVER);
+    state.experimentService.searchExperiments.mockReturnValueOnce(of(MOCK_PAGE_RESULT_1));
 
     bootstrap(ExperimentsListPage);
 
     const table = await getHarness(MatTableHarness);
     const rows = await table.getRows({ selector: ':not(.detail-row)' });
     expect(rows.length).toBe(MOCK_PAGE_RESULT_1.experiments!.length);
-    expect(hasEl('xmc-scheduling-paused-banner')).toBeFalse();
+    expect(hasEl('xmc-scheduling-paused-banner')).toBe(false);
   });
 });

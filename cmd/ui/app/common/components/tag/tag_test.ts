@@ -58,11 +58,11 @@ describe('Tag Component', () => {
 
   it('should have a link by default', () => {
     bootstrap(Tag, { text: 'test' });
-    expect(hasEl('a')).toBeTrue();
+    expect(hasEl('a')).toBe(true);
   });
 
   it('should disable links when disableLinks is true', () => {
     bootstrap(Tag, { text: 'test', disableLinks: true });
-    expect(hasEl('a')).toBeFalse();
+    expect(hasEl('a')).toBe(false);
   });
 });

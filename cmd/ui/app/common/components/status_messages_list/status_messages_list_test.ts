@@ -14,6 +14,7 @@
 import { getHarness } from '@angular/cdk/testing/catalyst/async';
 import { provideNoopAnimations } from '@angular/platform-browser/animations';
 import { of, throwError } from 'rxjs';
+import type { MockedObject } from 'vitest';
 
 import { MOCK_HISTORICAL_STATUS_MESSAGES } from 'app/common/mock_data';
 import {
@@ -31,11 +32,13 @@ import { StatusMessagesList } from './status_messages_list';
 import { StatusMessagesListHarness } from './testing/status_messages_list_harness';
 
 describe('StatusMessagesList', () => {
-  let mockStatusMessageService: jasmine.SpyObj<StatusMessageService>;
+  let mockStatusMessageService: Pick<MockedObject<StatusMessageService>, 'listStatusMessages'>;
 
   beforeEach(() => {
-    mockStatusMessageService = jasmine.createSpyObj('StatusMessageService', ['listStatusMessages']);
-    mockStatusMessageService.listStatusMessages.and.callFake((req) => {
+    mockStatusMessageService = {
+      listStatusMessages: vi.fn().mockName('StatusMessageService.listStatusMessages'),
+    };
+    mockStatusMessageService.listStatusMessages.mockImplementation((req) => {
       let msgs = MOCK_HISTORICAL_STATUS_MESSAGES;
       if (req.filter) {
         if (req.filter.includes('severity = "ERROR"')) {
@@ -89,16 +92,19 @@ describe('StatusMessagesList', () => {
   });
 
   it('should load more messages when loadMore is called', async () => {
-    mockStatusMessageService.listStatusMessages.and.returnValues(
-      of({
-        statusMessages: MOCK_HISTORICAL_STATUS_MESSAGES,
-        nextPageToken: 'token-1',
-      }),
-      of({
-        statusMessages: MOCK_HISTORICAL_STATUS_MESSAGES,
-        nextPageToken: '',
-      }),
-    );
+    mockStatusMessageService.listStatusMessages
+      .mockReturnValueOnce(
+        of({
+          statusMessages: MOCK_HISTORICAL_STATUS_MESSAGES,
+          nextPageToken: 'token-1',
+        }),
+      )
+      .mockReturnValueOnce(
+        of({
+          statusMessages: MOCK_HISTORICAL_STATUS_MESSAGES,
+          nextPageToken: '',
+        }),
+      );
     bootstrap(StatusMessagesList, { parentName: 'experiments/1' });
     await flush();
 
@@ -109,11 +115,11 @@ describe('StatusMessagesList', () => {
 
     expect(initialMessagesCount).toBe(2);
     expect(await harness.getMessagesCount()).toBe(4);
-    expect(await harness.hasLoadMoreButton()).toBeFalse();
+    expect(await harness.hasLoadMoreButton()).toBe(false);
   });
 
   it('should display error message when loading fails', async () => {
-    mockStatusMessageService.listStatusMessages.and.returnValue(
+    mockStatusMessageService.listStatusMessages.mockReturnValue(
       throwError(() => ({ message: 'Network error' })),
     );
 
@@ -121,7 +127,7 @@ describe('StatusMessagesList', () => {
     await flush();
 
     const harness = await getHarness(StatusMessagesListHarness);
-    expect(await harness.hasError()).toBeTrue();
+    expect(await harness.hasError()).toBe(true);
     expect(await harness.getErrorText()).toBe('Network error');
   });
 
@@ -142,7 +148,7 @@ describe('StatusMessagesList', () => {
         },
       },
     ] as StatusMessageProto[];
-    mockStatusMessageService.listStatusMessages.and.callFake((req) => {
+    mockStatusMessageService.listStatusMessages.mockImplementation((req) => {
       let msgs = testMessages;
       if (req.filter && req.filter.includes('source = "KUBERNETES"')) {
         msgs = msgs.filter((m) => m.content?.source === 'KUBERNETES');
@@ -180,7 +186,7 @@ describe('StatusMessagesList', () => {
     ] as StatusMessageProto[];
 
     beforeEach(() => {
-      mockStatusMessageService.listStatusMessages.and.callFake((req) => {
+      mockStatusMessageService.listStatusMessages.mockImplementation((req) => {
         const msgs = [...testMessages];
         if (req.orderBy && req.orderBy.includes('ASC')) {
           msgs.sort((a, b) =>
@@ -227,7 +233,7 @@ describe('StatusMessagesList', () => {
     const harness = await getHarness(StatusMessagesListHarness);
     const initialMessagesCount = await harness.getMessagesCount();
 
-    mockStatusMessageService.listStatusMessages.and.returnValue(
+    mockStatusMessageService.listStatusMessages.mockReturnValue(
       of({
         statusMessages: [
           ...MOCK_HISTORICAL_STATUS_MESSAGES,
@@ -252,12 +258,12 @@ describe('StatusMessagesList', () => {
 
   describe('time filters', () => {
     beforeEach(() => {
-      jasmine.clock().install();
-      jasmine.clock().mockDate(new Date('2025-10-23T18:00:00.000Z'));
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2025-10-23T18:00:00.000Z'));
     });
 
     afterEach(() => {
-      jasmine.clock().uninstall();
+      vi.useRealTimers();
     });
 
     const timePresetCases = [
@@ -288,11 +294,12 @@ describe('StatusMessagesList', () => {
         await (await harness.getFilter()).selectTimePreset(tc.presetName);
         await flush();
 
-        const lastCall = mockStatusMessageService.listStatusMessages.calls.mostRecent();
+        const lastCallArgs = vi.mocked(mockStatusMessageService.listStatusMessages).mock.lastCall;
+        expect(lastCallArgs).toBeDefined();
         if (tc.expectedFilter) {
-          expect(lastCall.args[0].filter).toContain(tc.expectedFilter);
+          expect(lastCallArgs![0].filter).toContain(tc.expectedFilter);
         } else {
-          expect(lastCall.args[0].filter).toBeUndefined();
+          expect(lastCallArgs![0].filter).toBeUndefined();
         }
       });
     }
@@ -310,11 +317,12 @@ describe('StatusMessagesList', () => {
       await filterHarness.clickRefresh();
       await flush();
 
-      const lastCall = mockStatusMessageService.listStatusMessages.calls.mostRecent();
+      const lastCallArgs = vi.mocked(mockStatusMessageService.listStatusMessages).mock.lastCall;
+      expect(lastCallArgs).toBeDefined();
       const startIso = new Date('2025-10-01T00:00:00').toISOString();
       const endIso = new Date('2025-10-02T00:00:00').toISOString();
-      expect(lastCall.args[0].filter).toContain(`create_time >= "${startIso}"`);
-      expect(lastCall.args[0].filter).toContain(`create_time <= "${endIso}"`);
+      expect(lastCallArgs![0].filter).toContain(`create_time >= "${startIso}"`);
+      expect(lastCallArgs![0].filter).toContain(`create_time <= "${endIso}"`);
     });
   });
 });

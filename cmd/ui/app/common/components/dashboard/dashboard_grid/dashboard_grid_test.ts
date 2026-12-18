@@ -11,13 +11,13 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 import { TestbedHarnessEnvironment } from '@angular/cdk/testing/testbed';
 import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
+import type { MockedObject } from 'vitest';
 
 import { Chart, LayoutType, PlotType } from 'app/service/dashboard_models';
 import { DashboardService } from 'app/service/dashboard_service';
@@ -83,11 +83,13 @@ class TestHostComponent {
 describe('DashboardGridComponent', () => {
   let fixture: ComponentFixture<TestHostComponent>;
   let harness: DashboardGridHarness;
-  let dashboardServiceSpy: jasmine.SpyObj<DashboardService>;
+  let dashboardServiceSpy: Pick<MockedObject<DashboardService>, 'getChartData'>;
 
   beforeEach(async () => {
-    dashboardServiceSpy = jasmine.createSpyObj('DashboardService', ['getChartData']);
-    dashboardServiceSpy.getChartData.and.returnValue(
+    dashboardServiceSpy = {
+      getChartData: vi.fn().mockName('DashboardService.getChartData'),
+    };
+    dashboardServiceSpy.getChartData.mockReturnValue(
       of({
         plotsData: [],
       }),
@@ -111,7 +113,7 @@ describe('DashboardGridComponent', () => {
   it('should emit removeChart when onRemoveChart is invoked', () => {
     const gridComponent = fixture.debugElement.children[0]
       .componentInstance as DashboardGridComponent;
-    const emitSpy = spyOn(gridComponent.removeChart, 'emit');
+    const emitSpy = vi.spyOn(gridComponent.removeChart, 'emit').mockReturnValue(undefined);
     gridComponent.onRemoveChart('experiments/234911122/workUnits/1/charts/baseline');
     expect(emitSpy).toHaveBeenCalledWith('experiments/234911122/workUnits/1/charts/baseline');
   });

@@ -117,7 +117,7 @@ NON_BAZEL_CODE_PREFIXES: tuple[str, ...] = (
 
 
 # Test targets that the backend Bazel suite never runs. //cmd/ui:ui_unit_tests wraps the npm and
-# Karma suite, which needs node_modules and a browser; the UI CI job runs it instead. Add any new
+# Vitest suite, which needs node_modules and a browser; the UI CI job runs it instead. Add any new
 # test that needs Node.js here, or the backend suite will select it.
 EXCLUDED_TEST_TARGETS: frozenset[str] = frozenset(
     {

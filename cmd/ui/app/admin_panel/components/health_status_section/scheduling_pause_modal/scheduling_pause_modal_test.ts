@@ -64,7 +64,7 @@ describe('SchedulingPauseModalComponent', () => {
       'This will stop the actuator from interacting with the control plane.',
     );
     expect(await harness.getConfirmButtonText()).toBe('Yes, Pause');
-    expect(await harness.isConfirmPauseButton()).toBeTrue();
+    expect(await harness.isConfirmPauseButton()).toBe(true);
   });
 
   it('should display resume confirmation text when isPausing is false', async () => {
@@ -78,7 +78,7 @@ describe('SchedulingPauseModalComponent', () => {
       'This will resume normal scheduling operations.',
     );
     expect(await harness.getConfirmButtonText()).toBe('Yes, Resume');
-    expect(await harness.isConfirmResumeButton()).toBeTrue();
+    expect(await harness.isConfirmResumeButton()).toBe(true);
   });
 
   it('should emit confirm when clicking confirm button', async () => {

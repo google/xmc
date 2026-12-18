@@ -44,7 +44,10 @@ describe('StatusChip Component', () => {
     expect(await chipHarness.getText()).toBe('4 Running');
   });
 
-  const expectedColors: ReadonlyArray<{ status: StatusOption; expectedClass: string }> = [
+  const expectedColors: ReadonlyArray<{
+    status: StatusOption;
+    expectedClass: string;
+  }> = [
     { status: StatusOption.SUCCESS, expectedClass: 'green' },
     { status: StatusOption.COMPLETED, expectedClass: 'green' },
     { status: StatusOption.STARTING, expectedClass: 'light-green' },
@@ -69,12 +72,14 @@ describe('StatusChip Component', () => {
       const chipHarness = await getHarness(MatChipHarness);
       const host = await chipHarness.host();
 
-      expect(await host.hasClass('mat-mdc-chip'))
-        .withContext('Expected host Material chip class to be preserved')
-        .toBeTrue();
-      expect(await host.hasClass(tc.expectedClass))
-        .withContext(`Expected status "${tc.status}" to apply class "${tc.expectedClass}"`)
-        .toBeTrue();
+      expect(
+        await host.hasClass('mat-mdc-chip'),
+        'Expected host Material chip class to be preserved',
+      ).toBe(true);
+      expect(
+        await host.hasClass(tc.expectedClass),
+        `Expected status "${tc.status}" to apply class "${tc.expectedClass}"`,
+      ).toBe(true);
     });
   }
 
@@ -82,14 +87,14 @@ describe('StatusChip Component', () => {
     const hostComp = bootstrap(TestHostComponent);
     const chipHost = await (await getHarness(MatChipHarness)).host();
 
-    expect(await chipHost.hasClass('mat-mdc-chip')).toBeTrue();
-    expect(await chipHost.hasClass('blue')).toBeTrue();
+    expect(await chipHost.hasClass('mat-mdc-chip')).toBe(true);
+    expect(await chipHost.hasClass('blue')).toBe(true);
 
     hostComp.status.set(StatusOption.COMPLETED);
     await flush();
 
-    expect(await chipHost.hasClass('mat-mdc-chip')).toBeTrue();
-    expect(await chipHost.hasClass('blue')).toBeFalse();
-    expect(await chipHost.hasClass('green')).toBeTrue();
+    expect(await chipHost.hasClass('mat-mdc-chip')).toBe(true);
+    expect(await chipHost.hasClass('blue')).toBe(false);
+    expect(await chipHost.hasClass('green')).toBe(true);
   });
 });

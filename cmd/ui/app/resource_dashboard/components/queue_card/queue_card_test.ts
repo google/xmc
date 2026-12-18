@@ -11,13 +11,13 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 import { Clipboard } from '@angular/cdk/clipboard';
 import { TestbedHarnessEnvironment } from '@angular/cdk/testing/testbed';
 import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { of } from 'rxjs';
+import type { MockedObject } from 'vitest';
 
 import { ClusterQueueSecondaryMetrics, QueueOverview } from 'app/protos/rod';
 import { ResourceService } from 'app/service/resource_service';
@@ -66,11 +66,13 @@ describe('QueueCardComponent', () => {
   let fixture: ComponentFixture<TestHostComponent>;
   let hostInstance: TestHostComponent;
   let harness: QueueCardHarness;
-  let resourceServiceSpy: jasmine.SpyObj<ResourceService>;
+  let resourceServiceSpy: Pick<MockedObject<ResourceService>, 'getSubmitQueue'>;
 
   beforeEach(async () => {
-    resourceServiceSpy = jasmine.createSpyObj('ResourceService', ['getSubmitQueue']);
-    resourceServiceSpy.getSubmitQueue.and.returnValue(of({ submitQueue: 'lq-gpu-1' }));
+    resourceServiceSpy = {
+      getSubmitQueue: vi.fn().mockName('ResourceService.getSubmitQueue'),
+    };
+    resourceServiceSpy.getSubmitQueue.mockReturnValue(of({ submitQueue: 'lq-gpu-1' }));
 
     await TestBed.configureTestingModule({
       imports: [TestHostComponent, NoopAnimationsModule],
@@ -87,7 +89,7 @@ describe('QueueCardComponent', () => {
   it('should render queue name and status badge', async () => {
     expect(await harness.getQueueName()).toBe('gpu-cluster-queue');
     expect(await harness.getStatusBadgeText()).toContain('Resources available');
-    expect(await harness.isStatusBadgeHealthy()).toBeTrue();
+    expect(await harness.isStatusBadgeHealthy()).toBe(true);
   });
 
   it('should render flavor capacity rows', async () => {
@@ -183,11 +185,11 @@ describe('QueueCardComponent', () => {
   });
 
   it('should update selected state and emit queue selection output on click', async () => {
-    expect(await harness.isSelected()).toBeFalse();
+    expect(await harness.isSelected()).toBe(false);
 
     hostInstance.isSelected.set(true);
     fixture.detectChanges();
-    expect(await harness.isSelected()).toBeTrue();
+    expect(await harness.isSelected()).toBe(true);
 
     await harness.click();
     fixture.detectChanges();
@@ -196,17 +198,22 @@ describe('QueueCardComponent', () => {
   });
 
   it('should render copy flag button and copy --queue flag with submit queue on click', async () => {
-    expect(await harness.getCopyFlagButtonText()).toContain('Copy flag');
+    vi.useFakeTimers();
+    try {
+      expect(await harness.getCopyFlagButtonText()).toContain('Copy flag');
 
-    const clipboard = TestBed.inject(Clipboard);
-    spyOn(clipboard, 'copy').and.returnValue(true);
+      const clipboard = TestBed.inject(Clipboard);
+      vi.spyOn(clipboard, 'copy').mockReturnValue(true);
 
-    await harness.clickCopyFlagButton();
-    fixture.detectChanges();
+      await harness.clickCopyFlagButton();
+      fixture.detectChanges();
 
-    expect(resourceServiceSpy.getSubmitQueue).toHaveBeenCalledWith('gpu-cluster-queue');
-    expect(clipboard.copy).toHaveBeenCalledWith('--queue=lq-gpu-1');
-    expect(await harness.getCopyFlagButtonText()).toContain('Copied');
+      expect(resourceServiceSpy.getSubmitQueue).toHaveBeenCalledWith('gpu-cluster-queue');
+      expect(clipboard.copy).toHaveBeenCalledWith('--queue=lq-gpu-1');
+      expect(await harness.getCopyFlagButtonText()).toContain('Copied');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('should display empty state guidance when dominantResource is not set', async () => {

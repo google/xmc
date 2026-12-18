@@ -59,8 +59,8 @@ describe('SystemInfoCardComponent', () => {
     expect(await harness.getAppVersionText()).toBe('test-version');
     expect(await harness.getEssSchemaText()).toBe('12');
     expect(await harness.getXidSchemaText()).toBe('34');
-    expect(await harness.isEssSchemaPlaceholder()).toBeFalse();
-    expect(await harness.isXidSchemaPlaceholder()).toBeFalse();
+    expect(await harness.isEssSchemaPlaceholder()).toBe(false);
+    expect(await harness.isXidSchemaPlaceholder()).toBe(false);
   });
 
   it('should display - with is-placeholder class for UNAVAILABLE schema versions', async () => {
@@ -78,8 +78,8 @@ describe('SystemInfoCardComponent', () => {
     expect(await harness.getAppVersionText()).toBe('test-version');
     expect(await harness.getEssSchemaText()).toBe('-');
     expect(await harness.getXidSchemaText()).toBe('-');
-    expect(await harness.isEssSchemaPlaceholder()).toBeTrue();
-    expect(await harness.isXidSchemaPlaceholder()).toBeTrue();
+    expect(await harness.isEssSchemaPlaceholder()).toBe(true);
+    expect(await harness.isXidSchemaPlaceholder()).toBe(true);
   });
 
   it('should display observability link if present', async () => {

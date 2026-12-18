@@ -53,9 +53,9 @@ describe('SchedulingPauseButtonComponent', () => {
     await flush();
 
     const harness = await getHarness(SchedulingPauseButtonHarness);
-    expect(await harness.isPaused()).toBeFalse();
-    expect(await harness.isChecked()).toBeFalse();
-    expect(await harness.isDisabled()).toBeFalse();
+    expect(await harness.isPaused()).toBe(false);
+    expect(await harness.isChecked()).toBe(false);
+    expect(await harness.isDisabled()).toBe(false);
     expect(await harness.getTitle()).toBe('Pause All Scheduling');
     expect(await harness.getSubtitle()).toContain('Temporarily stop actuator');
     expect(await harness.getIconName()).toContain('play_circle');
@@ -67,8 +67,8 @@ describe('SchedulingPauseButtonComponent', () => {
     await flush();
 
     const harness = await getHarness(SchedulingPauseButtonHarness);
-    expect(await harness.isPaused()).toBeTrue();
-    expect(await harness.isChecked()).toBeTrue();
+    expect(await harness.isPaused()).toBe(true);
+    expect(await harness.isChecked()).toBe(true);
     expect(await harness.getIconName()).toContain('pause_circle');
   });
 
@@ -77,13 +77,13 @@ describe('SchedulingPauseButtonComponent', () => {
     await flush();
 
     const harness = await getHarness(SchedulingPauseButtonHarness);
-    expect(await harness.isChecked()).toBeFalse();
+    expect(await harness.isChecked()).toBe(false);
 
     await harness.toggle();
     await flush();
 
     expect(host.toggleCallCount).toBe(1);
-    expect(await harness.isChecked()).toBeFalse();
+    expect(await harness.isChecked()).toBe(false);
   });
 
   it('should disable toggle when disabled input is true', async () => {
@@ -92,6 +92,6 @@ describe('SchedulingPauseButtonComponent', () => {
     await flush();
 
     const harness = await getHarness(SchedulingPauseButtonHarness);
-    expect(await harness.isDisabled()).toBeTrue();
+    expect(await harness.isDisabled()).toBe(true);
   });
 });

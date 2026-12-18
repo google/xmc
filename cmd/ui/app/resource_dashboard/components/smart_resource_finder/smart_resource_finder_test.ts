@@ -55,11 +55,11 @@ describe('SmartResourceFinderComponent', () => {
     expect(await harness.getAmountBoxLabel()).toBe('Amount *');
     expect(await harness.getAmountValue()).toBe('1');
     expect(await harness.getResourceBoxLabel(0)).toBe('Primary resource *');
-    expect(await harness.hasPrimaryResourceHelpIcon()).toBeTrue();
+    expect(await harness.hasPrimaryResourceHelpIcon()).toBe(true);
     expect(await harness.getResourceTypeSelectCount()).toBe(1);
     expect(await harness.getRemoveButtonCount()).toBe(0);
     expect(hostInstance.lastQuery()).toEqual({
-      requirements: [jasmine.objectContaining({ amount: 1, resourceType: '' })],
+      requirements: [expect.objectContaining({ amount: 1, resourceType: '' })],
     });
   });
 
@@ -73,8 +73,8 @@ describe('SmartResourceFinderComponent', () => {
     expect(await harness.getRemoveButtonCount()).toBe(2);
     expect(hostInstance.lastQuery()).toEqual({
       requirements: [
-        jasmine.objectContaining({ amount: 1, resourceType: '' }),
-        jasmine.objectContaining({ amount: 1, resourceType: '' }),
+        expect.objectContaining({ amount: 1, resourceType: '' }),
+        expect.objectContaining({ amount: 1, resourceType: '' }),
       ],
     });
   });
@@ -96,8 +96,8 @@ describe('SmartResourceFinderComponent', () => {
     expect(await harness.getResourceTypeSelectCount()).toBe(2);
     expect(hostInstance.lastQuery()).toEqual({
       requirements: [
-        jasmine.objectContaining({ amount: 1, resourceType: 'nvidia.com/gpu' }),
-        jasmine.objectContaining({ amount: 1, resourceType: 'tpu' }),
+        expect.objectContaining({ amount: 1, resourceType: 'nvidia.com/gpu' }),
+        expect.objectContaining({ amount: 1, resourceType: 'tpu' }),
       ],
     });
   });
@@ -107,7 +107,7 @@ describe('SmartResourceFinderComponent', () => {
     fixture.detectChanges();
 
     expect(hostInstance.lastQuery()).toEqual({
-      requirements: [jasmine.objectContaining({ amount: 1, resourceType: 'nvidia.com/gpu' })],
+      requirements: [expect.objectContaining({ amount: 1, resourceType: 'nvidia.com/gpu' })],
     });
   });
 
@@ -116,7 +116,7 @@ describe('SmartResourceFinderComponent', () => {
     fixture.detectChanges();
 
     expect(hostInstance.lastQuery()).toEqual({
-      requirements: [jasmine.objectContaining({ amount: 128, resourceType: '' })],
+      requirements: [expect.objectContaining({ amount: 128, resourceType: '' })],
     });
   });
 
@@ -134,7 +134,7 @@ describe('SmartResourceFinderComponent', () => {
 
   it('should render Primary resource label and help icon with tooltip on index 0', async () => {
     expect(await harness.getResourceBoxLabel(0)).toBe('Primary resource *');
-    expect(await harness.hasPrimaryResourceHelpIcon()).toBeTrue();
+    expect(await harness.hasPrimaryResourceHelpIcon()).toBe(true);
 
     const tooltipHarness = await harness.getPrimaryResourceHelpTooltip();
     expect(tooltipHarness).not.toBeNull();
@@ -149,7 +149,7 @@ describe('SmartResourceFinderComponent', () => {
 
     expect(await harness.getResourceBoxLabel(0)).toBe('Primary resource *');
     expect(await harness.getResourceBoxLabel(1)).toBe('Resource type *');
-    expect(await harness.hasPrimaryResourceHelpIcon()).toBeTrue();
+    expect(await harness.hasPrimaryResourceHelpIcon()).toBe(true);
   });
 
   it('should promote row 1 to Primary resource with help icon when row 0 is removed', async () => {
@@ -168,7 +168,7 @@ describe('SmartResourceFinderComponent', () => {
 
     expect(await harness.getResourceTypeSelectValue(0)).toBe('tpu');
     expect(await harness.getResourceBoxLabel(0)).toBe('Primary resource *');
-    expect(await harness.hasPrimaryResourceHelpIcon()).toBeTrue();
+    expect(await harness.hasPrimaryResourceHelpIcon()).toBe(true);
 
     const tooltipHarness = await harness.getPrimaryResourceHelpTooltip();
     expect(tooltipHarness).not.toBeNull();

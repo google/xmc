@@ -16,57 +16,57 @@ import { expandResourceTypesWithParents, matchesResourceFilter } from './resourc
 
 describe('matchesResourceFilter', () => {
   it('should return false for empty inputs', () => {
-    expect(matchesResourceFilter('', 'nvidia.com/gpu')).toBeFalse();
-    expect(matchesResourceFilter('nvidia.com/gpu', '')).toBeFalse();
-    expect(matchesResourceFilter('', '')).toBeFalse();
+    expect(matchesResourceFilter('', 'nvidia.com/gpu')).toBe(false);
+    expect(matchesResourceFilter('nvidia.com/gpu', '')).toBe(false);
+    expect(matchesResourceFilter('', '')).toBe(false);
   });
 
   it('should match exact identical strings', () => {
-    expect(matchesResourceFilter('cpu', 'cpu')).toBeTrue();
-    expect(matchesResourceFilter('CPU', 'cpu')).toBeTrue();
-    expect(matchesResourceFilter('memory', 'memory')).toBeTrue();
-    expect(matchesResourceFilter('nvidia.com/gpu', 'nvidia.com/gpu')).toBeTrue();
+    expect(matchesResourceFilter('cpu', 'cpu')).toBe(true);
+    expect(matchesResourceFilter('CPU', 'cpu')).toBe(true);
+    expect(matchesResourceFilter('memory', 'memory')).toBe(true);
+    expect(matchesResourceFilter('nvidia.com/gpu', 'nvidia.com/gpu')).toBe(true);
     expect(
       matchesResourceFilter(
         'nvidia.com/gpu: nvidia-tesla-a100',
         'nvidia.com/gpu: nvidia-tesla-a100',
       ),
-    ).toBeTrue();
+    ).toBe(true);
   });
 
   it('should match specific compound resources when generic filter is selected', () => {
-    expect(matchesResourceFilter('nvidia.com/gpu: nvidia-tesla-a100', 'nvidia.com/gpu')).toBeTrue();
-    expect(
-      matchesResourceFilter('nvidia.com/gpu: nvidia-tesla-a100', 'nvidia.com/gpu:'),
-    ).toBeTrue();
-    expect(matchesResourceFilter('nvidia.com/gpu/sub-resource', 'nvidia.com/gpu/')).toBeTrue();
-    expect(matchesResourceFilter('nvidia.com/gpu: nvidia-l4', 'nvidia.com/gpu')).toBeTrue();
-    expect(matchesResourceFilter('nvidia.com/gpu: nvidia-tesla-a100', 'gpu')).toBeTrue();
-    expect(matchesResourceFilter('google.com/tpu: tpu-v5p', 'google.com/tpu')).toBeTrue();
-    expect(matchesResourceFilter('google.com/tpu: tpu-v5p', 'tpu')).toBeTrue();
+    expect(matchesResourceFilter('nvidia.com/gpu: nvidia-tesla-a100', 'nvidia.com/gpu')).toBe(true);
+    expect(matchesResourceFilter('nvidia.com/gpu: nvidia-tesla-a100', 'nvidia.com/gpu:')).toBe(
+      true,
+    );
+    expect(matchesResourceFilter('nvidia.com/gpu/sub-resource', 'nvidia.com/gpu/')).toBe(true);
+    expect(matchesResourceFilter('nvidia.com/gpu: nvidia-l4', 'nvidia.com/gpu')).toBe(true);
+    expect(matchesResourceFilter('nvidia.com/gpu: nvidia-tesla-a100', 'gpu')).toBe(true);
+    expect(matchesResourceFilter('google.com/tpu: tpu-v5p', 'google.com/tpu')).toBe(true);
+    expect(matchesResourceFilter('google.com/tpu: tpu-v5p', 'tpu')).toBe(true);
   });
 
   it('should NOT match generic queue when specific model filter is selected', () => {
-    expect(
-      matchesResourceFilter('nvidia.com/gpu', 'nvidia.com/gpu: nvidia-tesla-a100'),
-    ).toBeFalse();
-    expect(matchesResourceFilter('nvidia.com/gpu', 'nvidia.com/gpu: nvidia-l4')).toBeFalse();
-    expect(matchesResourceFilter('google.com/tpu', 'google.com/tpu: tpu-v5p')).toBeFalse();
+    expect(matchesResourceFilter('nvidia.com/gpu', 'nvidia.com/gpu: nvidia-tesla-a100')).toBe(
+      false,
+    );
+    expect(matchesResourceFilter('nvidia.com/gpu', 'nvidia.com/gpu: nvidia-l4')).toBe(false);
+    expect(matchesResourceFilter('google.com/tpu', 'google.com/tpu: tpu-v5p')).toBe(false);
   });
 
   it('should NOT match different specific accelerators', () => {
     expect(
       matchesResourceFilter('nvidia.com/gpu: nvidia-l4', 'nvidia.com/gpu: nvidia-tesla-a100'),
-    ).toBeFalse();
+    ).toBe(false);
     expect(
       matchesResourceFilter('nvidia.com/gpu: nvidia-tesla-a100', 'nvidia.com/gpu: nvidia-l4'),
-    ).toBeFalse();
+    ).toBe(false);
   });
 
   it('should match when substring search term is used without domain prefix', () => {
-    expect(matchesResourceFilter('nvidia.com/gpu: nvidia-tesla-a100', 'a100')).toBeTrue();
-    expect(matchesResourceFilter('nvidia.com/gpu: nvidia-tesla-a100', 'tesla')).toBeTrue();
-    expect(matchesResourceFilter('nvidia.com/gpu: nvidia-l4', 'l4')).toBeTrue();
+    expect(matchesResourceFilter('nvidia.com/gpu: nvidia-tesla-a100', 'a100')).toBe(true);
+    expect(matchesResourceFilter('nvidia.com/gpu: nvidia-tesla-a100', 'tesla')).toBe(true);
+    expect(matchesResourceFilter('nvidia.com/gpu: nvidia-l4', 'l4')).toBe(true);
   });
 });
 

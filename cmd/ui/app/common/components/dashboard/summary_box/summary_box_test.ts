@@ -60,7 +60,7 @@ describe('SummaryBoxComponent', () => {
   it('should render scalar value from golden summary_box_single', async () => {
     expect(await harness.getTitle()).toBe('Last loss');
     expect(await harness.getValue()).toBe('0.1631');
-    expect(await harness.hasDelta()).toBeFalse();
+    expect(await harness.hasDelta()).toBe(false);
   });
 
   it('should render explicit title override', async () => {
@@ -88,11 +88,11 @@ describe('SummaryBoxComponent', () => {
     });
     fixture.detectChanges();
 
-    expect(await harness.hasDelta()).toBeTrue();
+    expect(await harness.hasDelta()).toBe(true);
     const deltaText = await harness.getDeltaText();
     expect(deltaText).toContain('0.07 better than baseline');
-    expect(await harness.isDeltaImproved()).toBeTrue();
-    expect(await harness.isDeltaWorse()).toBeFalse();
+    expect(await harness.isDeltaImproved()).toBe(true);
+    expect(await harness.isDeltaWorse()).toBe(false);
   });
 
   it('should render delta badge with worse sentiment for higher loss', async () => {
@@ -104,11 +104,11 @@ describe('SummaryBoxComponent', () => {
     });
     fixture.detectChanges();
 
-    expect(await harness.hasDelta()).toBeTrue();
+    expect(await harness.hasDelta()).toBe(true);
     const deltaText = await harness.getDeltaText();
     expect(deltaText).toContain('0.07 worse than baseline');
-    expect(await harness.isDeltaWorse()).toBeTrue();
-    expect(await harness.isDeltaImproved()).toBeFalse();
+    expect(await harness.isDeltaWorse()).toBe(true);
+    expect(await harness.isDeltaImproved()).toBe(false);
   });
 
   it('should render delta badge with improved sentiment for higher accuracy', async () => {
@@ -120,9 +120,9 @@ describe('SummaryBoxComponent', () => {
     });
     fixture.detectChanges();
 
-    expect(await harness.hasDelta()).toBeTrue();
+    expect(await harness.hasDelta()).toBe(true);
     const deltaText = await harness.getDeltaText();
     expect(deltaText).toContain('better than baseline');
-    expect(await harness.isDeltaImproved()).toBeTrue();
+    expect(await harness.isDeltaImproved()).toBe(true);
   });
 });

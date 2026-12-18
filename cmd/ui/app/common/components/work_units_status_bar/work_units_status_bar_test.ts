@@ -58,7 +58,7 @@ describe('WorkUnitsStatusBar', () => {
       stateCounts: [{ state: 'RUNNING', count: '0' }],
     });
 
-    expect(hasEl(NO_WORK_UNITS_SELECTOR)).toBeTrue();
+    expect(hasEl(NO_WORK_UNITS_SELECTOR)).toBe(true);
     expect(getEl(NO_WORK_UNITS_SELECTOR).textContent?.trim()).toBe('No Work Units');
     expect(getEls(STATE_SEGMENT_SELECTOR).length).toBe(0);
   });
@@ -78,20 +78,20 @@ describe('WorkUnitsStatusBar', () => {
     const segments = getEls(STATE_SEGMENT_SELECTOR);
     expect(segments.length).toBe(5);
 
-    expect(segments[0].classList.contains('WORK_UNIT_STATE_UNSPECIFIED')).toBeTrue();
+    expect(segments[0].classList.contains('WORK_UNIT_STATE_UNSPECIFIED')).toBe(true);
     expect(segments[0].style.width).toBe('10%');
 
-    expect(segments[1].classList.contains('unknown-state')).toBeTrue();
-    expect(segments[1].classList.contains('undefined')).toBeFalse();
+    expect(segments[1].classList.contains('unknown-state')).toBe(true);
+    expect(segments[1].classList.contains('undefined')).toBe(false);
     expect(segments[1].style.width).toBe('20%');
 
-    expect(segments[2].classList.contains('RUNNING')).toBeTrue();
+    expect(segments[2].classList.contains('RUNNING')).toBe(true);
     expect(segments[2].style.width).toBe('40%');
 
-    expect(segments[3].classList.contains('PARTIALLY_FAILED')).toBeTrue();
+    expect(segments[3].classList.contains('PARTIALLY_FAILED')).toBe(true);
     expect(segments[3].style.width).toBe('10%');
 
-    expect(segments[4].classList.contains('FAILED')).toBeTrue();
+    expect(segments[4].classList.contains('FAILED')).toBe(true);
     expect(segments[4].style.width).toBe('20%');
   });
 
@@ -149,15 +149,15 @@ describe('WorkUnitsStatusBar', () => {
 
   it('updates rendered state segments dynamically when stateCounts signal changes', async () => {
     const hostComp = bootstrap(TestHostComponent);
-    expect(hasEl(NO_WORK_UNITS_SELECTOR)).toBeTrue();
+    expect(hasEl(NO_WORK_UNITS_SELECTOR)).toBe(true);
 
     hostComp.stateCounts.set([{ state: 'INITIALIZING', count: '2' }]);
     await flush();
 
-    expect(hasEl(NO_WORK_UNITS_SELECTOR)).toBeFalse();
+    expect(hasEl(NO_WORK_UNITS_SELECTOR)).toBe(false);
     const segments = getEls(STATE_SEGMENT_SELECTOR);
     expect(segments.length).toBe(1);
-    expect(segments[0].classList.contains('INITIALIZING')).toBeTrue();
+    expect(segments[0].classList.contains('INITIALIZING')).toBe(true);
     expect(segments[0].style.width).toBe('100%');
   });
 });

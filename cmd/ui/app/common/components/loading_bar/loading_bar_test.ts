@@ -51,18 +51,18 @@ describe('LoadingBar Component', () => {
   });
 
   it('should not be in refreshing mode by default', async () => {
-    expect(await loadingBarHarness.isRefreshing()).toBeFalse();
+    expect(await loadingBarHarness.isRefreshing()).toBe(false);
   });
 
   it('should not be in refreshing mode when isRefreshing is false', async () => {
     hostInstance.isRefreshing.set(false);
     fixture.detectChanges();
-    expect(await loadingBarHarness.isRefreshing()).toBeFalse();
+    expect(await loadingBarHarness.isRefreshing()).toBe(false);
   });
 
   it('should be in refreshing mode when isRefreshing is true', async () => {
     hostInstance.isRefreshing.set(true);
     fixture.detectChanges();
-    expect(await loadingBarHarness.isRefreshing()).toBeTrue();
+    expect(await loadingBarHarness.isRefreshing()).toBe(true);
   });
 });

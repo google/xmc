@@ -159,7 +159,11 @@ describe('scatter_options_builder', () => {
       expect(seriesArr[2].lineStyle?.color).toBe(XMC_BASELINE_COLOR);
 
       // Verify markLine baseline
-      const markLineData = seriesArr[3].markLine?.data as Array<{ yAxis: number }> | undefined;
+      const markLineData = seriesArr[3].markLine?.data as
+        | Array<{
+            yAxis: number;
+          }>
+        | undefined;
       expect(markLineData?.[0]?.yAxis).toBe(0.7);
     });
 
