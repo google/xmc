@@ -84,9 +84,9 @@ Before creating any commit:
 When creating a new PR or populating its description:
 
 1. **Diff Sizing Pre-Flight Check**:
-   Run the deterministic diff sizing tool before preparing the PR:
+   Fetch the PR's target base branch (`<base_branch>`, defaulting to `main`: `git fetch origin <base_branch>`) and run the deterministic diff sizing tool before preparing the PR:
    ```bash
-   ./tools/analyze_diff_size.py --base-ref origin/main...
+   ./tools/analyze_diff_size.py --base-ref origin/<base_branch>...
    ```
    If `should_trigger_split_verifier` is `true` (Prod $\ge 400$, Total Code $\ge 1,000$, or Docs $\ge 1,000$ lines), **STOP** and execute the [XMC PR Split Verification Skill](../xmc_pr_split_verification/SKILL.md) to audit SRP and construct a `gh-stack` plan before opening a PR.
 2. **Pre-Commit Verification**: Verify `./.githooks/pre-commit` (formatters, linters, and `run_affected_tests.py`) passes cleanly.
@@ -132,10 +132,13 @@ When creating a new PR or populating its description:
    TAG=agy
    CONV=<conversation_id>
    ```
-   Then validate the body and fix every reported violation (missing sections or `TAG=agy`, assumption bullets lacking the `<assumption> — <why> — <impact if wrong>` form) before the confirmation gate:
-   ```bash
-   ./tools/pr_review/check_pr_body.py --body-file pr_body.md
-   ```
+   Before the confirmation gate, cross-check the drafted body and run the validator:
+   - **Verify `## Key Changes` against the actual diff**: Fetch the target base branch (`git fetch origin <base_branch>`, defaulting to `main`) and confirm every claimed file (or the backing source/`BUILD.bazel` file for any claimed package or test target) appears in `git diff --name-only origin/<base_branch>...HEAD`.
+   - **Avoid volatile SHAs and line counts**: Do NOT hardcode volatile local head commit SHAs or exact `analyze_diff_size.py` line counts in `## Verification & Testing` (CI's `Check PR Diff Size` reports live counts automatically, and hardcoded head SHAs or counts go stale on every incremental review commit; upstream/third-party commit SHAs and inline `reply_pr_comment.py` fix-SHA replies remain allowed).
+   - **Validate structure**: Run `./tools/pr_review/check_pr_body.py --body-file pr_body.md` and fix every reported violation (missing sections or `TAG=agy`, assumption bullets lacking the `<assumption> — <why> — <impact if wrong>` form):
+     ```bash
+     ./tools/pr_review/check_pr_body.py --body-file pr_body.md
+     ```
 
 7. **Mandatory User Confirmation Gate Before PR Creation**:
    NEVER execute `gh pr create` (draft or non-draft) without explicit, affirmative user confirmation in the current conversation turn. Phrases like "proceed with next phase" authorize local work and verification, but DO NOT authorize opening a remote Pull Request. The agent MUST present `pr_body.md`, the planned PR title, body preview, and list of changes to the user for review and explicitly ask:
@@ -161,7 +164,7 @@ When creating a new PR or populating its description:
 
 When updating an existing Pull Request description:
 
-1. **Format Updated Body**: Prepare the updated body markdown in a temporary file (e.g., `updated_pr_body.md`), then run `./tools/pr_review/check_pr_body.py --body-file updated_pr_body.md` and fix every reported violation.
+1. **Format Updated Body**: Prepare the updated body markdown in a temporary file (e.g., `updated_pr_body.md`), apply the pre-confirmation cross-checks from [Pull Request Creation & PR Body Population](#3-pull-request-creation--pr-body-population) (Step 6), then run `./tools/pr_review/check_pr_body.py --body-file updated_pr_body.md` and fix every reported violation.
 2. **User Edit Gate**: Present the updated PR description preview to the user and pause for confirmation/edits.
 3. **Execute Update Tool**:
    ```bash
@@ -197,11 +200,12 @@ Pull Requests in XMC MUST always be created as Draft PRs by default.
 ### Rules & Guardrails:
 1. **Draft State Default**: All newly created PRs remain in Draft state throughout development, testing, and automated review iterations.
 2. **Generic Authorizations Insufficient**: General instructions like "proceed", "continue", "finish", "all done", "looks good", or "resolve comments" authorize local fixes or test verification, but **DO NOT authorize converting a Draft PR to Open**.
-3. **Mandatory Confirmation Prompt**: Even after all CI checks pass (`./tools/pr_review/wait_for_ci.py <pr_number>` exits `0`) and 100% of review comments are resolved, the agent MUST NOT run `gh pr ready`. Instead, the agent reports completion and explicitly asks:
+3. **Pre-Conversion Description Reconciliation**: Before asking the user to convert a Draft PR to Open, if any follow-up commits (review fixes, CI fixes, or author updates) were pushed after PR creation, fetch `origin <base_branch>` (defaulting to `main`) and reconcile the live PR description (`Summary`, `Motivation & Context`, `Key Changes`, `Assumptions`, and `Verification & Testing`) against `git diff origin/<base_branch>...HEAD` using the workflow in [Reconcile Live PR Description & Tradeoffs](../xmc_address_pr_comment/SKILL.md#reconcile-live-pr-description--tradeoffs-adopt-items-only) and the pre-confirmation cross-checks in [Pull Request Creation & PR Body Population](#3-pull-request-creation--pr-body-population) (Step 6).
+4. **Mandatory Confirmation Prompt**: Even after all CI checks pass (`./tools/pr_review/wait_for_ci.py <pr_number>` exits `0`) and 100% of review comments are resolved, the agent MUST NOT run `gh pr ready`. Instead, the agent reports completion and explicitly asks:
    > *"All CI checks have passed and all review comments have been resolved for Draft PR #<pr_number>."*
    > 
    > *"Would you like me to convert Pull Request #<pr_number> from Draft to Open (ready for review)? (Y/n)"*
-4. **Execution on Explicit Affirmation Only**:
+5. **Execution on Explicit Affirmation Only**:
    - Run `gh pr ready <pr_number>` **ONLY IF** the user explicitly confirms (e.g., "yes", "Y", "convert to open", "mark ready for review").
    - If the user declines ("no"), does not respond to the question, or provides any other instruction, the PR **MUST REMAIN in Draft state**.
 
@@ -211,7 +215,7 @@ Pull Requests in XMC MUST always be created as Draft PRs by default.
 
 When creating and managing Pull Requests, follow this mandatory 5-step lifecycle:
 
-1. **Diff Sizing Check & Create Draft PR (Requires Confirmation Gate)**: Run `./tools/analyze_diff_size.py --base-ref origin/main...`. If thresholds are exceeded, invoke [XMC PR Split Verification](../xmc_pr_split_verification/SKILL.md). Otherwise, obtain explicit user confirmation per Section 3, Step 7 (presenting Title, List of Changes, and Description Preview). Once confirmed, execute: `gh pr create --draft --title "<type>(<scope>): <summary>" --body-file pr_body.md`
+1. **Diff Sizing Check & Create Draft PR (Requires Confirmation Gate)**: Run `./tools/analyze_diff_size.py --base-ref origin/<base_branch>...` (defaulting `<base_branch>` to `main`). If thresholds are exceeded, invoke [XMC PR Split Verification](../xmc_pr_split_verification/SKILL.md). Otherwise, obtain explicit user confirmation per Section 3, Step 7 (presenting Title, List of Changes, and Description Preview). Once confirmed, execute: `gh pr create --draft --title "<type>(<scope>): <summary>" --body-file pr_body.md`
 2. **Wait for Automated Review Bot**:
    Pause for 2–3 minutes to allow GitHub CI status checks and the automated Gemini review bot to inspect code diffs and post review comments.
 3. **Pull Review Comments**:
