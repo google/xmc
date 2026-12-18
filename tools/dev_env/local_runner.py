@@ -60,7 +60,6 @@ class LocalRunner:
             repo_root=self.repo_root,
             enabled_services=self.config.enabled_services,
         )
-        self._migrations_needed = False
 
     def up(
         self,
@@ -430,11 +429,13 @@ class LocalRunner:
             return False
         start_time = time.perf_counter()
         sorted_targets = sorted(plan.services)
+        migrations_applied = False
 
         if plan.migrations_needed:
             if self.config.auto_migrate:
                 log_info("=== [Spanner] Applying updated Spanner schema migrations ===")
                 self.spanner_mgr.apply_migrations()
+                migrations_applied = True
             else:
                 log_info("=== [Spanner] Skipping Spanner migrations (auto_migrate=False) ===")
 
@@ -466,7 +467,7 @@ class LocalRunner:
             elapsed = time.perf_counter() - start_time
             log_success(f"Helm release reloaded in {elapsed:.2f}s")
             return True
-        if plan.migrations_needed:
+        if migrations_applied:
             elapsed = time.perf_counter() - start_time
             log_success(f"Spanner schema migrations processed in {elapsed:.2f}s")
             return True

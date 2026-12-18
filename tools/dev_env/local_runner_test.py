@@ -674,14 +674,14 @@ class TestLocalRunner(unittest.TestCase):
                 )
                 mock_apply_migrations.assert_called_once_with()
 
-            # auto_migrate=False logs skip without calling apply_migrations:
+            # auto_migrate=False logs skip without calling apply_migrations and returns False:
             mock_apply_migrations.reset_mock()
             self.runner.config.auto_migrate = False
             try:
                 with patch.object(
                     self.runner.change_detector, "detect_changes", return_value=sql_only_result
                 ):
-                    self.assertTrue(
+                    self.assertFalse(
                         self.runner._reload_once(
                             services=["reconciler"],
                             changed_files=[

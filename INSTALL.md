@@ -89,7 +89,6 @@ The XMC services require OCI container images built from the codebase. You must 
    bazel run //cmd/rod_data_provider:rod_data_provider_image_push
    bazel run //cmd/ingestion_gateway:ingestion_gateway_image_push
    bazel run //cmd/xmc_bridge:xmc_bridge_image_push
-   bazel run //cmd/study_controller:study_controller_image_push
    bazel run //internal/storage/postgres/migrations:postgres_migrator_image_push
    ```
 
@@ -444,7 +443,6 @@ bazel run //cmd/dashboard_service:dashboard_service_image_push
 bazel run //cmd/rod_data_provider:rod_data_provider_image_push
 bazel run //cmd/ingestion_gateway:ingestion_gateway_image_push
 bazel run //cmd/xmc_bridge:xmc_bridge_image_push
-bazel run //cmd/study_controller:study_controller_image_push
 bazel run //internal/storage/postgres/migrations:postgres_migrator_image_push
 ```
 

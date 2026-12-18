@@ -405,6 +405,46 @@ class TestMigrationHelpers(unittest.TestCase):
                 self.assertEqual(mock_run.call_args[0][0][0], "podman")
                 self.assertIn(want_text, mock_log_err.call_args[0][0])
 
+    @mock.patch("tools.dev_env.upgrade_dev_env.log_error")
+    @mock.patch("shutil.which", side_effect=lambda c: "/usr/bin/docker" if c == "docker" else None)
+    @mock.patch("tools.dev_env.upgrade_dev_env.run_command")
+    def test_verify_image_schema_labels_health_service_second_db_failure(
+        self, mock_run, _mock_which, mock_log_err
+    ):
+        config = upgrade_dev_env.UpgradeConfig(
+            project_id="p",
+            deployment_name="d",
+            region="r",
+            environment="dev",
+            namespace="n",
+            config_path="cfg",
+            image_registry="us-docker.pkg.dev/p/xmc",
+            image_tag="v1",
+        )
+        health_ref = "us-docker.pkg.dev/p/xmc/health-service-dev:v1"
+        for label, payload, want_text in (
+            ("xid_missing", '{"xmc.google.com/ess-schema-version": "3"}\n', "missing required"),
+            (
+                "xid_mismatch",
+                '{"xmc.google.com/ess-schema-version": "3", "xmc.google.com/xid-schema-version": "9"}\n',
+                "does not match",
+            ),
+        ):
+            with self.subTest(case=label):
+                mock_log_err.reset_mock()
+                mock_run.side_effect = lambda cmd, _p=payload, **_kw: subprocess.CompletedProcess(
+                    args=cmd,
+                    returncode=0 if cmd[3] == health_ref else 1,
+                    stdout=_p if cmd[3] == health_ref else "",
+                    stderr="",
+                )
+                with self.assertRaises(SystemExit) as cm:
+                    upgrade_dev_env.verify_image_schema_labels(config, {"ess": 3, "xid": 1})
+                self.assertEqual(cm.exception.code, 1)
+                logged = mock_log_err.call_args[0][0]
+                self.assertIn("xmc.google.com/xid-schema-version", logged)
+                self.assertIn(want_text, logged)
+
 
 class TestDeploymentResolution(unittest.TestCase):
     """Tests Kubernetes deployment name fallback resolution."""
@@ -505,7 +545,17 @@ class TestStepSubprocesses(unittest.TestCase):
         mock_run.return_value = subprocess.CompletedProcess(
             args=[], returncode=0, stdout="", stderr=""
         )
+        order = mock.MagicMock()
+        order.attach_mock(mock_verify_schema, "verify_schema")
+        order.attach_mock(mock_compile, "compile")
+        order.attach_mock(mock_run, "run_cmd")
+        order.attach_mock(mock_profile, "profile")
         upgrade_dev_env.step_app(self.config)
+        self.assertEqual(
+            [c[0] for c in order.mock_calls[:3]],
+            ["verify_schema", "compile", "run_cmd"],
+        )
+        self.assertEqual(order.mock_calls[-1][0], "profile")
         mock_verify_schema.assert_called_once_with(self.config)
         mock_compile.assert_called_once_with(
             "deploy/ctk_v2/xmanager-cloud-deployment.yaml", "deploy-456"
