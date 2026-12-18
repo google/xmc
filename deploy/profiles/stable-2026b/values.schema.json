@@ -110,6 +110,104 @@
             "description": "commonKeys plus imageTag.",
             "enum": ["enabled", "namespace", "deletionProtection", "deletionPolicy", "acknowledgeExperimental", "parameters", "dependencies", "imageTag"]
           }
+        },
+        "mlflow": {
+          "allOf": [{ "$ref": "#/definitions/componentOverrides" }],
+          "properties": {
+            "parameters": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "endpoint": {
+                  "type": "string",
+                  "pattern": "^$|^https?://[^/?#@\\s]+(?:/[^?#\\s]*)?$"
+                },
+                "uiBaseUrl": {
+                  "type": "string",
+                  "pattern": "^$|^https?://[^/?#@\\s]+(?:/[^?#\\s]*)?$"
+                },
+                "secretName": { "type": "string" },
+                "secretTokenKey": { "type": "string" },
+                "secretUsernameKey": { "type": "string" },
+                "secretPasswordKey": { "type": "string" },
+                "healthCheckEndpoint": {
+                  "type": "string",
+                  "pattern": "^$|^https?://[^/?#@\\s]+(?:/[^#\\s]*)?$"
+                }
+              },
+              "allOf": [
+                {
+                  "if": {
+                    "required": ["secretName"],
+                    "properties": { "secretName": { "minLength": 1 } }
+                  },
+                  "then": {
+                    "oneOf": [
+                      {
+                        "required": ["secretTokenKey"],
+                        "properties": {
+                          "secretTokenKey": { "minLength": 1 },
+                          "secretUsernameKey": { "maxLength": 0 },
+                          "secretPasswordKey": { "maxLength": 0 }
+                        }
+                      },
+                      {
+                        "required": ["secretUsernameKey", "secretPasswordKey"],
+                        "properties": {
+                          "secretUsernameKey": { "minLength": 1 },
+                          "secretPasswordKey": { "minLength": 1 },
+                          "secretTokenKey": { "maxLength": 0 }
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "if": {
+                    "required": ["secretTokenKey"],
+                    "properties": { "secretTokenKey": { "minLength": 1 } }
+                  },
+                  "then": {
+                    "required": ["secretName"],
+                    "properties": {
+                      "secretName": { "minLength": 1 },
+                      "secretUsernameKey": { "maxLength": 0 },
+                      "secretPasswordKey": { "maxLength": 0 }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": ["secretUsernameKey"],
+                    "properties": { "secretUsernameKey": { "minLength": 1 } }
+                  },
+                  "then": {
+                    "required": ["secretName", "secretPasswordKey"],
+                    "properties": {
+                      "secretName": { "minLength": 1 },
+                      "secretPasswordKey": { "minLength": 1 },
+                      "secretTokenKey": { "maxLength": 0 }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": ["secretPasswordKey"],
+                    "properties": { "secretPasswordKey": { "minLength": 1 } }
+                  },
+                  "then": {
+                    "required": ["secretName", "secretUsernameKey"],
+                    "properties": {
+                      "secretName": { "minLength": 1 },
+                      "secretUsernameKey": { "minLength": 1 },
+                      "secretTokenKey": { "maxLength": 0 }
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "propertyNames": { "$ref": "#/definitions/commonKeys" }
         }
       }
     }
