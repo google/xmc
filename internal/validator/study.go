@@ -59,7 +59,7 @@ func validateExperimentStudyConfig(exp *essmsgpb.Experiment) error {
 	if err := validateStudyConfig(cfg); err != nil {
 		return fmt.Errorf("experiment.study_config: %w", err)
 	}
-	return nil
+	return validateStudyTrialTemplate(cfg)
 }
 
 // validateStudyConfig validates the search space, objective, algorithm, and limits of a study.

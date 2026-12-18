@@ -75,26 +75,50 @@ rejects it with `INVALID_ARGUMENT` when it does not match `experiment_type`.
 An experiment with `experiment_type: STUDY` is a hyperparameter optimization study. Its
 `study_config` ([`study.proto`](../../api/protos/experiment/study.proto)), the `type_config` member
 for studies, carries the search space (`parameters`), the objective (`metrics`), the search
-`algorithm`, `max_trial_budget`, and `max_parallel_trials`. Like `experiment_type`, `study_config`
-is immutable: it is set only by `CreateExperiment`, returned by `GetExperiment` and
-`ListExperiments`, and an `UpdateExperiment` mask that names it fails with `INVALID_ARGUMENT`. It
-cannot be used in list filters.
+`algorithm`, `max_trial_budget`, `max_parallel_trials`, and the immutable `trial_template`
+(`TrialTemplate`, embedding `Executable` and optional `Priority`). Like `experiment_type`,
+`study_config` (including `trial_template`) is immutable: it is set only by `CreateExperiment`,
+returned by `GetExperiment` and `ListExperiments`, and an `UpdateExperiment` mask that names it
+fails with `INVALID_ARGUMENT`. It cannot be used in list filters.
 
 `CreateExperiment` validates the study config before allocating an XID
-([`internal/validator/study.go`](../../internal/validator/study.go)) and returns `INVALID_ARGUMENT`
-unless:
+([`internal/validator/study.go`](../../internal/validator/study.go),
+[`internal/validator/studytemplate.go`](../../internal/validator/studytemplate.go)) and returns
+`INVALID_ARGUMENT` unless:
 
 - `study_config` is set exactly when `experiment_type` is `STUDY`.
 - There is exactly one metric (a single objective) with a `MAXIMIZE` or `MINIMIZE` goal and a
   printable `metric_id` of at most 256 bytes without surrounding whitespace.
 - `algorithm` is `RANDOM_SEARCH`, `QUASI_RANDOM_SEARCH`, or `GRID_SEARCH`.
-- There are 1 to 100 parameters with unique IDs. Trials receive each parameter as a
-  `--<parameter_id>=<value>` flag, so IDs must match `^[A-Za-z_][A-Za-z0-9_.-]*$` and be at most 128
-  characters long.
+- There are 1 to 100 parameters with unique IDs matching `^[A-Za-z_][A-Za-z0-9_.-]*$` (at most
+  128 characters).
 - Double and integer bounds satisfy `min_value <= max_value` (equal bounds fix the parameter) and
   double bounds are finite. Categorical and discrete parameters have 1 to 1000 unique values.
   `LOG` and `REVERSE_LOG` scales require positive values, and categorical parameters take no scale.
 - `max_trial_budget` and `max_parallel_trials` are positive.
+- `trial_template` is non-nil, `trial_template.priority` is a known `Priority` enum value, and
+  `trial_template.executable` passes the same `JobSetExecutable` validation as `CreateWorkUnit`
+  (reported under `experiment.study_config.trial_template.executable...`).
+- Placeholder and parameter-delivery merge rules hold across `trial_template.executable.jobset.jobs`:
+  - **Single-job append mode (no `${trial.*}` placeholders)**: valid only when `jobset.jobs` has
+    1 job; trial dispatch appends `--<parameter_id>=<value>` to the primary container's `args_list`.
+  - **Placeholder substitution mode (`${trial.<parameter_id>}`)**: allowed only in container
+    `args_list` entries (`spec`, `sidecars`, `init_containers`) of any job, and **required** when
+    `len(jobset.jobs) > 1` (multi-job templates without placeholders are rejected; no implicit
+    broadcast). Every `${trial.<id>}` must name a declared parameter, every declared parameter must
+    be referenced at least once, and any referenced `CategoricalValueSpec` must restrict all values
+    to `^[A-Za-z0-9_.:/=+-]+$`.
+  - **Reserved / malformed placeholders**: `${input.*}` is rejected everywhere (reserved),
+    unclosed `${trial.` or empty `${trial.}` is rejected in `args_list`, `${trial.` is rejected in
+    `docker_image`, `command`, deprecated `args`/`env_vars` maps, and structured `env`
+    (`name`/`value`), while other `${...}` expressions (e.g. `${VAR}`, `${HOME}`) pass through
+    unchanged.
+
+When trials are dispatched from `trial_template` (both in single-job `--<parameter_id>=<value>`
+append mode and `${trial.<parameter_id>}` substitution mode), parameter values follow a single
+formatting contract: integral values (including integer-valued `google.protobuf.Struct` numbers)
+format without `.0`, doubles format in shortest round-trip representation, and categorical values
+are emitted verbatim.
 
 A study requires the `hpo` component, which depends on `vizier` and `clickhouse`; `hpo` and `vizier`
 ship, disabled by default, in the [`stable-2026b` profile](../../deploy/profiles/stable-2026b/README.md). `CreateExperiment`
