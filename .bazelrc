@@ -22,7 +22,7 @@ build --stamp
 # (~9 GB of static test executables) so ephemeral runners do not exhaust disk space.
 build:ci --remote_cache_compression=true
 build:ci --modify_execution_info=GoLink=+no-remote-cache
-build:ci --experimental_disk_cache_gc_max_size=5G
+build:ci --experimental_disk_cache_gc_max_size=12G
 build:ci --experimental_disk_cache_gc_max_age=7d
 # Disable the testcontainers Ryuk reaper on CI. Ephemeral CI runner VMs discard
 # containers on job teardown, whereas local runs keep Ryuk enabled so developer
