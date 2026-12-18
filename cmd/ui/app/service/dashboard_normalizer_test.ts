@@ -136,7 +136,7 @@ describe('dashboard_normalizer', () => {
       expect(series?.workUnitId).toBe('wu_1');
       expect(series?.xid).toBe(234911122);
       expect(series?.seriesLabel).toBe('Baseline Run');
-      expect(series?.isBaseline).toBeTrue();
+      expect(series?.isBaseline).toBe(true);
       expect(series?.points?.length).toBe(1);
     });
   });

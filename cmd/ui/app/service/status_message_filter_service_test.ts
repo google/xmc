@@ -43,11 +43,15 @@ describe('StatusMessageFilterService', () => {
     });
 
     const storage = new Map<string, string>();
-    spyOn(window.localStorage, 'getItem').and.callFake((key: string) => storage.get(key) || null);
-    spyOn(window.localStorage, 'setItem').and.callFake((key: string, value: string) =>
+    vi.spyOn(window.localStorage, 'getItem').mockImplementation(
+      (key: string) => storage.get(key) || null,
+    );
+    vi.spyOn(window.localStorage, 'setItem').mockImplementation((key: string, value: string) =>
       storage.set(key, value),
     );
-    spyOn(window.localStorage, 'removeItem').and.callFake((key: string) => storage.delete(key));
+    vi.spyOn(window.localStorage, 'removeItem').mockImplementation((key: string) =>
+      storage.delete(key),
+    );
 
     return {
       storage,
@@ -101,7 +105,7 @@ describe('StatusMessageFilterService', () => {
       expect(service.severitiesSubject.value).toEqual(
         new Set<StructuredMessage.Severity>(['WARNING', 'ERROR', 'FATAL']),
       );
-      expect(state.storage.has('xmc-status-filter-severities-experiments-list')).toBeFalse();
+      expect(state.storage.has('xmc-status-filter-severities-experiments-list')).toBe(false);
     });
   });
 
@@ -219,7 +223,7 @@ describe('StatusMessageFilterService', () => {
         severity: 'INFO',
         source: 'APPLICATION',
       };
-      expect(service.isMessageVisible(message)).toBeTrue();
+      expect(service.isMessageVisible(message)).toBe(true);
     });
 
     it('should return false if severity does not match', async () => {
@@ -231,7 +235,7 @@ describe('StatusMessageFilterService', () => {
         severity: 'ERROR',
         source: 'APPLICATION',
       };
-      expect(service.isMessageVisible(message)).toBeFalse();
+      expect(service.isMessageVisible(message)).toBe(false);
     });
 
     it('should return false if source does not match', async () => {
@@ -243,7 +247,7 @@ describe('StatusMessageFilterService', () => {
         severity: 'INFO',
         source: 'XMANAGER_CLIENT',
       };
-      expect(service.isMessageVisible(message)).toBeFalse();
+      expect(service.isMessageVisible(message)).toBe(false);
     });
 
     it('should handle unspecified severity and source', async () => {
@@ -252,7 +256,7 @@ describe('StatusMessageFilterService', () => {
       service.updateSeverities(severities);
       service.updateSources(sources);
       const message: StructuredMessage = {};
-      expect(service.isMessageVisible(message)).toBeFalse();
+      expect(service.isMessageVisible(message)).toBe(false);
 
       const severitiesWithUnspecified = new Set<StructuredMessage.Severity>([
         'SEVERITY_UNSPECIFIED',
@@ -264,7 +268,7 @@ describe('StatusMessageFilterService', () => {
       ]);
       service.updateSeverities(severitiesWithUnspecified);
       service.updateSources(sourcesWithUnspecified);
-      expect(service.isMessageVisible(message)).toBeTrue();
+      expect(service.isMessageVisible(message)).toBe(true);
     });
   });
 

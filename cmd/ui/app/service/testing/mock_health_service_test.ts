@@ -60,12 +60,12 @@ describe('MockHealthService', () => {
   it('should reflect pause and resume in getSchedulingStatus', async () => {
     const service = mockState.service as MockHealthService;
 
-    expect((await firstValueFrom(service.getSchedulingStatus())).isSchedulingPaused).toBeFalse();
+    expect((await firstValueFrom(service.getSchedulingStatus())).isSchedulingPaused).toBe(false);
 
     await firstValueFrom(service.pauseScheduling());
-    expect((await firstValueFrom(service.getSchedulingStatus())).isSchedulingPaused).toBeTrue();
+    expect((await firstValueFrom(service.getSchedulingStatus())).isSchedulingPaused).toBe(true);
 
     await firstValueFrom(service.resumeScheduling());
-    expect((await firstValueFrom(service.getSchedulingStatus())).isSchedulingPaused).toBeFalse();
+    expect((await firstValueFrom(service.getSchedulingStatus())).isSchedulingPaused).toBe(false);
   });
 });

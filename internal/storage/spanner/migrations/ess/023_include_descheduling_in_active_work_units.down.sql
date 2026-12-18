@@ -12,7 +12,7 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
--- Restore the pre-022 definitions, which leave DESCHEDULING out of the ROD active-job columns.
+-- Restore the pre-023 definitions, which leave DESCHEDULING out of the ROD active-job columns.
 DROP INDEX WorkUnitsByQueueAndPosition;
 
 ALTER TABLE WorkUnits DROP COLUMN IsPendingOrRunningJob;

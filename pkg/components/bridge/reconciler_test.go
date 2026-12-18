@@ -46,7 +46,9 @@ import (
 	"xmanager_cloud/pkg/components/bridge/healthprobe"
 	"xmanager_cloud/pkg/components/bridge/helm"
 	"xmanager_cloud/pkg/components/bridge/statusdetector"
+	cmsserver "xmanager_cloud/pkg/components/cms"
 	"xmanager_cloud/pkg/components/store"
+	"xmanager_cloud/pkg/components/store/memory"
 )
 
 func TestNewReconciler(t *testing.T) {
@@ -2430,6 +2432,8 @@ func TestReconcileComponent_DisabledLogLevelAndCMSFailure(t *testing.T) {
 	}
 
 	in.ExistingConditions = res1.Conditions
+	in.ExistingState = res1.State
+	in.ExistingObservedGeneration = res1.ObservedGeneration
 	ctx2, logs2 := recordLogs()
 	if _, err := r.ReconcileComponent(ctx2, in); err != nil {
 		t.Fatalf("second pass error = %v", err)
@@ -2638,4 +2642,149 @@ func sourceConflictTestErr(t *testing.T, reason string) error {
 		t.Fatalf("WithDetails() error = %v", err)
 	}
 	return st.Err()
+}
+
+type cmsRecordSnapshot struct {
+	State      componentspb.ComponentState
+	Generation int64
+	Ready      bool
+}
+
+func assertMemoryCMSRecord(ctx context.Context, t *testing.T, ms *memory.MemoryStore, name string, want cmsRecordSnapshot) {
+	t.Helper()
+	rec, err := ms.GetComponent(ctx, name)
+	if err != nil {
+		t.Fatalf("GetComponent(%s) error = %v", name, err)
+	}
+	if rec == nil {
+		t.Fatalf("GetComponent(%s) returned a nil record", name)
+	}
+	got := cmsRecordSnapshot{State: rec.State, Generation: rec.Generation, Ready: rec.Status.GetReady()}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("CMS record mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func advanceInputFromResult(in *ReconcileComponentInput, res *ReconcileResult) {
+	in.ExistingConditions = res.Conditions
+	in.ExistingState = res.State
+	in.ExistingObservedGeneration = res.ObservedGeneration
+	in.ComponentGeneration = res.ComponentGeneration
+	in.ComponentID = res.ComponentID
+}
+
+// TestReconcileComponent_DriftAndRepairFailureSyncsReadyFalseToCMS verifies against the in-process
+// CMS server + MemoryStore that when Ensure1PComponent fails on a generation-unchanged drift/repair
+// pass (where SetComponentIntent is an idempotent no-op), CMS transitions to PENDING_RECONCILIATION
+// with Status.Ready=false rather than staying stale ENABLED + Ready=true, and recovers once fixed.
+func TestReconcileComponent_DriftAndRepairFailureSyncsReadyFalseToCMS(t *testing.T) {
+	errHelm := errors.New("chart upgrade failed")
+	tests := []struct {
+		name    string
+		trigger func(h *mockHelm, in *ReconcileComponentInput)
+	}{
+		{name: "NeedsRepair", trigger: func(h *mockHelm, _ *ReconcileComponentInput) { h.repairNeeded = true }},
+		{name: "ProfileDrifted", trigger: func(_ *mockHelm, in *ReconcileComponentInput) { in.HelmOpts.Profile = "stable-2026b" }},
+		{name: "ChartDrifted", trigger: func(h *mockHelm, _ *ReconcileComponentInput) { h.chartDrifted = true }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			verifyDriftOrRepairFailureSync(t, errHelm, tt.trigger)
+		})
+	}
+}
+
+func verifyDriftOrRepairFailureSync(t *testing.T, errHelm error, trigger func(*mockHelm, *ReconcileComponentInput)) {
+	t.Helper()
+	ctx := context.Background()
+	ms := memory.NewMemoryStore()
+	helmMgr := &mockHelm{}
+	cmsClient := NewCMSClientAdapter(cmsserver.NewServer(ms, cmsserver.WithAuthorizer(cmsserver.NewDisabledAuthorizer())))
+	r, err := NewReconciler(cmsClient, nil, helmMgr)
+	if err != nil {
+		t.Fatalf("NewReconciler() error = %v", err)
+	}
+	in := ReconcileComponentInput{
+		Namespace: "xmc", Name: "ingestion-gateway", UID: "uid-1", Generation: 1, Enabled: true,
+		Spec:     &componentspb.ComponentSpec{Type: componentspb.ComponentType_COMPONENT_TYPE_CUSTOM_1P_COMPONENT, Version: "1.0.0"},
+		HelmOpts: helm.HelmComponentOptions{Profile: "stable-2026a"},
+	}
+
+	res1, err := r.ReconcileComponent(ctx, in)
+	if err != nil {
+		t.Fatalf("initial pass error = %v", err)
+	}
+	assertMemoryCMSRecord(ctx, t, ms, "ingestion-gateway", cmsRecordSnapshot{State: componentspb.ComponentState_COMPONENT_STATE_ENABLED, Generation: 1, Ready: true})
+	advanceInputFromResult(&in, res1)
+
+	trigger(helmMgr, &in)
+	helmMgr.ensureErr = errHelm
+	res2, err := r.ReconcileComponent(ctx, in)
+	if !errors.Is(err, errHelm) {
+		t.Fatalf("failing drift/repair pass error = %v, want errors.Is(_, %v)", err, errHelm)
+	}
+	wantFailedHealth := healthConditions{ReadyStatus: ConditionStatusFalse, StalledStatus: ConditionStatusTrue, Reason: ReasonHelmUpgradeFailed}
+	if diff := cmp.Diff(wantFailedHealth, extractHealthConditions(res2.Conditions)); diff != "" {
+		t.Errorf("failing pass health conditions mismatch (-want +got):\n%s", diff)
+	}
+	assertMemoryCMSRecord(ctx, t, ms, "ingestion-gateway", cmsRecordSnapshot{State: componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION, Generation: 1, Ready: false})
+	advanceInputFromResult(&in, res2)
+
+	helmMgr.ensureErr = nil
+	if _, err := r.ReconcileComponent(ctx, in); err != nil {
+		t.Fatalf("recovery pass error = %v", err)
+	}
+	assertMemoryCMSRecord(ctx, t, ms, "ingestion-gateway", cmsRecordSnapshot{State: componentspb.ComponentState_COMPONENT_STATE_ENABLED, Generation: 1, Ready: true})
+}
+
+func TestReconcileComponent_Ensure1PFailureThrottlesAndJoinsCMSError(t *testing.T) {
+	ctx := context.Background()
+	spec1P := &componentspb.ComponentSpec{Type: componentspb.ComponentType_COMPONENT_TYPE_CUSTOM_1P_COMPONENT, Version: "1.0.0"}
+	errHelm := errors.New("helm apply failed")
+
+	t.Run("throttles repeated failing repair syncs within heartbeat", func(t *testing.T) {
+		cms, helmMgr := &mockCMS{}, &mockHelm{}
+		r, err := NewReconciler(cms, nil, helmMgr)
+		if err != nil {
+			t.Fatalf("NewReconciler() error = %v", err)
+		}
+		in := ReconcileComponentInput{Namespace: "xmc", Name: "ingestion-gateway", UID: "uid-1", Generation: 1, Enabled: true, Spec: spec1P}
+		res1, err := r.ReconcileComponent(ctx, in)
+		if err != nil {
+			t.Fatalf("pass 1 error = %v", err)
+		}
+		advanceInputFromResult(&in, res1)
+
+		helmMgr.repairNeeded, helmMgr.ensureErr = true, errHelm
+		for pass := 2; pass <= 3; pass++ {
+			res, err := r.ReconcileComponent(ctx, in)
+			if !errors.Is(err, errHelm) {
+				t.Fatalf("pass %d error = %v, want errors.Is(_, %v)", pass, err, errHelm)
+			}
+			if cms.obsCalls != 2 || cms.lastObsReq.GetState() != componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION || cms.lastObsReq.GetReady() {
+				t.Errorf("pass %d obsCalls=%d req=%v, want obsCalls=2 PENDING_RECONCILIATION Ready=false", pass, cms.obsCalls, cms.lastObsReq)
+			}
+			advanceInputFromResult(&in, res)
+		}
+	})
+
+	t.Run("joins CMS observation error without masking Helm upgrade error", func(t *testing.T) {
+		errCMS := status.Error(codes.Unavailable, "cms unavailable")
+		cms := &mockCMS{obsErr: errCMS}
+		r, err := NewReconciler(cms, nil, &mockHelm{ensureErr: errHelm})
+		if err != nil {
+			t.Fatalf("NewReconciler() error = %v", err)
+		}
+		res, err := r.ReconcileComponent(ctx, ReconcileComponentInput{
+			Namespace: "xmc", Name: "ingestion-gateway", Generation: 2, ExistingObservedGeneration: 1, Enabled: true, Spec: spec1P,
+		})
+		if !errors.Is(err, errHelm) || !errors.Is(err, errCMS) {
+			t.Fatalf("ReconcileComponent() error = %v, want errors.Is for both %v and %v", err, errHelm, errCMS)
+		}
+		if res.ObservedGeneration != 1 {
+			t.Errorf("ObservedGeneration = %d, want 1 while Synced=False", res.ObservedGeneration)
+		}
+		assertConditionStatus(t, res.Conditions, ConditionTypeSynced, ConditionStatusFalse)
+		assertConditionStatus(t, res.Conditions, ConditionTypeStalled, ConditionStatusTrue)
+	})
 }

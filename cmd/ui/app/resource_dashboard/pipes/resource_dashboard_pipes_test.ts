@@ -206,8 +206,8 @@ describe('Resource Dashboard Pipes', () => {
     it('should format small and large numbers compactly', () => {
       expect(pipe.transform(0)).toBe('0');
       expect(pipe.transform(42)).toBe('42');
-      expect(pipe.transform(1_500)).toBe('1.5K');
-      expect(pipe.transform(100_000_000)).toBe('100M');
+      expect(pipe.transform(1500)).toBe('1.5K');
+      expect(pipe.transform(100000000)).toBe('100M');
     });
   });
 });

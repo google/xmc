@@ -38,7 +38,7 @@ func (m *mockReadinessChecker) CheckReady(ctx context.Context) error {
 }
 
 type mockDiscovery struct {
-	discovery.DiscoveryInterface
+	discovery.DiscoveryInterfaces
 	serverVersionFunc func() (*version.Info, error)
 }
 
@@ -49,12 +49,16 @@ func (m mockDiscovery) ServerVersion() (*version.Info, error) {
 	return nil, nil
 }
 
-type mockClientset struct {
-	kubernetes.Interface
-	discoveryFunc func() discovery.DiscoveryInterface
+func (m mockDiscovery) ServerVersionWithContext(_ context.Context) (*version.Info, error) {
+	return m.ServerVersion()
 }
 
-func (m mockClientset) Discovery() discovery.DiscoveryInterface {
+type mockClientset struct {
+	kubernetes.Interface
+	discoveryFunc func() discovery.DiscoveryInterfaces
+}
+
+func (m mockClientset) Discovery() discovery.DiscoveryInterfaces {
 	if m.discoveryFunc != nil {
 		return m.discoveryFunc()
 	}
@@ -87,7 +91,7 @@ func (f *fakeHealthManager) AddReadyzCheck(_ string, check healthzpkg.Checker) e
 
 func TestActiveHealthChecker_Combinations(t *testing.T) {
 	mockCSSuccess := mockClientset{
-		discoveryFunc: func() discovery.DiscoveryInterface {
+		discoveryFunc: func() discovery.DiscoveryInterfaces {
 			return mockDiscovery{
 				serverVersionFunc: func() (*version.Info, error) {
 					return &version.Info{Major: "1", Minor: "28"}, nil
@@ -98,7 +102,7 @@ func TestActiveHealthChecker_Combinations(t *testing.T) {
 	k8sClientSuccess := k8sclient.NewWithClients(mockCSSuccess, nil, k8sclient.ActuatorRuntimeConfig{}, nil, nil)
 
 	mockCSFailure := mockClientset{
-		discoveryFunc: func() discovery.DiscoveryInterface {
+		discoveryFunc: func() discovery.DiscoveryInterfaces {
 			return mockDiscovery{
 				serverVersionFunc: func() (*version.Info, error) {
 					return nil, errors.New("cluster unreachable")

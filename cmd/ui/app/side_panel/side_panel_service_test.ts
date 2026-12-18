@@ -36,7 +36,7 @@ describe('SidePanelService', () => {
 
   describe('Initial State', () => {
     it('should initialize with an empty requests array', async () => {
-      await expectAsync(state.service.dialogRequest$).toEmit(undefined);
+      await expect(state.service.dialogRequest$).toEmit(undefined);
     });
   });
 
@@ -44,14 +44,14 @@ describe('SidePanelService', () => {
     it('should emit undefined when no requests are present', async () => {
       state.service.closeSidePanel();
 
-      await expectAsync(state.service.dialogRequest$).toEmit(undefined);
+      await expect(state.service.dialogRequest$).toEmit(undefined);
     });
 
     it('should emit the last request when one request is present', async () => {
       const request1 = new MockSidePanelData('req1');
       state.service.openSidePanel(request1);
 
-      await expectAsync(state.service.dialogRequest$).toEmit(request1);
+      await expect(state.service.dialogRequest$).toEmit(request1);
     });
   });
 
@@ -60,13 +60,13 @@ describe('SidePanelService', () => {
       const request1 = new MockSidePanelData('req1');
       state.service.openSidePanel(request1);
 
-      await expectAsync(state.service.isPanelOpen$).toEmit(true);
+      await expect(state.service.isPanelOpen$).toEmit(true);
     });
 
     it('should emit false when no request is present', async () => {
       state.service.closeSidePanel();
 
-      await expectAsync(state.service.isPanelOpen$).toEmit(false);
+      await expect(state.service.isPanelOpen$).toEmit(false);
     });
   });
 
@@ -75,7 +75,7 @@ describe('SidePanelService', () => {
       const request1 = new MockSidePanelData('req1');
       state.service.openSidePanel(request1);
 
-      await expectAsync(state.service.dialogRequest$).toEmit(request1);
+      await expect(state.service.dialogRequest$).toEmit(request1);
     });
   });
 
@@ -86,7 +86,7 @@ describe('SidePanelService', () => {
 
       state.service.closeSidePanel();
 
-      await expectAsync(state.service.dialogRequest$).toEmit(undefined);
+      await expect(state.service.dialogRequest$).toEmit(undefined);
     });
   });
 });

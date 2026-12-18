@@ -12,14 +12,15 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
--- Restores the pre-022 definitions, which leave 9=DESCHEDULING out of both columns.
+-- Mirrors spanner/migrations/ess/023_include_descheduling_in_active_work_units.up.sql.
+-- 9=DESCHEDULING joins 1=INITIALIZING, 2=SCHEDULING, 3=STARTING, 4=RUNNING in both columns.
 DROP INDEX WorkUnitsByQueueAndPosition;
 
 ALTER TABLE WorkUnits DROP COLUMN IsPendingOrRunningJob, DROP COLUMN SortPhase;
 
 ALTER TABLE WorkUnits
-  ADD COLUMN IsPendingOrRunningJob BOOLEAN GENERATED ALWAYS AS (CASE WHEN ExecutionState IN (1, 2, 3, 4) THEN TRUE ELSE NULL END) STORED,
-  ADD COLUMN SortPhase BIGINT GENERATED ALWAYS AS (CASE WHEN ExecutionState IN (1, 3, 4) THEN 1 WHEN ExecutionState IN (2) THEN 0 ELSE -1 END) STORED;
+  ADD COLUMN IsPendingOrRunningJob BOOLEAN GENERATED ALWAYS AS (CASE WHEN ExecutionState IN (1, 2, 3, 4, 9) THEN TRUE ELSE NULL END) STORED,
+  ADD COLUMN SortPhase BIGINT GENERATED ALWAYS AS (CASE WHEN ExecutionState IN (1, 3, 4, 9) THEN 1 WHEN ExecutionState IN (2) THEN 0 ELSE -1 END) STORED;
 
 CREATE INDEX WorkUnitsByQueueAndPosition ON WorkUnits (QueueName, SortPhase DESC, PositionInQueue ASC, CreateTime ASC, WorkUnitId ASC, Xid ASC)
   INCLUDE (IsPendingOrRunningJob) WHERE IsPendingOrRunningJob IS NOT NULL;

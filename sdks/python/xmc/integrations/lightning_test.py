@@ -15,9 +15,13 @@
 """Unit tests for XMC PyTorch Lightning integration subpackage."""
 
 import importlib
+import json
+import os
 import sys
 import unittest
 from unittest.mock import MagicMock, patch
+
+import xmc
 
 
 class DummyLogger:
@@ -259,6 +263,100 @@ class LightningIntegrationTest(unittest.TestCase):
             with patch("xmc.log_metric") as mock_global_log:
                 logger.log_metrics({"val_loss": 0.15}, step=5)
                 mock_global_log.assert_called_once_with("val_loss", 0.15, step=5)
+
+    @patch("urllib.request.urlopen")
+    def test_log_hyperparams_and_metrics_with_real_flusher(self, mock_urlopen: MagicMock) -> None:
+        """Verifies log_hyperparams and log_metrics(step=None) work with a real MetricsFlusher."""
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = b"{}"
+        mock_resp.__enter__.return_value = mock_resp
+        mock_urlopen.return_value = mock_resp
+
+        pod_env = {
+            "XMC_GATEWAY_URL": "https://gateway.example.com/v1/metrics",
+            "XMC_XID": "1001",
+            "XMC_WORK_UNIT_ID": "2002",
+            "XMC_EXECUTION_ID": "3003",
+        }
+        mock_pl, _ = _create_mock_lightning()
+        with patch.dict(
+            sys.modules,
+            {
+                "lightning.pytorch": mock_pl,
+                "lightning.pytorch.loggers": mock_pl.loggers,
+                "lightning.pytorch.utilities": mock_pl.utilities,
+                "pytorch_lightning": mock_pl,
+                "pytorch_lightning.loggers": mock_pl.loggers,
+                "pytorch_lightning.utilities": mock_pl.utilities,
+            },
+        ):
+            mod = importlib.import_module("xmc.integrations.lightning")
+            flusher = xmc.MetricsFlusher(
+                client=xmc.Client(env=pod_env), env=pod_env, flush_interval=60.0, batch_size=10
+            )
+            self.assertFalse(flusher.is_silenced)
+            logger = mod.XmcLogger(prefix="exp1/", client=flusher)
+            logger.log_hyperparams({"learning_rate": 0.001, "batch_size": 32, "use_amp": True})
+            logger.log_metrics({"val_loss": 0.25}, step=None)
+            flusher.shutdown()
+
+        mock_urlopen.assert_called_once()
+        payload = json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
+        self.assertEqual(
+            [(item["metric_name"], item["metric_value"], item["step"]) for item in payload],
+            [
+                ("exp1/hp/learning_rate", 0.001, 0),
+                ("exp1/hp/batch_size", 32.0, 0),
+                ("exp1/hp/use_amp", 1.0, 0),
+                ("exp1/val_loss", 0.25, 0),
+            ],
+        )
+
+    @patch("urllib.request.urlopen")
+    def test_log_hyperparams_with_real_global_flusher(self, mock_urlopen: MagicMock) -> None:
+        """Verifies log_hyperparams works end-to-end through the unmocked global xmc flusher."""
+        xmc.shutdown()
+        self.addCleanup(xmc.shutdown)
+
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = b"{}"
+        mock_resp.__enter__.return_value = mock_resp
+        mock_urlopen.return_value = mock_resp
+
+        pod_env = {
+            "XMC_GATEWAY_URL": "https://gateway.example.com/v1/metrics",
+            "XMC_XID": "1001",
+            "XMC_WORK_UNIT_ID": "2002",
+            "XMC_EXECUTION_ID": "3003",
+        }
+        mock_pl, _ = _create_mock_lightning()
+        with (
+            patch.dict(os.environ, pod_env, clear=True),
+            patch.dict(
+                sys.modules,
+                {
+                    "lightning.pytorch": mock_pl,
+                    "lightning.pytorch.loggers": mock_pl.loggers,
+                    "lightning.pytorch.utilities": mock_pl.utilities,
+                    "pytorch_lightning": mock_pl,
+                    "pytorch_lightning.loggers": mock_pl.loggers,
+                    "pytorch_lightning.utilities": mock_pl.utilities,
+                },
+            ),
+        ):
+            mod = importlib.import_module("xmc.integrations.lightning")
+            logger = mod.XmcLogger(prefix="global/")
+            logger.log_hyperparams({"lr": 0.01})
+            assert xmc._global_flusher is not None
+            self.assertFalse(xmc._global_flusher.is_silenced)
+            xmc.shutdown()
+
+        mock_urlopen.assert_called_once()
+        payload = json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
+        self.assertEqual(len(payload), 1)
+        self.assertEqual(payload[0]["metric_name"], "global/hp/lr")
+        self.assertEqual(payload[0]["metric_value"], 0.01)
+        self.assertEqual(payload[0]["step"], 0)
 
 
 if __name__ == "__main__":

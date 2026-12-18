@@ -22,7 +22,15 @@ from collections.abc import Sequence
 from typing import TextIO
 from unittest import mock
 
-from xm_cloud.cli import login_command, logout_command, main
+from xm_cloud.cli import (
+    launch_command,
+    list_command,
+    login_command,
+    logout_command,
+    main,
+    restart_command,
+    stop_command,
+)
 
 
 class MainTest(unittest.TestCase):
@@ -33,9 +41,18 @@ class MainTest(unittest.TestCase):
         code = main.main(argv, out=out, err=err)
         return code, out.getvalue(), err.getvalue()
 
-    def test_registers_login_and_logout(self) -> None:
-        self.assertIs(main.SUBCOMMANDS["login"].run, login_command.run_login)
-        self.assertIs(main.SUBCOMMANDS["logout"].run, logout_command.run_logout)
+    def test_registers_all_subcommands(self) -> None:
+        self.assertIs(main.SUBCOMMANDS["launch"].run, launch_command.run_launch)
+        self.assertTrue(main.SUBCOMMANDS["launch"].propagate_os_error)
+        for name, expected_fn in (
+            ("login", login_command.run_login),
+            ("logout", logout_command.run_logout),
+            ("list", list_command.run_list),
+            ("stop", stop_command.run_stop),
+            ("restart", restart_command.run_restart),
+        ):
+            self.assertIs(main.SUBCOMMANDS[name].run, expected_fn)
+            self.assertFalse(main.SUBCOMMANDS[name].propagate_os_error)
 
     def test_help_lists_every_subcommand_on_stdout(self) -> None:
         for flag in ("-h", "--help"):
@@ -43,7 +60,9 @@ class MainTest(unittest.TestCase):
                 code, out, err = self._main([flag])
 
                 self.assertEqual((code, err), (0, ""))
-                self.assertTrue(out.startswith("usage: xmc {login,logout} ...\n"))
+                self.assertTrue(
+                    out.startswith("usage: xmc {launch,login,logout,list,stop,restart} ...\n")
+                )
                 for name, command in main.SUBCOMMANDS.items():
                     self.assertIn(f"  {name:<8}{command.summary}\n", out)
 
@@ -53,10 +72,10 @@ class MainTest(unittest.TestCase):
         self.assertEqual((code, out, err), (2, "", main.format_usage()))
 
     def test_unknown_command_is_a_usage_error(self) -> None:
-        code, out, err = self._main(["stop", "--help"])
+        code, out, err = self._main(["unknown", "--help"])
 
         self.assertEqual((code, out), (2, ""))
-        self.assertEqual(err, f"xmc: error: unknown command 'stop'\n{main.format_usage()}")
+        self.assertEqual(err, f"xmc: error: unknown command 'unknown'\n{main.format_usage()}")
 
     def test_dispatches_remaining_arguments_and_streams_to_subcommand(self) -> None:
         run = mock.Mock(return_value=3)
@@ -214,6 +233,17 @@ class MainTest(unittest.TestCase):
         self.assertEqual(
             err.getvalue(), "xmc: error: cannot write output: [Errno 32] Broken pipe\n"
         )
+
+    def test_launch_subcommand_propagates_user_script_os_error(self) -> None:
+        run = mock.Mock(side_effect=FileNotFoundError(2, "No such file", "config.yaml"))
+        subcommands = {
+            "launch": main.Subcommand("Launches.", run, propagate_os_error=True),
+        }
+        with (
+            mock.patch.object(main, "SUBCOMMANDS", subcommands),
+            self.assertRaises(FileNotFoundError),
+        ):
+            self._main(["launch", "train.py"])
 
 
 class _BrokenStream(io.StringIO):

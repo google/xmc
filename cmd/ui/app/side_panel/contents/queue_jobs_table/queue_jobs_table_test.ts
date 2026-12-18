@@ -109,10 +109,10 @@ class ProjectedHeaderActionsHostComponent {}
 
 describe('QueueJobsTable Component', () => {
   const state = cleanState(() => {
-    const resourceService = jasmine.createSpyObj<ResourceService>('ResourceService', [
-      'getQueueJobs',
-    ]);
-    resourceService.getQueueJobs.and.returnValue(of(TEST_QUEUE_JOBS_RESP));
+    const resourceService = {
+      getQueueJobs: vi.fn().mockName('ResourceService.getQueueJobs'),
+    };
+    resourceService.getQueueJobs.mockReturnValue(of(TEST_QUEUE_JOBS_RESP));
 
     setupModule({
       imports: [TestHostComponent, ProjectedHeaderActionsHostComponent, NoopAnimationsModule],
@@ -148,10 +148,11 @@ describe('QueueJobsTable Component', () => {
       ['Priority', 'priority'],
     ]) {
       for (const direction of ['asc', 'desc', '']) {
-        state.resourceService.getQueueJobs.calls.reset();
+        state.resourceService.getQueueJobs.mockClear();
         await harness.sortBy(label);
         await flush();
-        expect(state.resourceService.getQueueJobs).toHaveBeenCalledOnceWith(
+        expect(state.resourceService.getQueueJobs).toHaveBeenCalledTimes(1);
+        expect(state.resourceService.getQueueJobs).toHaveBeenCalledWith(
           'gpu-cluster-queue',
           10,
           '',
@@ -163,7 +164,7 @@ describe('QueueJobsTable Component', () => {
   });
 
   it('resets pagination when the sort changes', async () => {
-    state.resourceService.getQueueJobs.and.returnValue(
+    state.resourceService.getQueueJobs.mockReturnValue(
       of({
         ...TEST_QUEUE_JOBS_RESP,
         totalQueueSize: 30,
@@ -177,10 +178,11 @@ describe('QueueJobsTable Component', () => {
     await paginator!.goToNextPage();
     await flush();
     expect(await paginator!.getRangeLabel()).toMatch(/^11\s/);
-    state.resourceService.getQueueJobs.calls.reset();
+    state.resourceService.getQueueJobs.mockClear();
     await harness.sortBy('Author');
     await flush();
-    expect(state.resourceService.getQueueJobs).toHaveBeenCalledOnceWith(
+    expect(state.resourceService.getQueueJobs).toHaveBeenCalledTimes(1);
+    expect(state.resourceService.getQueueJobs).toHaveBeenCalledWith(
       'gpu-cluster-queue',
       10,
       '',
@@ -204,10 +206,11 @@ describe('QueueJobsTable Component', () => {
       '',
       'author = "alice@example.com" AND status = RUNNING',
     );
-    state.resourceService.getQueueJobs.calls.reset();
+    state.resourceService.getQueueJobs.mockClear();
     await harness.clearFilters();
     await flush();
-    expect(state.resourceService.getQueueJobs).toHaveBeenCalledOnceWith(
+    expect(state.resourceService.getQueueJobs).toHaveBeenCalledTimes(1);
+    expect(state.resourceService.getQueueJobs).toHaveBeenCalledWith(
       'gpu-cluster-queue',
       10,
       '',
@@ -232,7 +235,7 @@ describe('QueueJobsTable Component', () => {
   });
 
   it('resets pagination when author or status changes', async () => {
-    state.resourceService.getQueueJobs.and.returnValue(
+    state.resourceService.getQueueJobs.mockReturnValue(
       of({
         ...TEST_QUEUE_JOBS_RESP,
         totalQueueSize: 30,
@@ -358,7 +361,7 @@ describe('QueueJobsTable Component', () => {
   });
 
   it('should handle server-side pagination navigation', async () => {
-    state.resourceService.getQueueJobs.and.callFake(
+    state.resourceService.getQueueJobs.mockImplementation(
       (_queueName: string, _pageSize?: number, pageToken?: string) => {
         if (pageToken === 'token-2') {
           return of({
@@ -383,10 +386,11 @@ describe('QueueJobsTable Component', () => {
     expect(paginator).not.toBeNull();
     if (paginator) {
       // Forward
-      state.resourceService.getQueueJobs.calls.reset();
+      state.resourceService.getQueueJobs.mockClear();
       await paginator.goToNextPage();
       await flush();
-      expect(state.resourceService.getQueueJobs).toHaveBeenCalledOnceWith(
+      expect(state.resourceService.getQueueJobs).toHaveBeenCalledTimes(1);
+      expect(state.resourceService.getQueueJobs).toHaveBeenCalledWith(
         'gpu-cluster-queue',
         10,
         'token-2',
@@ -395,10 +399,11 @@ describe('QueueJobsTable Component', () => {
       );
 
       // Backward
-      state.resourceService.getQueueJobs.calls.reset();
+      state.resourceService.getQueueJobs.mockClear();
       await paginator.goToPreviousPage();
       await flush();
-      expect(state.resourceService.getQueueJobs).toHaveBeenCalledOnceWith(
+      expect(state.resourceService.getQueueJobs).toHaveBeenCalledTimes(1);
+      expect(state.resourceService.getQueueJobs).toHaveBeenCalledWith(
         'gpu-cluster-queue',
         10,
         '',
@@ -407,10 +412,11 @@ describe('QueueJobsTable Component', () => {
       );
 
       // Page size change
-      state.resourceService.getQueueJobs.calls.reset();
+      state.resourceService.getQueueJobs.mockClear();
       await paginator.setPageSize(20);
       await flush();
-      expect(state.resourceService.getQueueJobs).toHaveBeenCalledOnceWith(
+      expect(state.resourceService.getQueueJobs).toHaveBeenCalledTimes(1);
+      expect(state.resourceService.getQueueJobs).toHaveBeenCalledWith(
         'gpu-cluster-queue',
         20,
         '',
@@ -437,7 +443,7 @@ describe('QueueJobsTable Component', () => {
   });
 
   it('should handle API errors gracefully', async () => {
-    state.resourceService.getQueueJobs.and.returnValue(
+    state.resourceService.getQueueJobs.mockReturnValue(
       throwError(() => new Error('Network error')),
     );
 
@@ -449,7 +455,7 @@ describe('QueueJobsTable Component', () => {
   });
 
   it('should display empty state when queue has no jobs', async () => {
-    state.resourceService.getQueueJobs.and.returnValue(
+    state.resourceService.getQueueJobs.mockReturnValue(
       of({ jobs: [], totalQueueSize: 0, nextPageToken: '' }),
     );
 
@@ -468,7 +474,7 @@ describe('QueueJobsTable Component', () => {
 
   it('should display loading state while fetching jobs', async () => {
     const jobsSubject = new Subject<GetRunningAndPendingJobsResponse>();
-    state.resourceService.getQueueJobs.and.returnValue(jobsSubject.asObservable());
+    state.resourceService.getQueueJobs.mockReturnValue(jobsSubject.asObservable());
 
     bootstrap(TestHostComponent);
 
@@ -488,7 +494,7 @@ describe('QueueJobsTable Component', () => {
 
   it('keeps the sort table mounted while a sort request is pending', async () => {
     const jobsSubject = new Subject<GetRunningAndPendingJobsResponse>();
-    state.resourceService.getQueueJobs.and.returnValue(jobsSubject.asObservable());
+    state.resourceService.getQueueJobs.mockReturnValue(jobsSubject.asObservable());
 
     bootstrap(TestHostComponent);
     jobsSubject.next(TEST_QUEUE_JOBS_RESP);
@@ -507,7 +513,7 @@ describe('QueueJobsTable Component', () => {
   });
 
   it('should log a console.error when a job is missing an assigned user', async () => {
-    spyOn(console, 'error');
+    vi.spyOn(console, 'error').mockReturnValue(undefined);
     bootstrap(TestHostComponent);
     await flush();
 
@@ -540,14 +546,15 @@ describe('QueueJobsTable Component', () => {
 
     const harness = await getHarness(QueueJobsTableHarness);
     const bar = (await harness.getUserAllocationBar())!;
-    state.resourceService.getQueueJobs.calls.reset();
+    state.resourceService.getQueueJobs.mockClear();
 
     await bar.clickUserChip('example@example.com');
     await flush();
 
-    expect(await bar.isUserChipSelected('example@example.com')).toBeTrue();
+    expect(await bar.isUserChipSelected('example@example.com')).toBe(true);
     expect(await harness.getAuthorFilterValue()).toBe('example@example.com');
-    expect(state.resourceService.getQueueJobs).toHaveBeenCalledOnceWith(
+    expect(state.resourceService.getQueueJobs).toHaveBeenCalledTimes(1);
+    expect(state.resourceService.getQueueJobs).toHaveBeenCalledWith(
       'gpu-cluster-queue',
       10,
       '',
@@ -556,14 +563,15 @@ describe('QueueJobsTable Component', () => {
     );
 
     // Clicking a different chip switches the author filter and updates the Author input
-    state.resourceService.getQueueJobs.calls.reset();
+    state.resourceService.getQueueJobs.mockClear();
     await bar.clickUserChip('example-admin@example.com');
     await flush();
 
-    expect(await bar.isUserChipSelected('example-admin@example.com')).toBeTrue();
-    expect(await bar.isUserChipSelected('example@example.com')).toBeFalse();
+    expect(await bar.isUserChipSelected('example-admin@example.com')).toBe(true);
+    expect(await bar.isUserChipSelected('example@example.com')).toBe(false);
     expect(await harness.getAuthorFilterValue()).toBe('example-admin@example.com');
-    expect(state.resourceService.getQueueJobs).toHaveBeenCalledOnceWith(
+    expect(state.resourceService.getQueueJobs).toHaveBeenCalledTimes(1);
+    expect(state.resourceService.getQueueJobs).toHaveBeenCalledWith(
       'gpu-cluster-queue',
       10,
       '',
@@ -572,13 +580,14 @@ describe('QueueJobsTable Component', () => {
     );
 
     // Clicking the same chip again toggles/clears the author filter
-    state.resourceService.getQueueJobs.calls.reset();
+    state.resourceService.getQueueJobs.mockClear();
     await bar.clickUserChip('example-admin@example.com');
     await flush();
 
-    expect(await bar.isUserChipSelected('example-admin@example.com')).toBeFalse();
+    expect(await bar.isUserChipSelected('example-admin@example.com')).toBe(false);
     expect(await harness.getAuthorFilterValue()).toBe('');
-    expect(state.resourceService.getQueueJobs).toHaveBeenCalledOnceWith(
+    expect(state.resourceService.getQueueJobs).toHaveBeenCalledTimes(1);
+    expect(state.resourceService.getQueueJobs).toHaveBeenCalledWith(
       'gpu-cluster-queue',
       10,
       '',

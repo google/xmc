@@ -38,12 +38,14 @@ function createDialogResult(charts: Chart[] = [{ title: 'Baseline', xid: 4321, w
 
 describe('DashboardsListPage', () => {
   const state = cleanState(() => {
-    const dashboardServiceSpy = jasmine.createSpyObj<DashboardService>('DashboardService', [
-      'listDashboards',
-      'createDashboard',
-    ]);
-    const snackbarServiceSpy = jasmine.createSpyObj<SnackbarService>('SnackbarService', ['open']);
-    dashboardServiceSpy.listDashboards.and.returnValue(
+    const dashboardServiceSpy = {
+      listDashboards: vi.fn().mockName('DashboardService.listDashboards'),
+      createDashboard: vi.fn().mockName('DashboardService.createDashboard'),
+    };
+    const snackbarServiceSpy = {
+      open: vi.fn().mockName('SnackbarService.open'),
+    };
+    dashboardServiceSpy.listDashboards.mockReturnValue(
       of({ dashboards: createMockDashboardList() }),
     );
 
@@ -132,13 +134,13 @@ describe('DashboardsListPage', () => {
   it('should send the dialog charts alongside the dashboard in a single create call', () => {
     const component = bootstrap(DashboardsListPage);
     const router = get(Router);
-    spyOn(router, 'navigate');
+    vi.spyOn(router, 'navigate').mockReturnValue(undefined);
     const createdDashboard: Dashboard = {
       name: 'dashboards/new_evaluation',
       title: 'New Evaluation',
       chartIds: ['chart-uuid-1', 'chart-uuid-2'],
     };
-    state.dashboardServiceSpy.createDashboard.and.returnValue(of(createdDashboard));
+    state.dashboardServiceSpy.createDashboard.mockReturnValue(of(createdDashboard));
 
     component.createDashboard(
       createDialogResult([
@@ -161,7 +163,7 @@ describe('DashboardsListPage', () => {
 
   it('should create a dashboard with no charts when the dialog returned none', () => {
     const component = bootstrap(DashboardsListPage);
-    state.dashboardServiceSpy.createDashboard.and.returnValue(
+    state.dashboardServiceSpy.createDashboard.mockReturnValue(
       of({ name: 'dashboards/empty', title: 'New Evaluation' }),
     );
 
@@ -176,8 +178,8 @@ describe('DashboardsListPage', () => {
   it('should reload dashboards when createDashboard returns dashboard without id', () => {
     const component = bootstrap(DashboardsListPage);
     const router = get(Router);
-    spyOn(router, 'navigate');
-    state.dashboardServiceSpy.createDashboard.and.returnValue(
+    vi.spyOn(router, 'navigate').mockReturnValue(undefined);
+    state.dashboardServiceSpy.createDashboard.mockReturnValue(
       of({ name: '', title: 'New Evaluation' }),
     );
 
@@ -190,8 +192,8 @@ describe('DashboardsListPage', () => {
   it('should reload dashboards when createDashboard fails', () => {
     const component = bootstrap(DashboardsListPage);
     const router = get(Router);
-    spyOn(router, 'navigate');
-    state.dashboardServiceSpy.createDashboard.and.returnValue(
+    vi.spyOn(router, 'navigate').mockReturnValue(undefined);
+    state.dashboardServiceSpy.createDashboard.mockReturnValue(
       throwError(() => new Error('Creation failed')),
     );
 
@@ -200,16 +202,16 @@ describe('DashboardsListPage', () => {
     expect(router.navigate).not.toHaveBeenCalled();
     expect(state.snackbarServiceSpy.open).toHaveBeenCalledWith('Failed to create dashboard');
     expect(state.dashboardServiceSpy.listDashboards).toHaveBeenCalledTimes(2);
-    expect(component.isLoading()).toBeFalse();
+    expect(component.isLoading()).toBe(false);
   });
 
   it('should show error snackbar when listDashboards fails', () => {
-    state.dashboardServiceSpy.listDashboards.and.returnValue(
+    state.dashboardServiceSpy.listDashboards.mockReturnValue(
       throwError(() => new Error('Server error')),
     );
     const component = bootstrap(DashboardsListPage);
 
-    expect(component.isLoading()).toBeFalse();
+    expect(component.isLoading()).toBe(false);
     expect(state.snackbarServiceSpy.open).toHaveBeenCalledWith('Failed to load dashboards');
   });
 });

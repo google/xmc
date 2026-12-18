@@ -40,8 +40,10 @@ describe('App Component', () => {
     isNonProdAuthFlag = false;
     userIsNonProdAuth = false;
 
-    const authServiceMock = jasmine.createSpyObj<AuthService>('AuthService', ['getUser']);
-    authServiceMock.getUser.and.callFake(() =>
+    const authServiceMock = {
+      getUser: vi.fn().mockName('AuthService.getUser'),
+    };
+    authServiceMock.getUser.mockImplementation(() =>
       of({
         email: 'user@google.com',
         name: 'Test User',
@@ -52,10 +54,10 @@ describe('App Component', () => {
       }),
     );
 
-    const healthServiceMock = jasmine.createSpyObj<HealthService>('HealthService', [
-      'isAdminPanelAccessible',
-    ]);
-    healthServiceMock.isAdminPanelAccessible.and.returnValue(of(false));
+    const healthServiceMock = {
+      isAdminPanelAccessible: vi.fn().mockName('HealthService.isAdminPanelAccessible'),
+    };
+    healthServiceMock.isAdminPanelAccessible.mockReturnValue(of(false));
 
     const featureFlagServiceMock = {
       get isResourceDashboardEnabled() {
@@ -95,43 +97,43 @@ describe('App Component', () => {
 
   it('should display Resources menu item when isResourceDashboardEnabled is true', () => {
     bootstrap(App);
-    expect(hasEl(RESOURCES_LINK_SELECTOR)).toBeTrue();
+    expect(hasEl(RESOURCES_LINK_SELECTOR)).toBe(true);
   });
 
   it('should hide Resources menu item when isResourceDashboardEnabled is false', () => {
     isResourceDashboardEnabled = false;
     bootstrap(App);
-    expect(hasEl(RESOURCES_LINK_SELECTOR)).toBeFalse();
+    expect(hasEl(RESOURCES_LINK_SELECTOR)).toBe(false);
   });
 
   it('should display Dashboards menu item when isPerformanceDashboardEnabled is true', () => {
     bootstrap(App);
-    expect(hasEl(DASHBOARDS_LINK_SELECTOR)).toBeTrue();
+    expect(hasEl(DASHBOARDS_LINK_SELECTOR)).toBe(true);
   });
 
   it('should hide Dashboards menu item when isPerformanceDashboardEnabled is false', () => {
     isPerformanceDashboardEnabled = false;
     bootstrap(App);
-    expect(hasEl(DASHBOARDS_LINK_SELECTOR)).toBeFalse();
+    expect(hasEl(DASHBOARDS_LINK_SELECTOR)).toBe(false);
   });
 
   it('should display non-prod auth banner when isNonProdAuth feature flag is true', () => {
     isNonProdAuthFlag = true;
     bootstrap(App);
-    expect(hasEl(NON_PROD_AUTH_BANNER_SELECTOR)).toBeTrue();
+    expect(hasEl(NON_PROD_AUTH_BANNER_SELECTOR)).toBe(true);
   });
 
   it('should display non-prod auth banner when user isNonProdAuth is true', () => {
     userIsNonProdAuth = true;
     bootstrap(App);
-    expect(hasEl(NON_PROD_AUTH_BANNER_SELECTOR)).toBeTrue();
+    expect(hasEl(NON_PROD_AUTH_BANNER_SELECTOR)).toBe(true);
   });
 
   it('should hide non-prod auth banner when non-prod auth is false', () => {
     isNonProdAuthFlag = false;
     userIsNonProdAuth = false;
     bootstrap(App);
-    expect(hasEl(NON_PROD_AUTH_BANNER_SELECTOR)).toBeFalse();
+    expect(hasEl(NON_PROD_AUTH_BANNER_SELECTOR)).toBe(false);
   });
 
   it('should point Documentation link to default URL when XMC_DOCS_URL is not set', () => {

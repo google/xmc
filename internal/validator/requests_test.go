@@ -2130,7 +2130,7 @@ func TestValidateContainerNamesUnique_ResolvedSidecarName(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateContainerNamesUnique(tc.job)
+			err := validateContainerNamesUnique(tc.job, "work_unit.executable.jobset.jobs")
 			if (err != nil) != tc.wantErr {
 				t.Errorf("validateContainerNamesUnique() error = %v, wantErr %v", err, tc.wantErr)
 			}
@@ -2174,7 +2174,7 @@ func TestValidateJobSetNetwork(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateJobSetNetwork(tc.network)
+			err := validateJobSetNetwork(tc.network, "work_unit.executable.jobset")
 			if (err != nil) != tc.wantErr {
 				t.Errorf("validateJobSetNetwork() error = %v, wantErr %v", err, tc.wantErr)
 			}
@@ -2285,7 +2285,7 @@ func TestValidateJobSetCoordinator(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateJobSetCoordinator(tc.coordinator, jobs)
+			err := validateJobSetCoordinator(tc.coordinator, jobs, "work_unit.executable.jobset")
 			if (err != nil) != tc.wantErr {
 				t.Errorf("validateJobSetCoordinator() error = %v, wantErr %v", err, tc.wantErr)
 			}

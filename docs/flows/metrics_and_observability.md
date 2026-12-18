@@ -102,7 +102,9 @@ Pub/Sub topic instead, using the same composite key for ordering. The rest of th
 describes the Redpanda path, which is what the ClickHouse consumer below expects.
 
 The Gateway is deliberately unreachable from outside the cluster — a `ClusterIP` service behind a
-`NetworkPolicy`, with no `HTTPRoute`. Its clients are pods.
+`NetworkPolicy` (`ingestion-gateway-network-policy`), with no `HTTPRoute`. Its clients are pods
+labeled `xmc.google.com/metrics-client: "true"` running in queue namespaces labeled
+`xmc.google.com/metrics-client-namespace: "true"` (or in the gateway's own namespace).
 
 ### 1.3 Storage — Redpanda to ClickHouse
 

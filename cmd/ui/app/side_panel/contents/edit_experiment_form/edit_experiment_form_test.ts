@@ -38,10 +38,10 @@ describe('EditExperimentForm Component', () => {
   });
 
   const state = cleanState(() => {
-    const mockExperimentService = jasmine.createSpyObj<ExperimentService>('ExperimentService', [
-      'getExperiment',
-      'updateExperiment',
-    ]);
+    const mockExperimentService = {
+      getExperiment: vi.fn().mockName('ExperimentService.getExperiment'),
+      updateExperiment: vi.fn().mockName('ExperimentService.updateExperiment'),
+    };
 
     setupModule({
       imports: [EditExperimentForm, NoopAnimationsModule],
@@ -55,7 +55,7 @@ describe('EditExperimentForm Component', () => {
   }, beforeEach);
 
   it('should be created with XID shown and initial fields set', async () => {
-    state.mockExperimentService.getExperiment.and.returnValue(of(EXPERIMENT_1));
+    state.mockExperimentService.getExperiment.mockReturnValue(of(EXPERIMENT_1));
 
     const component = bootstrap(EditExperimentForm, { data: new EditExperimentFormData('12345') });
 
@@ -87,8 +87,8 @@ describe('EditExperimentForm Component', () => {
   });
 
   it('should call the ExperimentService#updateExperiment correctly and close the side panel when the user edits the fields and clicks on the save button', async () => {
-    state.mockExperimentService.getExperiment.and.returnValue(of(EXPERIMENT_1));
-    state.mockExperimentService.updateExperiment.and.returnValue(of(EXPERIMENT_1));
+    state.mockExperimentService.getExperiment.mockReturnValue(of(EXPERIMENT_1));
+    state.mockExperimentService.updateExperiment.mockReturnValue(of(EXPERIMENT_1));
 
     bootstrap(EditExperimentForm, { data: new EditExperimentFormData('12345') });
 
@@ -130,11 +130,11 @@ describe('EditExperimentForm Component', () => {
     });
 
     // Assert that the side panel is closed
-    await expectAsync(state.sidePanelService.dialogRequest$).toEmit(undefined);
+    await expect(state.sidePanelService.dialogRequest$).toEmit(undefined);
   });
 
   it('should close the side panel when the user clicks on the cancel button', async () => {
-    state.mockExperimentService.getExperiment.and.returnValue(of(EXPERIMENT_1));
+    state.mockExperimentService.getExperiment.mockReturnValue(of(EXPERIMENT_1));
 
     bootstrap(EditExperimentForm, { data: new EditExperimentFormData('12345') });
 
@@ -147,12 +147,12 @@ describe('EditExperimentForm Component', () => {
     expect(state.mockExperimentService.updateExperiment).not.toHaveBeenCalled();
 
     // Assert that the side panel is closed
-    await expectAsync(state.sidePanelService.dialogRequest$).toEmit(undefined);
+    await expect(state.sidePanelService.dialogRequest$).toEmit(undefined);
   });
 
   describe('name validator', () => {
     it('should be invalid if name is empty', async () => {
-      state.mockExperimentService.getExperiment.and.returnValue(of(EXPERIMENT_1));
+      state.mockExperimentService.getExperiment.mockReturnValue(of(EXPERIMENT_1));
 
       const component = bootstrap(EditExperimentForm, {
         data: new EditExperimentFormData('12345'),
@@ -169,7 +169,7 @@ describe('EditExperimentForm Component', () => {
     });
 
     it('should be invalid if name consists of only whitespace', async () => {
-      state.mockExperimentService.getExperiment.and.returnValue(of(EXPERIMENT_1));
+      state.mockExperimentService.getExperiment.mockReturnValue(of(EXPERIMENT_1));
 
       const component = bootstrap(EditExperimentForm, {
         data: new EditExperimentFormData('12345'),
@@ -185,7 +185,7 @@ describe('EditExperimentForm Component', () => {
     });
 
     it('should be valid if name is not empty or whitespace', async () => {
-      state.mockExperimentService.getExperiment.and.returnValue(of(EXPERIMENT_1));
+      state.mockExperimentService.getExperiment.mockReturnValue(of(EXPERIMENT_1));
 
       const component = bootstrap(EditExperimentForm, {
         data: new EditExperimentFormData('12345'),

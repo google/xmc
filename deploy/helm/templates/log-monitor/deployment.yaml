@@ -27,6 +27,9 @@ spec:
     metadata:
       annotations:
         checksum/db-config: {{ include (print $.Template.BasePath "/db-config.yaml") . | sha256sum }}
+        {{- with (include "xmanager-cloud.postgresSecretChecksumAnnotation" .) }}
+        {{ . }}
+        {{- end }}
       labels:
         app: log-monitor
     spec:
@@ -89,7 +92,9 @@ spec:
         volumeMounts:
         - name: tmp
           mountPath: /tmp
+        {{- include "xmanager-cloud.postgresCaVolumeMount" . | nindent 8 }}
       volumes:
       - name: tmp
         emptyDir: {}
+      {{- include "xmanager-cloud.postgresCaVolume" . | nindent 6 }}
 {{- end }}

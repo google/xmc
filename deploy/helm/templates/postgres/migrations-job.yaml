@@ -41,6 +41,10 @@
     capabilities:
       drop:
       - ALL
+  {{- with (include "xmanager-cloud.postgresCaVolumeMount" .root) }}
+  volumeMounts:
+  {{- . | nindent 2 }}
+  {{- end }}
 {{- end -}}
 {{- if include "xmanager-cloud.postgresRunMigrations" . }}
 apiVersion: batch/v1
@@ -70,4 +74,8 @@ spec:
       {{- include "xmanager-cloud.postgresMigratorContainer" (dict "root" . "name" "migrate-xid" "migrationsDir" "xid") | nindent 6 }}
       containers:
       {{- include "xmanager-cloud.postgresMigratorContainer" (dict "root" . "name" "migrate-ess" "migrationsDir" "ess") | nindent 6 }}
+      {{- with (include "xmanager-cloud.postgresCaVolume" .) }}
+      volumes:
+      {{- . | nindent 6 }}
+      {{- end }}
 {{- end }}

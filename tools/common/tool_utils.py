@@ -1016,6 +1016,9 @@ def deploy_component_profile(config: DeploymentConfig) -> None:
             extra_files.extend(["-f", str(prev_path)])
         if config.profile_values:
             extra_files.extend(["-f", config.profile_values])
+        # Profile charts render only Component CRs (reconciled asynchronously by xmc-bridge,
+        # and verified post-restart by verify_xmc.py). Passing --wait breaks under Helm v4's
+        # kstatus watcher on disabled CRs, pre-restart upgrades, and pre-addon 3P wrappers.
         cmd = [
             "helm",
             "upgrade",
@@ -1026,7 +1029,6 @@ def deploy_component_profile(config: DeploymentConfig) -> None:
             *extra_files,
             "-n",
             ns,
-            "--wait",
         ]
         log_info(f"Deploying component profile ({profile}) into namespace '{ns}'...")
         run_command(cmd)

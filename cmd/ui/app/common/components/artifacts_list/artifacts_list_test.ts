@@ -11,10 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 import { provideNoopAnimations } from '@angular/platform-browser/animations';
 import { provideRouter } from '@angular/router';
 import { firstValueFrom, of } from 'rxjs';
+import type { MockedObject } from 'vitest';
 
 import { ArtifactSingle } from 'app/common/artifacts/interfaces';
 import { Artifact, ListArtifactsResponse } from 'app/protos/experiment_state_server';
@@ -24,7 +24,7 @@ import { bootstrap, setupModule } from 'app/testing/test';
 import { ArtifactFilter, ArtifactsList } from './artifacts_list';
 
 describe('ArtifactsList Component', () => {
-  let artifactServiceSpy: jasmine.SpyObj<ArtifactService>;
+  let artifactServiceSpy: Pick<MockedObject<ArtifactService>, 'listArtifacts'>;
 
   const mockArtifacts: Artifact[] = [
     {
@@ -62,10 +62,10 @@ describe('ArtifactsList Component', () => {
   ];
 
   beforeEach(() => {
-    artifactServiceSpy = jasmine.createSpyObj<ArtifactService>('ArtifactService', [
-      'listArtifacts',
-    ]);
-    artifactServiceSpy.listArtifacts.and.returnValue(
+    artifactServiceSpy = {
+      listArtifacts: vi.fn().mockName('ArtifactService.listArtifacts'),
+    };
+    artifactServiceSpy.listArtifacts.mockReturnValue(
       of<ListArtifactsResponse>({
         artifacts: mockArtifacts,
       }),
@@ -90,8 +90,8 @@ describe('ArtifactsList Component', () => {
     const filter = comp['artifactFilter'].value;
     expect(filter).toContain(ArtifactFilter.EXPERIMENT);
     expect(filter).toContain(ArtifactFilter.WORK_UNIT);
-    expect(comp['showFilterToggle']).toBeTrue();
-    expect(comp['isWorkUnitPage']).toBeFalse();
+    expect(comp['showFilterToggle']).toBe(true);
+    expect(comp['isWorkUnitPage']).toBe(false);
 
     const inputItems = await firstValueFrom(comp['inputArtifacts$']);
     // Both experiment-level and work-unit level input artifacts should be present
@@ -149,8 +149,8 @@ describe('ArtifactsList Component', () => {
     const comp: ArtifactsList = bootstrap(ArtifactsList, {
       parentName: 'experiments/1/workUnits/1',
     });
-    expect(comp['showFilterToggle']).toBeFalse();
-    expect(comp['isWorkUnitPage']).toBeTrue();
+    expect(comp['showFilterToggle']).toBe(false);
+    expect(comp['isWorkUnitPage']).toBe(true);
 
     const inputItems = await firstValueFrom(comp['inputArtifacts$']);
     expect(inputItems.length).toBe(2);

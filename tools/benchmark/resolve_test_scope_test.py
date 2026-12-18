@@ -152,7 +152,7 @@ class TestResolveTestScope(unittest.TestCase):
         self.assertEqual(scope["backend_mode"], "all")
 
     def test_full_backend_suite_excludes_only_npm_ui_tests(self):
-        # Every full-suite path selects the //cmd/ui py_tests but not the npm/Karma wrapper.
+        # Every full-suite path selects the //cmd/ui py_tests but not the npm/Vitest wrapper.
         scopes = {
             "main push": resolve_test_scope([], event_name="push", ref="refs/heads/main"),
             "no files": resolve_test_scope([""]),
@@ -1033,6 +1033,7 @@ class TestHelmSuiteScope(unittest.TestCase):
             "deploy/helm/templates/reconciler/deployment.yaml",
             "deploy/profiles/stable-2026b/components/hpo/templates/serviceaccount.yaml",
             "deploy/profiles/stable-2026b/components/hpo/values.yaml",
+            "deploy/ctk_v2/kueue-values.yaml",
             "deploy/ctk_v2/xmanager-cloud.yaml",
             "deploy/ctk_v2/xmc-deployment-template.yaml",
             "test/helm/session_ttl_test.py",

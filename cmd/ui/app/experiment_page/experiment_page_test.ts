@@ -47,29 +47,29 @@ const MOCK_EXPERIMENT: Experiment = {
 
 describe('ExperimentPage Component', () => {
   const state = cleanState(() => {
-    const experimentService = jasmine.createSpyObj<ExperimentService>('ExperimentService', [
-      'getExperiment',
-    ]);
-    const workUnitsService = jasmine.createSpyObj<WorkUnitsService>('WorkUnitsService', [
-      'batchStopWorkUnits',
-      'batchRestartWorkUnits',
-      'searchWorkUnits',
-    ]);
-    const snackbarService = jasmine.createSpyObj<SnackbarService>('SnackbarService', ['open']);
-    const confirmDialogService = jasmine.createSpyObj<ConfirmDialogService>(
-      'ConfirmDialogService',
-      ['open'],
-    );
-    const sidePanelService = jasmine.createSpyObj<SidePanelService>('SidePanelService', [
-      'openSidePanel',
-    ]);
-    const artifactService = jasmine.createSpyObj<ArtifactService>('ArtifactService', [
-      'listArtifacts',
-    ]);
-    const statusMessageService = jasmine.createSpyObj<StatusMessageService>(
-      'StatusMessageService',
-      ['listStatusMessages'],
-    );
+    const experimentService = {
+      getExperiment: vi.fn().mockName('ExperimentService.getExperiment'),
+    };
+    const workUnitsService = {
+      batchStopWorkUnits: vi.fn().mockName('WorkUnitsService.batchStopWorkUnits'),
+      batchRestartWorkUnits: vi.fn().mockName('WorkUnitsService.batchRestartWorkUnits'),
+      searchWorkUnits: vi.fn().mockName('WorkUnitsService.searchWorkUnits'),
+    };
+    const snackbarService = {
+      open: vi.fn().mockName('SnackbarService.open'),
+    };
+    const confirmDialogService = {
+      open: vi.fn().mockName('ConfirmDialogService.open'),
+    };
+    const sidePanelService = {
+      openSidePanel: vi.fn().mockName('SidePanelService.openSidePanel'),
+    };
+    const artifactService = {
+      listArtifacts: vi.fn().mockName('ArtifactService.listArtifacts'),
+    };
+    const statusMessageService = {
+      listStatusMessages: vi.fn().mockName('StatusMessageService.listStatusMessages'),
+    };
     const autoReloadServiceMock = {
       createReloader: () => ({
         reloader$: NEVER,
@@ -78,10 +78,10 @@ describe('ExperimentPage Component', () => {
       }),
     };
 
-    experimentService.getExperiment.and.returnValue(of(MOCK_EXPERIMENT));
-    workUnitsService.searchWorkUnits.and.returnValue(of({ workUnits: [] }));
-    artifactService.listArtifacts.and.returnValue(of({ artifacts: [] }));
-    statusMessageService.listStatusMessages.and.returnValue(of({ statusMessages: [] }));
+    experimentService.getExperiment.mockReturnValue(of(MOCK_EXPERIMENT));
+    workUnitsService.searchWorkUnits.mockReturnValue(of({ workUnits: [] }));
+    artifactService.listArtifacts.mockReturnValue(of({ artifacts: [] }));
+    statusMessageService.listStatusMessages.mockReturnValue(of({ statusMessages: [] }));
 
     const paramMap = new BehaviorSubject<ParamMap>(convertToParamMap({ xid: '123' }));
     const mockActivatedRoute = {
@@ -131,8 +131,8 @@ describe('ExperimentPage Component', () => {
   });
 
   it('should stop experiment when confirmed', async () => {
-    state.confirmDialogService.open.and.returnValue(of(true));
-    state.workUnitsService.batchStopWorkUnits.and.returnValue(of({}));
+    state.confirmDialogService.open.mockReturnValue(of(true));
+    state.workUnitsService.batchStopWorkUnits.mockReturnValue(of({}));
     bootstrap(ExperimentPage);
 
     const harness = await getHarness(ExperimentPageHarness);
@@ -144,8 +144,8 @@ describe('ExperimentPage Component', () => {
   });
 
   it('should restart experiment when confirmed', async () => {
-    state.confirmDialogService.open.and.returnValue(of(true));
-    state.workUnitsService.batchRestartWorkUnits.and.returnValue(of({}));
+    state.confirmDialogService.open.mockReturnValue(of(true));
+    state.workUnitsService.batchRestartWorkUnits.mockReturnValue(of({}));
     bootstrap(ExperimentPage);
 
     const harness = await getHarness(ExperimentPageHarness);
@@ -167,31 +167,33 @@ describe('ExperimentPage Component', () => {
 
   describe('Loading states', () => {
     it('should show loading bar', async () => {
-      state.experimentService.getExperiment.and.returnValue(NEVER);
+      state.experimentService.getExperiment.mockReturnValue(NEVER);
       bootstrap(ExperimentPage);
       const harness = await getHarness(ExperimentPageHarness);
 
-      expect(await harness.isLoading()).toBeTrue();
-      expect(await harness.hasTitle()).toBeFalse();
+      expect(await harness.isLoading()).toBe(true);
+      expect(await harness.hasTitle()).toBe(false);
     });
 
     it('should show refreshing', async () => {
-      state.experimentService.getExperiment.and.returnValues(of(MOCK_EXPERIMENT), NEVER);
+      state.experimentService.getExperiment
+        .mockReturnValueOnce(of(MOCK_EXPERIMENT))
+        .mockReturnValueOnce(NEVER);
       const comp = bootstrap(ExperimentPage);
       comp.refresh();
       const harness = await getHarness(ExperimentPageHarness);
 
-      expect(await harness.isRefreshing()).toBeTrue();
-      expect(await harness.hasTitle()).toBeTrue();
+      expect(await harness.isRefreshing()).toBe(true);
+      expect(await harness.hasTitle()).toBe(true);
     });
 
     it('should hide loading bar when not fetching', async () => {
-      state.experimentService.getExperiment.and.returnValue(of(MOCK_EXPERIMENT));
+      state.experimentService.getExperiment.mockReturnValue(of(MOCK_EXPERIMENT));
       bootstrap(ExperimentPage);
       const harness = await getHarness(ExperimentPageHarness);
 
-      expect(await harness.hasLoadingBar()).toBeFalse();
-      expect(await harness.hasTitle()).toBeTrue();
+      expect(await harness.hasLoadingBar()).toBe(false);
+      expect(await harness.hasTitle()).toBe(true);
     });
   });
 
@@ -199,6 +201,6 @@ describe('ExperimentPage Component', () => {
     bootstrap(ExperimentPage);
     const harness = await getHarness(ExperimentPageHarness);
 
-    expect(await harness.hasStatusHistoryTab()).toBeTrue();
+    expect(await harness.hasStatusHistoryTab()).toBe(true);
   });
 });

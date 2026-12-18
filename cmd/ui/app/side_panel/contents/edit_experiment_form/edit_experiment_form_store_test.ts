@@ -27,11 +27,13 @@ describe('EditExperimentFormStore', () => {
   });
 
   const state = cleanState(() => {
-    const mockExperimentService = jasmine.createSpyObj<ExperimentService>('ExperimentService', [
-      'getExperiment',
-      'updateExperiment',
-    ]);
-    const mockSnackbarService = jasmine.createSpyObj<SnackbarService>('SnackbarService', ['open']);
+    const mockExperimentService = {
+      getExperiment: vi.fn().mockName('ExperimentService.getExperiment'),
+      updateExperiment: vi.fn().mockName('ExperimentService.updateExperiment'),
+    };
+    const mockSnackbarService = {
+      open: vi.fn().mockName('SnackbarService.open'),
+    };
 
     setupModule({
       providers: [
@@ -58,33 +60,33 @@ describe('EditExperimentFormStore', () => {
     const testXid = '123';
 
     it('should set isLoading to true while fetching', () => {
-      state.mockExperimentService.getExperiment.and.returnValue(NEVER);
+      state.mockExperimentService.getExperiment.mockReturnValue(NEVER);
 
       state.store.fetchExperiment(testXid);
 
-      expect(state.store.isLoading()).toBeTrue();
+      expect(state.store.isLoading()).toBe(true);
     });
 
     it('should update experiment and reset isLoading on success', () => {
-      state.mockExperimentService.getExperiment.and.returnValue(of(EXPERIMENT_1));
+      state.mockExperimentService.getExperiment.mockReturnValue(of(EXPERIMENT_1));
 
       state.store.fetchExperiment(testXid);
 
       expect(state.mockExperimentService.getExperiment).toHaveBeenCalledWith(testXid);
-      expect(state.store.isLoading()).toBeFalse();
+      expect(state.store.isLoading()).toBe(false);
       expect(state.store.experiment()).toEqual(EXPERIMENT_1);
       expect(state.mockSnackbarService.open).not.toHaveBeenCalled();
     });
 
     it('should reset isLoading and show snackbar on error', () => {
-      state.mockExperimentService.getExperiment.and.returnValue(
+      state.mockExperimentService.getExperiment.mockReturnValue(
         throwError(() => new Error('Failed to load')),
       );
 
       state.store.fetchExperiment(testXid);
 
       expect(state.mockExperimentService.getExperiment).toHaveBeenCalledWith(testXid);
-      expect(state.store.isLoading()).toBeFalse();
+      expect(state.store.isLoading()).toBe(false);
       expect(state.store.experiment()).toBeUndefined();
       expect(state.mockSnackbarService.open).toHaveBeenCalledWith(
         'Failed to fetch experiment: Failed to load',
@@ -99,32 +101,32 @@ describe('EditExperimentFormStore', () => {
     };
 
     it('should set isLoading to true while updating', () => {
-      state.mockExperimentService.updateExperiment.and.returnValue(NEVER);
+      state.mockExperimentService.updateExperiment.mockReturnValue(NEVER);
 
       state.store.updateExperiment({ request: testRequest });
 
-      expect(state.store.isLoading()).toBeTrue();
+      expect(state.store.isLoading()).toBe(true);
     });
 
     it('should update experiment and reset isLoading on success', () => {
-      state.mockExperimentService.updateExperiment.and.returnValue(of(EXPERIMENT_2));
+      state.mockExperimentService.updateExperiment.mockReturnValue(of(EXPERIMENT_2));
 
       state.store.updateExperiment({ request: testRequest });
 
       expect(state.mockExperimentService.updateExperiment).toHaveBeenCalledWith(testRequest);
-      expect(state.store.isLoading()).toBeFalse();
+      expect(state.store.isLoading()).toBe(false);
       expect(state.store.experiment()).toEqual(EXPERIMENT_2);
     });
 
     it('should reset isLoading and show snackbar on error', () => {
-      state.mockExperimentService.updateExperiment.and.returnValue(
+      state.mockExperimentService.updateExperiment.mockReturnValue(
         throwError(() => new Error('Failed to update')),
       );
 
       state.store.updateExperiment({ request: testRequest });
 
       expect(state.mockExperimentService.updateExperiment).toHaveBeenCalledWith(testRequest);
-      expect(state.store.isLoading()).toBeFalse();
+      expect(state.store.isLoading()).toBe(false);
       expect(state.store.experiment()).toBeUndefined();
       expect(state.mockSnackbarService.open).toHaveBeenCalledWith(
         'Failed to update experiment: Failed to update',

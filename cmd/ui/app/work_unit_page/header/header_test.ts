@@ -16,6 +16,7 @@ import { MatChipHarness } from '@angular/material/chips/testing';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { RouterModule } from '@angular/router';
 import { of } from 'rxjs';
+import type { MockedObject } from 'vitest';
 
 import { ConfirmDialogService } from 'app/common/components/confirmation_dialog/confirmation_dialog_service';
 import { EXPERIMENT_1, WORK_UNIT_1 } from 'app/common/mock_data';
@@ -30,27 +31,29 @@ import { Header } from './header';
 const STATUS_CHIP_SELECTOR = 'xmc-status-chip';
 
 describe('WorkUnitHeader Component', () => {
-  let workUnitsServiceSpy: jasmine.SpyObj<WorkUnitsService>;
-  let experimentServiceSpy: jasmine.SpyObj<ExperimentService>;
-  let snackbarServiceSpy: jasmine.SpyObj<SnackbarService>;
-  let confirmDialogServiceSpy: jasmine.SpyObj<ConfirmDialogService>;
-  let workUnitPageStoreSpy: jasmine.SpyObj<WorkUnitPageStore>;
+  let workUnitsServiceSpy: Pick<MockedObject<WorkUnitsService>, 'stopWorkUnit' | 'restartWorkUnit'>;
+  let experimentServiceSpy: Pick<MockedObject<ExperimentService>, 'getExperiment'>;
+  let snackbarServiceSpy: Pick<MockedObject<SnackbarService>, 'open'>;
+  let confirmDialogServiceSpy: Pick<MockedObject<ConfirmDialogService>, 'open'>;
+  let workUnitPageStoreSpy: Pick<MockedObject<WorkUnitPageStore>, 'fetchWorkUnitPageData'>;
 
   beforeEach(() => {
-    workUnitsServiceSpy = jasmine.createSpyObj<WorkUnitsService>('workUnitsService', [
-      'stopWorkUnit',
-      'restartWorkUnit',
-    ]);
-    experimentServiceSpy = jasmine.createSpyObj<ExperimentService>('experimentService', [
-      'getExperiment',
-    ]);
-    snackbarServiceSpy = jasmine.createSpyObj<SnackbarService>('snackbarService', ['open']);
-    confirmDialogServiceSpy = jasmine.createSpyObj<ConfirmDialogService>('confirmDialogService', {
-      open: of(true),
-    });
-    workUnitPageStoreSpy = jasmine.createSpyObj<WorkUnitPageStore>('workUnitPageStore', [
-      'fetchWorkUnitPageData',
-    ]);
+    workUnitsServiceSpy = {
+      stopWorkUnit: vi.fn().mockName('workUnitsService.stopWorkUnit'),
+      restartWorkUnit: vi.fn().mockName('workUnitsService.restartWorkUnit'),
+    };
+    experimentServiceSpy = {
+      getExperiment: vi.fn().mockName('experimentService.getExperiment'),
+    };
+    snackbarServiceSpy = {
+      open: vi.fn().mockName('snackbarService.open'),
+    };
+    confirmDialogServiceSpy = {
+      open: vi.fn().mockName('confirmDialogService.open').mockReturnValue(of(true)),
+    };
+    workUnitPageStoreSpy = {
+      fetchWorkUnitPageData: vi.fn().mockName('workUnitPageStore.fetchWorkUnitPageData'),
+    };
 
     setupModule({
       imports: [
@@ -81,7 +84,7 @@ describe('WorkUnitHeader Component', () => {
       experiment: EXPERIMENT_1,
     }) as Header;
 
-    workUnitsServiceSpy.stopWorkUnit.and.returnValue(of({}));
+    workUnitsServiceSpy.stopWorkUnit.mockReturnValue(of({}));
 
     comp.stop();
 
@@ -98,7 +101,7 @@ describe('WorkUnitHeader Component', () => {
       experiment: EXPERIMENT_1,
     }) as Header;
 
-    workUnitsServiceSpy.restartWorkUnit.and.returnValue(of({}));
+    workUnitsServiceSpy.restartWorkUnit.mockReturnValue(of({}));
 
     comp.restart();
 

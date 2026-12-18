@@ -198,7 +198,7 @@ jobs:
 
           kubectl version --client
           kind --version
-          helm version --short
+          helm version --template '{{.Version}}'
 
       - name: 'Run E2E Test Suite'
         env:

@@ -52,7 +52,7 @@ describe('AuthService', () => {
 
     const req = state.httpMock.expectOne('/api/user');
     expect(req.request.method).toBe('GET');
-    expect(req.request.withCredentials).toBeTrue();
+    expect(req.request.withCredentials).toBe(true);
     req.flush(mockUser);
 
     state.service.getUser().subscribe((user: UserResponse | null) => {

@@ -33,7 +33,7 @@ from xdash.auth import (
     mint_iam_impersonated_token,
     resolve_env_auth_token,
 )
-from xdash.builders import chart_id_from_name, validate_chart_id
+from xdash.builders import chart_id_from_name, validate_chart_id, validate_dashboard_id
 
 DEFAULT_DASHBOARD_ENDPOINT = "localhost:8080"
 _TOKEN_TTL_SEC = 3300.0
@@ -324,9 +324,16 @@ class DashboardClient:
     ) -> messages_pb2.Dashboard:
         """Creates a new dashboard via the Dashboard Service.
 
+        The dashboard's own name is never used as its ID: DashboardBuilder names every
+        dashboard, falling back to a slug of its title, so deriving an ID from it would
+        make unrelated dashboards collide. The server assigns a fresh UUID unless
+        dashboard_id is passed explicitly.
+
         Args:
             dashboard: The Dashboard protobuf message to create.
-            dashboard_id: Optional ID override (extracted from name if not provided).
+            dashboard_id: Optional explicit dashboard ID. CreateDashboard never overwrites
+                an existing dashboard, so an ID that is already taken fails with
+                ALREADY_EXISTS.
             charts: Charts to create in the same transaction as the dashboard. Each must
                 carry the xid and wid of the work unit that owns it; the server names them,
                 generates their IDs and appends those to the returned dashboard's chart_ids.
@@ -334,21 +341,22 @@ class DashboardClient:
                 — passing it here would write a second copy of it.
 
         Returns:
-            The created messages_pb2.Dashboard message.
+            The created messages_pb2.Dashboard message. Its name carries the authoritative
+            dashboard ID.
 
         Raises:
-            ValueError: If dashboard is unset, or if a chart is passed both inline and by ID.
+            ValueError: If dashboard is unset, an explicit dashboard_id is blank or contains
+                a slash, or a chart is passed both inline and by ID.
+            XDashRPCError: If the server rejects the request, with code ALREADY_EXISTS
+                when dashboard_id is already taken.
         """
         if not dashboard:
             raise ValueError("dashboard message is required")
-        if not dashboard_id and dashboard.name:
-            # rstrip first: "dashboards/d1/" would otherwise derive an empty id, which the
-            # server rejects with a message that points nowhere near the trailing slash.
-            dashboard_id = dashboard.name.rstrip("/").split("/")[-1]
+        validated_id = validate_dashboard_id(dashboard_id) if dashboard_id is not None else ""
         _reject_doubly_attached_charts(dashboard, charts)
         req = dashboard_service_pb2.CreateDashboardRequest(
             dashboard=dashboard,
-            dashboard_id=dashboard_id or "",
+            dashboard_id=validated_id,
             charts=charts or [],
         )
         return self._execute_rpc(self._stub.CreateDashboard, req, "CreateDashboard")

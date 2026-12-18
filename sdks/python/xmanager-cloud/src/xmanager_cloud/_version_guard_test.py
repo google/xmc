@@ -50,7 +50,7 @@ class CheckXmanagerCompatibilityTest(unittest.TestCase):
 
         with self.assertRaisesRegex(
             ImportError,
-            r'pip install -U "xmanager>=0\.9\.0" && '
+            r'pip install -U "xmanager>=0\.9\.0rc1" && '
             r"pip install --force-reinstall --no-deps xmanager-cloud",
         ):
             _version_guard.check_xmanager_compatibility()

@@ -23,6 +23,7 @@ from xdash.builders import (
     DashboardBuilder,
     scatter_plot,
     summary_kpi_plot,
+    validate_dashboard_id,
 )
 
 # Standard test experiment IDs available in UI and DataEngine test data.
@@ -88,24 +89,32 @@ def create_vcc_comparison_charts() -> list[messages_pb2.Chart]:
 
 
 def create_vcc_comparison_dashboard(
-    dashboard_id: str = "vcc_comparison",
+    dashboard_id: str | None = None,
     title: str = "VCC baseline tune comparison",
     *,
     chart_ids: Sequence[str],
 ) -> messages_pb2.Dashboard:
     """Creates the standard 3-experiment VCC comparison dashboard.
 
+    When dashboard_id is omitted (the default), DashboardClient.create_dashboard() lets
+    the server assign a fresh UUID so repeated runs never collide. Pass dashboard_id here
+    (and also to create_dashboard(..., dashboard_id=...)) to request a specific ID.
+
     Args:
-        dashboard_id: Resource identifier suffix for the dashboard.
+        dashboard_id: Optional resource identifier suffix for the dashboard.
         title: Human-readable title for the dashboard.
         chart_ids: Raw IDs of already-created charts to reference, normally the IDs the
             server assigned to the charts from create_vcc_comparison_charts().
 
     Returns:
         A populated messages_pb2.Dashboard message referencing the comparison charts.
+
+    Raises:
+        ValueError: If an explicit dashboard_id is blank or contains a slash.
     """
+    name = f"dashboards/{validate_dashboard_id(dashboard_id)}" if dashboard_id is not None else None
     builder = (
-        DashboardBuilder(name=f"dashboards/{dashboard_id}")
+        DashboardBuilder(name=name)
         .set_title(title)
         .set_description("Comparative evaluation of VCC baseline tuning across hyperparameter runs")
         .set_grid_layout(columns=2)

@@ -4,26 +4,22 @@
 
 [XManager CLI](https://github.com/google-deepmind/xmanager) is a Python library for interacting with XManager on Cloud (`xm_cloud`) and other XManager execution backends.
 
-The published `xmanager` package on PyPI (`xmanager>=0.8.5.post1,<0.9.0`) bundles `xmanager.xm_cloud` and the precompiled gRPC proto bindings (`xmanager_cloud.experiment_state_server.proto.*`, `xmanager_cloud.xid_service.proto.*`, and `xmanager_cloud.dashboard_service.proto.*`).
+The `xmanager-cloud` package (`sdks/python/xmanager-cloud`) provides the `xm_cloud` launcher, `xmc` CLI, `xdash`, and compiled gRPC proto bindings (`xmanager_cloud.experiment_state_server.proto.*`, `xmanager_cloud.xid_service.proto.*`, and `xmanager_cloud.dashboard_service.proto.*`), alongside `xmanager>=0.9.0rc1` from PyPI.
 
 ---
 
 ## Installation
 
-### Recommended: Automated Setup & Local Proto Compilation (`install_xmanager.py`)
+### Recommended: Automated Local SDK Setup (`install_xmanager.py`)
 
-Use [`install_xmanager.py`](install_xmanager.py) to set up a virtual environment, install optional `requirements.txt` files, install `xmanager` and XMC runtime client dependencies (`absl-py`, `google-auth`, `googleapis-common-protos`, `grpcio`, `grpcio-tools`, `protobuf`, `python-dotenv`, `requests`) from PyPI, compile the fresh local XMC `.proto` definitions from [`api/protos`](../../api/protos) (`experiment`, `xid`, and `dashboard`) into the virtual environment's `xmanager_cloud` package, and install local `sdks/python/xdash` and `sdks/python/xmc` in editable mode after purging obsolete wheel-bundled `xdash` copies, then verify both SDKs resolve from the repository checkout.
-
-> [!NOTE]
-> Because `install_xmanager.py` overwrites the `*_pb2.py` and `*_pb2_grpc.py` modules shipped by the `xmanager` wheel inside `site-packages/xmanager_cloud`, you must re-run `install_xmanager.py` after any `pip` operation (such as `pip install -U xmanager` or `--force-reinstall`) that modifies `xmanager`. It also purges any stale wheel-bundled `site-packages/xdash` copy so that standard import resolution loads the repository's local `xdash` SDK rather than outdated wheel artifacts.
+Use [`install_xmanager.py`](install_xmanager.py) to set up a virtual environment, install optional `requirements.txt` files, install `xmanager>=0.9.0rc1` from PyPI and the local `sdks/python/xmanager-cloud` package (compiling fresh local `.proto` definitions from [`api/protos`](../../api/protos)), and install local `sdks/python/xdash` and `sdks/python/xmc` in editable mode, then verify SDK provenance and imports.
 
 It automates:
 1. Creating a Python virtual environment (default: `./venv`).
-2. Upgrading `pip`, installing any `-r` / `--requirements` files, and installing `xmanager` and XMC client dependencies from PyPI.
-3. Compiling the local XMC API protos from `api/protos` (`experiment`, `xid`, and `dashboard`) directly into `site-packages/xmanager_cloud` via `grpc_tools.protoc` so local proto changes take effect immediately without waiting for a PyPI release.
-4. Purging the obsolete wheel-bundled `site-packages/xdash` package and installing local repository SDKs `sdks/python/xdash` and `sdks/python/xmc` in editable mode (`pip install --no-deps -e`).
-5. Verifying SDK provenance: `xdash` and `xmc` must resolve from `sdks/python/<sdk>` in the repository checkout. The script fails if a same-named package shipped by another distribution (such as the stale `xdash` copy bundled in the `xmanager` wheel) shadows the editable install. This runs before the import check so that a shadowed SDK produces this actionable error rather than a bare import failure. `xmc` is checked for provenance only, because no launcher-side code imports it. Its editable install compiles its own `xmc._protos.metrics_pb2` (see [`sdks/python/xmc/README.md`](../../sdks/python/xmc/README.md#-installation)), which pulls `grpcio-tools==1.70.0` into pip's isolated build environment. That version has no Python 3.14 wheel, so on 3.14 pip compiles it from source first.
-6. Verifying that `xmanager.xm_cloud`, `xdash`, `xdash.auth`, and the compiled XMC gRPC proto modules import cleanly.
+2. Upgrading `pip`, installing any `-r` / `--requirements` files, and installing `xmanager>=0.9.0rc1`, local `sdks/python/xmanager-cloud` (which compiles fresh protos from `api/protos` via `setup.py`), and XMC client runtime dependencies.
+3. Purging the staged `site-packages/xdash` copy and installing local repository SDKs `sdks/python/xdash` and `sdks/python/xmc` in editable mode (`pip install --no-deps -e`).
+4. Verifying SDK provenance (`xdash` and `xmc` resolve from `sdks/python/<sdk>`).
+5. Verifying that `xmanager`, `xm_cloud`, `xmanager.xm_cloud`, `xdash`, `xdash.auth`, and the compiled XMC gRPC proto modules import cleanly.
 
 #### Prerequisites
 - **Python 3** (with `venv` and `pip`)
@@ -43,10 +39,10 @@ python3 deploy/cli/install_xmanager.py [options]
 Options:
   --venv <path>                  Target directory for the Python virtual environment
                                  (default: ./venv, or VENV_DIR environment variable)
-  --xmanager-version <spec>      Optional xmanager version (e.g. 0.8.5.post1), specifier
-                                 (e.g. '>=0.8.5.post1,<0.9'), or full PEP 508 requirement
+  --xmanager-version <spec>      Optional xmanager version (e.g. 0.9.0rc1), specifier
+                                 (e.g. '>=0.9.0rc1'), or full PEP 508 requirement
                                  (e.g. 'xmanager @ git+https://github.com/google-deepmind/xmanager@main')
-                                 (default: XMANAGER_VERSION env var, or xmanager>=0.8.5.post1,<0.9.0)
+                                 (default: XMANAGER_VERSION env var, or xmanager>=0.9.0rc1)
   -r, --requirements <path>      Optional requirements file to install before applying
                                  xmanager and runtime dependency pins (repeatable)
   -h, --help                     Show usage information
@@ -54,7 +50,7 @@ Options:
 
 #### Example: Pinning a Specific Version or Requirements File
 ```bash
-python3 deploy/cli/install_xmanager.py --venv ./my_env --xmanager-version 0.8.5.post1 --requirements requirements.txt
+python3 deploy/cli/install_xmanager.py --venv ./my_env --xmanager-version 0.9.0rc1 --requirements requirements.txt
 ```
 
 ### Direct `pip` Installation (Without Local Proto Overlay)
