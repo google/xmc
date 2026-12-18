@@ -276,7 +276,9 @@ roleRef:
   name: ingestion-gateway-components-reader
   apiGroup: rbac.authorization.k8s.io
 ---
-# Restricts ingress to pods labeled xmc.google.com/metrics-client=true and egress to DNS, HTTPS, and Kafka.
+# Restricts ingress to pods labeled xmc.google.com/metrics-client=true in namespaces labeled
+# xmc.google.com/metrics-client-namespace=true (or in the gateway's own namespace), and egress
+# to DNS, HTTPS, and Kafka.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -294,6 +296,12 @@ spec:
     - Egress
   ingress:
     - from:
+        - namespaceSelector:
+            matchLabels:
+              xmc.google.com/metrics-client-namespace: "true"
+          podSelector:
+            matchLabels:
+              xmc.google.com/metrics-client: "true"
         - podSelector:
             matchLabels:
               xmc.google.com/metrics-client: "true"

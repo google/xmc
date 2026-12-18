@@ -43,7 +43,6 @@ LEGACY_UNPAIRED_ALLOWLIST: frozenset[str] = frozenset(
         "api/filter/expression_helper.go",
         "api/filter/go/filter/parser.go",
         "api/filter/go/filtervisitor/visitor.go",
-        "cmd/actuator/config.go",
         "cmd/actuator/metadata.go",
         "cmd/log_monitor/database.go",
         "cmd/reconciler/config.go",
@@ -141,6 +140,9 @@ _NON_BAZEL_PY_TEST_DIRS = (
     # Wheel/sdist-only tests requiring generated protos or PyPI deps not packaged in Bazel.
     "sdks/python/xmanager-cloud/src/xm_cloud/artifact_test.py",
     "sdks/python/xmanager-cloud/src/xm_cloud/dashboard_test.py",
+    "sdks/python/xmanager-cloud/src/xm_cloud/executor_test.py",
+    "sdks/python/xmanager-cloud/src/xm_cloud/experiment_test.py",
+    "sdks/python/xmanager-cloud/src/xm_cloud/packaging/",
     "sdks/python/xmanager-cloud/src/xm_cloud/snapshot_code_test.py",
 )
 _NIGHTLY_EXAMPLES_BUILD = "tools/nightly_tests/examples_verification/BUILD.bazel"

@@ -77,13 +77,45 @@ class DashboardClientTest(unittest.TestCase):
         self.assertIsInstance(req, dashboard_service_pb2.CreateDashboardRequest)
         self.assertEqual(req.dashboard_id, "vcc_comparison")
 
-    def test_create_dashboard_derives_id_from_name(self) -> None:
-        dash = DashboardBuilder(name="dashboards/derived").set_title("Derived").build()
-        self.mock_stub.CreateDashboard.return_value = dash
+    def test_create_dashboard_leaves_the_id_to_the_server_unless_passed(self) -> None:
+        # DashboardBuilder names every dashboard, so a name is no evidence the caller chose an ID.
+        for name in ("dashboards/derived", "dashboards/derived/", ""):
+            with self.subTest(name=name):
+                self.mock_stub.CreateDashboard.reset_mock()
+                server_name = "dashboards/0b5e7c4a-server-assigned"
+                self.mock_stub.CreateDashboard.return_value = messages_pb2.Dashboard(
+                    name=server_name, title="Derived"
+                )
+                dash = messages_pb2.Dashboard(name=name, title="Derived")
 
-        self.client.create_dashboard(dash)
-        req = self.mock_stub.CreateDashboard.call_args[0][0]
-        self.assertEqual(req.dashboard_id, "derived")
+                result = self.client.create_dashboard(dash)
+
+                req = self.mock_stub.CreateDashboard.call_args[0][0]
+                self.assertEqual(req.dashboard_id, "")
+                self.assertEqual(req.dashboard.title, "Derived")
+                self.assertEqual(result.name, server_name)
+
+    def test_create_dashboard_validates_explicit_dashboard_id(self) -> None:
+        dash = messages_pb2.Dashboard(title="D1")
+        for bad_id in ("", "   ", "\t\n", "dashboards/d1", "a/b"):
+            with self.subTest(dashboard_id=bad_id), self.assertRaises(ValueError):
+                self.client.create_dashboard(dash, dashboard_id=bad_id)
+        self.mock_stub.CreateDashboard.assert_not_called()
+
+        self.mock_stub.CreateDashboard.return_value = messages_pb2.Dashboard(name="dashboards/d1")
+        self.client.create_dashboard(dash, dashboard_id="  d1  ")
+        self.assertEqual(self.mock_stub.CreateDashboard.call_args[0][0].dashboard_id, "d1")
+
+    def test_create_dashboard_surfaces_already_exists_for_a_taken_id(self) -> None:
+        self.mock_stub.CreateDashboard.side_effect = AlreadyExistsRpcError()
+        dash = messages_pb2.Dashboard(title="D1")
+
+        with patch("xdash.client.grpc") as mock_grpc:
+            mock_grpc.RpcError = FakeRpcError
+            with self.assertRaises(XDashRPCError) as cm:
+                self.client.create_dashboard(dash, dashboard_id="d1")
+        self.assertEqual(cm.exception.code, "ALREADY_EXISTS")
+        self.assertEqual(self.mock_stub.CreateDashboard.call_args[0][0].dashboard_id, "d1")
 
     def test_get_dashboard(self) -> None:
         expected = messages_pb2.Dashboard(name="dashboards/123", title="Test Dash")
@@ -111,23 +143,6 @@ class DashboardClientTest(unittest.TestCase):
     def test_list_dashboards_on_empty_response(self) -> None:
         self.mock_stub.ListDashboards.return_value = dashboard_service_pb2.ListDashboardsResponse()
         self.assertEqual(self.client.list_dashboards(), [])
-
-    def test_create_dashboard_derives_the_id_from_the_resource_name(self) -> None:
-        dashboard = messages_pb2.Dashboard(name="dashboards/d1", title="D1")
-        self.mock_stub.CreateDashboard.return_value = dashboard
-
-        self.client.create_dashboard(dashboard)
-        req = self.mock_stub.CreateDashboard.call_args[0][0]
-        self.assertIsInstance(req, dashboard_service_pb2.CreateDashboardRequest)
-        self.assertEqual(req.dashboard_id, "d1")
-        self.assertEqual(req.dashboard.title, "D1")
-
-    def test_create_dashboard_prefers_an_explicit_id(self) -> None:
-        dashboard = messages_pb2.Dashboard(name="dashboards/d1", title="D1")
-        self.mock_stub.CreateDashboard.return_value = dashboard
-
-        self.client.create_dashboard(dashboard, dashboard_id="override")
-        self.assertEqual(self.mock_stub.CreateDashboard.call_args[0][0].dashboard_id, "override")
 
     def test_create_dashboard_sends_inline_charts(self) -> None:
         """Without this the charts are dropped and the dashboard is created empty."""

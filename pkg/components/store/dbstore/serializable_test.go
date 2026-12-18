@@ -92,7 +92,7 @@ func TestStore_RunsTransactionsSerializable(t *testing.T) {
 		{
 			name: "UpdateObservedGeneration",
 			call: func(s *dbstore.Store) error {
-				_, err := s.UpdateObservedGeneration(ctx, "serializable-comp", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "")
+				_, err := s.UpdateObservedGeneration(ctx, "serializable-comp", 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "", nil)
 				return err
 			},
 		},

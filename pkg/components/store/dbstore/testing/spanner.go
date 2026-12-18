@@ -22,6 +22,7 @@ import (
 
 	"cloud.google.com/go/spanner"
 
+	componentspb "xmanager_cloud/api/protos/components/v1alpha1"
 	essmsgpb "xmanager_cloud/api/protos/experiment"
 	"xmanager_cloud/internal/storage"
 	"xmanager_cloud/internal/storage/data"
@@ -73,6 +74,29 @@ func (r spannerRows) OwnerByID(ctx context.Context, componentID int64) (*store.S
 		return nil, fmt.Errorf("component %d has no recorded owner", componentID)
 	}
 	return owner, nil
+}
+
+// StatusByID implements Rows.
+func (r spannerRows) StatusByID(ctx context.Context, componentID int64) (*componentspb.ComponentAccessStatus, error) {
+	stmt := spanner.Statement{SQL: `SELECT ` + component.ComponentColumnsSQL + ` FROM Components WHERE ComponentId = @id`, Params: map[string]any{"id": componentID}}
+	var status *componentspb.ComponentAccessStatus
+	var found bool
+	err := r.client.Single().Query(ctx, stmt).Do(func(row *spanner.Row) error {
+		rec, err := component.RowToComponentRecord(row)
+		if err != nil {
+			return err
+		}
+		found = true
+		status = rec.Status
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("component %d not found", componentID)
+	}
+	return status, nil
 }
 
 // SetSourceLastSeenTime implements Rows.

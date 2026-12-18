@@ -269,6 +269,18 @@ func ParseObservedGenerationFromUnstructured(statusObj any) int64 {
 	return extractInt(statusMap, "observedGeneration")
 }
 
+// ParseStateFromUnstructured extracts status.state from the unstructured .status map.
+func ParseStateFromUnstructured(statusObj any) componentspb.ComponentState {
+	statusMap, ok := statusObj.(map[string]any)
+	if !ok || statusMap == nil {
+		return componentspb.ComponentState_COMPONENT_STATE_UNSPECIFIED
+	}
+	if v, ok := componentspb.ComponentState_value[extractStr(statusMap, "state")]; ok {
+		return componentspb.ComponentState(v)
+	}
+	return componentspb.ComponentState_COMPONENT_STATE_UNSPECIFIED
+}
+
 // ParseComponentGenerationFromUnstructured extracts status.componentGeneration from the unstructured .status map.
 func ParseComponentGenerationFromUnstructured(statusObj any) int64 {
 	statusMap, ok := statusObj.(map[string]any)

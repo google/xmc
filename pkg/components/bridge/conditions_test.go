@@ -16,8 +16,12 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	componentspb "xmanager_cloud/api/protos/components/v1alpha1"
 )
@@ -27,11 +31,12 @@ func TestSetReadiness_KstatusConditions(t *testing.T) {
 		name            string
 		ready           string
 		reason          string
+		wantNoReady     bool
 		wantReconciling string
 		wantStalled     string
 	}{
 		{name: "healthy settled", ready: ConditionStatusTrue, reason: ReasonComponentHealthy},
-		{name: "disabled settled", ready: ConditionStatusFalse, reason: reasonComponentDisabled},
+		{name: "disabled settled", ready: ConditionStatusFalse, reason: reasonComponentDisabled, wantNoReady: true},
 		{name: "initial sync pending", ready: ConditionStatusUnknown, reason: ReasonInitialSyncPending, wantReconciling: ReasonProgressing},
 		{name: "helm upgrade pending", ready: ConditionStatusFalse, reason: ReasonHelmUpgradePending, wantReconciling: ReasonUpgradePending},
 		{name: "dependencies not ready", ready: ConditionStatusFalse, reason: ReasonDependenciesNotReady, wantReconciling: ReasonDependenciesPending},
@@ -65,7 +70,11 @@ func TestSetReadiness_KstatusConditions(t *testing.T) {
 			res := &ReconcileResult{}
 			setReadiness(res, ReconcileComponentInput{Generation: 3}, tt.ready, tt.reason, "msg")
 			readyCond := findCondition(res.Conditions, ConditionTypeReady)
-			if readyCond == nil || readyCond.Status != tt.ready || readyCond.Reason != tt.reason {
+			if tt.wantNoReady {
+				if readyCond != nil {
+					t.Errorf("unexpected Ready condition for %s: %+v", tt.name, readyCond)
+				}
+			} else if readyCond == nil || readyCond.Status != tt.ready || readyCond.Reason != tt.reason {
 				t.Errorf("Ready condition = %+v, want status=%s reason=%s", readyCond, tt.ready, tt.reason)
 			}
 			recCond := findCondition(res.Conditions, ConditionTypeReconciling)
@@ -310,5 +319,105 @@ func TestSyncReadyToCMS_PreservesReadyTransitionTimeAcrossHeartbeats(t *testing.
 	}
 	if ready := findCondition(res3.Conditions, ConditionTypeReady); ready == nil || !ready.LastTransitionTime.Equal(initialLTT) {
 		t.Errorf("pass 3: Ready.LastTransitionTime = %v, want %v", ready, initialLTT)
+	}
+}
+
+func TestRecordCMSSyncFailure_SettledDisabledKeepsReadyOmitted(t *testing.T) {
+	in := ReconcileComponentInput{
+		Namespace:                  "xmc",
+		Name:                       "redpanda",
+		Generation:                 2,
+		Enabled:                    false,
+		ExistingObservedGeneration: 2,
+		ExistingState:              componentspb.ComponentState_COMPONENT_STATE_DISABLED,
+	}
+	for pass := 1; pass <= 3; pass++ {
+		res := &ReconcileResult{}
+		recordCMSSyncFailure(res, in, errors.New("cms unavailable"))
+
+		if res.State != componentspb.ComponentState_COMPONENT_STATE_DISABLED {
+			t.Errorf("pass %d: State = %v, want %v", pass, res.State, componentspb.ComponentState_COMPONENT_STATE_DISABLED)
+		}
+		synced := findCondition(res.Conditions, ConditionTypeSynced)
+		if synced == nil || synced.Status != ConditionStatusFalse || synced.Reason != ReasonCMSSyncFailed {
+			t.Errorf("pass %d: Synced condition = %+v, want False/%s", pass, synced, ReasonCMSSyncFailed)
+		}
+		for _, condType := range []string{ConditionTypeReady, ConditionTypeReconciling, ConditionTypeStalled} {
+			if c := findCondition(res.Conditions, condType); c != nil {
+				t.Errorf("pass %d: unexpected %s condition on settled disabled CMS failure: %+v", pass, condType, c)
+			}
+		}
+		in.ExistingState = res.State
+		in.ExistingConditions = res.Conditions
+	}
+}
+
+func TestReconcileComponent_SettledDisabledSurvivesMultiPassCMSOutage(t *testing.T) {
+	cms := &mockCMS{}
+	r, err := NewReconciler(cms, nil, nil)
+	if err != nil {
+		t.Fatalf("NewReconciler() error = %v", err)
+	}
+	in := ReconcileComponentInput{
+		Namespace:  "xmc",
+		Name:       "ingestion-gateway",
+		Generation: 2,
+		Enabled:    false,
+		Spec:       &componentspb.ComponentSpec{Type: componentspb.ComponentType_COMPONENT_TYPE_CUSTOM_1P_COMPONENT},
+	}
+
+	settled, err := r.ReconcileComponent(context.Background(), in)
+	if err != nil {
+		t.Fatalf("initial settle ReconcileComponent() error = %v", err)
+	}
+	if settled.State != componentspb.ComponentState_COMPONENT_STATE_DISABLED {
+		t.Fatalf("initial settle State = %v, want COMPONENT_STATE_DISABLED", settled.State)
+	}
+	in.ExistingState = settled.State
+	in.ExistingObservedGeneration = settled.ObservedGeneration
+	in.ExistingConditions = settled.Conditions
+	in.ComponentGeneration = settled.ComponentGeneration
+	in.ComponentID = settled.ComponentID
+
+	cms.setErr = status.Error(codes.Unavailable, "cms unavailable")
+	for pass := 1; pass <= 3; pass++ {
+		res, err := r.ReconcileComponent(context.Background(), in)
+		if err == nil {
+			t.Fatalf("outage pass %d: expected error, got nil", pass)
+		}
+		if res.State != componentspb.ComponentState_COMPONENT_STATE_DISABLED {
+			t.Errorf("outage pass %d: State = %v, want COMPONENT_STATE_DISABLED", pass, res.State)
+		}
+		if res.ObservedGeneration != in.Generation {
+			t.Errorf("outage pass %d: ObservedGeneration = %d, want %d", pass, res.ObservedGeneration, in.Generation)
+		}
+		synced := findCondition(res.Conditions, ConditionTypeSynced)
+		if synced == nil || synced.Status != ConditionStatusFalse || synced.Reason != ReasonCMSSyncFailed {
+			t.Errorf("outage pass %d: Synced = %+v, want False/%s", pass, synced, ReasonCMSSyncFailed)
+		}
+		for _, condType := range []string{ConditionTypeReady, ConditionTypeReconciling, ConditionTypeStalled} {
+			if c := findCondition(res.Conditions, condType); c != nil {
+				t.Errorf("outage pass %d: unexpected %s condition: %+v", pass, condType, c)
+			}
+		}
+		in.ExistingState = res.State
+		in.ExistingObservedGeneration = res.ObservedGeneration
+		in.ExistingConditions = res.Conditions
+	}
+
+	cms.setErr = nil
+	prepareBefore := cms.prepareCalls
+	recovered, err := r.ReconcileComponent(context.Background(), in)
+	if err != nil {
+		t.Fatalf("recovery ReconcileComponent() error = %v", err)
+	}
+	if recovered.State != componentspb.ComponentState_COMPONENT_STATE_DISABLED {
+		t.Errorf("recovery State = %v, want COMPONENT_STATE_DISABLED", recovered.State)
+	}
+	if synced := findCondition(recovered.Conditions, ConditionTypeSynced); synced == nil || synced.Status != ConditionStatusTrue {
+		t.Errorf("recovery Synced = %+v, want True", synced)
+	}
+	if cms.prepareCalls != prepareBefore {
+		t.Errorf("recovery called PrepareDeactivation (%d -> %d) for an already-settled disabled CR", prepareBefore, cms.prepareCalls)
 	}
 }

@@ -31,7 +31,10 @@ genrule(
 go_library(
     name = "testing",
     testonly = True,
-    srcs = ["testdb.go"],
+    srcs = [
+        "testdb.go",
+        "tls_bundle.go",
+    ],
     embedsrcs = [
         "ess-schema.sql",
         "xid-schema.sql",

@@ -96,9 +96,12 @@ Enabling `Component/clickhouse` also makes ClickHouse a readiness dependency of 
 *   **`postgres`**: Spanner, its schema appliers, and the `spanner.googleapis.com` API are skipped. Point the workloads at your PostgreSQL instance with:
     *   **`postgres_host`**: PostgreSQL hostname reachable from the cluster.
     *   **`postgres_port`**: PostgreSQL port (default: `5432`).
-    *   **`postgres_user`** / **`postgres_password`**: Credentials used by the workloads.
+    *   **`postgres_user`** / **`postgres_password`**: Credentials used by the workloads when using the chart-managed `postgres-secret` Secret. Rotating `postgres_password` updates the `checksum/postgres-secret` pod annotation on all 8 DB-backed Deployments, triggering a rolling restart.
+    *   **`postgres_existing_secret`** / **`postgres_existing_secret_password_key`**: Name of a pre-existing Kubernetes Secret in the release namespace (and key inside it, default: `postgres-password`) holding the PostgreSQL password for externally managed credentials (e.g., ESO, Vault, Sealed Secrets, or `kubectl create secret`). When set, the chart skips rendering `postgres-secret` and `postgres_password` must remain empty. Out-of-band in-place rotations of an `existingSecret` require an operator rollout (`kubectl rollout restart`) or a controller such as Reloader.
     *   **`postgres_ess_database`** / **`postgres_xid_database`**: Databases for the Experiment State Server and XID service.
-    *   **`postgres_ssl_mode`**: libpq `sslmode`. Empty uses the chart default (`verify-full`).
+    *   **`postgres_ssl_mode`**: libpq `sslmode`. Empty uses the chart default (`verify-full`). Connecting by raw private IP when the server certificate lacks IP SANs (such as Cloud SQL's default `GOOGLE_MANAGED_INTERNAL_CA` or AlloyDB raw private IP) requires `postgres_ssl_mode: "verify-ca"`; `verify-full` requires connecting via a hostname present in the certificate's SAN (e.g., Cloud SQL managed DNS or an AWS RDS endpoint).
+    *   **`postgres_ca_cert_configmap`** / **`postgres_ca_cert_key`**: Name of a pre-existing ConfigMap in the release namespace (must exist before running `helm upgrade`, with key defaulting to `ca.crt`) holding a PEM CA bundle for PostgreSQL TLS — e.g., `kubectl create configmap postgres-ca --from-file=ca.crt=server-ca.pem -n xmc`. When set, requires `postgres_ssl_mode` to be `verify-full` (default) or `verify-ca`, mounts the key read-only at `/etc/postgres-ca/ca.crt` on all 8 DB-backed Deployments and the migration Job, and renders `PGSSLROOTCERT=/etc/postgres-ca/ca.crt` via `db-config`. `PGSSLROOTCERT` scopes trust exclusively to PostgreSQL and replaces (does not append to) the container's system root CAs for PostgreSQL connections, so include both old and new CAs in the PEM bundle during rotation and run `kubectl rollout restart` after in-place ConfigMap updates so running services reload the bundle.
+    *   **`postgres_max_conns`**: Per-pool `POSTGRES_MAX_CONNS` limit rendered into `db-config` (`0`, default, uses the `pgxpool` default of `max(4, runtime.NumCPU())`). Because default HPAs (`ess` 3–10, `xid` 3–10) plus 6 single-replica services (`health-service` opens 2 pools) run 13–27 pools total, set a positive limit (e.g., `5`) to stay within managed PostgreSQL `max_connections`.
     *   **`run_postgres_migrations`**: Runs a Kubernetes `batch/v1` `Job` to apply PostgreSQL schema migrations (`xid` and `ess`) during Helm installs and upgrades (default: `true`).
 
 > **Note:** The `tools/dev_env` deploy and upgrade tooling skips Spanner schema migrations when `database_backend` is `postgres` (overridable via the `DB_BACKEND` environment variable); PostgreSQL schema migrations run in-cluster via the Helm migration `Job` when `run_postgres_migrations` is `true`.
@@ -204,6 +207,11 @@ Type `a` and press Enter to approve the rollout of each group when prompted by t
 > - `roles/storage.objectViewer` is removed from `node_pool_service_account` (`xmc-np-sa`).
 > - `image_registry` is required and must be an Artifact Registry `<LOCATION>-docker.pkg.dev/<PROJECT_ID>/<REPO>` URI; `gcr.io` registries are rejected by both `tools/dev_env` config validation and Terraform plan validation.
 > - `tools/dev_env/dev_env.py gke-upgrade` (`tools/dev_env/upgrade_dev_env.py`) runs `--only xmc_app`, so upgraded environments retain existing IAM grants and the old `system` pool service account until a full `gcluster deploy` runs.
+
+> [!NOTE]
+> **Host Cluster Kueue Framework Integrations (`kueue-values.yaml`)**:
+> - `install_kueue` passes [`kueue-values.yaml`](kueue-values.yaml) to the upstream Kueue `0.18.2` Helm chart so `integrations.frameworks` is restricted to `["batch/job", "jobset.x-k8s.io/jobset"]`. This prevents `MultiKueueCluster` `ClientConnectionFailed` errors when worker clusters do not install optional ML CRDs (such as Kubeflow or Ray).
+> - Existing deployments upgraded only via `gke-upgrade` (`--only xmc_app`) keep their prior `kueue-manager-config` ConfigMap until `kubernetes_prereqs` is re-applied via `gcluster deploy` (or `helm upgrade kueue oci://registry.k8s.io/kueue/charts/kueue --version 0.18.2 -n kueue-system -f deploy/ctk_v2/kueue-values.yaml`).
 
 ---
 

@@ -72,7 +72,7 @@ func (s *stubStore) CompleteDeactivation(ctx context.Context, name string, force
 	return status.Error(codes.Unimplemented, "not implemented")
 }
 
-func (s *stubStore) UpdateObservedGeneration(ctx context.Context, name string, observedGen int64, access *componentspb.ComponentAccessStatus, state componentspb.ComponentState, statusMsg string, src ...store.RequestSource) (*store.ComponentRecord, error) {
+func (s *stubStore) UpdateObservedGeneration(ctx context.Context, name string, observedGen int64, access *componentspb.ComponentAccessStatus, state componentspb.ComponentState, statusMsg string, ready *bool, src ...store.RequestSource) (*store.ComponentRecord, error) {
 	return nil, status.Error(codes.Unimplemented, "not implemented")
 }
 
@@ -1011,6 +1011,51 @@ func TestCMSServer_UpdateObservedGeneration_MemoryStore(t *testing.T) {
 	}
 }
 
+func TestCMSServer_UpdateObservedGeneration_ReadyPropagation(t *testing.T) {
+	ctx := context.Background()
+	server := NewServer(memory.NewMemoryStore(), WithAuthorizer(NewDisabledAuthorizer()))
+	if _, err := server.SetComponentIntent(ctx, &componentspb.SetComponentIntentRequest{
+		Name: "clickhouse",
+		Spec: &componentspb.ComponentSpec{Type: componentspb.ComponentType_COMPONENT_TYPE_CUSTOM_1P_COMPONENT, Version: "1.0.0"},
+	}); err != nil {
+		t.Fatalf("SetComponentIntent() unexpected error: %v", err)
+	}
+
+	const (
+		enabled = componentspb.ComponentState_COMPONENT_STATE_ENABLED
+		pending = componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION
+	)
+	steps := []struct {
+		name      string
+		state     componentspb.ComponentState
+		statusMsg string
+		ready     *bool
+		wantReady bool
+	}{
+		{name: "explicit ready true", state: enabled, statusMsg: "Ready=True", ready: proto.Bool(true), wantReady: true},
+		{name: "explicit ready false", state: enabled, statusMsg: "Ready=False", ready: proto.Bool(false), wantReady: false},
+		{name: "re-enable explicit ready true", state: enabled, statusMsg: "Ready=True", ready: proto.Bool(true), wantReady: true},
+		{name: "omitted ready resolves to false", state: enabled, statusMsg: "Ready=True", wantReady: false},
+		{name: "re-enable before pending", state: enabled, statusMsg: "Ready=True", ready: proto.Bool(true), wantReady: true},
+		{name: "non-enabled clears ready despite true", state: pending, statusMsg: "Ready=True", ready: proto.Bool(true), wantReady: false},
+	}
+
+	for _, step := range steps {
+		t.Run(step.name, func(t *testing.T) {
+			resp, err := server.UpdateObservedGeneration(ctx, &componentspb.UpdateObservedGenerationRequest{
+				Name: "components/clickhouse", ObservedGeneration: 1, State: step.state, StatusMessage: step.statusMsg, Ready: step.ready,
+			})
+			if err != nil {
+				t.Fatalf("UpdateObservedGeneration() error = %v", err)
+			}
+			got := resp.GetComponent().GetStatus()
+			if got.GetState() != step.state || got.GetReady() != step.wantReady {
+				t.Errorf("Status = (state=%v, ready=%v), want (%v, %v)", got.GetState(), got.GetReady(), step.state, step.wantReady)
+			}
+		})
+	}
+}
+
 func TestCMSServer_SetComponentIntent_UpdateMask(t *testing.T) {
 	ctx := context.Background()
 	ms := memory.NewMemoryStore()
@@ -1441,7 +1486,7 @@ func TestCMSServer_ResolveComponentSnapshot_MemoryStore(t *testing.T) {
 		ServiceName: "cms-snap-svc",
 		Port:        8080,
 	}
-	if _, err := ms.UpdateObservedGeneration(ctx, "cms-snap", 1, &componentspb.ComponentAccessStatus{Coordinates: coords, Ready: true}, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "OK"); err != nil {
+	if _, err := ms.UpdateObservedGeneration(ctx, "cms-snap", 1, &componentspb.ComponentAccessStatus{Coordinates: coords, Ready: true}, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "OK", nil); err != nil {
 		t.Fatalf("UpdateObservedGeneration failed: %v", err)
 	}
 
@@ -1497,7 +1542,7 @@ func TestCMSServer_ValidateComponentRequirement_MemoryStore(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SetComponentIntent failed: %v", err)
 	}
-	if _, err := ms.UpdateObservedGeneration(ctx, "cms-req", 1, &componentspb.ComponentAccessStatus{Ready: true}, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "OK"); err != nil {
+	if _, err := ms.UpdateObservedGeneration(ctx, "cms-req", 1, &componentspb.ComponentAccessStatus{Ready: true}, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "OK", nil); err != nil {
 		t.Fatalf("UpdateObservedGeneration failed: %v", err)
 	}
 
@@ -1566,7 +1611,7 @@ func TestCMSServer_GetPlatformHealth_MemoryStore(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("SetComponentIntent(%s) failed: %v", name, err)
 		}
-		if _, err := ms.UpdateObservedGeneration(ctx, name, 1, &componentspb.ComponentAccessStatus{Ready: true}, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "OK"); err != nil {
+		if _, err := ms.UpdateObservedGeneration(ctx, name, 1, &componentspb.ComponentAccessStatus{Ready: true}, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "OK", nil); err != nil {
 			t.Fatalf("UpdateObservedGeneration(%s) failed: %v", name, err)
 		}
 	}

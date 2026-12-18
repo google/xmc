@@ -1,21 +1,18 @@
 # `xmanager-cloud`: XManager on Cloud Python Package
 
-> [!IMPORTANT]
-> This package is under construction and is **not published to PyPI yet**. Today it ships the
-> XMC gRPC client protos, the `experiment_state_server` gRPC client & auth layer, the
-> `xm_cloud.artifact` CRUD helpers, the bundled `xdash` SDK, `xm_cloud.dashboard`,
-> `xm_cloud.snapshot_code`, `xm_cloud.study`, and the `xmc` CLI (`login`, `logout`, `list`, `stop`, `restart`). The
-> `xm_cloud` launcher, `xmc launch`, and the `xmanager` dependency arrive in later changes. Until
-> then, set up launch environments with
-> [`deploy/cli/install_xmanager.py`](../../../deploy/cli/install_xmanager.py) as described in
-> [CLI Setup](../../../deploy/cli/README.md).
+> [!NOTE]
+> `xmanager-cloud` ships the full `xm_cloud` experiment launcher (`xm_cloud.create_experiment`,
+> `xm_cloud.KubernetesJobExecutor`, `experiment.add(xm_cloud.study(...))`), the `xmanager_cloud`
+> gRPC client & protos, the bundled `xdash` SDK, and the `xmc` CLI, depending on
+> `xmanager>=0.9.0rc1`. Legacy `from xmanager import xm_cloud` imports continue to work via the
+> compatibility shim in `xmanager>=0.9.0rc1` (with a `DeprecationWarning`).
 
 ## Contents
 
 | Top-level module | Source | Contents |
 | :--- | :--- | :--- |
 | `xmanager_cloud` | [`src/xmanager_cloud/`](src/xmanager_cloud/) plus protos compiled at build time | `experiment_state_server.experiment_state_api` gRPC client & auth, plus `experiment_state_server.proto`, `xid_service.proto`, and `dashboard_service.proto` generated `*_pb2` / `*_pb2_grpc` modules |
-| `xm_cloud` | [`src/xm_cloud/`](src/xm_cloud/) | `xm_cloud.artifact` CRUD helpers, dashboard wrappers (`xm_cloud.dashboard`: `Plot`, `Chart`, `Dashboard`), code/launch-script snapshotting (`xm_cloud.snapshot_code`), HPO study wrapper & PyVizier translator (`xm_cloud.study` / `xm_cloud.Study`, optional `xmanager-cloud[vizier]` extra), and the `xmc` console script ([Command-line interface](#command-line-interface)) |
+| `xm_cloud` | [`src/xm_cloud/`](src/xm_cloud/) | Full `xm_cloud` experiment & work-unit launcher (`create_experiment`, `KubernetesJobExecutor`, `WorkUnitSettings`, `xm_cloud.packaging.router`), `xm_cloud.artifact` CRUD helpers, dashboard wrappers (`xm_cloud.dashboard`: `Plot`, `Chart`, `Dashboard`), code/launch-script snapshotting (`xm_cloud.snapshot_code`), HPO study wrapper & PyVizier translator (`xm_cloud.study` / `xm_cloud.Study`, optional `xmanager-cloud[vizier]` extra), and the `xmc` console script ([Command-line interface](#command-line-interface)) |
 | `xdash` | [`sdks/python/xdash/`](../xdash/), copied at build time | Dashboard SDK and the `xdash` console script ([README](../xdash/README.md)) |
 
 The generated modules keep the import paths that `install_xmanager.py` and the examples use
@@ -23,10 +20,11 @@ today, for example `xmanager_cloud.experiment_state_server.proto.api_pb2`.
 
 ## Command-line interface
 
-The `xmc` console script works without `xmanager` (`login` and `logout` use only the standard library; `list`, `stop`, and `restart` lazily load the bundled `experiment_state_server` gRPC client):
+The `xmc` console script works without `xmanager` (`login` and `logout` use only the standard library; `launch` lazily loads `absl.app` for Python scripts and invokes `bazel run` for Bazel targets; `list`, `stop`, and `restart` lazily load the bundled `experiment_state_server` gRPC client):
 
 | Command | Purpose |
 | :--- | :--- |
+| `xmc launch [--xm_bazel_command CMD] <script_or_target> [args ...]` | Launches an experiment from a Python launch script (`absl.app.run`) or a Bazel binary target (`bazel run`) |
 | `xmc login [--no-browser] [--timeout SECONDS] [--status \| --print-token]` | Signs in to an XMC deployment (XMC `>= 0.16.0`) with a browser-based PKCE flow and caches the token |
 | `xmc logout [--all]` | Removes the cached token for the current deployment, or for every deployment with `--all` |
 | `xmc list [--strongly-consistent] [--filter-query EXPR] [--page-size N] [--timeout SECONDS]` | Lists experiments from the configured XMC deployment |
@@ -83,11 +81,11 @@ distributions own the same files, so upgrading `xmanager` deletes them; reinstal
 `xmanager-cloud` afterwards:
 
 ```bash
-pip install -U "xmanager>=0.9.0"  # add --pre while only a 0.9.0 release candidate exists
+pip install -U "xmanager>=0.9.0rc1"
 pip install --force-reinstall --no-deps xmanager-cloud
 ```
 
-Environments without `xmanager` are unaffected.
+Installing `xmanager-cloud` pulls `xmanager>=0.9.0rc1` automatically (PEP 440 opts `xmanager` into pre-release resolution without global `--pre`).
 
 ## Testing
 
@@ -95,7 +93,7 @@ Environments without `xmanager` are unaffected.
   tooling, `xm_cloud._study`, and `xm_cloud.cli` unit tests.
 - [`xmanager-cloud-package.yml`](../../../.github/workflows/xmanager-cloud-package.yml) builds the
   wheel and sdist, installs each into clean virtualenvs on Python 3.11–3.14 against the
-  protobuf floor (`5.29.6`) and the latest `<7` release, then runs
+  protobuf floor (`5.29.6`) and the latest `<7` release (resolving `xmanager>=0.9.0rc1`), then runs
   [`install_smoke_check.py`](install_smoke_check.py), `xmc --help`, and the `xmanager_cloud`,
-  `xm_cloud`, `xm_cloud.artifact`, and `xm_cloud.cli` unit tests against the installed package. The
+  `xm_cloud`, `xm_cloud.packaging`, and `xm_cloud.cli` unit tests against the installed package. The
   sdist is not installed on Python 3.14 (see [Building](#building)).

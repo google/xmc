@@ -15,14 +15,14 @@
 """Import-checks an installed xmanager-cloud distribution.
 
 Run it with the interpreter of a clean virtualenv that has the wheel or sdist
-installed and no `xmanager`:
+installed (together with its `xmanager>=0.9.0rc1` dependency):
 
     <venv>/bin/python sdks/python/xmanager-cloud/install_smoke_check.py
 
 It imports every generated proto module, the `xmanager_cloud.experiment_state_server`
 client/auth modules, the bundled xdash SDK, the xm_cloud modules (including
-`xm_cloud._study`, `xm_cloud.artifact`, `xm_cloud.dashboard`,
-`xm_cloud.snapshot_code`, and the CLI),
+`xm_cloud._study`, `xm_cloud.artifact`, `xm_cloud.dashboard`, `xm_cloud.executor`,
+`xm_cloud.experiment`, `xm_cloud.packaging.router`, `xm_cloud.snapshot_code`, and the CLI),
 and the xdash and xmc console scripts, requires each to load from the virtualenv
 rather than the repository, and checks that no `*_test.py` module was packaged.
 Prints a JSON summary and exits 0 on success, 1 when a check fails, and 2 when
@@ -31,7 +31,6 @@ the repository's proto or xdash sources cannot be found.
 
 from __future__ import annotations
 
-import contextlib
 import importlib
 import json
 import sys
@@ -58,11 +57,16 @@ _SDK_MODULES = (
     "xm_cloud._study",
     "xm_cloud.artifact",
     "xm_cloud.dashboard",
+    "xm_cloud.executor",
+    "xm_cloud.experiment",
+    "xm_cloud.packaging",
+    "xm_cloud.packaging.router",
     "xm_cloud.snapshot_code",
     "xm_cloud.cli",
     "xm_cloud.cli.arg_parsing",
     "xm_cloud.cli.credentials",
     "xm_cloud.cli.experiment_client",
+    "xm_cloud.cli.launch_command",
     "xm_cloud.cli.list_command",
     "xm_cloud.cli.login_command",
     "xm_cloud.cli.logout_command",
@@ -115,14 +119,25 @@ def import_failures(modules: Sequence[str], installed_root: Path) -> dict[str, s
 
 
 def environment_failures() -> dict[str, str]:
-    """Checks that xmanager is absent and every console script loads.
+    """Checks that xmanager is installed and every console script loads.
+
+    Compatibility with the minimum `xmanager` version floor (`>=0.9.0rc1`) is
+    enforced by `xmanager_cloud._version_guard` when `import_failures()` imports
+    `xmanager_cloud`.
 
     Returns:
         A mapping of check name to failure reason; empty when all pass.
     """
     failures: dict[str, str] = {}
-    with contextlib.suppress(metadata.PackageNotFoundError):
-        failures["xmanager"] = f"must not be installed, found {metadata.version('xmanager')}"
+    try:
+        installed = metadata.version("xmanager")
+    except metadata.PackageNotFoundError:
+        failures["xmanager"] = "must be installed (>=0.9.0rc1), but is missing"
+    except KeyError:
+        failures["xmanager"] = "installed distribution has no Version metadata"
+    else:
+        if not installed:
+            failures["xmanager"] = "installed distribution has empty Version metadata"
     for name in _CONSOLE_SCRIPTS:
         failures.update(console_script_failures(name))
     return failures
@@ -180,6 +195,10 @@ def version_failures() -> dict[str, str]:
         expected = metadata.version(_DISTRIBUTION)
     except metadata.PackageNotFoundError:
         return {label: f"{_DISTRIBUTION} is not installed"}
+    except KeyError:
+        return {label: f"{_DISTRIBUTION} has no Version metadata"}
+    if not expected:
+        return {label: f"{_DISTRIBUTION} has empty Version metadata"}
     try:
         module = importlib.import_module("xmanager_cloud")
     except Exception as err:

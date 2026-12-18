@@ -56,6 +56,9 @@ type ActuatorRuntimeConfig struct {
 
 	// Decides whether pods can run with host networking when requested.
 	AllowHostNetwork bool
+
+	// Kubernetes namespace containing cluster-level Component CRs (defaults to "xmc" when empty).
+	ComponentsNamespace string
 }
 
 // Priorities holds experiment and work unit priorities.

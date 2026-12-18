@@ -41,7 +41,7 @@ import (
 // seededHeartbeat repeats the observation of seeded, as recorded by seedOwnedComponent, so it
 // changes nothing.
 func seededHeartbeat(ctx context.Context, s store.Store, name string, seeded *store.ComponentRecord, src ...store.RequestSource) (*store.ComponentRecord, error) {
-	return s.UpdateObservedGeneration(ctx, name, *seeded.ObservedGeneration, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready", src...)
+	return s.UpdateObservedGeneration(ctx, name, *seeded.ObservedGeneration, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Ready", nil, src...)
 }
 
 // TestNonIntentAdoption_ResetsSourceGeneration_Parity checks on both stores that an adoption
@@ -126,7 +126,7 @@ func TestUpdateObservedGeneration_UnchangedHeartbeat_Parity(t *testing.T) {
 				})
 			}
 
-			rec, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Degraded", ownerSource)
+			rec, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, "Degraded", nil, ownerSource)
 			if err != nil {
 				t.Fatalf("UpdateObservedGeneration(changed) error = %v", err)
 			}
@@ -173,4 +173,111 @@ func readSourceTimes(ctx context.Context, t *testing.T, db dbstoretest.Rows, nam
 		t.Fatalf("query source times of %s error = %v", name, err)
 	}
 	return lastSeen, update
+}
+
+// TestUpdateObservedGeneration_ReadyTransitionsAndLifecycleClearing_Parity verifies across both
+// MemoryStore and dbstore.Store that Status.Ready tracks explicit observations (and defaults to
+// false when ready and access are omitted), preserves heartbeat idempotency, and is cleared on
+// non-enabled transitions (intent update, cascaded deactivation, completion, and soft-deletion).
+func TestUpdateObservedGeneration_ReadyTransitionsAndLifecycleClearing_Parity(t *testing.T) {
+	for _, backend := range intentStoreBackends() {
+		t.Run(backend.name, func(t *testing.T) {
+			ctx := context.Background()
+			s := backend.newStore(t)
+			const name, depName = "ready-parity-comp", "ready-parity-dep"
+			readyTrue, readyFalse := true, false
+
+			mustObserve := func(comp string, gen int64, msg string, ready *bool, wantReady bool) *store.ComponentRecord {
+				t.Helper()
+				rec, err := s.UpdateObservedGeneration(ctx, comp, gen, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, msg, ready)
+				if err != nil {
+					t.Fatalf("UpdateObservedGeneration(%s, ready=%v) error = %v", comp, ready, err)
+				}
+				if rec.Status.GetReady() != wantReady {
+					t.Fatalf("UpdateObservedGeneration(%s, ready=%v) ready = %v, want %v", comp, ready, rec.Status.GetReady(), wantReady)
+				}
+				return rec
+			}
+			mustGetNotReady := func(comp, step string) {
+				t.Helper()
+				rec, err := s.GetComponent(ctx, comp)
+				if err != nil {
+					t.Fatalf("GetComponent(%s) after %s error = %v", comp, step, err)
+				}
+				if rec.Status.GetReady() {
+					t.Errorf("%s after %s: ready = true, want false", comp, step)
+				}
+			}
+
+			rootCreated, err := s.SetComponentIntent(ctx, name, intentSpec("v1.0.0"), nil, 1)
+			if err != nil {
+				t.Fatalf("SetComponentIntent(v1) error = %v", err)
+			}
+
+			// Explicit ready=true -> false -> true -> omitted ready (resolves false) -> explicit ready=true.
+			mustObserve(name, 1, "Ready=True", &readyTrue, true)
+			mustObserve(name, 1, "Ready=False", &readyFalse, false)
+			mustObserve(name, 1, "Ready=True", &readyTrue, true)
+			mustObserve(name, 1, "Ready=True", nil, false)
+			readyRec := mustObserve(name, 1, "Ready=True", &readyTrue, true)
+
+			// Identical heartbeat keeps UpdateTime and Etag.
+			hb := mustObserve(name, 1, "Ready=True", &readyTrue, true)
+			if !hb.UpdateTime.Equal(readyRec.UpdateTime) || hb.Etag != readyRec.Etag {
+				t.Errorf("identical heartbeat changed record: got (UpdateTime=%v Etag=%q), want (%v %q)", hb.UpdateTime, hb.Etag, readyRec.UpdateTime, readyRec.Etag)
+			}
+
+			// Changed intent clears Ready.
+			pending, err := s.SetComponentIntent(ctx, name, intentSpec("v2.0.0"), nil, 2)
+			if err != nil {
+				t.Fatalf("SetComponentIntent(v2) error = %v", err)
+			}
+			if pending.State != componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION || pending.Status.GetReady() {
+				t.Errorf("after changed intent: state=%v ready=%v, want PENDING_RECONCILIATION and false", pending.State, pending.Status.GetReady())
+			}
+
+			// Re-mark root ready and add a ready dependent; cascade PrepareDeactivation clears Ready on both.
+			mustObserve(name, 2, "Ready=True", &readyTrue, true)
+			depSpec := intentSpec("v1.0.0")
+			depSpec.Dependencies = []string{name}
+			depCreated, err := s.SetComponentIntent(ctx, depName, depSpec, nil, 1)
+			if err != nil {
+				t.Fatalf("SetComponentIntent(%s) error = %v", depName, err)
+			}
+			mustObserve(depName, 1, "Ready=True", &readyTrue, true)
+
+			if _, err := s.PrepareDeactivation(ctx, name, true); err != nil {
+				t.Fatalf("PrepareDeactivation(cascade=true) error = %v", err)
+			}
+			mustGetNotReady(name, "PrepareDeactivation")
+			mustGetNotReady(depName, "cascaded PrepareDeactivation")
+
+			if err := s.CompleteDeactivation(ctx, depName, false); err != nil {
+				t.Fatalf("CompleteDeactivation(%s) error = %v", depName, err)
+			}
+			mustGetNotReady(depName, "CompleteDeactivation")
+			if err := s.CompleteDeactivation(ctx, name, false); err != nil {
+				t.Fatalf("CompleteDeactivation(%s) error = %v", name, err)
+			}
+			mustGetNotReady(name, "CompleteDeactivation")
+
+			// Re-mark both ready, then cascading ExecuteDeletion persists Status.Ready == false on DB backends.
+			mustObserve(name, 2, "Ready=True", &readyTrue, true)
+			mustObserve(depName, 1, "Ready=True", &readyTrue, true)
+			if err := s.ExecuteDeletion(ctx, name, componentspb.DeletionPolicy_DELETION_POLICY_DELETE, true); err != nil {
+				t.Fatalf("ExecuteDeletion() error = %v", err)
+			}
+			if rows, ok := s.(dbstoretest.Rows); ok {
+				for _, id := range []int64{rootCreated.ComponentID, depCreated.ComponentID} {
+					st, err := rows.StatusByID(ctx, id)
+					if err != nil {
+						t.Fatalf("StatusByID(%d) error = %v", id, err)
+					}
+					if st.GetState() != componentspb.ComponentState_COMPONENT_STATE_DELETED || st.GetReady() {
+						t.Errorf("soft-deleted component %d status = (state=%v, ready=%v), want (DELETED, false)", id, st.GetState(), st.GetReady())
+					}
+				}
+			}
+		})
+	}
 }

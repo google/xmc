@@ -14,9 +14,10 @@
 
 # Builds the xmanager-cloud sdist, then the wheel from the unpacked sdist (which
 # exercises the proto staging hooks outside the repository tree), then installs
-# each into clean virtualenvs (without xmanager) across Python 3.11-3.14 and the
-# protobuf runtime floor and ceiling, import-checks the installed package, runs
-# `xmc --help` and the xmanager_cloud, xm_cloud, and xm_cloud.cli unit tests against it.
+# each into clean virtualenvs (resolving xmanager>=0.9.0rc1) across Python
+# 3.11-3.14 and the protobuf runtime floor and ceiling, import-checks the
+# installed package, runs `xmc --help` and the xmanager_cloud, xm_cloud,
+# xm_cloud.packaging, and xm_cloud.cli unit tests against it.
 # Nothing is published.
 name: 'xmanager-cloud Package'
 
@@ -174,6 +175,7 @@ jobs:
           set -euo pipefail
           "${VENV_DIR}/bin/python" sdks/python/xmanager-cloud/install_smoke_check.py
           "${VENV_DIR}/bin/xmc" --help
+          "${VENV_DIR}/bin/xmc" launch --help
           "${VENV_DIR}/bin/xmc" login --help
           "${VENV_DIR}/bin/xmc" logout --help
           # -I keeps the source tree off sys.path so the tests import the installed package.
@@ -181,6 +183,7 @@ jobs:
             sdks/python/xmanager-cloud/src/xmanager_cloud/*_test.py \
             sdks/python/xmanager-cloud/src/xmanager_cloud/experiment_state_server/*_test.py \
             sdks/python/xmanager-cloud/src/xm_cloud/*_test.py \
+            sdks/python/xmanager-cloud/src/xm_cloud/packaging/*_test.py \
             sdks/python/xmanager-cloud/src/xm_cloud/cli/*_test.py; do
             "${VENV_DIR}/bin/python" -I "${test_file}"
           done

@@ -81,8 +81,7 @@ If you upgraded via standalone `gcluster` or direct Helm in Step 3 (rather than 
 ```bash
 helm upgrade --install --reset-then-reuse-values xmc-profile ./deploy/profiles/stable-2026a \
   -n xmc \
-  -f profile-values.yaml \
-  --wait
+  -f profile-values.yaml
 ```
 
 ### Step 5: Finalize Cutover and Verify Ingestion
@@ -146,8 +145,7 @@ To revert back to legacy umbrella ownership on XMC `<= 0.18.x` without dropping 
      --set components.ingestion-gateway.deletionPolicy=Orphan \
      --set components.ingestion-gateway.deletionProtection=false \
      --set components.redpanda.deletionProtection=false \
-     --set components.clickhouse.deletionProtection=false \
-     --wait
+     --set components.clickhouse.deletionProtection=false
    helm uninstall xmc-profile -n xmc --wait
    ```
 

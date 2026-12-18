@@ -91,9 +91,14 @@ class PresetsTest(unittest.TestCase):
 
     def test_create_vcc_comparison_dashboard_defaults(self) -> None:
         dash = create_vcc_comparison_dashboard(chart_ids=["a", "b", "c"])
-        self.assertEqual(dash.name, "dashboards/vcc_comparison")
+        self.assertEqual(dash.name, "dashboards/vcc_baseline_tune_comparison")
         self.assertEqual(dash.title, "VCC baseline tune comparison")
         self.assertEqual(len(dash.chart_ids), 3)
+
+    def test_create_vcc_comparison_dashboard_validates_explicit_dashboard_id(self) -> None:
+        for bad_id in ("", "   ", "dashboards/vcc", "a/b"):
+            with self.subTest(dashboard_id=bad_id), self.assertRaises(ValueError):
+                create_vcc_comparison_dashboard(dashboard_id=bad_id, chart_ids=["a"])
 
 
 if __name__ == "__main__":

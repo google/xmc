@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	componentspb "xmanager_cloud/api/protos/components/v1alpha1"
 	essmsgpb "xmanager_cloud/api/protos/experiment"
 	"xmanager_cloud/internal/storage"
 	"xmanager_cloud/pkg/components/store"
@@ -45,6 +46,8 @@ func Backends() []Backend {
 type Rows interface {
 	// OwnerByID returns the recorded owner of the record componentID, including a deleted record.
 	OwnerByID(ctx context.Context, componentID int64) (*store.SourceOwner, error)
+	// StatusByID returns the persisted ComponentAccessStatus of componentID, including a deleted record.
+	StatusByID(ctx context.Context, componentID int64) (*componentspb.ComponentAccessStatus, error)
 	// SetSourceLastSeenTime sets the recorded SourceLastSeenTime of the active record canonicalName.
 	SetSourceLastSeenTime(ctx context.Context, canonicalName string, seenAt time.Time) error
 	// SourceTimes returns SourceLastSeenTime and UpdateTime of the active record canonicalName.

@@ -27,6 +27,7 @@ from typing import NamedTuple, Protocol, TextIO
 
 from xm_cloud.cli import (
     arg_parsing,
+    launch_command,
     list_command,
     login_command,
     logout_command,
@@ -49,13 +50,22 @@ class SubcommandRunner(Protocol):
 
 
 class Subcommand(NamedTuple):
-    """An `xmc` subcommand: a one-line summary and the function that runs it."""
+    """An `xmc` subcommand: a one-line summary, runner, and error-boundary policy."""
 
     summary: str
     run: SubcommandRunner
+    # When True, `OSError` raised inside the subcommand (e.g., user launch script
+    # I/O or network failures) propagates with its traceback instead of being
+    # reported as a CLI stdout/stderr write failure.
+    propagate_os_error: bool = False
 
 
 SUBCOMMANDS: Mapping[str, Subcommand] = {
+    "launch": Subcommand(
+        "Launches an experiment from a Python script or Bazel binary target.",
+        launch_command.run_launch,
+        propagate_os_error=True,
+    ),
     "login": Subcommand(
         "Authenticates with an XManager on Cloud (XMC) deployment and caches the credentials.",
         login_command.run_login,
@@ -99,27 +109,44 @@ def main(
 
     Returns:
         The `_dispatch` exit code, 130 on Ctrl-C, or 1 (without a traceback) when
-        writing or flushing `out`/`err` raises `OSError`, e.g. `BrokenPipeError`.
+        writing or flushing `out`/`err` raises `OSError`, e.g. `BrokenPipeError`
+        (except during subcommands with `propagate_os_error=True`).
+
+    Raises:
+        OSError: Propagated from `_dispatch` when the selected subcommand sets
+            `propagate_os_error=True` (such as `xmc launch`).
     """
     args = list(sys.argv[1:] if argv is None else argv)
     out = sys.stdout if out is None else out
     err = sys.stderr if err is None else err
+    command = SUBCOMMANDS.get(args[0]) if args else None
+    propagate_os_error = command is not None and command.propagate_os_error
     try:
         code = _dispatch(args, out, err)
-        out.flush()  # Surface a closed pipe here, not in the interpreter's exit flush.
-        return code
     except KeyboardInterrupt:
         _write_quietly(err, "\nxmc: interrupted\n")
         return 130
     except OSError as exc:
-        try:
-            out.flush()
-        except OSError:
-            _discard_unwritten_output(out)
-        except ValueError:
-            pass
-        _write_quietly(err, f"xmc: error: cannot write output: {exc}\n")
-        return 1
+        if propagate_os_error:
+            raise
+        return _handle_output_error(out, err, exc)
+    try:
+        out.flush()  # Surface a closed pipe here, not in the interpreter's exit flush.
+        return code
+    except OSError as exc:
+        return _handle_output_error(out, err, exc)
+
+
+def _handle_output_error(out: TextIO, err: TextIO, exc: OSError) -> int:
+    """Silences buffered stdout after an output write/flush failure and logs to `err`."""
+    try:
+        out.flush()
+    except OSError:
+        _discard_unwritten_output(out)
+    except ValueError:
+        pass
+    _write_quietly(err, f"xmc: error: cannot write output: {exc}\n")
+    return 1
 
 
 def _dispatch(args: list[str], out: TextIO, err: TextIO) -> int:

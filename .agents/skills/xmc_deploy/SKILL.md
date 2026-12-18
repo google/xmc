@@ -51,7 +51,7 @@ Before running any compilation or deployment steps, verify that all necessary CL
 | :--- | :--- | :--- |
 | **`gcloud`** | `gcloud --version` | Prints Google Cloud SDK version info |
 | **`kubectl`** | `kubectl version --client` | Prints Kubernetes client version |
-| **`helm`** | `helm version` | Prints Helm client version (minimum 3.14.0) |
+| **`helm`** | `helm version` | Prints Helm client version (minimum 3.14.0; Helm v4 supported — omit `--wait` on `xmc-profile` commands) |
 | **`terraform`** | `terraform --version` | Prints Terraform version (minimum 1.12.2) |
 | **`bazel`** | `bazel --version` | Prints Bazel version |
 | **`gcluster`** | `./cluster-toolkit/gcluster --version` | Prints gcluster tool version |

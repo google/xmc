@@ -37,7 +37,8 @@ import (
 )
 
 var defaultLabels = map[string]string{
-	constants.ManagedByLabel: constants.XmcLabelValue,
+	constants.ManagedByLabel:     constants.XmcLabelValue,
+	constants.MetricsClientLabel: constants.MetricsClientLabelValue,
 }
 
 func (c *Client) k8sJobToReplicatedJob(ctx context.Context, job *esspb.KubernetesJob, jobLabels map[string]string, jobAnnotations map[string]string) jobsetv1alpha2.ReplicatedJob {
