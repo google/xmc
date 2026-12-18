@@ -49,7 +49,7 @@ def generate_runtime_config(
         or get_bool_env("SHOW_SAFETY_WARNING", False),
         "pauseSchedulingEnabled": get_bool_env("XMC_PAUSE_SCHEDULING_ENABLED", True),
         "rodResourceAvailabilityScreen": get_bool_env(
-            "XMC_ROD_RESOURCE_AVAILABILITY_SCREEN", False
+            "XMC_ROD_RESOURCE_AVAILABILITY_SCREEN", True
         ),
     }
 

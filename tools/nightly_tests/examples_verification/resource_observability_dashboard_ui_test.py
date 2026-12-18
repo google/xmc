@@ -198,7 +198,7 @@ def assert_subnav_tabs_switching(session: Session, timeout_ms: int = 15000) -> N
         print("  [✓] Verified Resource availability tab is hidden when flag is disabled")
         return
     session.page.locator(sel.AVAILABILITY_TAB_SEL).first.click()
-    session.page.wait_for_selector(sel.WIP_BANNER_SEL, timeout=timeout_ms)
+    session.page.wait_for_selector(sel.AVAILABILITY_READY_SEL, timeout=timeout_ms)
     session.take_screenshot("ui_rod_step4_resource_availability.png")
     session.page.locator(sel.SMART_FINDER_TAB_SEL).first.click()
     session.page.wait_for_selector(sel.SMART_FINDER_ROOT_SEL, timeout=timeout_ms)
