@@ -46,10 +46,10 @@ runs:
       if: steps.classify.outputs.run_backend == 'true'
       shell: bash
       # Standard ubuntu-latest runners start with ~18 GB free on / because Android SDK,
-      # .NET, GHC, and Boost consume ~28 GB. Reclaim them in parallel in the background at
-      # idle I/O priority so we do not block the critical path for 1.5-3.5 min before Bazel starts.
+      # .NET, GHC, and Boost consume ~28 GB. Reclaim them sequentially in a single background
+      # process so we do not block the critical path for 1.5-3.5 min or saturate disk IOPS.
       run: |
-        sudo bash -c 'for d in "$@"; do [[ -d "$d" ]] && ionice -c 3 nice -n 19 rm -rf "$d" & done' _ \
+        sudo bash -c 'for d in "$@"; do [[ -d "$d" ]] && ionice -c 3 nice -n 19 rm -rf "$d"; done' _ \
           /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost </dev/null >/dev/null 2>&1 &
         df -h /
 
@@ -205,11 +205,11 @@ runs:
           echo "Bazel disk cache before prune: $(du -sh "${HOME}/.cache/bazel-disk" | awk '{print $1}')"
           find "${HOME}/.cache/bazel-disk" -type f -atime +2 -delete
           max_bytes=$((12 * 1024 * 1024 * 1024))
-          total_bytes="$(du -sb "${HOME}/.cache/bazel-disk" | awk '{print $1}')"
-          if [[ "${total_bytes}" -gt "${max_bytes}" ]]; then
+          total_bytes="$(du -sb "${HOME}/.cache/bazel-disk" 2>/dev/null | awk '{print $1}')" || total_bytes=0
+          if [[ "${total_bytes:-0}" -gt "${max_bytes}" ]]; then
             find "${HOME}/.cache/bazel-disk" -type f -printf '%A@ %s %p\n' \
               | sort -n \
-              | awk -v excess="$((total_bytes - max_bytes))" '
+              | awk -v excess="$((${total_bytes:-0} - max_bytes))" '
                   excess > 0 { print $3; excess -= $2 }
                 ' \
               | xargs -r rm -f
