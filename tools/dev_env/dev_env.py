@@ -76,12 +76,14 @@ def handle_upgrade(args: argparse.Namespace) -> None:
 
 
 def handle_cleanup_gateway(args: argparse.Namespace) -> None:
-    """Handler for cleaning up orphaned Gateway forwarding rules."""
-    cfg = config.load_config(args)
+    """Handler for dead-cluster recovery of orphaned GKE Gateway LB resources."""
+    target = cleanup_gateway_rules.resolve_cleanup_target(args)
     cleanup_gateway_rules.cleanup_gateway_forwarding_rules(
-        cfg.project_id,
-        cfg.environment,
+        target.project_id,
+        target.environment,
         dry_run=getattr(args, "dry_run", False),
+        deployment_name=target.deployment_name,
+        cluster_name=target.cluster_name,
     )
 
 
@@ -372,17 +374,13 @@ def _add_cleanup_gateway_parser(subparsers: argparse._SubParsersAction) -> None:
     """Adds the 'cleanup-gateway' subcommand parser."""
     p = subparsers.add_parser(
         "cleanup-gateway",
-        help="Cleanup orphaned GKE Gateway global forwarding rules.",
-        description="Identifies and deletes stale global forwarding rules created by GKE Gateway.",
+        help="Dead-cluster recovery for orphaned GKE Gateway load balancer resources.",
+        description=(
+            "Verifies the target GKE cluster is absent, walks orphaned GCP Load Balancer "
+            "references, and deletes them in dependency order."
+        ),
     )
-    p.add_argument("-c", "--config", help="Path to deployment YAML config.")
-    p.add_argument("-p", "--project-id", help="Google Cloud project ID override.")
-    p.add_argument("-e", "--environment", help="Target environment override.")
-    p.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Print rules to be deleted without actually deleting them.",
-    )
+    cleanup_gateway_rules.add_cleanup_gateway_arguments(p)
     p.set_defaults(func=handle_cleanup_gateway)
 
 

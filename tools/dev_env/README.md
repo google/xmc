@@ -325,26 +325,29 @@ python3 tools/dev_env/dev_env.py upgrade --target gke --config ...
 
 ---
 
-#### 12. `cleanup-gateway` (Cleanup Orphaned Gateway Forwarding Rules)
-Identifies and deletes stale GCP global forwarding rules (`gkegw1-*`) left behind by the GKE Gateway controller that retain `xmc-gateway-static-ip-<environment>` and block `primary` teardown or cluster redeployment.
+#### 12. `cleanup-gateway` (Dead-Cluster GKE Gateway Load Balancer Recovery)
+Recovers from abrupt GKE cluster teardowns where `gateway/xmc-gateway` did not finish `networking.gke.io/gateway-finalizer` cleanup before the cluster was deleted. Verifies that the target GKE cluster is absent (live-cluster safety guard), walks GCP Load Balancer references from `xmc-gateway-static-ip-<environment>`, `xmc-cert-map-<environment>`, and `xmc-<deployment_name>-net`, and deletes orphaned resources in top-down dependency order (`forwarding-rules` → `target-https-proxies` / `target-http-proxies` → `url-maps` → `backend-services` → `health-checks` → zonal `k8s1-*` / `gkegw1-*` NEGs → `gkegw1-l7-*` firewall rules).
 
 ```bash
-# Preview orphaned forwarding rules without deleting them
+# Preview orphaned Gateway LB resources in deletion order without deleting them
 python3 tools/dev_env/dev_env.py cleanup-gateway \
   --config deploy/ctk_v2/xmanager-cloud-deployment.yaml \
   --dry-run
 
-# Delete orphaned forwarding rules using explicit project/environment overrides
+# Execute dead-cluster recovery using explicit project/environment/deployment overrides
 python3 tools/dev_env/dev_env.py cleanup-gateway \
   --project-id <PROJECT_ID> \
-  --environment <ENV_NAME>
+  --environment <ENV_NAME> \
+  --deployment-name <DEPLOYMENT_NAME>
 ```
 
 ##### Options
 - `--config`, `-c`: Path to deployment YAML configuration file.
 - `--project-id`, `-p`: Google Cloud project ID override.
 - `--environment`, `-e`: Target environment override.
-- `--dry-run`: Print orphaned rules that would be deleted without deleting them.
+- `--deployment-name`: Deployment name override (resolves `xmc-<deployment_name>-<environment>` cluster and `xmc-<deployment_name>-net` VPC network).
+- `--cluster-name`: Explicit GKE cluster name override for the live-cluster safety guard.
+- `--dry-run`: Preview orphaned LB resources in deletion order without deleting them.
 
 ---
 
