@@ -45,6 +45,7 @@ import {
   formatAcceleratorDisplay,
   HeadroomDisplay,
 } from './availability_formatting';
+import { AvailabilityHeadroomCellComponent } from './availability_headroom_cell/availability_headroom_cell';
 
 export type { AcceleratorCardSummary };
 
@@ -144,7 +145,7 @@ function toQuotaRow(queueName: string, cap: QueueResourceCapacity): AcceleratorQ
     freeCapacity,
     totalCapacity,
     freeCapacityWithBorrowing: headroom,
-    ...buildHeadroomDisplay(cap, freeCapacity, headroom, display.unitPlural),
+    ...buildHeadroomDisplay(cap, display.unitPlural),
   };
 }
 
@@ -178,6 +179,7 @@ function compareQuotaRows(
   selector: 'xmc-rod-resource-availability',
   standalone: true,
   imports: [
+    AvailabilityHeadroomCellComponent,
     CompactNumberPipe,
     DecimalPipe,
     ErrorBannerComponent,

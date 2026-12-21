@@ -206,23 +206,7 @@
                     row.headroomTooltip ? null : (row.freeCapacityWithBorrowing | number)
                   "
                 >
-                  <span
-                    class="headroom-cell"
-                    matTooltipClass="rod-term-tooltip"
-                    [attr.tabindex]="row.headroomTooltip ? 0 : null"
-                    [matTooltip]="row.headroomTooltip"
-                  >
-                    <span [class]="row.headroomClass">{{ row.headroomLabel }}</span>
-                    <span class="headroom-subtext" [hidden]="!row.headroomSubtext">{{
-                      row.headroomSubtext
-                    }}</span>
-                    <mat-icon
-                      aria-hidden="true"
-                      [class]="'tip-icon ' + row.headroomClass"
-                      [hidden]="!row.headroomIcon"
-                      >{{ row.headroomIcon }}</mat-icon
-                    >
-                  </span>
+                  <xmc-rod-availability-headroom-cell [headroom]="row" />
                 </td>
                 <td class="actions-col">
                   <button

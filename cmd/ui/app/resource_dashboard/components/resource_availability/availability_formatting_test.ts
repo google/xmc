@@ -109,8 +109,6 @@ describe('availability_formatting', () => {
     it('marks squeezed queues with amber warning and no plus sign even when headroom is 0', () => {
       const partialSqueeze = buildHeadroomDisplay(
         { freeCapacity: 18, freeCapacityWithBorrowing: 10 },
-        18,
-        10,
         'GPUs',
       );
       expect(partialSqueeze.headroomLabel).toBe('10 GPUs');
@@ -120,59 +118,56 @@ describe('availability_formatting', () => {
 
       const fullSqueeze = buildHeadroomDisplay(
         { freeCapacity: 8, freeCapacityWithBorrowing: 0 },
-        8,
-        0,
         'GPUs',
       );
       expect(fullSqueeze.headroomLabel).toBe('0');
       expect(fullSqueeze.headroomClass).toBe('headroom-squeezed');
       expect(fullSqueeze.headroomIcon).toBe('warning');
+      expect(fullSqueeze.headroomTooltip).toContain('Shared cohort pool depleted');
     });
 
-    it('renders total headroom with borrowable subtext and no bolt icon across borrowing, balanced, and saturated rows', () => {
+    it('renders total headroom with borrowable subtext and tooltips across borrowing, balanced, custom-unit, and saturated rows', () => {
       const borrowingOnly = buildHeadroomDisplay(
         { freeCapacity: 0, freeCapacityWithBorrowing: 8 },
-        0,
-        8,
         'GPUs',
       );
       expect(borrowingOnly.headroomLabel).toBe('8 GPUs');
       expect(borrowingOnly.headroomSubtext).toBe('(borrowable)');
       expect(borrowingOnly.headroomClass).toBe('headroom-borrowing-only');
       expect(borrowingOnly.headroomIcon).toBe('');
+      expect(borrowingOnly.headroomTooltip).toContain('Can borrow up to +8');
 
       const borrowingWithFree = buildHeadroomDisplay(
         { freeCapacity: 32, freeCapacityWithBorrowing: 48 },
-        32,
-        48,
         'GPUs',
       );
       expect(borrowingWithFree.headroomLabel).toBe('48 GPUs');
       expect(borrowingWithFree.headroomSubtext).toBe('(incl. 16 borrowable)');
       expect(borrowingWithFree.headroomClass).toBe('headroom-positive');
       expect(borrowingWithFree.headroomIcon).toBe('');
+      expect(borrowingWithFree.headroomTooltip).toContain('Can borrow up to +16');
+
+      const unitless = buildHeadroomDisplay({ freeCapacity: 6, freeCapacityWithBorrowing: 10 }, '');
+      expect(unitless.headroomLabel).toBe('10');
+      expect(unitless.headroomSubtext).toBe('(incl. 4 borrowable)');
+      expect(unitless.headroomTooltip).toContain('Can borrow up to +4');
 
       const balanced = buildHeadroomDisplay(
         { freeCapacity: 10, freeCapacityWithBorrowing: 10 },
-        10,
-        10,
         'TPUs',
       );
       expect(balanced.headroomLabel).toBe('10 TPUs');
       expect(balanced.headroomSubtext).toBe('');
       expect(balanced.headroomClass).toBe('headroom-positive');
       expect(balanced.headroomIcon).toBe('');
+      expect(balanced.headroomTooltip).toBe('');
 
-      const empty = buildHeadroomDisplay(
-        { freeCapacity: 0, freeCapacityWithBorrowing: 0 },
-        0,
-        0,
-        'GPUs',
-      );
+      const empty = buildHeadroomDisplay({ freeCapacity: 0, freeCapacityWithBorrowing: 0 }, 'GPUs');
       expect(empty.headroomLabel).toBe('0');
       expect(empty.headroomSubtext).toBe('');
       expect(empty.headroomClass).toBe('headroom-empty');
       expect(empty.headroomIcon).toBe('');
+      expect(empty.headroomTooltip).toBe('');
     });
   });
 
