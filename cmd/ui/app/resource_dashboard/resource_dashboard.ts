@@ -264,6 +264,9 @@ export class ResourceDashboard implements OnInit, OnDestroy {
   }
 
   protected onTabChange(tab: DashboardTab) {
+    if (tab === this.activeTab()) {
+      return;
+    }
     if (tab === TAB_RESOURCE_AVAILABILITY && !this.isResourceAvailabilityEnabled) {
       return;
     }

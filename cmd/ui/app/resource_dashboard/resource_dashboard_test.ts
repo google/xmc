@@ -525,6 +525,11 @@ describe('ResourceDashboard Container', () => {
     const bar = (await (await dashboard.getQueueJobsTable())!.getUserAllocationBar())!;
     expect(await bar.getChipTexts()).toEqual(['alice@example.com 32 running GPUs']);
 
+    // Clicking the already-active tab is a no-op and keeps the saturated queue pinned.
+    await tabsHarness.clickTab(0);
+    await flush();
+    expect(await restoredQueueList.getQueueCardCount()).toBe(1);
+
     // Editing the finder unpins the saturated queue so normal amount filtering resumes.
     await restoredFinder.setAmountValue('2');
     await flush();
