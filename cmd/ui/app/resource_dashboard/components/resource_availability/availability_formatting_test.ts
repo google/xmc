@@ -20,10 +20,12 @@ describe('availability_formatting', () => {
       expect(formatAcceleratorDisplay('nvidia.com/gpu: nvidia-tesla-h100')).toEqual({
         title: 'NVIDIA Tesla H100',
         subtitle: 'nvidia.com/gpu: nvidia-tesla-h100',
+        unitPlural: 'GPUs',
       });
       expect(formatAcceleratorDisplay('nvidia.com/gpu: nvidia-a100-80gb')).toEqual({
         title: 'NVIDIA A100 80GB',
         subtitle: 'nvidia.com/gpu: nvidia-a100-80gb',
+        unitPlural: 'GPUs',
       });
       expect(formatAcceleratorDisplay('nvidia.com/gpu: nvidia-l4').title).toBe('NVIDIA L4');
       expect(formatAcceleratorDisplay('nvidia.com/gpu: nvidia-v100').title).toBe('NVIDIA V100');
@@ -45,6 +47,7 @@ describe('availability_formatting', () => {
       expect(formatAcceleratorDisplay('nvidia.com/gpu')).toEqual({
         title: 'NVIDIA GPU',
         subtitle: 'nvidia.com/gpu',
+        unitPlural: 'GPUs',
       });
       expect(formatAcceleratorDisplay('google.com/tpu').title).toBe('TPU');
     });
@@ -53,12 +56,25 @@ describe('availability_formatting', () => {
       expect(formatAcceleratorDisplay('custom-accel')).toEqual({
         title: 'Custom Accel',
         subtitle: 'custom-accel',
+        unitPlural: '',
       });
-      expect(formatAcceleratorDisplay('')).toEqual({ title: '', subtitle: '' });
-      expect(formatAcceleratorDisplay('   ')).toEqual({ title: '', subtitle: '' });
-      expect(formatAcceleratorDisplay('TPU')).toEqual({ title: 'TPU', subtitle: '' });
-      expect(formatAcceleratorDisplay('GPU')).toEqual({ title: 'GPU', subtitle: '' });
-      expect(formatAcceleratorDisplay('X100')).toEqual({ title: 'X100', subtitle: '' });
+      expect(formatAcceleratorDisplay('')).toEqual({ title: '', subtitle: '', unitPlural: '' });
+      expect(formatAcceleratorDisplay('   ')).toEqual({ title: '', subtitle: '', unitPlural: '' });
+      expect(formatAcceleratorDisplay('TPU')).toEqual({
+        title: 'TPU',
+        subtitle: '',
+        unitPlural: 'TPUs',
+      });
+      expect(formatAcceleratorDisplay('GPU')).toEqual({
+        title: 'GPU',
+        subtitle: '',
+        unitPlural: 'GPUs',
+      });
+      expect(formatAcceleratorDisplay('X100')).toEqual({
+        title: 'X100',
+        subtitle: '',
+        unitPlural: '',
+      });
       expect(formatAcceleratorDisplay('amd.com/gpu: ').title).toBe('GPU');
       expect(formatAcceleratorDisplay('habana.ai/gaudi: ').title).toBe('HABANA');
       expect(formatAcceleratorDisplay('k8s.io/gpu').title).toBe('GPU');
