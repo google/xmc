@@ -542,3 +542,43 @@ Read-only volumeMount exposing the projected custom PostgreSQL CA bundle at /etc
   readOnly: true
 {{- end -}}
 {{- end -}}
+
+{{/*
+Returns "true" when VerticalPodAutoscaler resources should be rendered (vpa.enabled is true or
+unset/null/non-map), and "false" when explicitly disabled.
+*/}}
+{{- define "xmanager-cloud.vpaEnabled" -}}
+{{- $vpa := ternary .Values.vpa (dict) (kindIs "map" .Values.vpa) -}}
+{{- $raw := true -}}
+{{- if and (hasKey $vpa "enabled") (not (kindIs "invalid" $vpa.enabled)) -}}
+{{- $raw = $vpa.enabled -}}
+{{- end -}}
+{{- if eq (include "xmanager-cloud.authFlagEnabled" $raw) "true" -}}true{{- else -}}false{{- end -}}
+{{- end -}}
+
+{{/*
+Returns "true" when gateway.enabled is true or unset/null/non-map, and "false" when explicitly
+disabled. Safely handles nil or scalar overrides of gateway.
+*/}}
+{{- define "xmanager-cloud.gatewayEnabled" -}}
+{{- $gw := ternary .Values.gateway (dict) (kindIs "map" .Values.gateway) -}}
+{{- $raw := true -}}
+{{- if and (hasKey $gw "enabled") (not (kindIs "invalid" $gw.enabled)) -}}
+{{- $raw = $gw.enabled -}}
+{{- end -}}
+{{- if eq (include "xmanager-cloud.authFlagEnabled" $raw) "true" -}}true{{- else -}}false{{- end -}}
+{{- end -}}
+
+{{/*
+Returns "true" when GKE-specific Gateway resources (such as HealthCheckPolicy) should be rendered
+(gateway.gke.enabled is true or unset/null/non-map), and "false" when explicitly disabled.
+*/}}
+{{- define "xmanager-cloud.gatewayGkeEnabled" -}}
+{{- $gw := ternary .Values.gateway (dict) (kindIs "map" .Values.gateway) -}}
+{{- $gke := ternary $gw.gke (dict) (kindIs "map" $gw.gke) -}}
+{{- $raw := true -}}
+{{- if and (hasKey $gke "enabled") (not (kindIs "invalid" $gke.enabled)) -}}
+{{- $raw = $gke.enabled -}}
+{{- end -}}
+{{- if eq (include "xmanager-cloud.authFlagEnabled" $raw) "true" -}}true{{- else -}}false{{- end -}}
+{{- end -}}

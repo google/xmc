@@ -156,6 +156,24 @@ class RenderTemplateTest(unittest.TestCase):
 
         self.assertIn("templates/does-not-exist.yaml", str(raised.exception))
 
+    def test_render_chart_forwards_string_values_as_strings(self) -> None:
+        """string_values uses --set-string so boolean-like text stays a string type."""
+        with tempfile.TemporaryDirectory() as chart_dir:
+            with open(os.path.join(chart_dir, "Chart.yaml"), "w", encoding="utf-8") as chart:
+                chart.write("apiVersion: v2\nname: probe-string\nversion: 0.1.0\n")
+            template = os.path.join(chart_dir, "templates", "probe.yaml")
+            os.makedirs(os.path.dirname(template))
+            with open(template, "w", encoding="utf-8") as probe:
+                probe.write(
+                    "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: probe\ndata:\n"
+                    "  kind: {{ kindOf .Values.flag }}\n  val: {{ .Values.flag | quote }}\n"
+                )
+
+            manifests = render_chart({}, chart_dir=chart_dir, string_values={"flag": "false"})
+
+        self.assertIn("kind: string", manifests)
+        self.assertIn('val: "false"', manifests)
+
 
 class ProbeSettingsTest(unittest.TestCase):
     """Covers the probe block parser shared by deployment probe suites."""
