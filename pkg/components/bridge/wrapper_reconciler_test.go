@@ -17,7 +17,12 @@ package bridge
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"reflect"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -395,7 +400,7 @@ func TestVerifyEndpointHealth(t *testing.T) {
 			name:     "unhealthy with message",
 			endpoint: endpoint,
 			prober:   &mockProber{probeRes: &healthprobe.HealthProbeResult{Message: "HTTP 503 (unhealthy status)"}},
-			want:     verdict{Reason: "ProbeUnhealthy", Message: "HTTP 503 (unhealthy status)"},
+			want:     verdict{Reason: "ProbeUnhealthy", Message: "Health probe unhealthy for http://svc.xmc:8080: HTTP 503 (unhealthy status)"},
 		},
 	}
 	for _, tt := range tests {
@@ -493,5 +498,225 @@ func TestResolveOperatorlessEndpointAndIPv6(t *testing.T) {
 	}
 	if got := healthprobe.ResolveConnectionEndpoint(params); got != "clickhouse.xmc-metrics.svc.cluster.local:9000" {
 		t.Errorf("ResolveConnectionEndpoint() = %q, want clickhouse.xmc-metrics.svc.cluster.local:9000", got)
+	}
+}
+
+func TestReconcile_MLflowHTTPServerHealthAndAccess(t *testing.T) {
+	var statusCode atomic.Int32
+	statusCode.Store(http.StatusOK)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch code := int(statusCode.Load()); {
+		case r.URL.Path == "/login":
+			// Target of the 302 below: a probe that followed the redirect would see 200 OK.
+			w.WriteHeader(http.StatusOK)
+		case r.URL.Path != "/health":
+			http.NotFound(w, r)
+		case code == http.StatusFound:
+			http.Redirect(w, r, "/login", http.StatusFound)
+		default:
+			w.WriteHeader(code)
+		}
+	}))
+	defer srv.Close()
+
+	bp := healthprobe.NewBridgeProber(nil, healthprobe.NewNetworkHealthProber(), time.Second)
+	r, err := NewReconciler(&mockCMS{}, bp, nil)
+	if err != nil {
+		t.Fatalf("NewReconciler() error = %v", err)
+	}
+
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("url.Parse(%q) error = %v", srv.URL, err)
+	}
+
+	in := ReconcileComponentInput{
+		Namespace: "xmc", Name: "mlflow", Generation: 1, Enabled: true,
+		Spec: &componentspb.ComponentSpec{
+			Type: componentspb.ComponentType_COMPONENT_TYPE_CUSTOM_3P_WRAPPER,
+			Parameters: map[string]string{
+				"endpoint":            srv.URL,
+				"healthCheckEndpoint": srv.URL + "/health",
+				"secretName":          "mlflow-creds",
+				"secretTokenKey":      "token",
+			},
+		},
+	}
+
+	t.Run("Ready while /health answers 2xx and publishes generic access metadata", func(t *testing.T) {
+		statusCode.Store(http.StatusOK)
+		res, err := r.ReconcileComponent(context.Background(), in)
+		if err != nil {
+			t.Fatalf("ReconcileComponent() error = %v", err)
+		}
+		if res.State != componentspb.ComponentState_COMPONENT_STATE_ENABLED {
+			t.Errorf("State = %v, want COMPONENT_STATE_ENABLED", res.State)
+		}
+		ready := findCondition(res.Conditions, ConditionTypeReady)
+		if ready == nil || ready.Status != ConditionStatusTrue {
+			t.Fatalf("Ready condition = %+v, want True", ready)
+		}
+		wantEnv := map[string]string{
+			"ENDPOINT":    srv.URL,
+			"HOST":        u.Hostname(),
+			"PORT":        u.Port(),
+			"SCHEME":      "http",
+			"SECRET_NAME": "mlflow-creds",
+		}
+		if diff := cmp.Diff(wantEnv, res.Access.EnvVars); diff != "" {
+			t.Errorf("Access.EnvVars mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("not Ready with probed address when /health redirects to a 200 OK login page", func(t *testing.T) {
+		statusCode.Store(http.StatusFound)
+		res, err := r.ReconcileComponent(context.Background(), in)
+		if err != nil {
+			t.Fatalf("ReconcileComponent() error = %v", err)
+		}
+		if res.State != componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION {
+			t.Errorf("State = %v, want COMPONENT_STATE_PENDING_RECONCILIATION", res.State)
+		}
+		ready := findCondition(res.Conditions, ConditionTypeReady)
+		wantAddr := srv.URL + "/health"
+		if ready == nil || ready.Status != ConditionStatusFalse || !strings.Contains(ready.Message, wantAddr) {
+			t.Errorf("Ready condition = %+v, want False with message naming %q", ready, wantAddr)
+		}
+	})
+
+	t.Run("not Ready with probed address when /health returns non-2xx", func(t *testing.T) {
+		statusCode.Store(http.StatusServiceUnavailable)
+		res, err := r.ReconcileComponent(context.Background(), in)
+		if err != nil {
+			t.Fatalf("ReconcileComponent() error = %v", err)
+		}
+		if res.State != componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION {
+			t.Errorf("State = %v, want COMPONENT_STATE_PENDING_RECONCILIATION", res.State)
+		}
+		ready := findCondition(res.Conditions, ConditionTypeReady)
+		wantAddr := srv.URL + "/health"
+		if ready == nil || ready.Status != ConditionStatusFalse || !strings.Contains(ready.Message, wantAddr) {
+			t.Errorf("Ready condition = %+v, want False with message naming %q", ready, wantAddr)
+		}
+	})
+
+	t.Run("not Ready with probed address when server is unreachable", func(t *testing.T) {
+		srv.Close()
+		res, err := r.ReconcileComponent(context.Background(), in)
+		if err != nil {
+			t.Fatalf("ReconcileComponent() error = %v", err)
+		}
+		if res.State != componentspb.ComponentState_COMPONENT_STATE_PENDING_RECONCILIATION {
+			t.Errorf("State = %v, want COMPONENT_STATE_PENDING_RECONCILIATION", res.State)
+		}
+		ready := findCondition(res.Conditions, ConditionTypeReady)
+		wantAddr := srv.URL + "/health"
+		if ready == nil || ready.Status != ConditionStatusFalse || !strings.Contains(ready.Message, wantAddr) {
+			t.Errorf("Ready condition = %+v, want False with message naming %q", ready, wantAddr)
+		}
+	})
+}
+
+func TestVerifyEndpointHealth_SanitizesCredentials(t *testing.T) {
+	const (
+		secretPass  = "s3cr3t-pass"
+		secretToken = "tok-999"
+	)
+	rawURL := "https://admin:" + secretPass + "@mlflow.example.com:5000/health?token=" + secretToken + "#frag"
+	unparseable := "https://admin:" + secretPass + "@bad host\x7f?token=" + secretToken
+	// A closed loopback port refuses the connection, so the real prober fails in the transport.
+	closed := httptest.NewServer(http.NotFoundHandler())
+	unreachableURL := closed.URL
+	closed.Close()
+	networkProber := healthprobe.NewBridgeProber(nil, healthprobe.NewNetworkHealthProber(), time.Second)
+
+	tests := []struct {
+		name     string
+		endpoint string
+		prober   healthprobe.StatusDetectorHealthProber
+		wantSub  string
+	}{
+		{
+			name:     "nil probe result strips userinfo query and fragment",
+			endpoint: rawURL,
+			prober:   &mockProber{hasProbeRes: true},
+			wantSub:  "https://mlflow.example.com:5000/health",
+		},
+		{
+			name:     "probe error strips userinfo query and fragment",
+			endpoint: rawURL,
+			prober:   &mockProber{probeErr: errors.New("dial failed")},
+			wantSub:  "https://mlflow.example.com:5000/health",
+		},
+		{
+			name:     "unhealthy without message strips userinfo query and fragment",
+			endpoint: rawURL,
+			prober:   &mockProber{probeRes: &healthprobe.HealthProbeResult{}},
+			wantSub:  "https://mlflow.example.com:5000/health",
+		},
+		{
+			name:     "unhealthy with message strips userinfo query and fragment",
+			endpoint: rawURL,
+			prober:   &mockProber{probeRes: &healthprobe.HealthProbeResult{Message: "HTTP 503 (unhealthy status)"}},
+			wantSub:  "https://mlflow.example.com:5000/health",
+		},
+		{
+			name:     "unparseable endpoint with credentials redacts completely",
+			endpoint: unparseable,
+			prober:   &mockProber{probeRes: &healthprobe.HealthProbeResult{}},
+			wantSub:  "<redacted>",
+		},
+		{
+			name:     "network prober rejects malformed URL with userinfo without quoting it",
+			endpoint: "https://admin:" + secretPass + "@mlflow.example.com:not-a-port/health?token=" + secretToken,
+			prober:   networkProber,
+			wantSub:  "Health probe failed for <redacted>: invalid probe URL",
+		},
+		{
+			name:     "network prober reports unreachable URL without its query token",
+			endpoint: unreachableURL + "/health?token=" + secretToken,
+			prober:   networkProber,
+			wantSub:  "Health probe unhealthy for " + unreachableURL + "/health: HTTP probe failed: dial tcp ",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &Reconciler{prober: tt.prober}
+			ok, _, msg := r.verifyEndpointHealth(context.Background(), tt.endpoint)
+			if ok {
+				t.Fatal("expected unhealthy verdict")
+			}
+			if strings.Contains(msg, secretPass) || strings.Contains(msg, secretToken) || strings.Contains(msg, "token=") {
+				t.Errorf("message leaked credentials: %q", msg)
+			}
+			if !strings.Contains(msg, tt.wantSub) {
+				t.Errorf("message = %q, want substring %q", msg, tt.wantSub)
+			}
+		})
+	}
+}
+
+func TestSanitizeEndpointForMessage(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "empty", raw: "", want: ""},
+		{name: "trims surrounding whitespace", raw: "  https://mlflow.example.com:5000/health\n", want: "https://mlflow.example.com:5000/health"},
+		{name: "strips userinfo query and fragment", raw: "https://admin:pw@mlflow.example.com/health?token=t#frag", want: "https://mlflow.example.com/health"},
+		{name: "drops a bare trailing question mark", raw: "https://mlflow.example.com/health?", want: "https://mlflow.example.com/health"},
+		{name: "keeps host and port", raw: "mlflow.example.com:5000", want: "mlflow.example.com:5000"},
+		{name: "redacts host and port with userinfo", raw: "admin:pw@db.example.com:5432", want: "<redacted>"},
+		{name: "redacts host and port with fragment", raw: "db.example.com:5432#access_token=t", want: "<redacted>"},
+		{name: "redacts unparseable URL with fragment", raw: "https://bad host\x7f#access_token=t", want: "<redacted>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := sanitizeEndpointForMessage(tt.raw); got != tt.want {
+				t.Errorf("sanitizeEndpointForMessage(%q) = %q, want %q", tt.raw, got, tt.want)
+			}
+		})
 	}
 }
