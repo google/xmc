@@ -632,13 +632,7 @@ class DevEnvCliTest(unittest.TestCase):
         )
 
     @patch("tools.dev_env.cleanup_gateway_rules.cleanup_gateway_forwarding_rules")
-    @patch(
-        "tools.dev_env.config.load_config",
-        return_value=LocalDevConfig(project_id="my-proj", environment="staging"),
-    )
-    def test_cleanup_gateway_action(
-        self, mock_load_config: MagicMock, mock_cleanup: MagicMock
-    ) -> None:
+    def test_cleanup_gateway_action(self, mock_cleanup: MagicMock) -> None:
         """Verifies 'dev_env cleanup-gateway' resolves target and calls domain cleanup."""
         args = self.parser.parse_args(
             [
@@ -655,7 +649,6 @@ class DevEnvCliTest(unittest.TestCase):
             ]
         )
         args.func(args)
-        mock_load_config.assert_called_once_with(args)
         mock_cleanup.assert_called_once_with(
             "my-proj",
             "staging",

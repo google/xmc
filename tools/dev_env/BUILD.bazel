@@ -118,7 +118,6 @@ py_library(
     srcs = ["cleanup_gateway_rules.py"],
     imports = ["../.."],
     deps = [
-        ":config_lib",
         "//tools/common:tool_utils",
     ],
 )
@@ -129,7 +128,6 @@ py_test(
     imports = ["../.."],
     deps = [
         ":cleanup_gateway_rules_lib",
-        ":config_lib",
         "//tools/common:tool_utils",
     ],
 )

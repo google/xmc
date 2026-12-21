@@ -27,7 +27,6 @@ from unittest.mock import MagicMock, patch
 
 from tools.dev_env import cleanup_gateway_rules
 from tools.dev_env.cleanup_gateway_rules import CleanupTarget, GatewayCleanupPlan
-from tools.dev_env.config import LocalDevConfig
 
 
 def _proc(stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
@@ -48,14 +47,27 @@ class VerifyClusterAbsentTest(unittest.TestCase):
     """Tests for the live-cluster safety guard."""
 
     @patch("tools.dev_env.cleanup_gateway_rules.run_command")
-    def test_allows_cleanup_when_only_unrelated_clusters_exist(self, mock_run: MagicMock) -> None:
+    def test_allows_cleanup_and_returns_live_networks(self, mock_run: MagicMock) -> None:
         mock_run.return_value = _json_proc(
             [
-                {"name": "xmc-other-staging", "location": "us-central1", "status": "RUNNING"},
-                {"name": "unrelated-dev", "location": "us-central1", "status": "RUNNING"},
+                {
+                    "name": "xmc-other-staging",
+                    "location": "us-central1",
+                    "status": "RUNNING",
+                    "network": "xmc-shared-net",
+                },
+                {
+                    "name": "unrelated-dev",
+                    "location": "us-central1",
+                    "status": "RUNNING",
+                    "networkConfig": {"network": "projects/p/global/networks/vpc-2"},
+                },
             ]
         )
-        cleanup_gateway_rules.verify_cluster_absent("my-proj", "dev", deployment_name="my-deploy")
+        live_nets = cleanup_gateway_rules.verify_cluster_absent(
+            "my-proj", "dev", deployment_name="my-deploy"
+        )
+        self.assertEqual(live_nets, {"xmc-shared-net", "vpc-2"})
 
     @patch("tools.dev_env.cleanup_gateway_rules.run_command")
     def test_blocks_when_deployment_cluster_exists(self, mock_run: MagicMock) -> None:
@@ -328,6 +340,95 @@ class DiscoverOrphanedGatewayPlanTest(unittest.TestCase):
         self.assertTrue(plan.is_empty)
 
     @patch("tools.dev_env.cleanup_gateway_rules.run_command")
+    def test_shared_vpc_skips_network_wide_neg_and_firewall_sweep(
+        self, mock_run: MagicMock
+    ) -> None:
+        responses: list[tuple[str, subprocess.CompletedProcess[str]]] = [
+            ("addresses describe", _proc("34.120.1.2\n")),
+            (
+                "forwarding-rules list",
+                _json_proc(
+                    [
+                        {
+                            "name": "gkegw1-h123-https",
+                            "target": "https://compute.googleapis.com/compute/v1/projects/p/global/targetHttpsProxies/gkegw1-h123-proxy",
+                        }
+                    ]
+                ),
+            ),
+            (
+                "target-https-proxies list",
+                _json_proc(
+                    [
+                        {
+                            "name": "gkegw1-h123-proxy",
+                            "urlMap": "https://compute.googleapis.com/compute/v1/projects/p/global/urlMaps/gkegw1-h123-um",
+                        }
+                    ]
+                ),
+            ),
+            (
+                "url-maps describe gkegw1-h123-um",
+                _json_proc(
+                    {
+                        "defaultService": "https://compute.googleapis.com/compute/v1/projects/p/global/backendServices/gkegw1-h123-bs"
+                    }
+                ),
+            ),
+            (
+                "backend-services describe gkegw1-h123-bs",
+                _json_proc(
+                    {
+                        "backends": [
+                            {
+                                "group": "https://compute.googleapis.com/compute/v1/projects/p/zones/us-central1-a/networkEndpointGroups/k8s1-dead-neg"
+                            }
+                        ]
+                    }
+                ),
+            ),
+            (
+                "network-endpoint-groups describe k8s1-dead-neg",
+                _json_proc(
+                    {
+                        "network": "https://compute.googleapis.com/compute/v1/projects/p/global/networks/shared-vpc"
+                    }
+                ),
+            ),
+            (
+                "firewall-rules list",
+                _json_proc(
+                    [
+                        {
+                            "name": "gkegw1-l7-h123-all",
+                            "network": "https://compute.googleapis.com/compute/v1/projects/p/global/networks/shared-vpc",
+                        },
+                        {
+                            "name": "gkegw1-l7-sibling-live",
+                            "network": "https://compute.googleapis.com/compute/v1/projects/p/global/networks/shared-vpc",
+                        },
+                    ]
+                ),
+            ),
+        ]
+
+        def fake_gcloud(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            joined = " ".join(cmd)
+            if "network-endpoint-groups list" in joined:
+                raise AssertionError("Should not sweep all NEGs on a shared VPC")
+            for pattern, resp in responses:
+                if pattern in joined:
+                    return resp
+            raise AssertionError(f"Unexpected command: {joined}")
+
+        mock_run.side_effect = fake_gcloud
+        plan = cleanup_gateway_rules.discover_orphaned_gateway_plan(
+            "p", "dev", live_cluster_networks={"shared-vpc"}
+        )
+        self.assertEqual(plan.zonal_negs, (("us-central1-a", "k8s1-dead-neg"),))
+        self.assertEqual(plan.firewall_rules, ("gkegw1-l7-h123-all",))
+
+    @patch("tools.dev_env.cleanup_gateway_rules.run_command")
     def test_invalid_json_shapes_raise_runtime_error(self, mock_run: MagicMock) -> None:
         mock_run.return_value = _json_proc({"not": "a-list"})
         with self.assertRaisesRegex(RuntimeError, "expected a JSON list"):
@@ -403,7 +504,7 @@ class ExecuteAndOrchestrateCleanupTest(unittest.TestCase):
 
     @patch("tools.dev_env.cleanup_gateway_rules.execute_cleanup_plan")
     @patch("tools.dev_env.cleanup_gateway_rules.discover_orphaned_gateway_plan")
-    @patch("tools.dev_env.cleanup_gateway_rules.verify_cluster_absent")
+    @patch("tools.dev_env.cleanup_gateway_rules.verify_cluster_absent", return_value={"live-net"})
     def test_orchestrator_runs_guard_before_discovery_and_execution(
         self,
         mock_guard: MagicMock,
@@ -417,7 +518,9 @@ class ExecuteAndOrchestrateCleanupTest(unittest.TestCase):
         mock_guard.assert_called_once_with(
             "my-proj", "dev", deployment_name="dep1", cluster_name="cl1"
         )
-        mock_discover.assert_called_once_with("my-proj", "dev", deployment_name="dep1")
+        mock_discover.assert_called_once_with(
+            "my-proj", "dev", deployment_name="dep1", live_cluster_networks={"live-net"}
+        )
         mock_execute.assert_not_called()
 
         plan = self._sample_plan()
@@ -427,7 +530,7 @@ class ExecuteAndOrchestrateCleanupTest(unittest.TestCase):
         )
         mock_execute.assert_called_once_with("my-proj", plan, dry_run=True)
 
-    def test_resolve_cleanup_target_reads_yaml_and_cli_overrides(self) -> None:
+    def test_resolve_cleanup_target_reads_explicit_yaml_and_cli_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg_file = Path(tmpdir) / "deploy.yaml"
             cfg_file.write_text(
@@ -441,9 +544,7 @@ class ExecuteAndOrchestrateCleanupTest(unittest.TestCase):
                 deployment_name=None,
                 cluster_name=None,
             )
-            with patch.dict(os.environ, {}, clear=False):
-                os.environ.pop("DEPLOYMENT_NAME", None)
-                os.environ.pop("CLUSTER_NAME", None)
+            with patch.dict(os.environ, {}, clear=True):
                 target = cleanup_gateway_rules.resolve_cleanup_target(args)
             self.assertEqual(
                 target,
@@ -455,25 +556,79 @@ class ExecuteAndOrchestrateCleanupTest(unittest.TestCase):
                 ),
             )
 
+    def test_resolve_cleanup_target_omits_local_auto_discovery_and_fails_closed(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            # Explicit -p/-e/--deployment-name must NOT pick up deploy/local/xmanager-cloud-local.yaml.
+            args = argparse.Namespace(
+                config=None,
+                project_id="prod-proj",
+                environment="staging",
+                deployment_name="my-dep",
+                cluster_name=None,
+            )
+            target = cleanup_gateway_rules.resolve_cleanup_target(args)
+            self.assertEqual(
+                target,
+                CleanupTarget(
+                    project_id="prod-proj",
+                    environment="staging",
+                    deployment_name="my-dep",
+                    cluster_name="",
+                ),
+            )
+
+            # Missing environment must fail closed instead of defaulting to 'dev'.
+            with self.assertRaisesRegex(ValueError, "Missing required 'environment'"):
+                cleanup_gateway_rules.resolve_cleanup_target(
+                    argparse.Namespace(
+                        config=None,
+                        project_id="prod-proj",
+                        environment=None,
+                        deployment_name=None,
+                        cluster_name=None,
+                    )
+                )
+
+            # Missing project_id must fail closed.
+            with self.assertRaisesRegex(ValueError, "Missing required 'project_id'"):
+                cleanup_gateway_rules.resolve_cleanup_target(
+                    argparse.Namespace(
+                        config=None,
+                        project_id=None,
+                        environment="staging",
+                        deployment_name=None,
+                        cluster_name=None,
+                    )
+                )
+
+            # Missing explicit -c config file must fail closed.
+            with self.assertRaisesRegex(FileNotFoundError, "Configuration file not found"):
+                cleanup_gateway_rules.resolve_cleanup_target(
+                    argparse.Namespace(
+                        config="/nonexistent/path/deploy.yaml",
+                        project_id="prod-proj",
+                        environment="staging",
+                        deployment_name=None,
+                        cluster_name=None,
+                    )
+                )
+
     @patch("tools.dev_env.cleanup_gateway_rules.cleanup_gateway_forwarding_rules")
-    @patch("tools.dev_env.cleanup_gateway_rules.config.load_config")
-    def test_main_passes_resolved_target_fields(
-        self, mock_load_config: MagicMock, mock_cleanup: MagicMock
-    ) -> None:
-        mock_load_config.return_value = LocalDevConfig(project_id="p1", environment="staging")
-        cleanup_gateway_rules.main(
-            [
-                "-p",
-                "p1",
-                "-e",
-                "staging",
-                "--deployment-name",
-                "dep-x",
-                "--cluster-name",
-                "gke-x",
-                "--dry-run",
-            ]
-        )
+    def test_main_passes_resolved_target_fields(self, mock_cleanup: MagicMock) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            cleanup_gateway_rules.main(
+                [
+                    "-p",
+                    "p1",
+                    "-e",
+                    "staging",
+                    "--deployment-name",
+                    "dep-x",
+                    "--cluster-name",
+                    "gke-x",
+                    "--dry-run",
+                ]
+            )
         mock_cleanup.assert_called_once_with(
             "p1",
             "staging",

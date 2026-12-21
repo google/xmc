@@ -36,7 +36,6 @@ from tools.common.tool_utils import (  # noqa: E402
     parse_yaml_vars,
     run_command,
 )
-from tools.dev_env import config  # noqa: E402
 
 _T = TypeVar("_T")
 _GKEGW_PREFIX = "gkegw1-"
@@ -197,18 +196,33 @@ def _matches_target_cluster(
     )
 
 
+def _cluster_network_name(cluster: dict[str, Any]) -> str:
+    net_cfg = cluster.get("networkConfig")
+    if isinstance(net_cfg, dict) and (
+        extracted := _extract_named_ref(net_cfg.get("network"), "/networks/", prefixes=())
+    ):
+        return extracted
+    raw = cluster.get("network")
+    if isinstance(raw, str):
+        if "/networks/" in raw:
+            return _extract_named_ref(raw, "/networks/", prefixes=()) or ""
+        return raw.strip()
+    return ""
+
+
 def verify_cluster_absent(
     project_id: str,
     environment: str,
     *,
     deployment_name: str = "",
     cluster_name: str = "",
-) -> None:
-    """Fails closed if the target GKE cluster still exists in the GCP project."""
+) -> set[str]:
+    """Fails closed if the target GKE cluster exists; returns networks of other live clusters."""
     cmd = ["gcloud", "container", "clusters", "list", f"--project={project_id}", "--format=json"]
     clusters = _require_json_list(
         _run_gcloud_json(cmd, f"list GKE clusters in project '{project_id}'"), "clusters"
     )
+    live_networks: set[str] = set()
     for cluster in clusters:
         name = cluster.get("name")
         if isinstance(name, str) and _matches_target_cluster(
@@ -221,6 +235,9 @@ def verify_cluster_absent(
                 "Delete 'gateway/xmc-gateway' via kubectl before tearing down the cluster, "
                 "or wait for GKE cluster deletion to finish first."
             )
+        if net := _cluster_network_name(cluster):
+            live_networks.add(net)
+    return live_networks
 
 
 def get_static_ip(project_id: str, environment: str) -> str | None:
@@ -398,7 +415,11 @@ def _discover_gateway_firewalls(
 
 
 def discover_orphaned_gateway_plan(
-    project_id: str, environment: str, *, deployment_name: str = ""
+    project_id: str,
+    environment: str,
+    *,
+    deployment_name: str = "",
+    live_cluster_networks: set[str] | None = None,
 ) -> GatewayCleanupPlan:
     """Walks GCP Load Balancer references to build an ordered cleanup plan."""
     ip_address = get_static_ip(project_id, environment)
@@ -417,6 +438,19 @@ def discover_orphaned_gateway_plan(
         if deployment_name
         else (_resolve_network_from_neg(project_id, negs[0]) if negs else "")
     )
+    is_shared_vpc = bool(
+        resolved_net and live_cluster_networks and resolved_net in live_cluster_networks
+    )
+    if is_shared_vpc:
+        print(
+            f"Skipping VPC-wide NEG/firewall sweep on shared network '{resolved_net}' "
+            "(used by other live GKE cluster(s))."
+        )
+        final_negs = _dedupe(negs)
+        final_firewalls = _discover_gateway_firewalls(project_id, "", gw_hashes)
+    else:
+        final_negs = _discover_network_negs(project_id, resolved_net, negs)
+        final_firewalls = _discover_gateway_firewalls(project_id, resolved_net, gw_hashes)
     return GatewayCleanupPlan(
         forwarding_rules=tuple(fwd_rules),
         target_https_proxies=tuple(https_proxies),
@@ -424,8 +458,8 @@ def discover_orphaned_gateway_plan(
         url_maps=tuple(url_maps),
         backend_services=tuple(backends),
         health_checks=tuple(health_checks),
-        zonal_negs=tuple(_discover_network_negs(project_id, resolved_net, negs)),
-        firewall_rules=tuple(_discover_gateway_firewalls(project_id, resolved_net, gw_hashes)),
+        zonal_negs=tuple(final_negs),
+        firewall_rules=tuple(final_firewalls),
     )
 
 
@@ -490,11 +524,16 @@ def cleanup_gateway_forwarding_rules(
     cluster_name: str = "",
 ) -> None:
     """Verifies cluster absence and cleans up the orphaned GKE Gateway LB stack."""
-    verify_cluster_absent(
+    live_networks = verify_cluster_absent(
         project_id, environment, deployment_name=deployment_name, cluster_name=cluster_name
     )
     print(f"Inspecting orphaned Gateway LB resources for '{environment}' in '{project_id}'...")
-    plan = discover_orphaned_gateway_plan(project_id, environment, deployment_name=deployment_name)
+    plan = discover_orphaned_gateway_plan(
+        project_id,
+        environment,
+        deployment_name=deployment_name,
+        live_cluster_networks=live_networks,
+    )
     if plan.is_empty:
         print(f"{GREEN}No orphaned GKE Gateway LB resources found for '{environment}'.{NC}")
         return
@@ -502,27 +541,58 @@ def cleanup_gateway_forwarding_rules(
     execute_cleanup_plan(project_id, plan, dry_run=dry_run)
 
 
+def _first_non_empty(*values: Any) -> str:
+    for val in values:
+        if val is not None and (text := str(val).strip()):
+            return text
+    return ""
+
+
 def resolve_cleanup_target(args: argparse.Namespace) -> CleanupTarget:
-    """Resolves project, environment, deployment_name, and cluster_name from CLI/YAML."""
-    cfg = config.load_config(args)
-    yaml_vars = (
-        parse_yaml_vars(cfg.config_path)
-        if cfg.config_path is not None and cfg.config_path.is_file()
-        else {}
+    """Resolves project, environment, deployment_name, and cluster_name failing closed."""
+    raw_config = getattr(args, "config", None)
+    yaml_vars: dict[str, Any] = {}
+    if raw_config:
+        config_path = pathlib.Path(raw_config)
+        if not config_path.is_file():
+            raise FileNotFoundError(f"Configuration file not found: '{config_path}'")
+        yaml_vars = parse_yaml_vars(config_path)
+
+    project_id = _first_non_empty(
+        getattr(args, "project_id", None),
+        os.environ.get("PROJECT_ID"),
+        os.environ.get("GCP_PROJECT_ID"),
+        yaml_vars.get("project_id"),
     )
-    deployment_name = (
-        getattr(args, "deployment_name", None)
-        or os.environ.get("DEPLOYMENT_NAME")
-        or str(yaml_vars.get("deployment_name") or "")
-    ).strip()
-    cluster_name = (
-        getattr(args, "cluster_name", None)
-        or os.environ.get("CLUSTER_NAME")
-        or str(yaml_vars.get("cluster_name") or "")
-    ).strip()
+    if not project_id:
+        raise ValueError(
+            "Missing required 'project_id'. Specify it via -p/--project-id, "
+            "PROJECT_ID/GCP_PROJECT_ID, or -c/--config."
+        )
+    environment = _first_non_empty(
+        getattr(args, "environment", None),
+        os.environ.get("XMANAGER_ENV"),
+        yaml_vars.get("environment"),
+    )
+    if not environment:
+        raise ValueError(
+            "Missing required 'environment'. Specify it via -e/--environment, "
+            "XMANAGER_ENV, or -c/--config."
+        )
+    deployment_name = _first_non_empty(
+        getattr(args, "deployment_name", None),
+        os.environ.get("XMC_DEPLOYMENT_NAME"),
+        os.environ.get("DEPLOYMENT_NAME"),
+        yaml_vars.get("deployment_name"),
+    )
+    cluster_name = _first_non_empty(
+        getattr(args, "cluster_name", None),
+        os.environ.get("CLUSTER_NAME"),
+        yaml_vars.get("cluster_name"),
+    )
     return CleanupTarget(
-        project_id=cfg.project_id,
-        environment=cfg.environment,
+        project_id=project_id,
+        environment=environment,
         deployment_name=deployment_name,
         cluster_name=cluster_name,
     )
