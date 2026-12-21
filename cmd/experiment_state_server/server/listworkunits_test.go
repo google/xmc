@@ -380,6 +380,15 @@ func TestListWorkUnits_StudyControllerAuthz(t *testing.T) {
 			wantCatalogCalls: 1,
 		},
 		{
+			name:             "controller_study_wrapped_not_found_err",
+			caller:           testStudyControllerSA,
+			components:       newHPOComponentRepo(testStudyControllerSA),
+			xidErr:           grpcerr.ErrPermissionDenied,
+			fetchErr:         fmt.Errorf("storage lookup: %w", grpcerr.ErrNotFound),
+			wantErr:          grpcerr.ErrNotFound,
+			wantCatalogCalls: 1,
+		},
+		{
 			name:             "controller_study_nil_experiment_returns_not_found",
 			caller:           testStudyControllerSA,
 			components:       newHPOComponentRepo(testStudyControllerSA),

@@ -138,7 +138,7 @@ func (h *WorkUnitHandler) authorizeListWorkUnits(ctx context.Context, xid int64,
 
 func (h *WorkUnitHandler) authorizeStudyControllerListWorkUnits(ctx context.Context, xid int64) error {
 	exp, err := h.storage.FetchExperiment(ctx, xid)
-	if status.Code(err) == codes.NotFound || (err == nil && exp == nil) {
+	if status.Code(err) == codes.NotFound || errors.Is(err, grpcerr.ErrNotFound) || (err == nil && exp == nil) {
 		logging.Warn(ctx, "Experiment not found in storage", "xid", xid)
 		return fmt.Errorf("experiment %d not found: %w", xid, grpcerr.ErrNotFound)
 	}
