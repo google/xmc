@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -25,9 +26,11 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 	spb "xmanager_cloud/api/protos/experiment"
 	taskpb "xmanager_cloud/api/protos/task_queue"
 	"xmanager_cloud/internal/logging"
+	"xmanager_cloud/internal/storage/state"
 	"xmanager_cloud/internal/validator"
 	"xmanager_cloud/pkg/study"
 )
@@ -36,11 +39,14 @@ const (
 	defaultReconcileTickDelay  = 10 * time.Second
 	fallbackReconcileTickDelay = 30 * time.Second
 	scheduleTimeout            = 2 * time.Second
+	maxBatchCreateWorkUnits    = 500
 )
 
-// ExperimentReader fetches an experiment from the Experiment State Server.
+// ExperimentReader fetches experiments and lists or creates work units in the Experiment State Server.
 type ExperimentReader interface {
 	GetExperiment(ctx context.Context, name string) (*spb.Experiment, error)
+	ListWorkUnits(ctx context.Context, experimentName string) ([]*spb.WorkUnit, error)
+	BatchCreateWorkUnits(ctx context.Context, req *spb.BatchCreateWorkUnitsRequest) (*spb.BatchCreateWorkUnitsResponse, error)
 }
 
 // StudyReconcileScheduler schedules, postpones, and cancels delayed study reconcile ticks.
@@ -98,8 +104,92 @@ func NewESSReconciler(reader ExperimentReader, engine study.StudyEngine, schedul
 			"vizier_study", studyName,
 			"launch_state", exp.GetStatus().GetLaunchState().String(),
 			"max_trial_budget", exp.GetStudyConfig().GetMaxTrialBudget())
+		if err := dispatchTrials(ctx, reader, engine, name, studyName, xid, exp.GetStudyConfig()); err != nil {
+			return defaultReconcileTickDelay, err
+		}
 		return defaultReconcileTickDelay, nil
 	}, nil
+}
+
+func dispatchTrials(ctx context.Context, ess ExperimentReader, engine study.StudyEngine, name, studyName string, xid int64, cfg *spb.StudyConfig) error {
+	workUnits, err := ess.ListWorkUnits(ctx, name)
+	if err != nil {
+		return err
+	}
+	totalTrials, activeTrials, existingTrialIDs := summarizeWorkUnits(workUnits)
+	count := min(int(cfg.GetMaxParallelTrials())-activeTrials, int(cfg.GetMaxTrialBudget())-totalTrials, maxBatchCreateWorkUnits)
+	if count <= 0 {
+		return nil
+	}
+	clientID := fmt.Sprintf("study-%d-trial-%d", xid, totalTrials)
+	suggestions, err := engine.SuggestTrials(ctx, studyName, int32(count), clientID)
+	if err != nil {
+		return err
+	}
+	reqs := buildBatchWorkUnitRequests(name, cfg.GetTrialTemplate(), suggestions, existingTrialIDs)
+	if len(reqs) == 0 {
+		return nil
+	}
+	_, err = ess.BatchCreateWorkUnits(ctx, &spb.BatchCreateWorkUnitsRequest{
+		Parent:   name,
+		Requests: reqs,
+	})
+	return err
+}
+
+func summarizeWorkUnits(workUnits []*spb.WorkUnit) (totalTrials, activeTrials int, existing map[string]struct{}) {
+	totalTrials = len(workUnits)
+	existing = make(map[string]struct{}, len(workUnits))
+	for _, wu := range workUnits {
+		if id := wu.GetTrialId(); id != "" {
+			existing[id] = struct{}{}
+		}
+		if !slices.Contains(state.WorkUnitTerminalStates, wu.GetCurrentWorkUnitExecution().GetStatus().GetState()) {
+			activeTrials++
+		}
+	}
+	return totalTrials, activeTrials, existing
+}
+
+func buildBatchWorkUnitRequests(
+	experimentName string,
+	tmpl *spb.TrialTemplate,
+	suggestions []study.TrialSuggestion,
+	existingTrialIDs map[string]struct{},
+) []*spb.CreateWorkUnitRequest {
+	seen := make(map[string]struct{}, len(suggestions))
+	reqs := make([]*spb.CreateWorkUnitRequest, 0, len(suggestions))
+	for _, s := range suggestions {
+		if s.TrialID == "" {
+			continue
+		}
+		if _, exists := existingTrialIDs[s.TrialID]; exists {
+			continue
+		}
+		if _, dup := seen[s.TrialID]; dup {
+			continue
+		}
+		seen[s.TrialID] = struct{}{}
+		var exec *spb.Executable
+		if tmpl.GetExecutable() != nil {
+			exec = proto.Clone(tmpl.GetExecutable()).(*spb.Executable)
+		}
+		var params *structpb.Struct
+		if s.Parameters != nil {
+			params = proto.Clone(s.Parameters).(*structpb.Struct)
+		}
+		reqs = append(reqs, &spb.CreateWorkUnitRequest{
+			Parent: experimentName,
+			WorkUnit: &spb.WorkUnit{
+				WorkUnitType: spb.WorkUnit_STANDARD,
+				Executable:   exec,
+				Priority:     tmpl.GetPriority(),
+				Parameters:   params,
+				TrialId:      s.TrialID,
+			},
+		})
+	}
+	return reqs
 }
 
 func cancelReconcileTick(ctx context.Context, scheduler StudyReconcileScheduler, xid int64) {

@@ -18,7 +18,10 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 	spb "xmanager_cloud/api/protos/experiment"
 	"xmanager_cloud/pkg/study"
 	"xmanager_cloud/pkg/study/vizierpb"
@@ -163,3 +166,77 @@ func convertDiscreteSpec(idx int, s *spb.DiscreteValueSpec, isLog bool) (*vizier
 }
 
 func isFinite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+
+// ToTrialSuggestions converts Vizier Trial protos into validated, deep-cloned TrialSuggestions.
+func ToTrialSuggestions(trials []*vizierpb.Trial) ([]study.TrialSuggestion, error) {
+	if len(trials) == 0 {
+		return nil, nil
+	}
+	seenTrials := make(map[string]struct{}, len(trials))
+	out := make([]study.TrialSuggestion, 0, len(trials))
+	for i, t := range trials {
+		trialID, err := extractTrialID(i, t, seenTrials)
+		if err != nil {
+			return nil, err
+		}
+		params, err := convertTrialParameters(i, t.GetParameters())
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, study.TrialSuggestion{
+			TrialID:    trialID,
+			Parameters: params,
+		})
+	}
+	return out, nil
+}
+
+func extractTrialID(idx int, t *vizierpb.Trial, seen map[string]struct{}) (string, error) {
+	if t == nil {
+		return "", fmt.Errorf("trial[%d] must not be nil", idx)
+	}
+	id := t.GetId()
+	if id == "" {
+		const marker = "/trials/"
+		name := t.GetName()
+		if pos := strings.LastIndex(name, marker); pos >= 0 {
+			id = name[pos+len(marker):]
+		}
+	}
+	if id == "" || strings.Contains(id, "/") {
+		return "", fmt.Errorf("trial[%d] missing valid trial id", idx)
+	}
+	if _, dup := seen[id]; dup {
+		return "", fmt.Errorf("trial[%d] duplicate trial id %q", idx, id)
+	}
+	seen[id] = struct{}{}
+	return id, nil
+}
+
+func convertTrialParameters(trialIdx int, params []*vizierpb.Trial_Parameter) (*structpb.Struct, error) {
+	fields := make(map[string]*structpb.Value, len(params))
+	for i, p := range params {
+		if p == nil || p.GetParameterId() == "" {
+			return nil, fmt.Errorf("trial[%d] parameter[%d] must have a non-empty parameter_id", trialIdx, i)
+		}
+		pid := p.GetParameterId()
+		if _, dup := fields[pid]; dup {
+			return nil, fmt.Errorf("trial[%d] parameter[%d] duplicate parameter_id %q", trialIdx, i, pid)
+		}
+		val := p.GetValue()
+		if val == nil {
+			return nil, fmt.Errorf("trial[%d] parameter[%d] (%q) missing value", trialIdx, i, pid)
+		}
+		switch k := val.GetKind().(type) {
+		case *structpb.Value_NumberValue:
+			if !isFinite(k.NumberValue) {
+				return nil, fmt.Errorf("trial[%d] parameter[%d] (%q) has non-finite number value", trialIdx, i, pid)
+			}
+		case *structpb.Value_StringValue:
+		default:
+			return nil, fmt.Errorf("trial[%d] parameter[%d] (%q) has unsupported value kind %T", trialIdx, i, pid, k)
+		}
+		fields[pid] = proto.Clone(val).(*structpb.Value)
+	}
+	return &structpb.Struct{Fields: fields}, nil
+}

@@ -39,10 +39,13 @@ func (s stubTokenSource) Token() (*oauth2.Token, error) { return s.tok, s.err }
 
 type fakeESSServer struct {
 	spb.UnimplementedExperimentStateServiceServer
-	gotAuth string
-	gotName string
-	resp    *spb.Experiment
-	err     error
+	gotAuth       string
+	gotName       string
+	resp          *spb.Experiment
+	err           error
+	listReqs      []*spb.ListWorkUnitsRequest
+	listFn        func(context.Context, *spb.ListWorkUnitsRequest) (*spb.ListWorkUnitsResponse, error)
+	batchCreateFn func(context.Context, *spb.BatchCreateWorkUnitsRequest) (*spb.BatchCreateWorkUnitsResponse, error)
 }
 
 func (f *fakeESSServer) GetExperiment(ctx context.Context, req *spb.GetExperimentRequest) (*spb.Experiment, error) {
@@ -56,6 +59,21 @@ func (f *fakeESSServer) GetExperiment(ctx context.Context, req *spb.GetExperimen
 		return nil, f.err
 	}
 	return f.resp, nil
+}
+
+func (f *fakeESSServer) ListWorkUnits(ctx context.Context, req *spb.ListWorkUnitsRequest) (*spb.ListWorkUnitsResponse, error) {
+	f.listReqs = append(f.listReqs, req)
+	if f.listFn != nil {
+		return f.listFn(ctx, req)
+	}
+	return &spb.ListWorkUnitsResponse{}, nil
+}
+
+func (f *fakeESSServer) BatchCreateWorkUnits(ctx context.Context, req *spb.BatchCreateWorkUnitsRequest) (*spb.BatchCreateWorkUnitsResponse, error) {
+	if f.batchCreateFn != nil {
+		return f.batchCreateFn(ctx, req)
+	}
+	return &spb.BatchCreateWorkUnitsResponse{}, nil
 }
 
 func TestIDTokenCredentials(t *testing.T) {
@@ -206,4 +224,110 @@ func TestClient_NewValidationAndGetExperiment(t *testing.T) {
 	if fakeSrv.gotAuth != "Bearer live-token" || fakeSrv.gotName != "experiments/42" {
 		t.Errorf("server received auth=%q name=%q, want %q, %q", fakeSrv.gotAuth, fakeSrv.gotName, "Bearer live-token", "experiments/42")
 	}
+}
+
+func TestClient_ListAndBatchCreateWorkUnits(t *testing.T) {
+	t.Parallel()
+
+	if _, err := (*Client)(nil).ListWorkUnits(context.Background(), "experiments/1"); err == nil {
+		t.Fatal("(*Client)(nil).ListWorkUnits() error = nil, want error")
+	}
+	if _, err := (*Client)(nil).BatchCreateWorkUnits(context.Background(), &spb.BatchCreateWorkUnitsRequest{}); err == nil {
+		t.Fatal("(*Client)(nil).BatchCreateWorkUnits() error = nil, want error")
+	}
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen() error = %v", err)
+	}
+	fakeSrv := &fakeESSServer{}
+	grpcSrv := grpc.NewServer()
+	spb.RegisterExperimentStateServiceServer(grpcSrv, fakeSrv)
+	go func() { _ = grpcSrv.Serve(lis) }()
+	t.Cleanup(grpcSrv.Stop)
+
+	client, err := newWithFactory(context.Background(), lis.Addr().String(), "test-aud", func(context.Context, string, ...idtoken.ClientOption) (oauth2.TokenSource, error) {
+		return stubTokenSource{tok: &oauth2.Token{AccessToken: "tok"}}, nil
+	})
+	if err != nil {
+		t.Fatalf("newWithFactory() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	if _, err := client.BatchCreateWorkUnits(context.Background(), nil); err == nil {
+		t.Fatal("BatchCreateWorkUnits(nil) error = nil, want error")
+	}
+
+	t.Run("multi-page ListWorkUnits with page_size=500 and order_by=work_unit_id", func(t *testing.T) {
+		fakeSrv.listReqs = nil
+		fakeSrv.listFn = func(_ context.Context, req *spb.ListWorkUnitsRequest) (*spb.ListWorkUnitsResponse, error) {
+			switch req.GetPageToken() {
+			case "":
+				return &spb.ListWorkUnitsResponse{WorkUnits: []*spb.WorkUnit{{TrialId: "1"}}, NextPageToken: "p2"}, nil
+			case "p2":
+				return &spb.ListWorkUnitsResponse{WorkUnits: []*spb.WorkUnit{{TrialId: "2"}}, NextPageToken: "p3"}, nil
+			default:
+				return &spb.ListWorkUnitsResponse{WorkUnits: []*spb.WorkUnit{{TrialId: "3"}}}, nil
+			}
+		}
+		got, err := client.ListWorkUnits(context.Background(), "experiments/42")
+		if err != nil {
+			t.Fatalf("ListWorkUnits() error = %v", err)
+		}
+		want := []*spb.WorkUnit{{TrialId: "1"}, {TrialId: "2"}, {TrialId: "3"}}
+		if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
+			t.Fatalf("ListWorkUnits() mismatch (-want +got):\n%s", diff)
+		}
+		for i, req := range fakeSrv.listReqs {
+			if req.GetParent() != "experiments/42" || req.GetPageSize() != 500 || req.GetOrderBy() != "work_unit_id" {
+				t.Errorf("req[%d] = %+v, want parent=experiments/42 page_size=500 order_by=work_unit_id", i, req)
+			}
+		}
+	})
+
+	t.Run("ListWorkUnits rejects repeating next_page_token cycle", func(t *testing.T) {
+		fakeSrv.listFn = func(_ context.Context, req *spb.ListWorkUnitsRequest) (*spb.ListWorkUnitsResponse, error) {
+			if req.GetPageToken() == "" {
+				return &spb.ListWorkUnitsResponse{NextPageToken: "p1"}, nil
+			}
+			return &spb.ListWorkUnitsResponse{NextPageToken: "p1"}, nil
+		}
+		if _, err := client.ListWorkUnits(context.Background(), "experiments/42"); err == nil {
+			t.Fatal("ListWorkUnits(repeating token) error = nil, want error")
+		}
+	})
+
+	t.Run("ListWorkUnits and BatchCreateWorkUnits propagate RPC errors and responses", func(t *testing.T) {
+		fakeSrv.listFn = func(context.Context, *spb.ListWorkUnitsRequest) (*spb.ListWorkUnitsResponse, error) {
+			return nil, errors.New("rpc list failed")
+		}
+		if _, err := client.ListWorkUnits(context.Background(), "experiments/42"); err == nil {
+			t.Fatal("ListWorkUnits(rpc err) error = nil, want error")
+		}
+
+		wantResp := &spb.BatchCreateWorkUnitsResponse{WorkUnits: []*spb.WorkUnit{{TrialId: "t-1"}}}
+		fakeSrv.batchCreateFn = func(_ context.Context, req *spb.BatchCreateWorkUnitsRequest) (*spb.BatchCreateWorkUnitsResponse, error) {
+			if req.GetParent() != "experiments/42" || len(req.GetRequests()) != 1 {
+				return nil, errors.New("unexpected batch request")
+			}
+			return wantResp, nil
+		}
+		gotResp, err := client.BatchCreateWorkUnits(context.Background(), &spb.BatchCreateWorkUnitsRequest{
+			Parent:   "experiments/42",
+			Requests: []*spb.CreateWorkUnitRequest{{Parent: "experiments/42"}},
+		})
+		if err != nil {
+			t.Fatalf("BatchCreateWorkUnits() error = %v", err)
+		}
+		if diff := cmp.Diff(wantResp, gotResp, protocmp.Transform()); diff != "" {
+			t.Fatalf("BatchCreateWorkUnits() mismatch (-want +got):\n%s", diff)
+		}
+
+		fakeSrv.batchCreateFn = func(context.Context, *spb.BatchCreateWorkUnitsRequest) (*spb.BatchCreateWorkUnitsResponse, error) {
+			return nil, errors.New("rpc batch failed")
+		}
+		if _, err := client.BatchCreateWorkUnits(context.Background(), &spb.BatchCreateWorkUnitsRequest{Parent: "experiments/42"}); err == nil {
+			t.Fatal("BatchCreateWorkUnits(rpc err) error = nil, want error")
+		}
+	})
 }

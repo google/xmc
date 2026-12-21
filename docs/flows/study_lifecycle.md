@@ -15,9 +15,10 @@ profile values and actuation details.
 > `vizier` Component CR endpoint at startup (`503` on `/readyz` until resolved and reachable via
 > `Health/Check`), serializes per-study execution under an advisory Redis lease lock,
 > authenticates to ESS with its Workload Identity Google ID token to re-read each ticked
-> experiment (`STUDY` + `ACTIVE` gate), and idempotently registers active studies in OSS Vizier via
-> `VizierService.CreateStudy`; trial suggestion/dispatch and ClickHouse orchestration are not yet
-> wired.
+> experiment (`STUDY` + `ACTIVE` gate), idempotently registers active studies in OSS Vizier via
+> `VizierService.CreateStudy`, computes open trial slots from `ListWorkUnits`, polls
+> `SuggestTrials` LROs deterministically, and dispatches new `WorkUnit`s via
+> `BatchCreateWorkUnits`; ClickHouse measurement reporting and early-stopping are not yet wired.
 
 ---
 
@@ -76,8 +77,9 @@ flowchart LR
     SC -.->|"ZADD 10s (30s fallback)<br/>& 1s Lua promoter -> XADD"| Delayed
     Delayed -.->|"XADD due tick"| Stream
     SC <-->|"SET NX PX 70s / Lua DEL<br/>& /readyz PING"| Lock
-    SC -->|"GetExperiment(experiments/{xid})<br/>(WI GSA Google ID token)"| ESS
-    SC -->|"CreateStudy(owners/xmc, study-{xid})<br/>& /readyz Health/Check"| Viz
+    SC -->|"GetExperiment, ListWorkUnits,<br/>BatchCreateWorkUnits (WI GSA token)"| ESS
+    ESS -.->|"Enqueue created WorkUnits<br/>(xmc-tasks-stream)"| Stream
+    SC -->|"CreateStudy, SuggestTrials + GetOperation<br/>& /readyz Health/Check"| Viz
     SC -.->|"Invalid payload / invalid study /<br/>exhausted retries"| DLQ
 
     Client -->|"ListCharts / getData<br/>(experiments/{xid}/charts/...)"| DS
@@ -131,10 +133,39 @@ flowchart TD
     Read -->|"Other ESS error or nil exp"| Fallback["release lease (2s detached)<br/>AddDelayedMessage 30s (Postpone 75s on release err)<br/>outcome=retry_error + re-enqueue"]
     Read -->|"STUDY & ACTIVE"| Sched["AddDelayedMessage(10s, 2s detached ctx)<br/>(first-wins; error -> retry_error)"]
     Sched -->|"Scheduled or already pending"| VizCreate["VizierService.CreateStudy<br/>(owners/xmc, display_name=study-{xid})"]
-    VizCreate -->|"OK (created or existing)"| Ok["Log registered study<br/>release lease (2s detached)<br/>schedule 10s (Postpone 75s on release err) -> reconciled + XACK"]
+    VizCreate -->|"OK (created or existing)"| Dispatch["ListWorkUnits -> M slots<br/>SuggestTrials LRO -> dedup -> BatchCreateWorkUnits"]
+    Dispatch -->|"OK (or M <= 0 / 0 new trials)"| Ok["release lease (2s detached)<br/>schedule 10s (Postpone 75s on release err) -> reconciled + XACK"]
+    Dispatch -->|"Transient ESS / Vizier error"| RetryRun
     VizCreate -->|"ErrInvalidStudyConfig (not cancelled)"| InvStudy["release lease -> cancel pending tick (2s detached)<br/>(no re-arm) -> outcome=invalid_study + move to DLQ + XACK"]
     VizCreate -->|"Transient gRPC error or SIGTERM"| RetryRun["release lease -> schedule 10s (Postpone 75s on release err)<br/>outcome=retry_error + re-enqueue (up to 5 retries -> DLQ)"]
 ```
+
+### Trial Suggestion & Dispatch
+
+After `CreateStudy` succeeds for an `ACTIVE` `STUDY`, `xmc-study-controller` executes deterministic
+slot accounting and trial dispatch on each tick:
+
+1. **Slot accounting (`ListWorkUnits`)**: Pages through all existing `WorkUnit`s for
+   `experiments/{xid}` (`page_size = 500`, `order_by = "work_unit_id"`, rejecting repeating
+   `next_page_token` cycles). Computes `total_trials = len(work_units)`, `active_trials` (excluding
+   terminal states `STOPPED`, `COMPLETED`, `FAILED`), and `existing_trial_ids`. Open slots are
+   `M = min(max_parallel_trials - active_trials, max_trial_budget - total_trials, 500)`; when
+   `M <= 0`, the tick completes as a no-op.
+2. **Deterministic `SuggestTrials` LRO polling**: Calls `SuggestTrials` with
+   `client_id = "study-{xid}-trial-{total_trials}"` and polls `GetOperation` with bounded
+   exponential backoff (`50ms`–`2s`). Anchoring `client_id` to `(xid, total_trials)` ensures crash
+   retries before `BatchCreateWorkUnits` recover the same assigned `ACTIVE` trials instead of
+   leaking orphaned Vizier trials. Response decoding handles both `anypb.Any` (`type_url != ""`) and
+   OSS Vizier 0.1.24's raw serialized payload (`type_url == ""`).
+3. **Defensive dedup & `BatchCreateWorkUnits` dispatch**: Filters out any `trial_id` already
+   present in `existing_trial_ids` or duplicated within the batch, builds `WorkUnit_STANDARD`
+   requests with `work_unit_id` unset, deep-cloned `trial_template.executable`, `priority`,
+   `parameters`, and `trial_id`, and submits `BatchCreateWorkUnits` (which enqueues the created
+   `WorkUnit`s onto `xmc-tasks-stream`).
+4. **Actuator parameter injection (`args_list`)**: When `xmc-actuator` launches a study `WorkUnit`,
+   it injects `work_unit.parameters` into container `args_list`: if `${trial.<id>}` placeholders are
+   present, they are substituted in place; otherwise, single-job executables append
+   `--<id>=<value>` flags. Integral `NumberValue`s are formatted without a trailing `.0`.
 
 ### Lease, Timeout, and Shutdown Invariants
 
