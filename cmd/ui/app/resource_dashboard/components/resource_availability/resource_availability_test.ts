@@ -123,6 +123,7 @@ describe('ResourceAvailabilityComponent', () => {
             { resourceType: 'cpu', totalCapacity: 512, freeCapacity: 256 },
             { resourceType: 'memory', totalCapacity: 1024, freeCapacity: 512 },
             { resourceType: 'ephemeral-storage', totalCapacity: 2048, freeCapacity: 1024 },
+            { resourceType: 'hugepages-2Mi', totalCapacity: 4096, freeCapacity: 4096 },
             { resourceType: '  ' },
           ]),
         ],

@@ -118,8 +118,12 @@ const TIME_FORMATTER = new Intl.DateTimeFormat('en-GB', {
 });
 
 function isAcceleratorResource(resourceType: string | undefined): resourceType is string {
-  const normalized = resourceType?.trim();
-  return Boolean(normalized) && !NON_ACCELERATOR_RESOURCES.has(normalized!.toLowerCase());
+  const normalized = resourceType?.trim().toLowerCase();
+  return (
+    Boolean(normalized) &&
+    !NON_ACCELERATOR_RESOURCES.has(normalized!) &&
+    !normalized!.startsWith('hugepages-')
+  );
 }
 
 function toQuotaRow(queueName: string, cap: QueueResourceCapacity): AcceleratorQuotaRow {
