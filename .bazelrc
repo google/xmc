@@ -17,10 +17,13 @@ build --stamp
 
 # Local Bazel disk cache settings for GitHub-hosted CI runners (ubuntu-latest).
 # CI workflows pass --disk_cache=${HOME}/.cache/bazel-disk explicitly (avoiding
-# unexpanded '~' in .bazelrc). Compress cached blobs and skip caching linked Go
-# binaries (~9 GB of static test executables) so ephemeral runners do not exhaust disk space.
+# unexpanded '~' in .bazelrc). Compress cached blobs, cap cache growth to avoid
+# thrashing GitHub's 10 GB repo cache limit, and skip caching linked Go binaries
+# (~9 GB of static test executables) so ephemeral runners do not exhaust disk space.
 build:ci --remote_cache_compression=true
 build:ci --modify_execution_info=GoLink=+no-remote-cache
+build:ci --experimental_disk_cache_gc_max_size=12G
+build:ci --experimental_disk_cache_gc_max_age=7d
 # Disable the testcontainers Ryuk reaper on CI. Ephemeral CI runner VMs discard
 # containers on job teardown, whereas local runs keep Ryuk enabled so developer
 # machines don't leak containers.
