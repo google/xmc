@@ -25,10 +25,7 @@ const BASE_MANAGEMENT_CLUSTER = {
 };
 
 const DEBUG_WORK_UNIT_URL_TEMPLATE =
-  'https://console.cloud.google.com/logs/query;query=resource.type%3D%22k8s_container%22%0Aresource.labels.namespace_name%3D%22xmc%22%0Alabels.xid%3D%22${XID}%22%0Alabels.wid%3D%22${WID}%22;summaryFields=labels%252Fxid,labels%252Fwid,labels%252Feid,labels%252Fjobset:false:32:beginning;startTime=${CREATED}?project=${MGMT_PROJECT}';
-
-const CLUSTER_AGNOSTIC_DEBUG_LOG_QUERY_TEMPLATE =
-  'https://console.cloud.google.com/logs/query;query=resource.type%3D%22k8s_container%22%0Aresource.labels.namespace_name%3D%22xmc%22%0Alabels.xid%3D%22${XID}%22%0Alabels.wid%3D%22${WID}%22;startTime=${CREATED}';
+  'http://logs.com/query;xid=${XID};wid=${WID};startTime=${CREATED}?project=${MGMT_PROJECT}';
 
 function createWorkUnitWithMetadata(overrides: Partial<ExecutionMetadata>): WorkUnit {
   return {
@@ -268,93 +265,65 @@ describe('UrlProcessor', () => {
     expect(processedUrls[0].displayName).toBe('Test URL');
   });
 
-  it('should retain Debug Work Unit labels.xid and labels.wid fallback when only multiKueueClusterName is set', () => {
-    const workUnit = createWorkUnitWithMetadata({
-      multiKueueClusterName: 'worker-multikueue-cluster',
-    });
-    const urls: Url[] = [
-      {
-        url: 'http://gke.com/${PROJECT}/${LOCATION}/${CLUSTER}/${NAMESPACE}/${RESOURCE_NAME}',
-        displayName: 'GKE Dashboard',
-        priority: 1,
+  it.each<{ name: string; metadataOverrides: Partial<ExecutionMetadata> }>([
+    {
+      name: 'only multiKueueClusterName is set',
+      metadataOverrides: { multiKueueClusterName: 'worker-multikueue-cluster' },
+    },
+    {
+      name: 'executingCluster is partially populated without clusterName',
+      metadataOverrides: {
+        executingCluster: {
+          project: 'worker-project',
+          location: 'us-east1',
+        },
       },
-      {
-        url: 'http://logs.com/query;location=${LOCATION};namespace=${NAMESPACE};cluster=${CLUSTER};jobset=${RESOURCE_NAME}?project=${PROJECT}',
-        displayName: 'Cloud Logs',
-        priority: 2,
-      },
-      {
-        url: DEBUG_WORK_UNIT_URL_TEMPLATE,
-        displayName: 'Debug Work Unit',
-        priority: 3,
-      },
-    ];
-    const processedUrls = processUrls(urls, workUnit);
-    expect(processedUrls.length).toBe(3);
-    expect(processedUrls[0].processedUrl).toBeUndefined();
-    expect(processedUrls[0].disableReason).toBe('Unavailable: no executing cluster assigned');
-    expect(processedUrls[1].processedUrl).toBeUndefined();
-    expect(processedUrls[1].disableReason).toBe('Unavailable: no executing cluster assigned');
-    expect(processedUrls[2].processedUrl).toBe(
-      'https://console.cloud.google.com/logs/query;query=resource.type%3D%22k8s_container%22%0Aresource.labels.namespace_name%3D%22xmc%22%0Alabels.xid%3D%221%22%0Alabels.wid%3D%221%22;summaryFields=labels%252Fxid,labels%252Fwid,labels%252Feid,labels%252Fjobset:false:32:beginning;startTime=2026-06-08T00:00:00Z?project=mgmt-project',
-    );
-    expect(processedUrls[2].disableReason).toBeUndefined();
-  });
+    },
+  ])(
+    'should retain Debug Work Unit fallback while disabling executingCluster urls when $name',
+    ({ metadataOverrides }) => {
+      const workUnit = createWorkUnitWithMetadata(metadataOverrides);
+      const urls: Url[] = [
+        {
+          url: 'http://gke.com/${PROJECT}/${LOCATION}/${CLUSTER}/${NAMESPACE}/${RESOURCE_NAME}',
+          displayName: 'GKE Dashboard',
+          priority: 1,
+        },
+        {
+          url: DEBUG_WORK_UNIT_URL_TEMPLATE,
+          displayName: 'Debug Work Unit',
+          priority: 2,
+        },
+      ];
+      const byName = new Map(processUrls(urls, workUnit).map((u) => [u.displayName, u]));
+      const gkeDashboard = byName.get('GKE Dashboard');
+      const debugWorkUnit = byName.get('Debug Work Unit');
 
-  it('should retain Debug Work Unit labels.xid and labels.wid fallback when executingCluster is partially populated', () => {
-    const partialClusterWorkUnit = createWorkUnitWithMetadata({
-      executingCluster: {
-        project: 'worker-project',
-        location: 'us-east1',
-      },
-    });
-    const urls: Url[] = [
-      {
-        url: 'http://gke.com/${PROJECT}/${LOCATION}/${CLUSTER}',
-        displayName: 'GKE Dashboard',
-        priority: 1,
-      },
-      {
-        url: 'http://logs.com/query;location=${LOCATION};cluster=${CLUSTER}?project=${PROJECT}',
-        displayName: 'Cloud Logs',
-        priority: 2,
-      },
-      {
-        url: DEBUG_WORK_UNIT_URL_TEMPLATE,
-        displayName: 'Debug Work Unit',
-        priority: 3,
-      },
-    ];
-    const processedUrls = processUrls(urls, partialClusterWorkUnit);
-    expect(processedUrls.length).toBe(3);
-    expect(processedUrls[0].processedUrl).toBeUndefined();
-    expect(processedUrls[0].disableReason).toBe('Unavailable: no executing cluster assigned');
-    expect(processedUrls[1].processedUrl).toBeUndefined();
-    expect(processedUrls[1].disableReason).toBe('Unavailable: no executing cluster assigned');
-    expect(processedUrls[2].processedUrl).toBe(
-      'https://console.cloud.google.com/logs/query;query=resource.type%3D%22k8s_container%22%0Aresource.labels.namespace_name%3D%22xmc%22%0Alabels.xid%3D%221%22%0Alabels.wid%3D%221%22;summaryFields=labels%252Fxid,labels%252Fwid,labels%252Feid,labels%252Fjobset:false:32:beginning;startTime=2026-06-08T00:00:00Z?project=mgmt-project',
-    );
-    expect(processedUrls[2].disableReason).toBeUndefined();
-  });
+      expect(gkeDashboard?.processedUrl).toBeUndefined();
+      expect(gkeDashboard?.disableReason).toBe('Unavailable: no executing cluster assigned');
+      expect(debugWorkUnit?.processedUrl).toBe(
+        'http://logs.com/query;xid=1;wid=1;startTime=2026-06-08T00:00:00Z?project=mgmt-project',
+      );
+      expect(debugWorkUnit?.disableReason).toBeUndefined();
+    },
+  );
 
-  it('should resolve cluster-agnostic labels.xid and labels.wid query without execution metadata', () => {
+  it('should report missing metadata rather than missing executing cluster when execution metadata is absent', () => {
     const workUnitWithoutMetadata: WorkUnit = {
       ...WORK_UNIT_2,
       createTime: '2026-06-08T00:00:00Z',
     };
     const urls: Url[] = [
       {
-        url: CLUSTER_AGNOSTIC_DEBUG_LOG_QUERY_TEMPLATE,
+        url: DEBUG_WORK_UNIT_URL_TEMPLATE,
         displayName: 'Debug Work Unit',
         priority: 1,
       },
     ];
     const processedUrls = processUrls(urls, workUnitWithoutMetadata);
     expect(processedUrls.length).toBe(1);
-    expect(processedUrls[0].processedUrl).toBe(
-      'https://console.cloud.google.com/logs/query;query=resource.type%3D%22k8s_container%22%0Aresource.labels.namespace_name%3D%22xmc%22%0Alabels.xid%3D%221%22%0Alabels.wid%3D%222%22;startTime=2026-06-08T00:00:00Z',
-    );
-    expect(processedUrls[0].disableReason).toBeUndefined();
+    expect(processedUrls[0].processedUrl).toBeUndefined();
+    expect(processedUrls[0].disableReason).toBe('Unavailable: required metadata is missing');
   });
 
   it('should default to link icon if no icon is provided', () => {
