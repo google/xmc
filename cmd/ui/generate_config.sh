@@ -39,7 +39,7 @@ if [ "$(get_bool_env "$XMC_NON_PROD_AUTH" false)" = "true" ] || [ "$(get_bool_en
   NON_PROD_AUTH="true"
 fi
 PAUSE_SCHEDULING=$(get_bool_env "$XMC_PAUSE_SCHEDULING_ENABLED" true)
-ROD_RESOURCE_AVAILABILITY_SCREEN=$(get_bool_env "$XMC_ROD_RESOURCE_AVAILABILITY_SCREEN" false)
+ROD_RESOURCE_AVAILABILITY_SCREEN=$(get_bool_env "$XMC_ROD_RESOURCE_AVAILABILITY_SCREEN" true)
 
 cat <<EOF > "${CONFIG_FILE}"
 window.XMC_API_URL = "${API_URL}";

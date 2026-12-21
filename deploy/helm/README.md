@@ -37,7 +37,7 @@ isDevEnvironment: false    # Set to true for local development / KinD clusters
 
 featureFlags:
   pause_scheduling_enabled: true  # Enable global workload scheduling pause (XMC_PAUSE_SCHEDULING_ENABLED)
-  rod_resource_availability_screen: false  # Enable ROD Resource Availability tab (XMC_ROD_RESOURCE_AVAILABILITY_SCREEN)
+  rod_resource_availability_screen: true  # Enable ROD Resource Availability tab (XMC_ROD_RESOURCE_AVAILABILITY_SCREEN)
 ```
 
 ### 2. Microservice Deployment Settings
