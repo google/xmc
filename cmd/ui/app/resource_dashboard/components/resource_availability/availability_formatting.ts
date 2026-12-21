@@ -25,8 +25,6 @@ import { classifyResourceType } from 'app/side_panel/contents/queue_jobs_table/q
 export interface AcceleratorDisplayLabel {
   title: string;
   subtitle: string;
-  rawModel: string;
-  unitPlural: string;
 }
 
 export interface HeadroomDisplay {
@@ -76,7 +74,6 @@ function detectKind(raw: string, k8sKey: string) {
   const domainVendor = isTpu ? '' : extractDomainVendor(k8sKey);
   return {
     kind,
-    unitPlural: kind ? `${kind}s` : '',
     isTpu,
     prefix: domainVendor || kind,
     hasExplicitPrefix: isTpu || Boolean(domainVendor),
@@ -109,7 +106,7 @@ export function formatAcceleratorDisplay(resourceType: string): AcceleratorDispl
   const colonIdx = raw.indexOf(':');
   const k8sKey = colonIdx >= 0 ? raw.slice(0, colonIdx).trim() : raw;
   const rawModel = colonIdx >= 0 ? raw.slice(colonIdx + 1).trim() : raw;
-  const { kind, unitPlural, isTpu, prefix, hasExplicitPrefix } = detectKind(raw, k8sKey);
+  const { kind, isTpu, prefix, hasExplicitPrefix } = detectKind(raw, k8sKey);
   const vendorUpper = hasExplicitPrefix ? prefix : '';
   const title =
     colonIdx < 0 && raw.includes('/')
@@ -120,7 +117,7 @@ export function formatAcceleratorDisplay(resourceType: string): AcceleratorDispl
           hasExplicitPrefix,
           kind || prefix || raw,
         );
-  return { title, subtitle: raw === title ? '' : raw, rawModel, unitPlural };
+  return { title, subtitle: raw === title ? '' : raw };
 }
 
 function mkHeadroom(l: string, c: string, s = '', i = '', t = ''): HeadroomDisplay {
