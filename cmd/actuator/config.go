@@ -54,6 +54,7 @@ type Config struct {
 
 var (
 	port                        string
+	frontendURL                 string
 	createNewNamespaces         bool
 	xmanagerServiceAccount      string
 	audience                    string
@@ -96,6 +97,7 @@ func init() {
 // registerConfigs loads ConfigMap managed values using configutil.
 func registerConfigs() {
 	configutil.StringEnv(&port, "port", "8080")
+	configutil.StringEnv(&frontendURL, "frontend_url", "")
 	configutil.StringEnv(&xmanagerServiceAccount, "xmanager_service_account", "")
 	configutil.StringEnv(&audience, "audience", "")
 	configutil.StringEnv(&jwksURL, "jwks_url", "")
@@ -157,10 +159,16 @@ func Load() Config {
 		resolvedJWKSURL = fmt.Sprintf("%s/keys", strings.TrimSuffix(resolvedIssuer, "/"))
 	}
 
+	resolvedFrontendURL := strings.TrimRight(strings.TrimSpace(frontendURL), "/")
+	if resolvedFrontendURL == "" {
+		resolvedFrontendURL = strings.TrimRight(strings.TrimSpace(os.Getenv("FRONTEND_URL")), "/")
+	}
+
 	return Config{
 		Port: port,
 		RuntimeConfig: k8sclient.ActuatorRuntimeConfig{
 			CreateNewNamespaces:         createNewNamespaces,
+			FrontendURL:                 resolvedFrontendURL,
 			DefaultExecutionEnvironment: defaultExecutionEnvironment,
 			MetricsEnabled:              metricsEnabled,
 			AllowPrivilegedContainers:   allowPrivilegedContainers,

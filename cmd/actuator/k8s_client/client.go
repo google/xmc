@@ -48,6 +48,9 @@ type ActuatorRuntimeConfig struct {
 	// Decides whether a new namespace can be created when creating new Work Units.
 	CreateNewNamespaces bool
 
+	// Browser-facing XMC UI base URL for bidirectional tracking links.
+	FrontendURL string
+
 	// The execution environment to use.
 	DefaultExecutionEnvironment string
 
