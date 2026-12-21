@@ -24,19 +24,20 @@
         @for (card of acceleratorCards(); track card.resourceType) {
           <button
             type="button"
-            class="kpi-card"
             data-testid="accelerator-card"
+            [class]="'kpi-card ' + card.cardAccentClass"
             [class.selected]="selectedAccelerator() === card.resourceType"
             [attr.aria-pressed]="selectedAccelerator() === card.resourceType"
             (click)="toggleAcceleratorFilter(card.resourceType)"
           >
             <span class="kpi-card-header">
-              <span class="kpi-title mono" data-testid="card-title">{{ card.resourceType }}</span>
+              <span class="kpi-title" data-testid="card-title" [title]="card.resourceType">{{
+                card.cardHeader
+              }}</span>
               <span
-                class="kpi-free-badge"
                 data-testid="kpi-free"
-                [class.kpi-free-badge-empty]="card.freeCapacity === 0"
-                [title]="card.freeCapacity + ' Free Nominal'"
+                [class]="'kpi-free-badge ' + card.freeBadgeClass"
+                [title]="card.freeTooltip"
                 >{{ card.freeCapacity | compactNumber }} Free</span
               >
             </span>
@@ -51,13 +52,25 @@
                 class="kpi-hero-secondary"
                 data-testid="kpi-total"
                 [title]="card.totalCapacity + ' Total Nominal'"
-                >/ {{ card.totalCapacity | compactNumber }} Nominal</span
+                >/ {{ card.totalCapacity | compactNumber }} Nominal{{
+                  card.totalCapacity > 0 && card.freeCapacity <= 0 ? ' (100% full)' : ''
+                }}</span
               >
             </span>
             <span class="kpi-subtitle" data-testid="kpi-subtitle">
               <span data-testid="card-queues"
                 >{{ card.queueCount }} {{ card.queueCount === 1 ? 'queue' : 'queues' }}</span
               >
+              <span
+                class="kpi-squeezed-note"
+                data-testid="card-squeezed-note"
+                matTooltipClass="rod-term-tooltip"
+                [hidden]="!card.squeezedLabel"
+                [matTooltip]="card.freeTooltip"
+              >
+                <mat-icon class="kpi-squeezed-icon" aria-hidden="true">warning</mat-icon>
+                {{ card.squeezedLabel }}
+              </span>
             </span>
           </button>
         }
@@ -96,10 +109,10 @@
         </div>
       </div>
 
-      @if (selectedAccelerator(); as activeFilter) {
+      @if (selectedAcceleratorLabel(); as activeFilterLabel) {
         <div class="active-filter-bar" data-testid="active-accelerator-filter">
           <span class="active-filter-label">
-            Filtered by <span class="mono">{{ activeFilter }}</span>
+            Filtered by <strong>{{ activeFilterLabel }}</strong>
           </span>
           <button
             mat-stroked-button
@@ -148,6 +161,7 @@
                   </span>
                 </th>
               }
+              <th class="actions-col">Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -210,10 +224,27 @@
                     >
                   </span>
                 </td>
+                <td class="actions-col">
+                  <button
+                    class="view-queue-link"
+                    type="button"
+                    data-testid="view-queue-jobs-btn"
+                    [hidden]="row.queueName === '—'"
+                    [attr.aria-label]="'View jobs and users for ' + row.queueName"
+                    (click)="
+                      selectQueue.emit({
+                        queueName: row.queueName,
+                        resourceType: row.resourceType,
+                      })
+                    "
+                  >
+                    {{ row.queueName !== '—' ? 'View jobs & users →' : '' }}
+                  </button>
+                </td>
               </tr>
             } @empty {
               <tr>
-                <td [attr.colspan]="columnHeaders().length">
+                <td [attr.colspan]="columnHeaders().length + 1">
                   <div class="state-message filtered-empty" data-testid="availability-no-matches">
                     <span>No queues match the current filters.</span>
                     <button

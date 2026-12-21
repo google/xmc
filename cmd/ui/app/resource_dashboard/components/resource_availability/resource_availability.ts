@@ -22,6 +22,7 @@ import {
   linkedSignal,
   OnDestroy,
   OnInit,
+  output,
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -38,10 +39,14 @@ import { CompactNumberPipe } from 'app/resource_dashboard/pipes/resource_dashboa
 import { ResourceService } from 'app/service/resource_service';
 
 import {
+  AcceleratorCardSummary,
+  aggregateAcceleratorCards,
   buildHeadroomDisplay,
   formatAcceleratorDisplay,
   HeadroomDisplay,
 } from './availability_formatting';
+
+export type { AcceleratorCardSummary };
 
 /** Flattened accelerator quota & availability row for a single (Accelerator Type, Queue) pair. */
 export interface AcceleratorQuotaRow extends HeadroomDisplay {
@@ -56,13 +61,10 @@ export interface AcceleratorQuotaRow extends HeadroomDisplay {
   freeCapacityWithBorrowing: number;
 }
 
-/** Aggregated Kueue quota & availability metrics for a single accelerator type. */
-export interface AcceleratorCardSummary {
+/** Payload emitted when navigating from a Resource Availability row to queue jobs and users. */
+export interface AvailabilityQueueSelection {
+  queueName: string;
   resourceType: string;
-  allocated: number;
-  freeCapacity: number;
-  totalCapacity: number;
-  queueCount: number;
 }
 
 /** Sortable columns in the accelerator quota & availability table. */
@@ -142,23 +144,6 @@ function toQuotaRow(queueName: string, cap: QueueResourceCapacity): AcceleratorQ
   };
 }
 
-function createEmptyCard(resourceType: string): AcceleratorCardSummary {
-  return {
-    resourceType,
-    allocated: 0,
-    freeCapacity: 0,
-    totalCapacity: 0,
-    queueCount: 0,
-  };
-}
-
-function addRowToCard(card: AcceleratorCardSummary, row: AcceleratorQuotaRow): void {
-  card.allocated += row.allocated;
-  card.freeCapacity += row.freeCapacity;
-  card.totalCapacity += row.totalCapacity;
-  card.queueCount += 1;
-}
-
 function compareQuotaRows(
   a: AcceleratorQuotaRow,
   b: AcceleratorQuotaRow,
@@ -206,6 +191,8 @@ export class ResourceAvailabilityComponent implements OnInit, OnDestroy {
   private readonly reloadTrigger$ = new Subject<void>();
   private readonly reloader = inject(AutoReloadService).createReloader({ emitOnStart: false });
 
+  readonly selectQueue = output<AvailabilityQueueSelection>();
+
   protected readonly loading = signal(true);
   protected readonly queues = signal<QueueOverview[]>([]);
   protected readonly sortColumn = signal<AvailabilitySortColumn>('resourceType');
@@ -241,15 +228,9 @@ export class ResourceAvailabilityComponent implements OnInit, OnDestroy {
     return items;
   });
 
-  protected readonly acceleratorCards = computed<AcceleratorCardSummary[]>(() => {
-    const byType = new Map<string, AcceleratorCardSummary>();
-    for (const row of this.rows()) {
-      const card = byType.get(row.resourceType) ?? createEmptyCard(row.resourceType);
-      byType.set(row.resourceType, card);
-      addRowToCard(card, row);
-    }
-    return Array.from(byType.values()).sort((a, b) => a.resourceType.localeCompare(b.resourceType));
-  });
+  protected readonly acceleratorCards = computed<AcceleratorCardSummary[]>(() =>
+    aggregateAcceleratorCards(this.rows()),
+  );
 
   protected readonly selectedAccelerator = linkedSignal<AcceleratorCardSummary[], string | null>({
     source: this.acceleratorCards,
@@ -259,6 +240,12 @@ export class ResourceAvailabilityComponent implements OnInit, OnDestroy {
         ? current
         : null;
     },
+  });
+
+  protected readonly selectedAcceleratorLabel = computed(() => {
+    const selected = this.selectedAccelerator();
+    if (!selected) return null;
+    return this.acceleratorCards().find((c) => c.resourceType === selected)?.cardHeader ?? selected;
   });
 
   protected readonly displayedRows = computed<AcceleratorQuotaRow[]>(() => {

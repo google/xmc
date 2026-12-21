@@ -12,7 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { buildHeadroomDisplay, formatAcceleratorDisplay } from './availability_formatting';
+import {
+  aggregateAcceleratorCards,
+  buildHeadroomDisplay,
+  formatAcceleratorDisplay,
+} from './availability_formatting';
 
 describe('availability_formatting', () => {
   describe('formatAcceleratorDisplay', () => {
@@ -133,6 +137,66 @@ describe('availability_formatting', () => {
       expect(empty.headroomSubtext).toBe('');
       expect(empty.headroomClass).toBe('headroom-empty');
       expect(empty.headroomIcon).toBe('');
+    });
+  });
+
+  describe('aggregateAcceleratorCards', () => {
+    it('disambiguates colliding display titles by rawModel then full resourceType and tracks squeezed rollups', () => {
+      const cards = aggregateAcceleratorCards([
+        {
+          resourceType: 'google.com/tpu: tpu-v5p',
+          displayTitle: 'TPU v5p',
+          allocated: 14,
+          freeCapacity: 18,
+          totalCapacity: 32,
+          headroomClass: 'headroom-squeezed',
+        },
+        {
+          resourceType: 'nvidia.com/gpu: nvidia-h100',
+          displayTitle: 'NVIDIA H100',
+          allocated: 8,
+          freeCapacity: 8,
+          totalCapacity: 16,
+          headroomClass: 'headroom-positive',
+        },
+        {
+          resourceType: 'nvidia.com/gpu: nvidia-h100',
+          displayTitle: 'NVIDIA H100',
+          allocated: 12,
+          freeCapacity: 4,
+          totalCapacity: 16,
+          headroomClass: 'headroom-squeezed',
+        },
+        {
+          resourceType: 'nvidia-h100',
+          displayTitle: 'NVIDIA H100',
+          allocated: 4,
+          freeCapacity: 4,
+          totalCapacity: 8,
+          headroomClass: 'headroom-positive',
+        },
+      ]);
+      // Card 0: nvidia.com/gpu: nvidia-h100 (total 32, ties TPU v5p, sorts first alphabetically;
+      // collides on rawModel with 'nvidia-h100' -> full resourceType; 1 healthy + 1 squeezed -> stays green).
+      expect(cards[0].cardHeader).toBe('nvidia.com/gpu: nvidia-h100');
+      expect(cards[0].freeCapacity).toBe(12);
+      expect(cards[0].allFreeSqueezed).toBe(false);
+      expect(cards[0].squeezedLabel).toBe('1/2 squeezed');
+      expect(cards[0].cardAccentClass).toBe('kpi-card-available');
+      expect(cards[0].freeBadgeClass).toBe('');
+
+      // Card 1: TPU v5p (total 32; all free queues squeezed -> amber card + amber badge + 'Cohort squeezed').
+      expect(cards[1].cardHeader).toBe('TPU v5p');
+      expect(cards[1].freeCapacity).toBe(18);
+      expect(cards[1].allFreeSqueezed).toBe(true);
+      expect(cards[1].squeezedLabel).toBe('Cohort squeezed');
+      expect(cards[1].cardAccentClass).toBe('kpi-card-squeezed');
+      expect(cards[1].freeBadgeClass).toBe('kpi-free-badge-squeezed');
+      expect(cards[1].freeTooltip).toContain('cohort demand limits immediate headroom');
+
+      // Card 2: bare nvidia-h100 (disambiguated to full resourceType).
+      expect(cards[2].cardHeader).toBe('nvidia-h100');
+      expect(cards[2].squeezedLabel).toBe('');
     });
   });
 });

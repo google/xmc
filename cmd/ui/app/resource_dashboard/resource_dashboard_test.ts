@@ -459,4 +459,84 @@ describe('ResourceDashboard Container', () => {
     expect(await dashboard.isSplitContainerFullWidth()).toBe(true);
     expect(readJobsFullWidthPreference()).toBe(true);
   });
+
+  it('should pre-select accelerator, show user allocations, and keep saturated queue visible from Resource Availability', async () => {
+    const saturatedH100Queue: QueueOverview = {
+      queueName: 'h100-training-queue',
+      queueCapacity: [
+        {
+          resourceType: 'nvidia.com/gpu: nvidia-h100',
+          totalCapacity: 32,
+          freeCapacity: 0,
+          freeCapacityWithBorrowing: 0,
+        },
+      ],
+    };
+    state.resourceService.getClusterQueues.mockReturnValue(
+      of({ queues: [mockGpuQueue, mockCpuQueue, saturatedH100Queue] } as ListClusterQueuesResponse),
+    );
+    state.resourceService.getQueueJobs.mockReturnValue(
+      of({
+        jobs: [],
+        totalQueueSize: 0,
+        userAllocations: [
+          {
+            user: 'alice@example.com',
+            resourceType: 'nvidia.com/gpu: nvidia-h100',
+            runningUnits: 32,
+          },
+        ],
+      }),
+    );
+    state.setRodResourceAvailabilityScreenEnabled(true);
+    bootstrap(TestHostComponent);
+    await flush();
+
+    const dashboard = await getHarness(ResourceDashboardHarness);
+    // Apply a Smart Resource Finder filter that hides h100-training-queue.
+    const finderHarness = (await dashboard.getSmartResourceFinder())!;
+    await finderHarness.setAmountValue('100');
+    await finderHarness.selectResourceType(0, 'cpu');
+    await flush();
+    expect(await (await dashboard.getQueueList())!.getQueueCardCount()).toBe(1);
+
+    const tabsHarness = await dashboard.getSubnavTabs();
+    await tabsHarness.clickTab(1);
+    await flush();
+
+    const availability = (await dashboard.getResourceAvailability())!;
+    const rows = await availability.getTableRows();
+    // Row 0 is nvidia.com/gpu (gpu-cluster-queue), Row 1 is nvidia.com/gpu: nvidia-h100 (h100-training-queue).
+    await rows[1].clickViewJobs();
+    await flush();
+
+    expect(await tabsHarness.isTabActive(0)).toBe(true);
+    const restoredFinder = (await dashboard.getSmartResourceFinder())!;
+    expect(await restoredFinder.getResourceTypeSelectValue(0)).toBe('nvidia.com/gpu: nvidia-h100');
+
+    // Saturated queue remains visible and selected despite default amount=1.
+    const restoredQueueList = (await dashboard.getQueueList())!;
+    expect(await restoredQueueList.getQueueCardCount()).toBe(1);
+    const targetCard = await restoredQueueList.getQueueCard(0);
+    expect(await targetCard.getQueueName()).toBe('h100-training-queue');
+    expect(await targetCard.isSelected()).toBe(true);
+
+    // User allocation bar immediately shows users for the clicked accelerator.
+    const bar = (await (await dashboard.getQueueJobsTable())!.getUserAllocationBar())!;
+    expect(await bar.getChipTexts()).toEqual(['alice@example.com 32 running GPUs']);
+
+    // Editing the finder unpins the saturated queue so normal amount filtering resumes.
+    await restoredFinder.setAmountValue('2');
+    await flush();
+    expect(await restoredQueueList.getQueueCardCount()).toBe(0);
+
+    // Switching tabs manually clears the pre-selected accelerator.
+    await tabsHarness.clickTab(1);
+    await flush();
+    await tabsHarness.clickTab(0);
+    await flush();
+    expect(await (await dashboard.getSmartResourceFinder())!.getResourceTypeSelectValue(0)).toBe(
+      '',
+    );
+  });
 });

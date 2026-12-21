@@ -37,6 +37,33 @@ export interface HeadroomDisplay {
   headroomTooltip: string;
 }
 
+/** Aggregated Kueue quota & availability metrics for a single accelerator type. */
+export interface AcceleratorCardSummary {
+  resourceType: string;
+  cardHeader: string;
+  rawModel: string;
+  allocated: number;
+  freeCapacity: number;
+  totalCapacity: number;
+  queueCount: number;
+  squeezedQueueCount: number;
+  allFreeSqueezed: boolean;
+  squeezedLabel: string;
+  cardAccentClass: string;
+  freeBadgeClass: string;
+  freeTooltip: string;
+}
+
+/** Minimal row fields needed to aggregate per-accelerator KPI cards. */
+export interface CardSourceRow {
+  resourceType: string;
+  displayTitle: string;
+  allocated: number;
+  freeCapacity: number;
+  totalCapacity: number;
+  headroomClass: string;
+}
+
 /** Generic Kubernetes/cloud domains whose label should not be treated as a hardware vendor. */
 const IGNORED_VENDOR_DOMAINS = new Set(['google', 'k8s', 'kubernetes', 'x-k8s']);
 
@@ -121,6 +148,100 @@ export function formatAcceleratorDisplay(resourceType: string): AcceleratorDispl
           kind || prefix || raw,
         );
   return { title, subtitle: raw === title ? '' : raw, rawModel, unitPlural };
+}
+
+function countByHeader(cards: readonly AcceleratorCardSummary[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const c of cards) counts.set(c.cardHeader, (counts.get(c.cardHeader) ?? 0) + 1);
+  return counts;
+}
+
+function disambiguateHeaders(cards: AcceleratorCardSummary[]): void {
+  const firstCounts = countByHeader(cards);
+  for (const c of cards) {
+    if ((firstCounts.get(c.cardHeader) ?? 0) > 1 && c.rawModel) {
+      c.cardHeader = `${c.cardHeader} (${c.rawModel})`;
+    }
+  }
+  const secondCounts = countByHeader(cards);
+  for (const c of cards) {
+    if ((secondCounts.get(c.cardHeader) ?? 0) > 1) c.cardHeader = c.resourceType;
+  }
+}
+
+function formatSqueezedLabel(squeezed: number, total: number): string {
+  if (squeezed === 0) return '';
+  return squeezed === total ? 'Cohort squeezed' : `${squeezed}/${total} squeezed`;
+}
+
+function finalizeCardState(
+  cards: AcceleratorCardSummary[],
+  unsqueezedFreeTypes: ReadonlySet<string>,
+): void {
+  disambiguateHeaders(cards);
+  for (const c of cards) {
+    c.allFreeSqueezed =
+      c.freeCapacity > 0 && c.squeezedQueueCount > 0 && !unsqueezedFreeTypes.has(c.resourceType);
+    c.squeezedLabel = formatSqueezedLabel(c.squeezedQueueCount, c.queueCount);
+    c.cardAccentClass =
+      c.freeCapacity <= 0 ? '' : c.allFreeSqueezed ? 'kpi-card-squeezed' : 'kpi-card-available';
+    c.freeBadgeClass =
+      c.freeCapacity <= 0
+        ? 'kpi-free-badge-empty'
+        : c.allFreeSqueezed
+          ? 'kpi-free-badge-squeezed'
+          : '';
+    c.freeTooltip =
+      c.squeezedQueueCount > 0
+        ? `${c.freeCapacity} Free Nominal (cohort demand limits immediate headroom)`
+        : `${c.freeCapacity} Free Nominal`;
+  }
+}
+
+function createCard(row: CardSourceRow): AcceleratorCardSummary {
+  return {
+    resourceType: row.resourceType,
+    cardHeader: row.displayTitle,
+    rawModel: formatAcceleratorDisplay(row.resourceType).rawModel,
+    allocated: 0,
+    freeCapacity: 0,
+    totalCapacity: 0,
+    queueCount: 0,
+    squeezedQueueCount: 0,
+    allFreeSqueezed: false,
+    squeezedLabel: '',
+    cardAccentClass: '',
+    freeBadgeClass: '',
+    freeTooltip: '',
+  };
+}
+
+/** Aggregates quota rows into per-accelerator KPI cards sorted available-first. */
+export function aggregateAcceleratorCards(
+  rows: readonly CardSourceRow[],
+): AcceleratorCardSummary[] {
+  const byType = new Map<string, AcceleratorCardSummary>();
+  const unsqueezedFreeTypes = new Set<string>();
+  for (const row of rows) {
+    const card = byType.get(row.resourceType) ?? createCard(row);
+    const isSqueezed = row.headroomClass === 'headroom-squeezed';
+    card.allocated += row.allocated;
+    card.freeCapacity += row.freeCapacity;
+    card.totalCapacity += row.totalCapacity;
+    card.queueCount += 1;
+    if (isSqueezed) card.squeezedQueueCount += 1;
+    else if (row.freeCapacity > 0) unsqueezedFreeTypes.add(row.resourceType);
+    byType.set(row.resourceType, card);
+  }
+  const cards = Array.from(byType.values());
+  finalizeCardState(cards, unsqueezedFreeTypes);
+  return cards.sort(
+    (a, b) =>
+      Number(b.freeCapacity > 0) - Number(a.freeCapacity > 0) ||
+      b.totalCapacity - a.totalCapacity ||
+      a.cardHeader.localeCompare(b.cardHeader) ||
+      a.resourceType.localeCompare(b.resourceType),
+  );
 }
 
 function mkHeadroom(l: string, c: string, s = '', i = '', t = ''): HeadroomDisplay {
