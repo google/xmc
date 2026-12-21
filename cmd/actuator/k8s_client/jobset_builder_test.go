@@ -589,7 +589,7 @@ func TestCreateWorkUnit_TrialParameters_Integration(t *testing.T) {
 		actuatorClient.storage = storageClient
 		opName := addTestResourcesToStorage(ctx, t, storageClient)
 
-		wu := prototest.Modify(baseCPUWorkUnit, func(wu *esspb.WorkUnit) {
+		wu := prototest.Modify(testWorkUnitWithJob, func(wu *esspb.WorkUnit) {
 			wu.TrialId = "trial-1"
 			wu.Parameters = &structpb.Struct{
 				Fields: map[string]*structpb.Value{
@@ -610,7 +610,7 @@ func TestCreateWorkUnit_TrialParameters_Integration(t *testing.T) {
 			t.Fatalf("CreateWorkUnit() unexpected error: %v", err)
 		}
 
-		gotUnstructured, err := dynamicClient.Resource(JobSetGVR).Namespace(wu.GetExecutable().GetSchedulingConstraints().GetQueueName()).Get(ctx, testJobSetName, metav1.GetOptions{})
+		gotUnstructured, err := dynamicClient.Resource(JobSetGVR).Namespace(testNamespace).Get(ctx, testJobSetName, metav1.GetOptions{})
 		if err != nil {
 			t.Fatalf("Get(JobSet) failed: %v", err)
 		}
@@ -646,7 +646,7 @@ func TestCreateWorkUnit_TrialParameters_Integration(t *testing.T) {
 		actuatorClient.storage = storageClient
 		opName := addTestResourcesToStorage(ctx, t, storageClient)
 
-		wu := prototest.Modify(baseCPUWorkUnit, func(wu *esspb.WorkUnit) {
+		wu := prototest.Modify(testWorkUnitWithJob, func(wu *esspb.WorkUnit) {
 			wu.Parameters = &structpb.Struct{Fields: map[string]*structpb.Value{"lr": structpb.NewNumberValue(0.001)}}
 			wu.Executable.GetJobset().Jobs[0].Spec.ArgsList = []string{"--missing=${trial.unknown}"}
 		})
