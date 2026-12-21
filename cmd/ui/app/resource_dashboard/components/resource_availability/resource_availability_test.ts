@@ -201,7 +201,7 @@ describe('ResourceAvailabilityComponent', () => {
       '6 allocated',
       '2',
       '8',
-      '12',
+      '12 GPUs(incl. 10 borrowable)',
     ]);
     expect(await rows[1].getCellTexts()).toEqual([
       'NVIDIA Tesla H100nvidia.com/gpu: nvidia-tesla-h100',
@@ -209,7 +209,7 @@ describe('ResourceAvailabilityComponent', () => {
       '6 allocated',
       '10',
       '16',
-      '16',
+      '16 GPUs(incl. 6 borrowable)',
     ]);
     expect(await rows[2].getCellTexts()).toEqual([
       'NVIDIA Tesla H100nvidia.com/gpu: nvidia-tesla-h100',
@@ -217,7 +217,7 @@ describe('ResourceAvailabilityComponent', () => {
       '24 allocated',
       '8',
       '32',
-      '40',
+      '40 GPUs(incl. 32 borrowable)',
     ]);
   });
 
@@ -269,7 +269,7 @@ describe('ResourceAvailabilityComponent', () => {
       '0 allocated',
       '12',
       '8',
-      '12',
+      '12 GPUs',
     ]);
     expect(await rows[1].getCellTexts()).toEqual([
       'TPU v5ptpu-v5p',
@@ -316,7 +316,7 @@ describe('ResourceAvailabilityComponent', () => {
       '75M allocated',
       '25M',
       '100M',
-      '120M',
+      '120M GPUs(incl. 95M borrowable)',
     ]);
     expect(await rows[0].getCellTitles()).toEqual([
       null,
@@ -324,7 +324,7 @@ describe('ResourceAvailabilityComponent', () => {
       '75,000,000',
       '25,000,000',
       '100,000,000',
-      '120,000,000',
+      null,
     ]);
   });
 

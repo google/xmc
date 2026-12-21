@@ -260,6 +260,15 @@
   .num-col {
     font-variant-numeric: tabular-nums;
   }
+
+  td.free-cell-available {
+    font-weight: 600;
+    color: #137333;
+  }
+
+  td.free-cell-empty {
+    color: #5f6368;
+  }
 }
 
 .sort-header-btn {
@@ -301,11 +310,58 @@
   }
 }
 
+.th-content,
+.headroom-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.headroom-cell,
 .accel-name,
 .queue-name,
 .allocated-value,
 .total-cell {
   font-weight: 600;
+}
+.headroom-cell {
+  border-radius: 4px;
+  &:focus-visible {
+    outline: 2px solid #1a73e8;
+    outline-offset: 2px;
+  }
+}
+.headroom-subtext {
+  font-size: 12px;
+  font-weight: 400;
+  color: #5f6368;
+  &[hidden] {
+    display: none;
+  }
+}
+.tip-trigger-btn {
+  display: inline-flex;
+  padding: 2px;
+  border: none;
+  background: transparent;
+  color: #9aa0a6;
+  cursor: pointer;
+  border-radius: 50%;
+  &:hover,
+  &:focus-visible {
+    color: #5f6368;
+  }
+  &:focus-visible {
+    outline: 2px solid #1a73e8;
+  }
+}
+.tip-icon {
+  font-size: 15px;
+  width: 15px;
+  height: 15px;
+  &[hidden] {
+    display: none;
+  }
 }
 
 .accel-cell,
@@ -341,9 +397,16 @@
   border-radius: 3px;
 }
 
-.free-cell {
-  font-weight: 500;
-  color: #1a73e8;
+.headroom-positive {
+  color: #137333;
+}
+.headroom-borrowing-only,
+.headroom-squeezed {
+  color: #b06000;
+}
+.headroom-empty {
+  color: #5f6368;
+  font-weight: 400;
 }
 
 .mono {

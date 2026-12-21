@@ -27,18 +27,24 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
+import { MatTooltipModule } from '@angular/material/tooltip';
 import { catchError, EMPTY, Subject, switchMap } from 'rxjs';
 
 import { AutoReloadService } from 'app/common/components/autoreloader/autoreloader_service';
 import { ErrorBannerComponent } from 'app/common/components/error_banner/error_banner';
 import { QueueOverview, QueueResourceCapacity } from 'app/protos/rod';
+import { ROD_TERM_TOOLTIPS } from 'app/resource_dashboard/constants/rod_tooltips';
 import { CompactNumberPipe } from 'app/resource_dashboard/pipes/resource_dashboard_pipes';
 import { ResourceService } from 'app/service/resource_service';
 
-import { formatAcceleratorDisplay } from './availability_formatting';
+import {
+  buildHeadroomDisplay,
+  formatAcceleratorDisplay,
+  HeadroomDisplay,
+} from './availability_formatting';
 
 /** Flattened accelerator quota & availability row for a single (Accelerator Type, Queue) pair. */
-export interface AcceleratorQuotaRow {
+export interface AcceleratorQuotaRow extends HeadroomDisplay {
   resourceType: string;
   displayTitle: string;
   displaySubtitle: string;
@@ -75,13 +81,29 @@ const TABLE_COLUMNS: readonly {
   readonly key: AvailabilitySortColumn;
   readonly label: string;
   readonly numeric: boolean;
+  readonly tooltip?: string;
 }[] = [
   { key: 'resourceType', label: 'Accelerator', numeric: false },
   { key: 'queueName', label: 'Queue', numeric: false },
   { key: 'allocated', label: 'Allocated', numeric: true },
-  { key: 'freeCapacity', label: 'Free Nominal Quota', numeric: true },
-  { key: 'totalCapacity', label: 'Total Nominal Quota', numeric: true },
-  { key: 'freeCapacityWithBorrowing', label: 'Headroom w/ Cohort Borrowing', numeric: true },
+  {
+    key: 'freeCapacity',
+    label: 'Free Nominal Quota',
+    numeric: true,
+    tooltip: ROD_TERM_TOOLTIPS.freeNominalQuota,
+  },
+  {
+    key: 'totalCapacity',
+    label: 'Total Nominal Quota',
+    numeric: true,
+    tooltip: ROD_TERM_TOOLTIPS.totalNominalQuota,
+  },
+  {
+    key: 'freeCapacityWithBorrowing',
+    label: 'Headroom w/ Cohort Borrowing',
+    numeric: true,
+    tooltip: ROD_TERM_TOOLTIPS.headroomWithCohortBorrowing,
+  },
 ];
 
 const NUMERIC_SORT_COLUMNS = new Set(TABLE_COLUMNS.filter((c) => c.numeric).map((c) => c.key));
@@ -104,6 +126,7 @@ function toQuotaRow(queueName: string, cap: QueueResourceCapacity): AcceleratorQ
   const totalCapacity = cap.totalCapacity ?? 0;
   const freeCapacity = cap.freeCapacity ?? 0;
   const allocated = Math.max(0, totalCapacity - freeCapacity);
+  const headroom = Math.max(0, cap.freeCapacityWithBorrowing ?? freeCapacity);
   return {
     resourceType,
     displayTitle: display.title,
@@ -114,7 +137,8 @@ function toQuotaRow(queueName: string, cap: QueueResourceCapacity): AcceleratorQ
       totalCapacity > 0 ? Math.min(100, Math.round((allocated / totalCapacity) * 100)) : 0,
     freeCapacity,
     totalCapacity,
-    freeCapacityWithBorrowing: cap.freeCapacityWithBorrowing ?? freeCapacity,
+    freeCapacityWithBorrowing: headroom,
+    ...buildHeadroomDisplay(cap, freeCapacity, headroom, display.unitPlural),
   };
 }
 
@@ -164,7 +188,14 @@ function compareQuotaRows(
 @Component({
   selector: 'xmc-rod-resource-availability',
   standalone: true,
-  imports: [CompactNumberPipe, DecimalPipe, ErrorBannerComponent, MatButtonModule, MatIconModule],
+  imports: [
+    CompactNumberPipe,
+    DecimalPipe,
+    ErrorBannerComponent,
+    MatButtonModule,
+    MatIconModule,
+    MatTooltipModule,
+  ],
   templateUrl: './resource_availability.ng.html',
   styleUrl: './resource_availability.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,

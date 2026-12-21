@@ -13,6 +13,13 @@
 // limitations under the License.
 
 import { ResourceType } from 'app/common/components/resource_chip/resource_chip';
+import { QueueResourceCapacity } from 'app/protos/rod';
+import {
+  COHORT_STATE_BORROWING,
+  COHORT_STATE_SQUEEZED,
+  formatCompactNumber,
+  getCohortStateInfo,
+} from 'app/resource_dashboard/pipes/resource_dashboard_pipes';
 import { classifyResourceType } from 'app/side_panel/contents/queue_jobs_table/queue_jobs_pipes';
 
 export interface AcceleratorDisplayLabel {
@@ -20,6 +27,14 @@ export interface AcceleratorDisplayLabel {
   subtitle: string;
   rawModel: string;
   unitPlural: string;
+}
+
+export interface HeadroomDisplay {
+  headroomLabel: string;
+  headroomSubtext: string;
+  headroomClass: string;
+  headroomIcon: string;
+  headroomTooltip: string;
 }
 
 /** Generic Kubernetes/cloud domains whose label should not be treated as a hardware vendor. */
@@ -106,4 +121,49 @@ export function formatAcceleratorDisplay(resourceType: string): AcceleratorDispl
           kind || prefix || raw,
         );
   return { title, subtitle: raw === title ? '' : raw, rawModel, unitPlural };
+}
+
+function mkHeadroom(l: string, c: string, s = '', i = '', t = ''): HeadroomDisplay {
+  return {
+    headroomLabel: l,
+    headroomSubtext: s,
+    headroomClass: c,
+    headroomIcon: i,
+    headroomTooltip: t,
+  };
+}
+
+function buildBorrowingHeadroom(
+  withUnit: string,
+  compact: string,
+  freeCapacity: number,
+  cohort: ReturnType<typeof getCohortStateInfo>,
+): HeadroomDisplay {
+  if (freeCapacity <= 0) {
+    const tip = cohort.tooltip ?? `Can borrow up to +${compact} from cohort.`;
+    return mkHeadroom(withUnit, 'headroom-borrowing-only', '(borrowable)', '', tip);
+  }
+  const subtext = `(incl. ${formatCompactNumber(cohort.delta)} borrowable)`;
+  return mkHeadroom(withUnit, 'headroom-positive', subtext, '', cohort.tooltip);
+}
+
+/** Builds color-coded headroom label, subtext, icon, and tooltip with squeezed checked before <= 0. */
+export function buildHeadroomDisplay(
+  cap: QueueResourceCapacity,
+  freeCapacity: number,
+  headroom: number,
+  unitPlural: string,
+): HeadroomDisplay {
+  const cohort = getCohortStateInfo(cap);
+  const compact = formatCompactNumber(headroom);
+  const withUnit = unitPlural ? `${compact} ${unitPlural}` : compact;
+  if (cohort.state === COHORT_STATE_SQUEEZED) {
+    const label = headroom > 0 ? withUnit : '0';
+    return mkHeadroom(label, 'headroom-squeezed', '', 'warning', cohort.tooltip);
+  }
+  if (headroom <= 0) return mkHeadroom('0', 'headroom-empty');
+  if (freeCapacity <= 0 || cohort.state === COHORT_STATE_BORROWING) {
+    return buildBorrowingHeadroom(withUnit, compact, freeCapacity, cohort);
+  }
+  return mkHeadroom(withUnit, 'headroom-positive');
 }
