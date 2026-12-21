@@ -67,7 +67,6 @@ var (
 	updateChartSQL                  = safesql.New("UPDATE Charts SET Title = @title, Description = @description, Wid = @wid, PlotLayout = @plotlayout, UpdatedAt = @updatedat WHERE ChartId = @chartid")
 	deleteChartPlotsSQL             = safesql.New("DELETE FROM ChartPlots WHERE ChartId = $1")
 	lockChartForUpdateSQL           = safesql.New("SELECT ChartId FROM Charts WHERE ChartId = $1 FOR UPDATE")
-	deleteArtifactChartsByChartSQL  = safesql.New("DELETE FROM ArtifactCharts WHERE ChartId = $1")
 	deleteDashboardChartsByChartSQL = safesql.New("DELETE FROM DashboardCharts WHERE ChartId = $1")
 	deleteChartSQL                  = safesql.New("DELETE FROM Charts WHERE ChartId = $1")
 )
@@ -265,7 +264,7 @@ func (r *Repository) UpdateChart(ctx context.Context, chart *dpb.Chart, updateMa
 	return updatedChart, err
 }
 
-// DeleteChart deletes a chart and its referencing ArtifactCharts and DashboardCharts rows.
+// DeleteChart deletes a chart and its referencing DashboardCharts rows.
 func (r *Repository) DeleteChart(ctx context.Context, chartID string) error {
 	if chartID == "" {
 		return fmt.Errorf("chartId must not be empty: %w", grpcerr.ErrInvalidArgument)
@@ -274,7 +273,7 @@ func (r *Repository) DeleteChart(ctx context.Context, chartID string) error {
 		if _, err := pgdb.QueryRow[postgresdata.ChartRow](ctx, tx, lockChartForUpdateSQL.String(), chartEntityName, chartID); err != nil {
 			return err
 		}
-		for _, sql := range []safesql.TrustedSQLString{deleteArtifactChartsByChartSQL, deleteDashboardChartsByChartSQL, deleteChartSQL} {
+		for _, sql := range []safesql.TrustedSQLString{deleteDashboardChartsByChartSQL, deleteChartSQL} {
 			if _, err := tx.Exec(ctx, sql.String(), chartID); err != nil {
 				return pgdb.TranslateError(err, chartEntityName)
 			}

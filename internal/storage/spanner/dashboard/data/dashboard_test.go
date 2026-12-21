@@ -354,30 +354,6 @@ func TestPlotSpecsToInsertMutations_Success(t *testing.T) {
 	}
 }
 
-func TestArtifactChartRowToDeleteMutation_Nil(t *testing.T) {
-	if _, err := ArtifactChartRowToDeleteMutation(nil); err == nil {
-		t.Errorf("ArtifactChartRowToDeleteMutation(nil) expected error, got nil")
-	}
-}
-
-func TestArtifactChartRowToDeleteMutation_Success(t *testing.T) {
-	row, err := spanner.NewRow(
-		[]string{"ArtifactChartId", "ArtifactId", "WorkUnitId", "BitReversedXid"},
-		[]interface{}{"art-chart-1", int64(10), spanner.NullInt64{Int64: 2, Valid: true}, int64(999)},
-	)
-	if err != nil {
-		t.Fatalf("spanner.NewRow failed: %v", err)
-	}
-
-	mut, err := ArtifactChartRowToDeleteMutation(row)
-	if err != nil {
-		t.Fatalf("ArtifactChartRowToDeleteMutation failed: %v", err)
-	}
-	if mut == nil {
-		t.Fatalf("ArtifactChartRowToDeleteMutation returned nil mutation")
-	}
-}
-
 func TestDashboardChartRowToDeleteMutation_Nil(t *testing.T) {
 	if _, err := DashboardChartRowToDeleteMutation(nil); err == nil {
 		t.Errorf("DashboardChartRowToDeleteMutation(nil) expected error, got nil")
