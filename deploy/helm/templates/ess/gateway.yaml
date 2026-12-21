@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+{{- include "xmanager-cloud.validateCertsConfig" . }}
 {{- if .Values.gateway.enabled }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
@@ -48,7 +49,9 @@ spec:
         certificateRefs:
           - name: {{ .Values.gateway.sslCertificateName | default "xmc-grpc-tls" | quote }}
             kind: Secret
+          {{- if ne (include "xmanager-cloud.certsType" .) "existing" }}
           - name: xmc-bootstrap-tls
             kind: Secret
+          {{- end }}
       {{- end }}
 {{- end }}

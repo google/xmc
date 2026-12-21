@@ -12,7 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-{{- if and (eq .Values.certs.type "gts") (not .Values.gateway.certMap) }}
+{{- include "xmanager-cloud.validateCertsConfig" . }}
+{{- if and (include "xmanager-cloud.gatewayCertsEnabled" .) (eq (include "xmanager-cloud.certsType" .) "gts") }}
 apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:

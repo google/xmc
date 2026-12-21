@@ -293,3 +293,61 @@ When `database.backend: "postgres"` and `database.experimentalPostgres: true` ar
 ### PostgreSQL Schema Migrations (`database.postgres.runMigrations`)
 
 When `database.backend: "postgres"` and `database.experimentalPostgres: true` are set, the chart renders a `batch/v1` `Job` (`templates/postgres/migrations-job.yaml`, named `postgres-migrations-r<revision>`) by default (`database.postgres.runMigrations: true`). The Job sequentially runs `--command=up --connect_timeout=90s` for `xid` (via `initContainers`) and `ess` (via `containers`) using the `db-config` ConfigMap and the configured PostgreSQL password Secret (`database.postgres.existingSecret` or `postgres-secret`). When running `helm upgrade --install` manually against PostgreSQL, pass `--wait --wait-for-jobs --timeout 10m` so Helm blocks until the migration Job completes (matching Cluster Toolkit's `wait: true`, `wait_for_jobs: true`, and `timeout: 600`). Set `database.postgres.runMigrations: false` to skip the Job when managing PostgreSQL DDL out-of-band.
+
+---
+
+## Certificates, BYO TLS & Zero-`cert-manager` Deployments
+
+By default, the chart uses `cert-manager` (`certs.type: "gts"` and `certs.validator.existingSecret: ""`) to provision Gateway TLS certificates and the internal `validation-secret` RSA key pair. Clusters without `cert-manager` CRDs — or environments managing TLS certificates externally (for example via Vault, External Secrets Operator, or an upstream ingress/LB) — can disable all `cert-manager.io/v1` resources using the two settings below.
+
+### Gateway TLS (`certs.type`)
+
+When `gateway.enabled: true` and `gateway.certMap: ""`, `certs.type` must be one of:
+
+- `"gts"` (default): Google Trust Services ACME via `cert-manager` (renders `gts-prod-issuer`, `gts-eab-secret`, `experiment-state-server-cert`, and `xmc-bootstrap-tls`).
+- `"letsencrypt"`: Let's Encrypt ACME via `cert-manager` (renders `letsencrypt-prod-issuer`, `experiment-state-server-cert`, and `xmc-bootstrap-tls`).
+- `"self-signed"`: Self-signed certificate via `cert-manager` (renders `self-signed-issuer`, `experiment-state-server-cert`, and `xmc-bootstrap-tls`).
+- `"existing"`: Bring-your-own TLS Secret. Expects a pre-existing `kubernetes.io/tls` Secret named by `gateway.sslCertificateName` (default `"xmc-grpc-tls"`) in the release namespace **before** running `helm upgrade --install`. Skips all `cert-manager` Gateway templates and `xmc-bootstrap-tls`, attaching only `gateway.sslCertificateName` as the Gateway's single `certificateRef`.
+
+When `gateway.enabled: false` or `gateway.certMap` is non-empty, all Gateway certificate templates (and `xmc-bootstrap-tls`) are omitted and `certs.type` validation is inactive.
+
+> **GKE HTTP-01 caveat:** The `gts` and `letsencrypt` ACME issuers use `http01.gatewayHTTPRoute` solvers attached to the XMC `Gateway` and rely on `xmc-bootstrap-tls` so GKE Gateway listeners come up before ACME issuance completes. Under `certs.type: "existing"`, `xmc-bootstrap-tls` is omitted because your pre-existing `gateway.sslCertificateName` Secret must already be valid and present in the release namespace.
+
+### External Task Signing / Verification Secret (`certs.validator.existingSecret`)
+
+`ess` signs work-unit payloads using `/etc/signing-key/tls.key` and `actuator` verifies them using `/etc/verification-key/tls.crt`. To supply this key pair externally without `cert-manager`:
+
+1. Generate an **RSA PKCS#8** private key (`-----BEGIN PRIVATE KEY-----`) and matching X.509 certificate, and create a `kubernetes.io/tls` Secret in the release namespace:
+
+   ```bash
+   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out tls.key
+   openssl req -new -x509 -key tls.key -out tls.crt -days 365 -subj "/CN=validator-ca"
+   kubectl create secret tls my-validation-secret \
+     --cert=tls.crt \
+     --key=tls.key \
+     -n xmc
+   ```
+
+   > **Important:** `tls.key` **must** use PKCS#8 PEM encoding (`openssl genpkey`, producing `-----BEGIN PRIVATE KEY-----`), not legacy PKCS#1 (`-----BEGIN RSA PRIVATE KEY-----`), because [`internal/security/keyreloader/key_reloader.go`](../../internal/security/keyreloader/key_reloader.go) parses keys strictly with `x509.ParsePKCS8PrivateKey`. `tls.crt` must be a valid, currently active X.509 certificate matching that RSA key. Both `ess` and `actuator` hot-reload rotated Secret files natively without pod restarts.
+
+2. Configure Helm to mount the pre-existing Secret (this omits `validator-cert.yaml` and omits `issuer.yaml` unless `certs.type: "self-signed"` is active on the Gateway):
+
+   ```yaml
+   # Option A: External ingress/proxy (gateway disabled, zero cert-manager CRDs)
+   gateway:
+     enabled: false
+   certs:
+     validator:
+       existingSecret: "my-validation-secret"
+   ```
+
+   ```yaml
+   # Option B: Gateway enabled with BYO TLS Secret (zero cert-manager CRDs)
+   gateway:
+     enabled: true
+     sslCertificateName: "my-gateway-tls"
+   certs:
+     type: "existing"
+     validator:
+       existingSecret: "my-validation-secret"
+   ```
