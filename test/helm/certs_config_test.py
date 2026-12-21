@@ -42,8 +42,10 @@ GATEWAY_CERT_VALIDATED_TEMPLATES: tuple[str, ...] = (
 
 CERT_MANAGER_API = "apiVersion: cert-manager.io/v1"
 INVALID_CERTS_TYPE_ERROR = "invalid certs.type"
-VALIDATOR_SECRET_RE = re.compile(r'secretName:\s*"([^"]+)"')
-CERT_REF_NAME_RE = re.compile(r'(?m)^\s*-\s+name:\s*"?([^\s"]+)"?\s*\n\s+kind:\s*Secret\b')
+VALIDATOR_SECRET_RE = re.compile(r'secretName:[ \t]*"([^"]+)"')
+CERT_REF_NAME_RE = re.compile(
+    r'(?m)^[ \t]*-[ \t]+name:[ \t]*"?([^\s"]+)"?[ \t]*\r?\n[ \t]*kind:[ \t]*Secret\b'
+)
 
 
 def _extract_validator_secret(manifest: str, volume_name: str) -> str:
