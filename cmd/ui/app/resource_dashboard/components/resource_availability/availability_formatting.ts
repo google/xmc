@@ -25,7 +25,6 @@ import { classifyResourceType } from 'app/side_panel/contents/queue_jobs_table/q
 export interface AcceleratorDisplayLabel {
   title: string;
   subtitle: string;
-  rawModel: string;
   unitPlural: string;
 }
 
@@ -147,7 +146,7 @@ export function formatAcceleratorDisplay(resourceType: string): AcceleratorDispl
           hasExplicitPrefix,
           kind || prefix || raw,
         );
-  return { title, subtitle: raw === title ? '' : raw, rawModel, unitPlural };
+  return { title, subtitle: raw === title ? '' : raw, unitPlural };
 }
 
 function countByHeader(cards: readonly AcceleratorCardSummary[]): Map<string, number> {

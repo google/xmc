@@ -288,6 +288,8 @@ describe('ResourceAvailabilityComponent', () => {
       '0',
       '',
     ]);
+    expect(await rows[0].getAllocatedBarWidth()).toBe('0%');
+    expect(await rows[1].getAllocatedBarWidth()).toBe('0%');
   });
 
   it('should format large quota values compactly in KPI cards and table cells with exact hover titles', async () => {
@@ -328,6 +330,7 @@ describe('ResourceAvailabilityComponent', () => {
       '120M GPUs(incl. 95M borrowable)',
       'View jobs & users →',
     ]);
+    expect(await rows[0].getAllocatedBarWidth()).toBe('75%');
     expect(await rows[0].getCellTitles()).toEqual([
       null,
       null,
@@ -425,10 +428,18 @@ describe('ResourceAvailabilityComponent', () => {
     const harness = await getHarness(ResourceAvailabilityHarness);
     expect((await harness.getTableRows()).length).toBe(3);
 
-    // Case-insensitive filter on accelerator type or queue name.
+    // Case-insensitive filter on accelerator type, formatted displayTitle, or queue name.
     await harness.setFilterQuery('TPU');
     await flush();
     expect((await getRowMatrix(harness)).map((r) => r[1])).toEqual(['free-tpu-queue']);
+
+    // Query with space matches only formatted displayTitle ('Nvidia H100'), not raw key or queue name.
+    await harness.setFilterQuery('Nvidia H100');
+    await flush();
+    expect((await getRowMatrix(harness)).map((r) => r[1])).toEqual([
+      'borrowable-h100-queue',
+      'busy-h100-queue',
+    ]);
 
     // Query with zero matches shows no-matches state while preserving KPI cards.
     await harness.setFilterQuery('nonexistent-accelerator');
@@ -711,12 +722,31 @@ describe('ResourceAvailabilityComponent', () => {
         queues: [
           createQueue('tpu-q', [cap('google.com/tpu: tpu-v5p', 32, 18, 10)]),
           createQueue('h100-q', [cap('nvidia.com/gpu: nvidia-h100', 16, 8, 8)]),
+          createQueue('over-q', [cap('nvidia.com/gpu: nvidia-l4', 8, -4, 0)]),
         ],
       }),
     );
     bootstrap(TestHostComponent);
     await flush();
     const harness = await getHarness(ResourceAvailabilityHarness);
-    expect((await getRowMatrix(harness)).map((r) => r[1])).toEqual(['h100-q', 'tpu-q']);
+    expect((await getRowMatrix(harness)).map((r) => r[1])).toEqual(['h100-q', 'over-q', 'tpu-q']);
+    const rows = await harness.getTableRows();
+    expect(await rows[1].getAllocatedBarWidth()).toBe('100%');
+  });
+
+  it('should auto-refresh on interval and stop refreshing after destroy', async () => {
+    state.resourceService.getClusterQueues.mockReturnValue(of({ queues: [createQueue()] }));
+    const host = bootstrap(TestHostComponent) as TestHostComponent;
+    await flush();
+    expect(state.resourceService.getClusterQueues).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(30000);
+    await flush();
+    expect(state.resourceService.getClusterQueues).toHaveBeenCalledTimes(2);
+
+    host.show.set(false);
+    await flush();
+    vi.advanceTimersByTime(30000);
+    expect(state.resourceService.getClusterQueues).toHaveBeenCalledTimes(2);
   });
 });

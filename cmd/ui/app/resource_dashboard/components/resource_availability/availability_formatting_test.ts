@@ -24,13 +24,11 @@ describe('availability_formatting', () => {
       expect(formatAcceleratorDisplay('nvidia.com/gpu: nvidia-tesla-h100')).toEqual({
         title: 'NVIDIA Tesla H100',
         subtitle: 'nvidia.com/gpu: nvidia-tesla-h100',
-        rawModel: 'nvidia-tesla-h100',
         unitPlural: 'GPUs',
       });
       expect(formatAcceleratorDisplay('nvidia.com/gpu: nvidia-a100-80gb')).toEqual({
         title: 'NVIDIA A100 80GB',
         subtitle: 'nvidia.com/gpu: nvidia-a100-80gb',
-        rawModel: 'nvidia-a100-80gb',
         unitPlural: 'GPUs',
       });
       expect(formatAcceleratorDisplay('nvidia.com/gpu: nvidia-l4').title).toBe('NVIDIA L4');
@@ -53,19 +51,40 @@ describe('availability_formatting', () => {
       expect(formatAcceleratorDisplay('nvidia.com/gpu')).toEqual({
         title: 'NVIDIA GPU',
         subtitle: 'nvidia.com/gpu',
-        rawModel: 'nvidia.com/gpu',
         unitPlural: 'GPUs',
       });
       expect(formatAcceleratorDisplay('google.com/tpu').title).toBe('TPU');
     });
 
-    it('formats generic non-GPU/TPU custom accelerators without unit suffix', () => {
+    it('handles custom accelerators, empty/whitespace inputs, and fallback branches', () => {
       expect(formatAcceleratorDisplay('custom-accel')).toEqual({
         title: 'Custom Accel',
         subtitle: 'custom-accel',
-        rawModel: 'custom-accel',
         unitPlural: '',
       });
+      expect(formatAcceleratorDisplay('')).toEqual({ title: '', subtitle: '', unitPlural: '' });
+      expect(formatAcceleratorDisplay('   ')).toEqual({ title: '', subtitle: '', unitPlural: '' });
+      expect(formatAcceleratorDisplay('TPU')).toEqual({
+        title: 'TPU',
+        subtitle: '',
+        unitPlural: 'TPUs',
+      });
+      expect(formatAcceleratorDisplay('GPU')).toEqual({
+        title: 'GPU',
+        subtitle: '',
+        unitPlural: 'GPUs',
+      });
+      expect(formatAcceleratorDisplay('X100')).toEqual({
+        title: 'X100',
+        subtitle: '',
+        unitPlural: '',
+      });
+      expect(formatAcceleratorDisplay('amd.com/gpu: ').title).toBe('GPU');
+      expect(formatAcceleratorDisplay('habana.ai/gaudi: ').title).toBe('HABANA');
+      expect(formatAcceleratorDisplay('k8s.io/gpu').title).toBe('GPU');
+      expect(formatAcceleratorDisplay('x-k8s.io/tpu').title).toBe('TPU');
+      expect(formatAcceleratorDisplay('localhost/gpu').title).toBe('GPU');
+      expect(formatAcceleratorDisplay('/gpu').title).toBe('GPU');
     });
   });
 
