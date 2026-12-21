@@ -24,8 +24,10 @@ The implementation rolls out incrementally across a vertical PR stack:
 
 | Slice | Scope | Status in Tree |
 | :--- | :--- | :--- |
-| **PR 1a** | Standalone entrypoint (`cmd/multikueue_dispatcher`), Bazel binary & OCI image target, 18 CLI flags & validation, and Tier 2 `Runtime` composition root (`pkg/multikueue_dispatcher/config.go`). | **Current PR** — starts the standalone manager shell (probes, metrics, `Lease` leader election) and logs a `WARN` fallback when `RuntimeOptions.Setup` is `nil` without mutating `Workload` nominations. |
-| **PR 1b** | Per-pod resource extractor (GPU in `Limits`, native sidecars, GCS FUSE overhead) and 7-guard base `Workload` reconciler wired into `RuntimeOptions.Setup`. | Follow-up |
+| **PR 1a** | Standalone entrypoint (`cmd/multikueue_dispatcher`), Bazel binary & OCI image target, 18 CLI flags & validation, and Tier 2 `Runtime` composition root (`pkg/multikueue_dispatcher/config.go`). | Landed ([PR #1901](https://github.com/google/xmc/pull/1901)) |
+| **PR 1b-1** | Core Tier 1 base `Workload` reconciler (Guards 1–4 & 6, `CacheStale`, `RequeueAfter`, secondary informer pre-registration, `MaxConcurrentReconciles: 1`, request-scoped logging, stepping-stone selector) and Tier 2 `NewReconcilerSetup` fail-closed fallbacks (`setup.go`) wired into `cmd/multikueue_dispatcher/main.go`. | **Current PR** |
+| **PR 1b-2** | Guard 5 upstream Kueue v0.18.2 parity (`WorkloadOwnerUIDIndex`, active sibling filtering, `job-owner-gvk`, `component-workload-index`, `workload-slice-replacement-for`), Guard 7 worker LQ/CQ `StopPolicy`-before-`Active` + `QueueHeld`, and `Workload` event predicates (`predicate.go`). | Follow-up |
+| **PR 1b-3** | Per-pod & workload resource extractor (`resources.go`: `UseLimitsAsMissingRequests`, KEP-753 native sidecars, KEP-2837 `PodSpec.Resources`, `PodSpec.Overhead`, GCS FUSE sidecar dedup, `Count <= 0` filtering, deterministic multi-PodSet `AcceleratorKey`) wired into `Reconcile`. | Follow-up |
 | **PR 1c** | Virtual gang node-fit simulator, 4-level placement scorer (`pack-first` / `tier-first`), Prometheus metrics, and 9-region synthetic test suite. | Follow-up |
 | **PR 2** | Unstructured `kueue-admission` Server-Side Apply patcher, `<prefix>/state` JSON codec with eviction dedup, monotonic widening, and in-flight reservation ledger. | Follow-up |
 | **PR 3** | Dynamic read-only worker informer pool (`cache.Transform`, Secret loading, `ResourceFlavor` matching, `403` degradation, unscheduled stockout watcher) and multi-cluster `envtest` suite. | Follow-up |
