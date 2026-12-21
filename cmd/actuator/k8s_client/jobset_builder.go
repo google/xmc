@@ -41,7 +41,7 @@ var defaultLabels = map[string]string{
 	constants.MetricsClientLabel: constants.MetricsClientLabelValue,
 }
 
-func (c *Client) k8sJobToReplicatedJob(ctx context.Context, job *esspb.KubernetesJob, jobLabels map[string]string, jobAnnotations map[string]string) jobsetv1alpha2.ReplicatedJob {
+func (c *Client) k8sJobToReplicatedJob(ctx context.Context, job *esspb.KubernetesJob, jobLabels map[string]string, jobAnnotations map[string]string, resolvedArgs *resolvedJobContainerArgs) jobsetv1alpha2.ReplicatedJob {
 	jobMeta := buildJobMetadata(job, jobLabels, jobAnnotations)
 	retryLimit, restartPolicy, pfp := resolveJobRetryAndFailurePolicy(job)
 
@@ -62,14 +62,21 @@ func (c *Client) k8sJobToReplicatedJob(ctx context.Context, job *esspb.Kubernete
 				PodFailurePolicy:        pfp,
 				TTLSecondsAfterFinished: ptr.To(int32(defaultTTLSeconds)),
 				ActiveDeadlineSeconds:   optionalPositiveInt64Ptr(job.GetActiveDeadlineSeconds()),
-				Template:                c.buildReplicatedJobPodTemplate(job, jobMeta, restartPolicy),
+				Template:                c.buildReplicatedJobPodTemplate(job, jobMeta, restartPolicy, resolvedArgs),
 			},
 		},
 	}
 }
 
-func (c *Client) buildReplicatedJobPodTemplate(job *esspb.KubernetesJob, jobMeta jobMetadata, restartPolicy corev1.RestartPolicy) corev1.PodTemplateSpec {
+func (c *Client) buildReplicatedJobPodTemplate(job *esspb.KubernetesJob, jobMeta jobMetadata, restartPolicy corev1.RestartPolicy, resolvedArgs *resolvedJobContainerArgs) corev1.PodTemplateSpec {
 	hostNetwork, dnsPolicy := resolveDNSAndNetwork(c, job)
+	primaryArgsList := job.GetSpec().GetArgsList()
+	var initArgsLists, sidecarArgsLists [][]string
+	if resolvedArgs != nil {
+		primaryArgsList = resolvedArgs.primaryArgsList
+		initArgsLists = resolvedArgs.initArgsLists
+		sidecarArgsLists = resolvedArgs.sidecarArgsLists
+	}
 	return corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{
 			Labels:      jobMeta.podLabels,
@@ -80,8 +87,8 @@ func (c *Client) buildReplicatedJobPodTemplate(job *esspb.KubernetesJob, jobMeta
 			PriorityClassName:             job.GetPriorityClassName(),
 			HostNetwork:                   hostNetwork,
 			DNSPolicy:                     dnsPolicy,
-			InitContainers:                c.buildInitContainersForJob(job),
-			Containers:                    c.buildContainersForJob(job),
+			InitContainers:                c.buildInitContainersForJob(job, initArgsLists, sidecarArgsLists),
+			Containers:                    c.buildContainersForJob(job, primaryArgsList),
 			RestartPolicy:                 restartPolicy,
 			SecurityContext:               defaultPodSecurityContext(),
 			Volumes:                       generateVolumesForJob(job),
@@ -220,7 +227,10 @@ func (c *Client) constructJobSet(ctx context.Context, workUnit *esspb.WorkUnit, 
 
 	meta := buildJobSetLabelsAndAnnotations(workUnit, xid, wid, eid, author, namespace, operationTime, priorities)
 	xprofObjectPath := c.resolveManagedXprofObjectPath(ctx, xid, wid, operationTime)
-	replicatedJobs := c.buildReplicatedJobs(ctx, workUnit, meta.jobLabels, meta.defaultAnnotations, xprofObjectPath)
+	replicatedJobs, err := c.buildReplicatedJobs(ctx, workUnit, meta.jobLabels, meta.defaultAnnotations, xprofObjectPath)
+	if err != nil {
+		return nil, err
+	}
 	jobSet := buildBaseJobSet(workUnit, buildJobSetName(target), namespace, meta, replicatedJobs)
 
 	return c.finalizeAndValidateJobSet(ctx, workUnit, namespace, jobSet)
@@ -242,19 +252,28 @@ func (c *Client) resolveManagedXprofObjectPath(ctx context.Context, xid, wid str
 	return fmt.Sprintf("%s/xmc-%s-%s-%s", strings.TrimSuffix(bucket, "/"), xid, wid, strconv.FormatInt(operationTime.Unix(), 10))
 }
 
-func (c *Client) buildReplicatedJobs(ctx context.Context, workUnit *esspb.WorkUnit, jobLabels, defaultAnnotations map[string]string, xprofObjectPath string) []jobsetv1alpha2.ReplicatedJob {
+func (c *Client) buildReplicatedJobs(ctx context.Context, workUnit *esspb.WorkUnit, jobLabels, defaultAnnotations map[string]string, xprofObjectPath string) ([]jobsetv1alpha2.ReplicatedJob, error) {
 	if workUnit.GetExecutable().GetJobset() == nil {
-		return nil
+		return nil, nil
+	}
+	resolvedArgs, err := resolveTrialJobContainerArgs(workUnit)
+	if err != nil {
+		return nil, err
 	}
 	var replicatedJobs []jobsetv1alpha2.ReplicatedJob
-	for _, job := range workUnit.GetExecutable().GetJobset().GetJobs() {
-		if job != nil {
-			rj := c.k8sJobToReplicatedJob(ctx, job, jobLabels, defaultAnnotations)
-			injectManagedXprofGCSEnvVars(&rj, xprofObjectPath)
-			replicatedJobs = append(replicatedJobs, rj)
+	for i, job := range workUnit.GetExecutable().GetJobset().GetJobs() {
+		if job == nil {
+			continue
 		}
+		var jobArgs *resolvedJobContainerArgs
+		if i < len(resolvedArgs) {
+			jobArgs = &resolvedArgs[i]
+		}
+		rj := c.k8sJobToReplicatedJob(ctx, job, jobLabels, defaultAnnotations, jobArgs)
+		injectManagedXprofGCSEnvVars(&rj, xprofObjectPath)
+		replicatedJobs = append(replicatedJobs, rj)
 	}
-	return replicatedJobs
+	return replicatedJobs, nil
 }
 
 func buildBaseJobSet(workUnit *esspb.WorkUnit, jobSetName, namespace string, meta jobSetLabelsAndAnnotations, replicatedJobs []jobsetv1alpha2.ReplicatedJob) *jobsetv1alpha2.JobSet {

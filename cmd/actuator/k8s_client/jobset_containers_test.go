@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/protobuf/proto"
+	structpb "google.golang.org/protobuf/types/known/structpb"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
 	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
@@ -656,5 +657,86 @@ func TestConstructJobSet_NativeSidecarInitContainers(t *testing.T) {
 	}
 	if primaryContainers[0].RestartPolicy != nil {
 		t.Errorf("primaryContainers[0].RestartPolicy = %v, want nil", *primaryContainers[0].RestartPolicy)
+	}
+}
+
+func TestConstructJobSet_TrialParametersAppendMode(t *testing.T) {
+	ctx, client, _ := setupTestClient(true /* createNewNamespaces */, &alwaysPassingPreconditionsValidator{})
+	workUnit := prototest.Modify(baseCPUWorkUnit, func(wu *esspb.WorkUnit) {
+		wu.Parameters = &structpb.Struct{
+			Fields: map[string]*structpb.Value{
+				"lr":         structpb.NewNumberValue(0.01),
+				"batch_size": structpb.NewNumberValue(32.0),
+			},
+		}
+		job := wu.Executable.GetJobset().Jobs[0]
+		job.Spec.Args = map[string]string{"legacy": "val"}
+		job.Spec.ArgsList = []string{"--existing"}
+		job.Spec.Env = []*esspb.EnvVar{{Name: "KEEP_ENV", Source: &esspb.EnvVar_Value{Value: "1"}}}
+		job.InitContainers = []*esspb.ExecutableSpec{{DockerImage: "init/img", ArgsList: []string{"--init-only"}}}
+		job.Sidecars = []*esspb.ExecutableSpec{{DockerImage: "sidecar/img", ArgsList: []string{"--sidecar-only"}}}
+	})
+	original := proto.Clone(workUnit)
+
+	got, err := client.constructJobSet(ctx, workUnit, testTarget, "test-author", testNamespace, testTime, Priorities{})
+	if err != nil {
+		t.Fatalf("constructJobSet() returned unexpected error: %v", err)
+	}
+	if !proto.Equal(workUnit, original) {
+		t.Errorf("constructJobSet() mutated input WorkUnit proto")
+	}
+
+	podSpec := got.Spec.ReplicatedJobs[0].Template.Spec.Template.Spec
+	wantPrimaryArgs := []string{"--legacy=val", "--existing", "--batch_size=32", "--lr=0.01"}
+	if diff := cmp.Diff(wantPrimaryArgs, podSpec.Containers[0].Args); diff != "" {
+		t.Errorf("primary container Args mismatch (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]string{"--init-only"}, podSpec.InitContainers[0].Args); diff != "" {
+		t.Errorf("init container Args mismatch (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]string{"--sidecar-only"}, podSpec.InitContainers[1].Args); diff != "" {
+		t.Errorf("sidecar container Args mismatch (-want +got):\n%s", diff)
+	}
+	for _, ev := range podSpec.Containers[0].Env {
+		if ev.Name == "batch_size" || ev.Name == "lr" {
+			t.Errorf("unexpected trial parameter injected into Env: %+v", ev)
+		}
+	}
+}
+
+func TestConstructJobSet_TrialParametersOnlySubstitutesArgsList(t *testing.T) {
+	ctx, client, _ := setupTestClient(true /* createNewNamespaces */, &alwaysPassingPreconditionsValidator{})
+	workUnit := prototest.Modify(baseCPUWorkUnit, func(wu *esspb.WorkUnit) {
+		wu.Parameters = &structpb.Struct{
+			Fields: map[string]*structpb.Value{"lr": structpb.NewNumberValue(0.01)},
+		}
+		spec := wu.Executable.GetJobset().Jobs[0].Spec
+		spec.DockerImage = "repo/${trial.lr}"
+		spec.Command = []string{"sh", "-c", "${trial.lr}"}
+		spec.Args = map[string]string{"raw": "${trial.lr}"}
+		spec.ArgsList = []string{"--lr=${trial.lr}"}
+		spec.EnvVars = map[string]string{"RAW_VAR": "${trial.lr}"}
+		spec.Env = []*esspb.EnvVar{{Name: "RAW_STRUCT_ENV", Source: &esspb.EnvVar_Value{Value: "${trial.lr}"}}}
+	})
+
+	got, err := client.constructJobSet(ctx, workUnit, testTarget, "test-author", testNamespace, testTime, Priorities{})
+	if err != nil {
+		t.Fatalf("constructJobSet() returned unexpected error: %v", err)
+	}
+
+	c := got.Spec.ReplicatedJobs[0].Template.Spec.Template.Spec.Containers[0]
+	if c.Image != "repo/${trial.lr}" {
+		t.Errorf("Image = %q, want %q", c.Image, "repo/${trial.lr}")
+	}
+	if diff := cmp.Diff([]string{"sh", "-c", "${trial.lr}"}, c.Command); diff != "" {
+		t.Errorf("Command mismatch (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]string{"--raw=${trial.lr}", "--lr=0.01"}, c.Args); diff != "" {
+		t.Errorf("Args mismatch (-want +got):\n%s", diff)
+	}
+	for _, ev := range c.Env {
+		if (ev.Name == "RAW_VAR" || ev.Name == "RAW_STRUCT_ENV") && ev.Value != "${trial.lr}" {
+			t.Errorf("Env[%q] = %q, want untouched %q", ev.Name, ev.Value, "${trial.lr}")
+		}
 	}
 }
