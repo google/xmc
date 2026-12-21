@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# values.yaml - Configuration for ClickHouse Helm Chart on GKE
+# values.yaml - Configuration for ClickHouse Helm Chart
 # Used to support metrics system testing in XManager on Cloud (XMC).
 # Chart Reference: https://github.com/ClickHouse/ClickStack-helm-charts
 
@@ -33,7 +33,9 @@ service:
 # Persistence configuration for ClickHouse data
 persistence:
   enabled: true
-  storageClassName: standard-rwo
+  # Leave unset to use the cluster's default StorageClass (e.g., standard-rwo on GKE,
+  # gp3/gp2 on EKS, managed-csi on AKS). Uncomment to pin a specific StorageClass:
+  # storageClassName: standard-rwo
   size: 10Gi
   accessModes:
     - ReadWriteOnce

@@ -87,8 +87,17 @@ metrics:
   # configure the release-namespace Secret holding clickhouse-password when ClickHouse CSI mode is
   # inactive (secrets.csi.enabled is false or secrets.csi.clickhousePasswordSecretName is empty).
   clickhouse:
-    # Name of the Kubernetes Secret holding clickhouse-password when ClickHouse CSI mode is inactive.
+    # Name of the chart-managed Kubernetes Secret holding clickhouse-password when ClickHouse CSI
+    # mode is inactive and existingSecret is empty. Ignored when existingSecret is set.
     secretName: "clickhouse-secret"
+    # Name of a pre-existing Kubernetes Secret in the release namespace holding the ClickHouse
+    # password (e.g., managed by External Secrets Operator, Vault, or kubectl). When non-empty and
+    # ClickHouse CSI mode is inactive, the chart skips rendering clickhouse-secret.yaml, takes
+    # precedence over secretName for dashboard-service RBAC, and rejects a non-empty password.
+    # Must match components.clickhouse.parameters.secretName in xmc-profile (and configure
+    # components.clickhouse.parameters.secretPasswordKey if the key is not "clickhouse-password").
+    existingSecret: ""
+    # Mutually exclusive with existingSecret when ClickHouse CSI mode is inactive.
     # Ignored when ClickHouse CSI mode is active (both secrets.csi.enabled and
     # secrets.csi.clickhousePasswordSecretName are set), in which case the password is read from
     # Secret Manager through the CSI mount rather than travelling through the release as a Helm value.

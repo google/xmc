@@ -59,16 +59,18 @@ helm repo add clickstack https://clickhouse.github.io/ClickStack-helm-charts
 helm repo update
 ```
 
-#### Option B: Mirror Charts to Artifact Registry (For Restricted Networks)
+#### Option B: Mirror Charts to an OCI Registry (For Restricted Networks)
 
 > [!CAUTION]
-> Machines on restricted networks or private cloud environments may block access to external Helm repositories (`dial tcp: lookup... no such host`). If you cannot access external Helm repositories directly, mirror the chart to Google Cloud Artifact Registry from an internet-enabled environment.
+> Machines on restricted networks or private cloud environments may block access to external Helm repositories (`dial tcp: lookup... no such host`). If you cannot access external Helm repositories directly, mirror the chart to an OCI-compatible container registry (such as Google Cloud Artifact Registry, AWS ECR, Azure ACR, Harbor, or GHCR) from an internet-enabled environment.
 
-To pull and mirror the chart to your project's Artifact Registry:
+To pull and mirror the chart to an OCI registry (shown with Google Cloud Artifact Registry; substitute `helm registry login <REGISTRY_HOST>` and `oci://<REGISTRY_HOST>/<NAMESPACE>` for other registries):
 
 ```bash
-# 1. Authenticate Helm with Google Cloud Artifact Registry
+# 1. Authenticate Helm with your OCI registry (e.g., Google Cloud Artifact Registry)
 gcloud auth configure-docker us-central1-docker.pkg.dev
+# Or for a generic OCI registry (ECR, ACR, Harbor, GHCR):
+# helm registry login <REGISTRY_HOST>
 
 # 2. Pull chart and push to OCI registry
 helm pull clickhouse/clickhouse --version 3.4.0
@@ -80,7 +82,7 @@ helm push clickhouse-3.4.0.tgz oci://us-central1-docker.pkg.dev/[PROJECT_ID]/[RE
 Review and adjust `deploy/addons/metrics/clickhouse/values.yaml` as needed for your cluster:
 - **`replicaCount`**: Default is `1` for testing and benchmarking.
 - **`service.ports`**: Exposes HTTP (`8123`) and native TCP (`9000`) ports.
-- **`persistence`**: Requests a `10Gi` PersistentVolumeClaim using the `standard-rwo` GKE storage class.
+- **`persistence`**: Requests a `10Gi` PersistentVolumeClaim using the cluster's default `StorageClass` (`standard-rwo` on GKE, `gp3`/`gp2` on EKS, `managed-csi` on AKS). Uncomment `persistence.storageClassName` in `values.yaml` to pin a specific `StorageClass`.
 - **`resources`**: Configured with `2` CPU / `4Gi` memory limit and `100m` CPU / `512Mi` memory request.
 - **`nodeSelector`**: Targets `cloud.google.com/gke-nodepool: main-pool`. Comment this out if your cluster does not use a `main-pool` nodepool.
 
@@ -156,13 +158,16 @@ Configure `metrics.clickhouse` in [`deploy/helm/values.yaml`](../../../helm/valu
 ```yaml
 metrics:
   clickhouse:
-    secretName: "clickhouse-secret" # Kubernetes Secret name when ClickHouse CSI mode is inactive
-    password: "" # rendered into the clickhouse-secret Secret, not a ConfigMap
+    secretName: "clickhouse-secret" # Chart-managed Secret name when existingSecret is empty and CSI is inactive
+    existingSecret: "" # Pre-existing Secret in the release namespace (skips Secret creation; takes precedence over secretName)
+    password: "" # Rendered into the chart-managed Secret; mutually exclusive with existingSecret when CSI is inactive
 ```
 
-`metrics.clickhouse.secretName` must match `components.clickhouse.parameters.secretName` in `xmc-profile` (both default to `clickhouse-secret`): the `dashboard-service` Role only grants `get` on the umbrella-configured name.
+`metrics.clickhouse.existingSecret` (or `metrics.clickhouse.secretName` when `existingSecret` is empty) must match `components.clickhouse.parameters.secretName` in `xmc-profile` (both default to `clickhouse-secret`): the `dashboard-service` Role only grants `get` on the umbrella-configured name. When using an externally managed Secret (for example via External Secrets Operator, Vault, AWS Secrets Manager, Azure Key Vault, or `kubectl create secret`), set `metrics.clickhouse.existingSecret`, leave `metrics.clickhouse.password: ""`, and set `components.clickhouse.parameters.secretPasswordKey` in `xmc-profile` if the Secret key differs from `clickhouse-password`.
 
-Read the addon-generated password to populate `metrics.clickhouse.password`:
+Because `dashboard-service` reads the ClickHouse Secret dynamically via Kubernetes API calls on `/readyz` (`OptionsFingerprint`), ClickHouse Secret rotations (both chart-managed and `existingSecret`) are picked up automatically without pod restarts.
+
+Read the addon-generated password to populate `metrics.clickhouse.password` (or your external secret store):
 
 ```bash
 kubectl get secret clickhouse -n xmc-metrics -o jsonpath="{.data.clickhouse-password}" | base64 --decode

@@ -23,8 +23,9 @@ least-privilege Role granting dashboard-service access to Component CRs and the 
 
 import re
 import unittest
+from pathlib import Path
 
-from chart_test_lib import render_template, require_helm
+from chart_test_lib import find_repo_file, render_template, require_helm
 
 DASHBOARD_DEPLOYMENT = "templates/dashboard-service/deployment.yaml"
 DASHBOARD_CONFIGMAP = "templates/dashboard-service/configmap.yaml"
@@ -267,6 +268,13 @@ class DashboardServiceClickhouseConfigTest(unittest.TestCase):
         self.assertIn("name: clickhouse-secret", secret_scalar_metrics)
         self.assertIn('clickhouse-password: ""', secret_scalar_metrics)
 
+        for override in ({"metrics": "true"}, {"metrics.clickhouse": "null"}):
+            rbac = render_template(
+                DASHBOARD_SERVICEACCOUNT,
+                {"dashboardServiceDeployment.enabled": "true", **override},
+            )
+            self.assertIn('resourceNames: ["clickhouse-secret"]', rbac)
+
     def test_components_rbac_omits_secret_rule_when_clickhouse_csi_active(self) -> None:
         """With ClickHouse CSI active, the password is mounted from Secret Manager so no Secret get is needed."""
         manifest = render_template(
@@ -293,6 +301,118 @@ class DashboardServiceClickhouseConfigTest(unittest.TestCase):
 
         self.assertIn("name: custom-ch-secret", secret)
         self.assertIn('resourceNames: ["custom-ch-secret"]', rbac)
+
+    def test_existing_secret_skips_clickhouse_secret_and_wires_rbac(self) -> None:
+        """metrics.clickhouse.existingSecret skips Secret rendering and overrides secretName in RBAC."""
+        cases = (
+            (
+                "custom_name",
+                {"metrics.clickhouse.existingSecret": "byo-ch-secret"},
+                "byo-ch-secret",
+            ),
+            (
+                "default_name",
+                {"metrics.clickhouse.existingSecret": "clickhouse-secret"},
+                "clickhouse-secret",
+            ),
+            (
+                "trimmed_and_overrides_secret_name",
+                {
+                    "metrics.clickhouse.existingSecret": "  eso-ch-secret  ",
+                    "metrics.clickhouse.secretName": "ignored-secret",
+                },
+                "eso-ch-secret",
+            ),
+        )
+        for name, overrides, expected_secret in cases:
+            with self.subTest(name):
+                values = {"dashboardServiceDeployment.enabled": "true", **overrides}
+                secret = render_template(CLICKHOUSE_SECRET, values)
+                rbac = render_template(DASHBOARD_SERVICEACCOUNT, values)
+
+                self.assertNotIn("kind: Secret", secret)
+                self.assertIn('resources: ["secrets"]', rbac)
+                self.assertIn(f'resourceNames: ["{expected_secret}"]', rbac)
+
+    def test_existing_secret_and_password_are_mutually_exclusive(self) -> None:
+        """Setting both existingSecret and non-empty password fails when CSI is inactive."""
+        for dash_enabled in ("true", "false"):
+            for password in ("s3cret", "   ", "0"):
+                with self.subTest(dash_enabled=dash_enabled, password=password):
+                    values = {
+                        "dashboardServiceDeployment.enabled": dash_enabled,
+                        "metrics.clickhouse.existingSecret": "byo-ch-secret",
+                        "metrics.clickhouse.password": password,
+                    }
+                    templates = (
+                        (CLICKHOUSE_SECRET, DASHBOARD_SERVICEACCOUNT)
+                        if dash_enabled == "true"
+                        else (CLICKHOUSE_SECRET,)
+                    )
+                    for template in templates:
+                        with self.assertRaises(RuntimeError) as raised:
+                            render_template(template, values)
+                        self.assertIn("mutually exclusive", str(raised.exception))
+
+        csi_values = {
+            "dashboardServiceDeployment.enabled": "true",
+            "metrics.clickhouse.existingSecret": "byo-ch-secret",
+            "metrics.clickhouse.password": "s3cret",
+            "secrets.csi.enabled": "true",
+            "secrets.csi.clickhousePasswordSecretName": "xmc-clickhouse-password",
+        }
+        self.assertNotIn("kind: Secret", render_template(CLICKHOUSE_SECRET, csi_values))
+        self.assertNotIn(
+            'resources: ["secrets"]',
+            render_template(DASHBOARD_SERVICEACCOUNT, csi_values),
+        )
+
+    def test_whitespace_or_null_existing_secret_preserves_chart_managed_behavior(self) -> None:
+        """Empty, whitespace-only, or null existingSecret falls back to chart-managed Secret rendering."""
+        for raw_existing in ("", "   ", "null"):
+            with self.subTest(existingSecret=raw_existing):
+                values = {
+                    "dashboardServiceDeployment.enabled": "true",
+                    "metrics.clickhouse.existingSecret": raw_existing,
+                    "metrics.clickhouse.password": "s3cret",
+                }
+                secret = render_template(CLICKHOUSE_SECRET, values)
+                rbac = render_template(DASHBOARD_SERVICEACCOUNT, values)
+
+                self.assertIn("name: clickhouse-secret", secret)
+                self.assertIn('clickhouse-password: "s3cret"', secret)
+                self.assertIn('resourceNames: ["clickhouse-secret"]', rbac)
+
+    def test_dashboard_deployment_omits_clickhouse_secret_checksum(self) -> None:
+        """dashboard-service hot-swaps ClickHouse credentials on /readyz and omits rollout checksums."""
+        for label, extra in (
+            ("chart_managed", {"metrics.clickhouse.password": "s3cret"}),
+            ("existing_secret", {"metrics.clickhouse.existingSecret": "byo-ch-secret"}),
+        ):
+            with self.subTest(label):
+                deployment = render_template(
+                    DASHBOARD_DEPLOYMENT,
+                    {"dashboardServiceDeployment.enabled": "true", **extra},
+                )
+                self.assertNotIn("checksum/clickhouse-secret", deployment)
+
+    def test_metrics_addon_values_do_not_hardcode_gke_storage_class(self) -> None:
+        """Metrics addon values rely on the cluster default StorageClass rather than GKE standard-rwo."""
+        addon_files = (
+            ("clickhouse", "deploy/addons/metrics/clickhouse/values.yaml"),
+            ("redpanda", "deploy/addons/metrics/redpanda/values.yaml"),
+        )
+        for name, rel_path in addon_files:
+            with self.subTest(name):
+                raw_text = Path(find_repo_file(rel_path)).read_text(encoding="utf-8")
+                active_lines = "\n".join(
+                    line.split("#", 1)[0]
+                    for line in raw_text.splitlines()
+                    if line.split("#", 1)[0].strip()
+                )
+                self.assertNotIn("standard-rwo", active_lines)
+                self.assertNotRegex(active_lines, r"\bstorageClass(?:Name)?\s*:")
+                self.assertRegex(active_lines, r"(?m)^\s+enabled:\s*true\s*$")
 
 
 if __name__ == "__main__":
