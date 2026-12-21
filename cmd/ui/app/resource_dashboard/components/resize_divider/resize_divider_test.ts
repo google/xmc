@@ -11,8 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 import { Component, ElementRef, signal, viewChild } from '@angular/core';
+import type { Mock } from 'vitest';
 
 import { bootstrap, cleanState, flush, getHarness, setupModule } from 'app/testing/test';
 
@@ -40,8 +40,8 @@ class TestHostComponent {
   readonly containerRef = viewChild.required<ElementRef<HTMLDivElement>>('container');
 }
 
-function stubContainerRect(host: TestHostComponent, left: number, width: number): jasmine.Spy {
-  return spyOn(host.containerRef().nativeElement, 'getBoundingClientRect').and.returnValue({
+function stubContainerRect(host: TestHostComponent, left: number, width: number): Mock {
+  return vi.spyOn(host.containerRef().nativeElement, 'getBoundingClientRect').mockReturnValue({
     left,
     width,
   } as DOMRect);
@@ -70,7 +70,7 @@ describe('ResizeDividerComponent', () => {
     expect(attrs.ariaValueNow).toBe('50');
     expect(attrs.ariaValueText).toBe('Queue list 50%');
     expect(attrs.ariaControls).toBe('left-pane');
-    expect(await divider.isDragging()).toBeFalse();
+    expect(await divider.isDragging()).toBe(false);
   });
 
   it('should update splitRatio while dragging, clamp to [20, 80], and detach listeners on pointerup', async () => {
@@ -80,8 +80,8 @@ describe('ResizeDividerComponent', () => {
 
     const divider = await getHarness(ResizeDividerHarness);
     await divider.startDrag();
-    expect(await divider.isDragging()).toBeTrue();
-    expect(await divider.isFocused()).toBeTrue();
+    expect(await divider.isDragging()).toBe(true);
+    expect(await divider.isFocused()).toBe(true);
 
     await divider.moveDragTo(450);
     expect(host.splitRatio()).toBe(35);
@@ -96,7 +96,7 @@ describe('ResizeDividerComponent', () => {
     await divider.moveDragTo(1050);
     await divider.endDrag();
     expect(host.splitRatio()).toBe(80);
-    expect(await divider.isDragging()).toBeFalse();
+    expect(await divider.isDragging()).toBe(false);
     expect(rectSpy).toHaveBeenCalledTimes(1);
 
     await divider.moveDragTo(500);
@@ -110,7 +110,7 @@ describe('ResizeDividerComponent', () => {
 
     const divider = await getHarness(ResizeDividerHarness);
     await divider.startDrag(2);
-    expect(await divider.isDragging()).toBeFalse();
+    expect(await divider.isDragging()).toBe(false);
 
     await divider.moveDragTo(300);
     expect(host.splitRatio()).toBe(50);
@@ -124,7 +124,7 @@ describe('ResizeDividerComponent', () => {
     const divider = await getHarness(ResizeDividerHarness);
     await divider.startDrag();
     await divider.moveDragTo(300, 0);
-    expect(await divider.isDragging()).toBeFalse();
+    expect(await divider.isDragging()).toBe(false);
     expect(host.splitRatio()).toBe(50);
 
     await divider.moveDragTo(400);
@@ -139,7 +139,7 @@ describe('ResizeDividerComponent', () => {
     const divider = await getHarness(ResizeDividerHarness);
     await divider.startDrag();
     await divider.cancelDrag();
-    expect(await divider.isDragging()).toBeFalse();
+    expect(await divider.isDragging()).toBe(false);
 
     await divider.moveDragTo(300);
     expect(host.splitRatio()).toBe(50);
@@ -155,7 +155,7 @@ describe('ResizeDividerComponent', () => {
     await divider.moveDragTo(300, 1, 7);
     await divider.endDrag(7);
     expect(host.splitRatio()).toBe(50);
-    expect(await divider.isDragging()).toBeTrue();
+    expect(await divider.isDragging()).toBe(true);
 
     await divider.moveDragTo(300);
     expect(host.splitRatio()).toBe(30);
@@ -212,7 +212,7 @@ describe('ResizeDividerComponent', () => {
 
     const divider = await getHarness(ResizeDividerHarness);
     await divider.startDrag();
-    expect(await divider.isDragging()).toBeFalse();
+    expect(await divider.isDragging()).toBe(false);
 
     await divider.moveDragTo(300);
     expect(host.splitRatio()).toBe(50);
@@ -222,15 +222,15 @@ describe('ResizeDividerComponent', () => {
     const host = bootstrap(TestHostComponent);
     await flush();
     stubContainerRect(host, 0, 1000);
-    const addListenerSpy = spyOn(window, 'addEventListener').and.callThrough();
-    const removeListenerSpy = spyOn(window, 'removeEventListener').and.callThrough();
+    const addListenerSpy = vi.spyOn(window, 'addEventListener');
+    const removeListenerSpy = vi.spyOn(window, 'removeEventListener');
 
     const divider = await getHarness(ResizeDividerHarness);
     await divider.startDrag();
-    expect(await divider.isDragging()).toBeTrue();
-    const dragListeners = addListenerSpy.calls
-      .allArgs()
-      .filter(([type]) => String(type).startsWith('pointer'));
+    expect(await divider.isDragging()).toBe(true);
+    const dragListeners = vi
+      .mocked(addListenerSpy)
+      .mock.calls.filter(([type]) => String(type).startsWith('pointer'));
     expect(dragListeners.length).toBe(3);
 
     host.showDivider.set(false);

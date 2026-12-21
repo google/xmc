@@ -32,13 +32,13 @@ describe('ExperimentsListPageStore', () => {
   });
 
   const state = cleanState(() => {
-    const mockExperimentService = jasmine.createSpyObj<ExperimentService>('ExperimentService', [
-      'searchExperiments',
-    ]);
-    const mockHealthService = jasmine.createSpyObj<HealthService>('HealthService', [
-      'getSchedulingStatus',
-    ]);
-    mockHealthService.getSchedulingStatus.and.returnValue(of({ isSchedulingPaused: false }));
+    const mockExperimentService = {
+      searchExperiments: vi.fn().mockName('ExperimentService.searchExperiments'),
+    };
+    const mockHealthService = {
+      getSchedulingStatus: vi.fn().mockName('HealthService.getSchedulingStatus'),
+    };
+    mockHealthService.getSchedulingStatus.mockReturnValue(of({ isSchedulingPaused: false }));
 
     let pauseSchedulingEnabled = false;
     const mockFeatureFlagService = {
@@ -46,7 +46,9 @@ describe('ExperimentsListPageStore', () => {
         return pauseSchedulingEnabled;
       },
     };
-    const mockSnackbarService = jasmine.createSpyObj<SnackbarService>('SnackbarService', ['open']);
+    const mockSnackbarService = {
+      open: vi.fn().mockName('SnackbarService.open'),
+    };
 
     setupModule({
       providers: [
@@ -96,7 +98,7 @@ describe('ExperimentsListPageStore', () => {
         experiments: [],
         nextPageToken: undefined,
       };
-      state.mockExperimentService.searchExperiments.and.returnValue(of(mockResponse));
+      state.mockExperimentService.searchExperiments.mockReturnValue(of(mockResponse));
 
       state.store.fetchPage();
 
@@ -276,7 +278,7 @@ describe('ExperimentsListPageStore', () => {
         },
       });
 
-      state.mockExperimentService.searchExperiments.and.returnValue(of(mockResponse));
+      state.mockExperimentService.searchExperiments.mockReturnValue(of(mockResponse));
       state.store.fetchPage();
 
       expect(state.mockExperimentService.searchExperiments).toHaveBeenCalledWith({
@@ -304,7 +306,7 @@ describe('ExperimentsListPageStore', () => {
     });
 
     it('should show a snackbar when searchExperiments throws an error', () => {
-      state.mockExperimentService.searchExperiments.and.returnValue(
+      state.mockExperimentService.searchExperiments.mockReturnValue(
         throwError(() => new Error('Some error')),
       );
       state.store.fetchPage();
@@ -328,7 +330,7 @@ describe('ExperimentsListPageStore', () => {
 
     it('should set isSchedulingPaused to true when feature flag is enabled and scheduling is paused', () => {
       state.setPauseSchedulingEnabled(true);
-      state.mockHealthService.getSchedulingStatus.and.returnValue(of({ isSchedulingPaused: true }));
+      state.mockHealthService.getSchedulingStatus.mockReturnValue(of({ isSchedulingPaused: true }));
 
       state.store.fetchSchedulingStatus();
 
@@ -340,8 +342,8 @@ describe('ExperimentsListPageStore', () => {
       state.setPauseSchedulingEnabled(true);
       state.store.patchState({ isSchedulingPaused: true });
       const error = new Error('Network error');
-      state.mockHealthService.getSchedulingStatus.and.returnValue(throwError(() => error));
-      const consoleErrorSpy = spyOn(console, 'error');
+      state.mockHealthService.getSchedulingStatus.mockReturnValue(throwError(() => error));
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockReturnValue(undefined);
 
       state.store.fetchSchedulingStatus();
 

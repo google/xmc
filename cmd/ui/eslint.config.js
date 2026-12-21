@@ -96,7 +96,7 @@ export default tseslint.config(
           groups: [
             // Side effect imports (e.g. polyfills, CSS/SCSS).
             ['^\\u0000'],
-            // Third-party packages (e.g. @angular, rxjs, jasmine).
+            // Third-party packages (e.g. @angular, rxjs, vitest).
             ['^@?\\w'],
             // First-party absolute imports (starts with app/).
             ['^app/'],

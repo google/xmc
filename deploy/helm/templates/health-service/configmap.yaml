@@ -23,6 +23,7 @@ data:
   health_xid_addr: "xid-svc:50051"
   health_actuator_url: "http://actuator-service:8080"
   health_reconciler_url: "http://reconciler-svc:8080"
+  health_log_monitor_enabled: {{ .Values.logMonitorDeployment.enabled | quote }}
   {{- if .Values.logMonitorDeployment.enabled }}
   health_log_monitor_url: "http://log-monitor-service:8080"
   {{- end }}

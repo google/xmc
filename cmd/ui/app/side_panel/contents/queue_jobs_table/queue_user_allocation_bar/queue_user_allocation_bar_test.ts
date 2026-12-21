@@ -47,7 +47,7 @@ class TestHostComponent {
   readonly allocations = signal<UserResourceAllocation[]>(ALLOCATIONS);
   readonly dominantResource = signal<string | null>(null);
   readonly selectedAuthor = signal<string>('');
-  readonly onAuthorSelect = jasmine.createSpy('authorSelect');
+  readonly onAuthorSelect = vi.fn().mockName('authorSelect');
 }
 
 describe('QueueUserAllocationBar', () => {
@@ -65,7 +65,7 @@ describe('QueueUserAllocationBar', () => {
   it('shows the hint and hides the bar when the picker is empty', async () => {
     const bar = await render(null);
     expect(await bar.getHintText()).toContain('Pick a resource in "I need"');
-    expect(await bar.hasBar()).toBeFalse();
+    expect(await bar.hasBar()).toBe(false);
     expect(await bar.getChipTexts()).toEqual([]);
   });
 
@@ -82,7 +82,7 @@ describe('QueueUserAllocationBar', () => {
 
   it('shows an empty message when no active job requests the resource', async () => {
     const bar = await render('google.com/tpu');
-    expect(await bar.hasBar()).toBeFalse();
+    expect(await bar.hasBar()).toBe(false);
     expect(await bar.getEmptyText()).toBe('No active jobs request google.com/tpu in this queue.');
   });
 
@@ -93,7 +93,8 @@ describe('QueueUserAllocationBar', () => {
     const bar = await getHarness(QueueUserAllocationBarHarness);
 
     await bar.clickUserChip('alice@example.com');
-    expect(host.onAuthorSelect).toHaveBeenCalledOnceWith('alice@example.com');
+    expect(host.onAuthorSelect).toHaveBeenCalledTimes(1);
+    expect(host.onAuthorSelect).toHaveBeenCalledWith('alice@example.com');
   });
 
   it('marks the matching chip as selected when selectedAuthor is set', async () => {
@@ -103,8 +104,8 @@ describe('QueueUserAllocationBar', () => {
     await flush();
     const bar = await getHarness(QueueUserAllocationBarHarness);
 
-    expect(await bar.isUserChipSelected('alice@example.com')).toBeTrue();
-    expect(await bar.isUserChipSelected('bob@example.com')).toBeFalse();
+    expect(await bar.isUserChipSelected('alice@example.com')).toBe(true);
+    expect(await bar.isUserChipSelected('bob@example.com')).toBe(false);
   });
 
   it('renders unknown user allocations as non-clickable chips', async () => {
@@ -125,8 +126,8 @@ describe('QueueUserAllocationBar', () => {
       'alice@example.com 1 running GPUs',
       'unknown 1 running GPUs',
     ]);
-    expect(await bar.hasClickableUserChip('unknown')).toBeFalse();
-    expect(await bar.hasClickableUserChip('alice@example.com')).toBeTrue();
+    expect(await bar.hasClickableUserChip('unknown')).toBe(false);
+    expect(await bar.hasClickableUserChip('alice@example.com')).toBe(true);
     expect(host.onAuthorSelect).not.toHaveBeenCalled();
   });
 });

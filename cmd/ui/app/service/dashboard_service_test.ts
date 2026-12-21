@@ -82,14 +82,14 @@ describe('DashboardService', () => {
     it('should return error when name is empty', async () => {
       try {
         await firstValueFrom(state.service.getDashboard(''));
-        fail('expected error');
+        expect.fail('expected error');
       } catch (err: unknown) {
         expect((err as Error).message).toContain('Dashboard resource name is required');
       }
     });
 
     it('should log structured diagnostic and rethrow error when HTTP request fails', async () => {
-      const consoleSpy = spyOn(console, 'error');
+      const consoleSpy = vi.spyOn(console, 'error').mockReturnValue(undefined);
       const responsePromise = firstValueFrom(
         state.service.getDashboard('dashboards/vcc-tune-comparison'),
       );
@@ -99,12 +99,12 @@ describe('DashboardService', () => {
 
       try {
         await responsePromise;
-        fail('expected error');
+        expect.fail('expected error');
       } catch (err: unknown) {
         expect((err as HttpErrorResponse).status).toBe(404);
         expect(consoleSpy).toHaveBeenCalledWith(
           'Failed to fetch dashboard dashboards/vcc-tune-comparison:',
-          jasmine.any(Object),
+          expect.any(Object),
         );
       }
     });
@@ -153,7 +153,7 @@ describe('DashboardService', () => {
     });
 
     it('should log structured diagnostic and rethrow error when HTTP request fails', async () => {
-      const consoleSpy = spyOn(console, 'error');
+      const consoleSpy = vi.spyOn(console, 'error').mockReturnValue(undefined);
       const responsePromise = firstValueFrom(state.service.listDashboards());
 
       const req = state.httpMock.expectOne(`${XMC_API_DOMAIN}/dashboards`);
@@ -161,10 +161,10 @@ describe('DashboardService', () => {
 
       try {
         await responsePromise;
-        fail('expected error');
+        expect.fail('expected error');
       } catch (err: unknown) {
         expect((err as HttpErrorResponse).status).toBe(500);
-        expect(consoleSpy).toHaveBeenCalledWith('Failed to list dashboards:', jasmine.any(Object));
+        expect(consoleSpy).toHaveBeenCalledWith('Failed to list dashboards:', expect.any(Object));
       }
     });
   });
@@ -207,14 +207,14 @@ describe('DashboardService', () => {
     it('should return error when dashboard payload is missing', async () => {
       try {
         await firstValueFrom(state.service.createDashboard({} as CreateDashboardRequest));
-        fail('expected error');
+        expect.fail('expected error');
       } catch (err: unknown) {
         expect((err as Error).message).toContain('Dashboard payload is required');
       }
     });
 
     it('should log structured diagnostic and rethrow error when HTTP request fails', async () => {
-      const consoleSpy = spyOn(console, 'error');
+      const consoleSpy = vi.spyOn(console, 'error').mockReturnValue(undefined);
       const request: CreateDashboardRequest = {
         dashboard: newDash,
       };
@@ -225,10 +225,10 @@ describe('DashboardService', () => {
 
       try {
         await responsePromise;
-        fail('expected error');
+        expect.fail('expected error');
       } catch (err: unknown) {
         expect((err as HttpErrorResponse).status).toBe(400);
-        expect(consoleSpy).toHaveBeenCalledWith('Failed to create dashboard:', jasmine.any(Object));
+        expect(consoleSpy).toHaveBeenCalledWith('Failed to create dashboard:', expect.any(Object));
       }
     });
   });
@@ -258,14 +258,14 @@ describe('DashboardService', () => {
     it('should return error when dashboard or dashboard.name is missing', async () => {
       try {
         await firstValueFrom(state.service.updateDashboard({} as UpdateDashboardRequest));
-        fail('expected error');
+        expect.fail('expected error');
       } catch (err: unknown) {
         expect((err as Error).message).toContain('Dashboard and resource name are required');
       }
     });
 
     it('should log structured diagnostic and rethrow error when HTTP request fails', async () => {
-      const consoleSpy = spyOn(console, 'error');
+      const consoleSpy = vi.spyOn(console, 'error').mockReturnValue(undefined);
       const request: UpdateDashboardRequest = {
         dashboard: updateDash,
       };
@@ -276,12 +276,12 @@ describe('DashboardService', () => {
 
       try {
         await responsePromise;
-        fail('expected error');
+        expect.fail('expected error');
       } catch (err: unknown) {
         expect((err as HttpErrorResponse).status).toBe(403);
         expect(consoleSpy).toHaveBeenCalledWith(
           'Failed to update dashboard dashboards/dash-1:',
-          jasmine.any(Object),
+          expect.any(Object),
         );
       }
     });
@@ -301,14 +301,14 @@ describe('DashboardService', () => {
     it('should return error when name is empty', async () => {
       try {
         await firstValueFrom(state.service.deleteDashboard(''));
-        fail('expected error');
+        expect.fail('expected error');
       } catch (err: unknown) {
         expect((err as Error).message).toContain('Dashboard resource name is required for delete');
       }
     });
 
     it('should log structured diagnostic and rethrow error when HTTP request fails', async () => {
-      const consoleSpy = spyOn(console, 'error');
+      const consoleSpy = vi.spyOn(console, 'error').mockReturnValue(undefined);
       const responsePromise = firstValueFrom(state.service.deleteDashboard('dashboards/dash-1'));
 
       const req = state.httpMock.expectOne(`${XMC_API_DOMAIN}/dashboards/dash-1`);
@@ -316,12 +316,12 @@ describe('DashboardService', () => {
 
       try {
         await responsePromise;
-        fail('expected error');
+        expect.fail('expected error');
       } catch (err: unknown) {
         expect((err as HttpErrorResponse).status).toBe(500);
         expect(consoleSpy).toHaveBeenCalledWith(
           'Failed to delete dashboard dashboards/dash-1:',
-          jasmine.any(Object),
+          expect.any(Object),
         );
       }
     });
@@ -360,14 +360,14 @@ describe('DashboardService', () => {
     it('should return error when parent or chart is missing', async () => {
       try {
         await firstValueFrom(state.service.createChart({} as CreateChartRequest));
-        fail('expected error');
+        expect.fail('expected error');
       } catch (err: unknown) {
         expect((err as Error).message).toContain('Parent and chart resource are required');
       }
     });
 
     it('should log structured diagnostic and rethrow error when createChart HTTP request fails', async () => {
-      const consoleSpy = spyOn(console, 'error');
+      const consoleSpy = vi.spyOn(console, 'error').mockReturnValue(undefined);
       const reqPayload: CreateChartRequest = {
         parent: 'dashboards/dash-1',
         chart: mockChart,
@@ -379,12 +379,12 @@ describe('DashboardService', () => {
 
       try {
         await responsePromise;
-        fail('expected error');
+        expect.fail('expected error');
       } catch (err: unknown) {
         expect((err as HttpErrorResponse).status).toBe(400);
         expect(consoleSpy).toHaveBeenCalledWith(
           'Failed to create chart under parent dashboards/dash-1:',
-          jasmine.any(Object),
+          expect.any(Object),
         );
       }
     });
@@ -405,14 +405,14 @@ describe('DashboardService', () => {
     it('should return error when chart name is empty', async () => {
       try {
         await firstValueFrom(state.service.getChart(''));
-        fail('expected error');
+        expect.fail('expected error');
       } catch (err: unknown) {
         expect((err as Error).message).toContain('Chart resource name is required');
       }
     });
 
     it('should log structured diagnostic and rethrow error when getChart HTTP request fails', async () => {
-      const consoleSpy = spyOn(console, 'error');
+      const consoleSpy = vi.spyOn(console, 'error').mockReturnValue(undefined);
       const responsePromise = firstValueFrom(
         state.service.getChart('dashboards/dash-1/charts/chart-1'),
       );
@@ -422,12 +422,12 @@ describe('DashboardService', () => {
 
       try {
         await responsePromise;
-        fail('expected error');
+        expect.fail('expected error');
       } catch (err: unknown) {
         expect((err as HttpErrorResponse).status).toBe(404);
         expect(consoleSpy).toHaveBeenCalledWith(
           'Failed to fetch chart dashboards/dash-1/charts/chart-1:',
-          jasmine.any(Object),
+          expect.any(Object),
         );
       }
     });
@@ -483,7 +483,7 @@ describe('DashboardService', () => {
     it('should return error when parent is missing', async () => {
       try {
         await firstValueFrom(state.service.listCharts({} as ListChartsRequest));
-        fail('expected error');
+        expect.fail('expected error');
       } catch (err: unknown) {
         expect((err as Error).message).toContain('Parent resource name is required');
       }
@@ -504,7 +504,7 @@ describe('DashboardService', () => {
     });
 
     it('should log structured diagnostic and rethrow error when HTTP request fails', async () => {
-      const consoleSpy = spyOn(console, 'error');
+      const consoleSpy = vi.spyOn(console, 'error').mockReturnValue(undefined);
       const responsePromise = firstValueFrom(
         state.service.listCharts({ parent: 'dashboards/dash-1' }),
       );
@@ -514,12 +514,12 @@ describe('DashboardService', () => {
 
       try {
         await responsePromise;
-        fail('expected error');
+        expect.fail('expected error');
       } catch (err: unknown) {
         expect((err as HttpErrorResponse).status).toBe(500);
         expect(consoleSpy).toHaveBeenCalledWith(
           'Failed to list charts under parent dashboards/dash-1:',
-          jasmine.any(Object),
+          expect.any(Object),
         );
       }
     });
@@ -569,7 +569,7 @@ describe('DashboardService', () => {
     it('should return error when chart name is empty', async () => {
       try {
         await firstValueFrom(state.service.getChartData({} as GetChartDataRequest));
-        fail('expected error');
+        expect.fail('expected error');
       } catch (err: unknown) {
         expect((err as Error).message).toContain(
           'Chart resource name is required to fetch chart data',
@@ -578,7 +578,7 @@ describe('DashboardService', () => {
     });
 
     it('should log structured diagnostic and rethrow error when getChartData HTTP request fails', async () => {
-      const consoleSpy = spyOn(console, 'error');
+      const consoleSpy = vi.spyOn(console, 'error').mockReturnValue(undefined);
       const request: GetChartDataRequest = {
         name: 'experiments/9001/workUnits/1/charts/summary_single',
       };
@@ -591,12 +591,12 @@ describe('DashboardService', () => {
 
       try {
         await responsePromise;
-        fail('expected error');
+        expect.fail('expected error');
       } catch (err: unknown) {
         expect((err as HttpErrorResponse).status).toBe(504);
         expect(consoleSpy).toHaveBeenCalledWith(
           'Failed to fetch chart data for experiments/9001/workUnits/1/charts/summary_single:',
-          jasmine.any(Object),
+          expect.any(Object),
         );
       }
     });

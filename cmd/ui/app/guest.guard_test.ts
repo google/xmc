@@ -14,7 +14,7 @@
 
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRouteSnapshot, Router, RouterStateSnapshot, UrlTree } from '@angular/router';
-import { Observable, of } from 'rxjs';
+import { firstValueFrom, Observable, of } from 'rxjs';
 
 import { guestGuard } from './guest.guard';
 import { AuthService, UserResponse } from './service/auth.service';
@@ -22,8 +22,12 @@ import { cleanState, setupModule } from './testing/test';
 
 function setup() {
   return cleanState(() => {
-    const authServiceSpy = jasmine.createSpyObj('AuthService', ['getUser']);
-    const routerSpy = jasmine.createSpyObj('Router', ['parseUrl']);
+    const authServiceSpy = {
+      getUser: vi.fn().mockName('AuthService.getUser'),
+    };
+    const routerSpy = {
+      parseUrl: vi.fn().mockName('Router.parseUrl'),
+    };
 
     setupModule({
       providers: [
@@ -41,7 +45,7 @@ function setup() {
 describe('guestGuard', () => {
   const state = setup();
 
-  it('should redirect to /experiments if user is logged in', (done) => {
+  it('should redirect to /experiments if user is logged in', async () => {
     const mockUser: UserResponse = {
       email: 'user@example.com',
       name: 'Test User',
@@ -49,32 +53,28 @@ describe('guestGuard', () => {
       sessionExpiresAt: 12345,
       allowedDomains: ['example.com'],
     };
-    state.authServiceSpy.getUser.and.returnValue(of(mockUser));
+    state.authServiceSpy.getUser.mockReturnValue(of(mockUser));
     const mockUrlTree = {} as UrlTree;
-    state.routerSpy.parseUrl.and.returnValue(mockUrlTree);
+    state.routerSpy.parseUrl.mockReturnValue(mockUrlTree);
 
     const result = TestBed.runInInjectionContext(() =>
       guestGuard({} as ActivatedRouteSnapshot, {} as RouterStateSnapshot),
     );
 
-    (result as Observable<boolean | UrlTree>).subscribe((res: boolean | UrlTree) => {
-      expect(res).toBe(mockUrlTree);
-      expect(state.routerSpy.parseUrl).toHaveBeenCalledWith('/experiments');
-      done();
-    });
+    const res = await firstValueFrom(result as Observable<boolean | UrlTree>);
+    expect(res).toBe(mockUrlTree);
+    expect(state.routerSpy.parseUrl).toHaveBeenCalledWith('/experiments');
   });
 
-  it('should return true if user is not logged in', (done) => {
-    state.authServiceSpy.getUser.and.returnValue(of(null));
+  it('should return true if user is not logged in', async () => {
+    state.authServiceSpy.getUser.mockReturnValue(of(null));
 
     const result = TestBed.runInInjectionContext(() =>
       guestGuard({} as ActivatedRouteSnapshot, {} as RouterStateSnapshot),
     );
 
-    (result as Observable<boolean | UrlTree>).subscribe((res: boolean | UrlTree) => {
-      expect(res).toBeTrue();
-      expect(state.routerSpy.parseUrl).not.toHaveBeenCalled();
-      done();
-    });
+    const res = await firstValueFrom(result as Observable<boolean | UrlTree>);
+    expect(res).toBe(true);
+    expect(state.routerSpy.parseUrl).not.toHaveBeenCalled();
   });
 });

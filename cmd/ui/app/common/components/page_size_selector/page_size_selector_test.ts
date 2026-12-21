@@ -51,7 +51,7 @@ describe('PageSizeSelector Component', () => {
   });
 
   it('should emit pageSizeChange when selection changes', async () => {
-    const outputSpy = jasmine.createSpy('outputSpy');
+    const outputSpy = vi.fn().mockName('outputSpy');
     bootstrapTemplate(
       '<xmc-page-size-selector [pageSize]="10" [pageSizeOptions]="[10, 20]" (pageSizeChange)="outputSpy($event)" />',
       { outputSpy },

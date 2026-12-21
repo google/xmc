@@ -69,9 +69,9 @@ describe('HealthStatusGroupCardComponent', () => {
     const harness = await getHarness(HealthStatusGroupCardHarness);
     expect(await harness.getTitleText()).toContain('Core Services');
     expect(await harness.getStatusText()).toBe('HEALTHY');
-    expect(await harness.hasHealthyStatus()).toBeTrue();
-    expect(await harness.hasDegradedStatus()).toBeFalse();
-    expect(await harness.hasUnknownStatus()).toBeFalse();
+    expect(await harness.hasHealthyStatus()).toBe(true);
+    expect(await harness.hasDegradedStatus()).toBe(false);
+    expect(await harness.hasUnknownStatus()).toBe(false);
 
     const items = await harness.getItemTexts();
     expect(items.length).toBe(3);
@@ -102,14 +102,14 @@ describe('HealthStatusGroupCardComponent', () => {
 
     const harness = await getHarness(HealthStatusGroupCardHarness);
     expect(await harness.getStatusText()).toBe('DEGRADED');
-    expect(await harness.hasDegradedStatus()).toBeTrue();
-    expect(await harness.hasHealthyStatus()).toBeFalse();
-    expect(await harness.hasUnknownStatus()).toBeFalse();
+    expect(await harness.hasDegradedStatus()).toBe(true);
+    expect(await harness.hasHealthyStatus()).toBe(false);
+    expect(await harness.hasUnknownStatus()).toBe(false);
 
     const items = await harness.getItemTexts();
     expect(items[1]).toContain('db-conn');
     expect(items[1]).toContain('Degraded');
-    expect(await harness.hasErrorDetails()).toBeTrue();
+    expect(await harness.hasErrorDetails()).toBe(true);
     expect(await harness.getErrorDetailsText()).toContain('Database connection timed out');
   });
 
@@ -126,9 +126,9 @@ describe('HealthStatusGroupCardComponent', () => {
 
     const harness = await getHarness(HealthStatusGroupCardHarness);
     expect(await harness.getStatusText()).toBe('UNKNOWN');
-    expect(await harness.hasUnknownStatus()).toBeTrue();
-    expect(await harness.hasHealthyStatus()).toBeFalse();
-    expect(await harness.hasDegradedStatus()).toBeFalse();
+    expect(await harness.hasUnknownStatus()).toBe(true);
+    expect(await harness.hasHealthyStatus()).toBe(false);
+    expect(await harness.hasDegradedStatus()).toBe(false);
 
     const items = await harness.getItemTexts();
     expect(items.length).toBe(1);
@@ -143,9 +143,9 @@ describe('HealthStatusGroupCardComponent', () => {
 
     const harness = await getHarness(HealthStatusGroupCardHarness);
     expect(await harness.getStatusText()).toBe('UNKNOWN');
-    expect(await harness.hasUnknownStatus()).toBeTrue();
-    expect(await harness.hasHealthyStatus()).toBeFalse();
-    expect(await harness.hasDegradedStatus()).toBeFalse();
+    expect(await harness.hasUnknownStatus()).toBe(true);
+    expect(await harness.hasHealthyStatus()).toBe(false);
+    expect(await harness.hasDegradedStatus()).toBe(false);
   });
 
   it('should render unknown badge when group has both healthy and unspecified components', async () => {
@@ -166,9 +166,9 @@ describe('HealthStatusGroupCardComponent', () => {
 
     const harness = await getHarness(HealthStatusGroupCardHarness);
     expect(await harness.getStatusText()).toBe('UNKNOWN');
-    expect(await harness.hasUnknownStatus()).toBeTrue();
-    expect(await harness.hasHealthyStatus()).toBeFalse();
-    expect(await harness.hasDegradedStatus()).toBeFalse();
+    expect(await harness.hasUnknownStatus()).toBe(true);
+    expect(await harness.hasHealthyStatus()).toBe(false);
+    expect(await harness.hasDegradedStatus()).toBe(false);
 
     const items = await harness.getItemTexts();
     expect(items.length).toBe(2);
@@ -195,7 +195,7 @@ describe('HealthStatusGroupCardComponent', () => {
 
     const harness = await getHarness(HealthStatusGroupCardHarness);
     expect(await harness.getStatusText()).toBe('DEGRADED');
-    expect(await harness.hasDegradedStatus()).toBeTrue();
+    expect(await harness.hasDegradedStatus()).toBe(true);
   });
 
   it('should render component stability badge when stability is provided', async () => {

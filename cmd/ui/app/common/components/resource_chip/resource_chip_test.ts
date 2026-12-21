@@ -60,12 +60,14 @@ describe('ResourceChip Component', () => {
       const chipHarness = await getHarness(MatChipHarness);
       const host = await chipHarness.host();
 
-      expect(await host.hasClass('mat-mdc-chip'))
-        .withContext('Expected host Material chip class to be preserved')
-        .toBeTrue();
-      expect(await host.hasClass(tc.expectedClass))
-        .withContext(`Expected to have class "${tc.expectedClass}"`)
-        .toBeTrue();
+      expect(
+        await host.hasClass('mat-mdc-chip'),
+        'Expected host Material chip class to be preserved',
+      ).toBe(true);
+      expect(
+        await host.hasClass(tc.expectedClass),
+        `Expected to have class "${tc.expectedClass}"`,
+      ).toBe(true);
     });
   }
 
@@ -73,14 +75,14 @@ describe('ResourceChip Component', () => {
     const hostComp = bootstrap(TestHostComponent);
     const chipHost = await (await getHarness(MatChipHarness)).host();
 
-    expect(await chipHost.hasClass('mat-mdc-chip')).toBeTrue();
-    expect(await chipHost.hasClass('grey')).toBeTrue();
+    expect(await chipHost.hasClass('mat-mdc-chip')).toBe(true);
+    expect(await chipHost.hasClass('grey')).toBe(true);
 
     hostComp.resourceType.set(ResourceType.GPU);
     await flush();
 
-    expect(await chipHost.hasClass('mat-mdc-chip')).toBeTrue();
-    expect(await chipHost.hasClass('grey')).toBeFalse();
-    expect(await chipHost.hasClass('green')).toBeTrue();
+    expect(await chipHost.hasClass('mat-mdc-chip')).toBe(true);
+    expect(await chipHost.hasClass('grey')).toBe(false);
+    expect(await chipHost.hasClass('green')).toBe(true);
   });
 });

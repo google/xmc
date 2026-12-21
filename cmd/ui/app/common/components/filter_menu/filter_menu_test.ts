@@ -50,14 +50,14 @@ describe('FilterMenu', () => {
     const menu = await getHarness(MatMenuHarness);
 
     expect(await (await menu.host()).getAttribute('aria-label')).toBe('Filters');
-    expect(await (await getHarness(MatBadgeHarness)).isHidden()).toBeTrue();
+    expect(await (await getHarness(MatBadgeHarness)).isHidden()).toBe(true);
   });
 
   it('should show the number of applied filters on the badge', async () => {
     bootstrapMenu(2);
 
     const badge = await getHarness(MatBadgeHarness);
-    expect(await badge.isHidden()).toBeFalse();
+    expect(await badge.isHidden()).toBe(false);
     expect(await badge.getText()).toBe('2');
   });
 

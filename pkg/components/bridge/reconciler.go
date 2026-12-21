@@ -437,6 +437,9 @@ func (r *Reconciler) actuateAndEvaluate(ctx context.Context, in ReconcileCompone
 	}
 	held, err := r.ensure1PComponent(ctx, in, res, holdUpgrade)
 	if err != nil {
+		if cmsErr := r.syncReadyToCMS(ctx, in, canonicalName, res, ConditionStatusFalse); cmsErr != nil {
+			return res, fmt.Errorf("%w (CMS update failed: %w)", err, cmsErr)
+		}
 		return res, err
 	}
 	if held {

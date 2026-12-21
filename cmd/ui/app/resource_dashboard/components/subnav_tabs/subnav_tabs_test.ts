@@ -64,15 +64,15 @@ describe('SubnavTabsComponent', () => {
     const harness = await getHarness(RodSubnavTabsHarness);
     const tabTexts = await harness.getTabTexts();
     expect(tabTexts.length).toBe(2);
-    expect(await harness.isTabActive(0)).toBeTrue();
-    expect(await harness.isTabActive(1)).toBeFalse();
+    expect(await harness.isTabActive(0)).toBe(true);
+    expect(await harness.isTabActive(1)).toBe(false);
 
     await harness.clickTab(1);
     await flush();
 
     expect(host.activeTab()).toBe(TAB_RESOURCE_AVAILABILITY);
-    expect(await harness.isTabActive(0)).toBeFalse();
-    expect(await harness.isTabActive(1)).toBeTrue();
+    expect(await harness.isTabActive(0)).toBe(false);
+    expect(await harness.isTabActive(1)).toBe(true);
   });
 
   it('should hide resource availability tab when showResourceAvailability is false', async () => {

@@ -24,6 +24,7 @@ CREATE PROTO BUNDLE (
   cloud.xmanager.v1.Experiment,
   cloud.xmanager.v1.Experiment.ExperimentType,
   cloud.xmanager.v1.StudyConfig,
+  cloud.xmanager.v1.TrialTemplate,
   cloud.xmanager.v1.MetricSpec,
   cloud.xmanager.v1.MetricSpec.GoalType,
   cloud.xmanager.v1.ParameterSpec,

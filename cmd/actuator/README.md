@@ -65,7 +65,7 @@ If the annotation is absent or empty, component evaluation is bypassed and stand
 ### 2. Controller-Runtime Component Lookup
 To avoid querying Cloud Spanner directly during JobSet construction, Actuator queries `Component` custom resources (`xmc.dev/v1alpha1`) using `controller-runtime`'s `runtimeclient.Reader` (initialized as a direct client by default, with support for an injected cached reader via `SetManagerClient`):
 - **Namespace Resolution**: Actuator checks the WorkUnit's target queue namespace first.
-- **Cluster Fallback**: If not found in the target namespace, it falls back to the default cluster-wide `"xmc"` namespace.
+- **Cluster Fallback**: If not found in the target namespace, it falls back to the configured `components_namespace` (populated from the Helm release namespace via `actuator-config`, or `-components_namespace` / `COMPONENTS_NAMESPACE`, defaulting to `"xmc"`).
 - **Dynamic Client Fallback**: In test environments or when `ManagerClient` is uninitialized, falls back to `dynamicClient`.
 
 ### 3. Conditional Placement Gate

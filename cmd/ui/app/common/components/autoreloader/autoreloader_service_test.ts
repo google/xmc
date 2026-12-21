@@ -13,6 +13,7 @@
 // limitations under the License.
 import { DOCUMENT } from '@angular/common';
 import { ReplaySubject } from 'rxjs';
+import type { Mock } from 'vitest';
 
 import { AUTO_REFRESH_INTERVAL_MS } from 'app/service/constants';
 import {
@@ -40,18 +41,21 @@ describe('AutoReloadService', () => {
   const state = cleanState(() => {
     const mockDocument: {
       hidden: boolean;
-      addEventListener: jasmine.Spy;
-      removeEventListener: jasmine.Spy;
+      addEventListener: Mock;
+      removeEventListener: Mock;
       dispatchEvent: (event: Event) => boolean;
       visibilityChangeCallback?: () => void;
     } = {
       hidden: false,
-      addEventListener: jasmine.createSpy('addEventListener').and.callFake((type, listener) => {
-        if (type === 'visibilitychange') {
-          mockDocument.visibilityChangeCallback = listener;
-        }
-      }),
-      removeEventListener: jasmine.createSpy('removeEventListener'),
+      addEventListener: vi
+        .fn()
+        .mockName('addEventListener')
+        .mockImplementation((type, listener) => {
+          if (type === 'visibilitychange') {
+            mockDocument.visibilityChangeCallback = listener;
+          }
+        }),
+      removeEventListener: vi.fn().mockName('removeEventListener'),
       dispatchEvent: (event: Event): boolean => {
         if (event.type === 'visibilitychange' && mockDocument.visibilityChangeCallback) {
           mockDocument.visibilityChangeCallback();
@@ -89,7 +93,7 @@ describe('AutoReloadService', () => {
     const recorder$ = new ReplaySubject<void>();
     reloaderControl.reloader$.subscribe(recorder$);
 
-    await expectAsync(recorder$).toHaveNeverEmitted();
+    await expect(recorder$).toHaveNeverEmitted();
     reloaderControl.stop();
   });
 
@@ -99,9 +103,9 @@ describe('AutoReloadService', () => {
     reloaderControl.reloader$.subscribe(recorder$);
 
     reloaderControl.start();
-    jasmine.clock().tick(1);
+    vi.advanceTimersByTime(1);
 
-    await expectAsync(recorder$).toEmit(undefined);
+    await expect(recorder$).toEmit(undefined);
     reloaderControl.stop();
   });
 
@@ -111,9 +115,9 @@ describe('AutoReloadService', () => {
     reloaderControl.reloader$.subscribe(recorder$);
 
     reloaderControl.start();
-    jasmine.clock().tick(REFRESH_INTERVAL_MS * 2 + 1);
+    vi.advanceTimersByTime(REFRESH_INTERVAL_MS * 2 + 1);
 
-    await expectAsync(recorder$).toEmitSequence([undefined, undefined, undefined]);
+    await expect(recorder$).toEmitSequence([undefined, undefined, undefined]);
     reloaderControl.stop();
   });
 
@@ -123,11 +127,11 @@ describe('AutoReloadService', () => {
     reloaderControl.reloader$.subscribe(recorder$);
 
     reloaderControl.start();
-    jasmine.clock().tick(REFRESH_INTERVAL_MS + 1); // Should have 2 emissions
+    vi.advanceTimersByTime(REFRESH_INTERVAL_MS + 1); // Should have 2 emissions
     reloaderControl.stop();
-    jasmine.clock().tick(REFRESH_INTERVAL_MS * 2); // No more emissions
+    vi.advanceTimersByTime(REFRESH_INTERVAL_MS * 2); // No more emissions
 
-    await expectAsync(recorder$).toEmitSequence([undefined, undefined]);
+    await expect(recorder$).toEmitSequence([undefined, undefined]);
   });
 
   it('should not emit when started while document is hidden', async () => {
@@ -137,9 +141,9 @@ describe('AutoReloadService', () => {
     reloaderControl.reloader$.subscribe(recorder$);
 
     reloaderControl.start();
-    jasmine.clock().tick(REFRESH_INTERVAL_MS * 2);
+    vi.advanceTimersByTime(REFRESH_INTERVAL_MS * 2);
 
-    await expectAsync(recorder$).toHaveNeverEmitted();
+    await expect(recorder$).toHaveNeverEmitted();
     reloaderControl.stop();
   });
 
@@ -149,11 +153,11 @@ describe('AutoReloadService', () => {
     reloaderControl.reloader$.subscribe(recorder$);
 
     reloaderControl.start();
-    jasmine.clock().tick(1); // Immediate emit
+    vi.advanceTimersByTime(1); // Immediate emit
     setDocumentHidden(true);
-    jasmine.clock().tick(REFRESH_INTERVAL_MS * 2);
+    vi.advanceTimersByTime(REFRESH_INTERVAL_MS * 2);
 
-    await expectAsync(recorder$).toEmitSequence([undefined]);
+    await expect(recorder$).toEmitSequence([undefined]);
     reloaderControl.stop();
   });
 
@@ -164,11 +168,11 @@ describe('AutoReloadService', () => {
     reloaderControl.reloader$.subscribe(recorder$);
 
     reloaderControl.start();
-    jasmine.clock().tick(REFRESH_INTERVAL_MS * 2);
+    vi.advanceTimersByTime(REFRESH_INTERVAL_MS * 2);
     setDocumentHidden(false);
-    jasmine.clock().tick(1);
+    vi.advanceTimersByTime(1);
 
-    await expectAsync(recorder$).toEmitSequence([undefined]);
+    await expect(recorder$).toEmitSequence([undefined]);
     reloaderControl.stop();
   });
 
@@ -178,14 +182,14 @@ describe('AutoReloadService', () => {
     reloaderControl.reloader$.subscribe(recorder$);
 
     reloaderControl.start();
-    jasmine.clock().tick(1);
+    vi.advanceTimersByTime(1);
     setDocumentHidden(true); // Hide
-    jasmine.clock().tick(REFRESH_INTERVAL_MS * 2); // Time passes while hidden
+    vi.advanceTimersByTime(REFRESH_INTERVAL_MS * 2); // Time passes while hidden
     setDocumentHidden(false); // Show
-    jasmine.clock().tick(1); //
-    jasmine.clock().tick(REFRESH_INTERVAL_MS);
+    vi.advanceTimersByTime(1); //
+    vi.advanceTimersByTime(REFRESH_INTERVAL_MS);
 
-    await expectAsync(recorder$).toEmitSequence([undefined, undefined, undefined]);
+    await expect(recorder$).toEmitSequence([undefined, undefined, undefined]);
     reloaderControl.stop();
   });
 
@@ -199,12 +203,12 @@ describe('AutoReloadService', () => {
 
     control1.start();
     control2.start();
-    jasmine.clock().tick(1001);
+    vi.advanceTimersByTime(1001);
 
     // R1: 0, 1000 (2 total)
     // R2: 0, 201, 402, 603, 804 (5 total)
-    await expectAsync(recorder1$).toEmitSequence([undefined, undefined]);
-    await expectAsync(recorder2$).toEmitSequence([
+    await expect(recorder1$).toEmitSequence([undefined, undefined]);
+    await expect(recorder2$).toEmitSequence([
       undefined,
       undefined,
       undefined,
@@ -246,9 +250,9 @@ describe('AutoReloadService', () => {
     reloaderControl.reloader$.subscribe(recorder$);
 
     reloaderControl.start();
-    jasmine.clock().tick(REFRESH_INTERVAL_MS + 1);
+    vi.advanceTimersByTime(REFRESH_INTERVAL_MS + 1);
 
-    await expectAsync(recorder$).toEmitSequence([undefined]);
+    await expect(recorder$).toEmitSequence([undefined]);
     reloaderControl.stop();
   });
 
@@ -263,9 +267,9 @@ describe('AutoReloadService', () => {
 
     reloaderControl.start();
     setDocumentHidden(false);
-    jasmine.clock().tick(REFRESH_INTERVAL_MS + 1);
+    vi.advanceTimersByTime(REFRESH_INTERVAL_MS + 1);
 
-    await expectAsync(recorder$).toEmitSequence([undefined]);
+    await expect(recorder$).toEmitSequence([undefined]);
     reloaderControl.stop();
   });
 
@@ -281,14 +285,14 @@ describe('AutoReloadService', () => {
     reloaderControl.reloader$.subscribe(recorder$);
 
     reloaderControl.start();
-    jasmine.clock().tick(1);
+    vi.advanceTimersByTime(1);
     // Now test emitOnVisible = false
     setDocumentHidden(true); // hide
-    jasmine.clock().tick(REFRESH_INTERVAL_MS * 2);
+    vi.advanceTimersByTime(REFRESH_INTERVAL_MS * 2);
     setDocumentHidden(false); // become visible
-    jasmine.clock().tick(REFRESH_INTERVAL_MS + 1);
+    vi.advanceTimersByTime(REFRESH_INTERVAL_MS + 1);
 
-    await expectAsync(recorder$).toEmitSequence([undefined, undefined]);
+    await expect(recorder$).toEmitSequence([undefined, undefined]);
     reloaderControl.stop();
   });
 
@@ -304,14 +308,14 @@ describe('AutoReloadService', () => {
     reloaderControl.reloader$.subscribe(recorder$);
 
     reloaderControl.start();
-    jasmine.clock().tick(REFRESH_INTERVAL_MS + 1);
+    vi.advanceTimersByTime(REFRESH_INTERVAL_MS + 1);
     // Now test emitOnVisible = true
     setDocumentHidden(true); // hide
-    jasmine.clock().tick(REFRESH_INTERVAL_MS * 2);
+    vi.advanceTimersByTime(REFRESH_INTERVAL_MS * 2);
     setDocumentHidden(false); // become visible
-    jasmine.clock().tick(1);
+    vi.advanceTimersByTime(1);
 
-    await expectAsync(recorder$).toEmitSequence([undefined, undefined]);
+    await expect(recorder$).toEmitSequence([undefined, undefined]);
     reloaderControl.stop();
   });
 });

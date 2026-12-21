@@ -40,7 +40,9 @@ describe('Pagination', () => {
 
   describe('setPageSize', () => {
     it('should update page size and reset pagination', () => {
-      const state: { pagination: PaginationState } = {
+      const state: {
+        pagination: PaginationState;
+      } = {
         pagination: {
           currentPageToken: 'abc',
           previousTokens: [''],

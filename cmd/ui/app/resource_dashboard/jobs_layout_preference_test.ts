@@ -18,9 +18,12 @@ import {
   writeJobsFullWidthPreference,
 } from './jobs_layout_preference';
 
-function createFakeStorage(
-  initialEntries: Record<string, string> = {},
-): Pick<Storage, 'getItem' | 'setItem'> & { readonly entries: Map<string, string> } {
+function createFakeStorage(initialEntries: Record<string, string> = {}): Pick<
+  Storage,
+  'getItem' | 'setItem'
+> & {
+  readonly entries: Map<string, string>;
+} {
   const entries = new Map<string, string>(Object.entries(initialEntries));
   return {
     entries,
@@ -45,32 +48,32 @@ describe('jobs_layout_preference', () => {
   describe('readJobsFullWidthPreference', () => {
     it('returns false when storage is empty', () => {
       const storage = createFakeStorage();
-      expect(readJobsFullWidthPreference(storage)).toBeFalse();
+      expect(readJobsFullWidthPreference(storage)).toBe(false);
     });
 
     it('returns false when xmc-jobs-full-width key is absent', () => {
       const storage = createFakeStorage({ 'xmc-other-pref': 'true' });
-      expect(readJobsFullWidthPreference(storage)).toBeFalse();
+      expect(readJobsFullWidthPreference(storage)).toBe(false);
     });
 
     it('returns true when xmc-jobs-full-width is set to true', () => {
       const storage = createFakeStorage({ [JOBS_FULL_WIDTH_STORAGE_KEY]: 'true' });
-      expect(readJobsFullWidthPreference(storage)).toBeTrue();
+      expect(readJobsFullWidthPreference(storage)).toBe(true);
     });
 
     it('returns false when xmc-jobs-full-width is set to false', () => {
       const storage = createFakeStorage({ [JOBS_FULL_WIDTH_STORAGE_KEY]: 'false' });
-      expect(readJobsFullWidthPreference(storage)).toBeFalse();
+      expect(readJobsFullWidthPreference(storage)).toBe(false);
     });
 
     it('returns false when storage is null or throws SecurityError', () => {
-      expect(readJobsFullWidthPreference(null)).toBeFalse();
+      expect(readJobsFullWidthPreference(null)).toBe(false);
       const throwingStorage: Pick<Storage, 'getItem'> = {
         getItem(): string | null {
           throw new DOMException('Blocked', 'SecurityError');
         },
       };
-      expect(readJobsFullWidthPreference(throwingStorage)).toBeFalse();
+      expect(readJobsFullWidthPreference(throwingStorage)).toBe(false);
     });
   });
 
@@ -98,12 +101,12 @@ describe('jobs_layout_preference', () => {
     });
 
     it('round-trips via default window.localStorage when storage argument is omitted', () => {
-      expect(readJobsFullWidthPreference()).toBeFalse();
+      expect(readJobsFullWidthPreference()).toBe(false);
       writeJobsFullWidthPreference(true);
       expect(window.localStorage.getItem(JOBS_FULL_WIDTH_STORAGE_KEY)).toBe('true');
-      expect(readJobsFullWidthPreference()).toBeTrue();
+      expect(readJobsFullWidthPreference()).toBe(true);
       writeJobsFullWidthPreference(false);
-      expect(readJobsFullWidthPreference()).toBeFalse();
+      expect(readJobsFullWidthPreference()).toBe(false);
     });
   });
 });

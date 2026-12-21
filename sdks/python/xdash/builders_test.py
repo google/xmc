@@ -14,6 +14,7 @@
 """Unit tests for xdash builder classes and plot helpers."""
 
 import unittest
+from typing import Any
 
 from xdash._protos import messages_pb2
 from xdash.builders import (
@@ -24,6 +25,7 @@ from xdash.builders import (
     scatter_plot,
     summary_kpi_plot,
     validate_chart_id,
+    validate_dashboard_id,
 )
 
 
@@ -232,6 +234,19 @@ class BuildersTest(unittest.TestCase):
 
     def test_validate_chart_id_strips_surrounding_whitespace(self) -> None:
         self.assertEqual(validate_chart_id("  c1  "), "c1")
+
+    def test_validate_dashboard_id(self) -> None:
+        self.assertEqual(validate_dashboard_id("  d1  "), "d1")
+        for bad in ("", "   ", "\t\n", "dashboards/d1", "a/b"):
+            with self.subTest(dashboard_id=bad), self.assertRaises(ValueError):
+                validate_dashboard_id(bad)
+
+    def test_validate_resource_ids_reject_non_strings(self) -> None:
+        for fn in (validate_chart_id, validate_dashboard_id):
+            for non_str in (123, None, ["id"]):
+                bad_value: Any = non_str
+                with self.subTest(fn=fn.__name__, value=non_str), self.assertRaises(TypeError):
+                    fn(bad_value)
 
     def test_dashboard_builder_requires_title(self) -> None:
         builder = DashboardBuilder(name="dashboards/empty")

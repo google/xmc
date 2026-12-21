@@ -49,8 +49,8 @@ class MissingDependenciesErrorTest(unittest.TestCase):
         self.assertEqual(
             error,
             f"The UI dependencies are not installed: {self.ui_dir}/node_modules/.bin/ng is "
-            f"missing. Run `cd {self.ui_dir} && npm ci --legacy-peer-deps`, then re-run the "
-            "UI tests.",
+            f"missing. Run `cd {self.ui_dir} && npm ci --prefer-offline --no-audit && "
+            "npx playwright install chromium`, then re-run the UI tests.",
         )
 
     def test_reports_partial_install_without_angular_cli(self):
@@ -92,9 +92,10 @@ class MainTest(unittest.TestCase):
             with self.subTest(case=label):
                 mock_run.reset_mock()
                 mock_run.return_value.returncode = 3
-                passwd_entry = mock.Mock(pw_dir="/fake/home")
                 with (
-                    mock.patch.object(run_ui_tests.pwd, "getpwuid", return_value=passwd_entry),
+                    mock.patch.object(
+                        run_ui_tests, "_resolve_user_home", return_value="/fake/home"
+                    ),
                     mock.patch.object(
                         run_ui_tests.os.path, "exists", return_value=nvm_exists
                     ) as mock_exists,
@@ -110,6 +111,145 @@ class MainTest(unittest.TestCase):
                 self.assertIsInstance(cmd_args, list)
                 self.assertEqual(cmd_args, expected_cmd)
                 self.assertFalse(mock_run.call_args.kwargs.get("shell", False))
+
+    def test_default_playwright_browsers_path_by_platform(self):
+        self.assertEqual(
+            run_ui_tests.default_playwright_browsers_path("/fake/home", platform="linux"),
+            "/fake/home/.cache/ms-playwright",
+        )
+        self.assertEqual(
+            run_ui_tests.default_playwright_browsers_path("/Users/dev", platform="darwin"),
+            "/Users/dev/Library/Caches/ms-playwright",
+        )
+        with mock.patch.dict(run_ui_tests.os.environ, {}, clear=True):
+            self.assertEqual(
+                run_ui_tests.default_playwright_browsers_path("/Users/dev", platform="win32"),
+                "/Users/dev/AppData/Local/ms-playwright",
+            )
+        with mock.patch.dict(
+            run_ui_tests.os.environ, {"LOCALAPPDATA": "/custom/localappdata"}, clear=True
+        ):
+            self.assertEqual(
+                run_ui_tests.default_playwright_browsers_path("/Users/dev", platform="win32"),
+                "/custom/localappdata/ms-playwright",
+            )
+
+    @mock.patch.object(run_ui_tests.subprocess, "run")
+    @mock.patch.object(run_ui_tests, "missing_dependencies_error", return_value=None)
+    def test_propagates_playwright_browsers_path_without_overriding_explicit_env(self, _, mock_run):
+        mock_run.return_value.returncode = 0
+        cases = [
+            ("default_from_user_home_linux", {}, "linux", "/fake/home/.cache/ms-playwright"),
+            (
+                "default_from_user_home_darwin",
+                {},
+                "darwin",
+                "/fake/home/Library/Caches/ms-playwright",
+            ),
+            (
+                "empty_env_falls_back_to_user_home",
+                {"PLAYWRIGHT_BROWSERS_PATH": ""},
+                "linux",
+                "/fake/home/.cache/ms-playwright",
+            ),
+            (
+                "preserves_explicit_env",
+                {"PLAYWRIGHT_BROWSERS_PATH": "/custom/pw"},
+                "linux",
+                "/custom/pw",
+            ),
+        ]
+        for label, base_env, platform_name, expected_pw_path in cases:
+            with self.subTest(case=label):
+                mock_run.reset_mock()
+                with (
+                    mock.patch.dict(run_ui_tests.os.environ, base_env, clear=True),
+                    mock.patch.object(
+                        run_ui_tests, "_resolve_user_home", return_value="/fake/home"
+                    ),
+                    mock.patch.object(run_ui_tests.os.path, "exists", return_value=False),
+                    mock.patch.object(run_ui_tests.sys, "platform", platform_name),
+                    mock.patch.object(sys, "stdout", io.StringIO()),
+                    self.assertRaises(SystemExit) as cm,
+                ):
+                    run_ui_tests.main()
+
+                self.assertEqual(cm.exception.code, 0)
+                passed_env = mock_run.call_args.kwargs["env"]
+                self.assertEqual(passed_env["PLAYWRIGHT_BROWSERS_PATH"], expected_pw_path)
+
+    def test_resolve_user_home_uses_pwd_when_available_and_falls_back_when_none(self):
+        fake_pwd = mock.Mock()
+        fake_pwd.getpwuid.return_value = mock.Mock(pw_dir="/passwd/home")
+        with (
+            mock.patch.object(run_ui_tests, "pwd", fake_pwd),
+            mock.patch.object(run_ui_tests.os, "getuid", return_value=1000, create=True),
+        ):
+            self.assertEqual(run_ui_tests._resolve_user_home(), "/passwd/home")
+
+        for exc in (KeyError(1000), OSError("passwd unavailable")):
+            with self.subTest(exc=type(exc).__name__):
+                fake_pwd.getpwuid.side_effect = exc
+                with (
+                    mock.patch.object(run_ui_tests, "pwd", fake_pwd),
+                    mock.patch.object(run_ui_tests.os, "getuid", return_value=1000, create=True),
+                    mock.patch.object(
+                        run_ui_tests.os.path, "expanduser", return_value="/fallback/home"
+                    ),
+                ):
+                    self.assertEqual(run_ui_tests._resolve_user_home(), "/fallback/home")
+
+        with (
+            mock.patch.object(run_ui_tests, "pwd", None),
+            mock.patch.object(run_ui_tests.os.path, "expanduser", return_value="/Users/dev"),
+        ):
+            self.assertEqual(run_ui_tests._resolve_user_home(), "/Users/dev")
+
+        fake_pwd.getpwuid.side_effect = None
+        fake_pwd.getpwuid.return_value = mock.Mock(pw_dir="")
+        with (
+            mock.patch.object(run_ui_tests, "pwd", fake_pwd),
+            mock.patch.object(run_ui_tests.os, "getuid", return_value=1000, create=True),
+            mock.patch.object(run_ui_tests.os.path, "expanduser", return_value="~"),
+        ):
+            self.assertIsNone(run_ui_tests._resolve_user_home())
+
+    @mock.patch.object(run_ui_tests.subprocess, "run")
+    @mock.patch.object(run_ui_tests, "missing_dependencies_error", return_value=None)
+    def test_skips_relative_home_paths_when_user_home_unavailable(self, _, mock_run):
+        mock_run.return_value.returncode = 0
+        with (
+            mock.patch.dict(run_ui_tests.os.environ, {"PATH": "/usr/bin"}, clear=True),
+            mock.patch.object(run_ui_tests, "_resolve_user_home", return_value=None),
+            mock.patch.object(run_ui_tests.os.path, "exists") as mock_exists,
+            mock.patch.object(sys, "stdout", io.StringIO()),
+            self.assertRaises(SystemExit) as cm,
+        ):
+            run_ui_tests.main()
+
+        self.assertEqual(cm.exception.code, 0)
+        mock_exists.assert_not_called()
+        passed_env = mock_run.call_args.kwargs["env"]
+        self.assertEqual(passed_env["PATH"], "/usr/bin")
+        self.assertNotIn("PLAYWRIGHT_BROWSERS_PATH", passed_env)
+
+    @mock.patch.object(
+        run_ui_tests.subprocess, "run", side_effect=FileNotFoundError("No such file: 'npx'")
+    )
+    @mock.patch.object(run_ui_tests, "missing_dependencies_error", return_value=None)
+    def test_exits_with_error_when_subprocess_raises_os_error(self, _, _mock_run):
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(run_ui_tests, "_resolve_user_home", return_value="/fake/home"),
+            mock.patch.object(run_ui_tests.os.path, "exists", return_value=False),
+            mock.patch.object(sys, "stdout", io.StringIO()),
+            mock.patch.object(sys, "stderr", stderr),
+            self.assertRaises(SystemExit) as cm,
+        ):
+            run_ui_tests.main()
+
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn("Failed to execute 'npx'", stderr.getvalue())
 
 
 if __name__ == "__main__":

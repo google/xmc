@@ -43,7 +43,6 @@ LEGACY_UNPAIRED_ALLOWLIST: frozenset[str] = frozenset(
         "api/filter/expression_helper.go",
         "api/filter/go/filter/parser.go",
         "api/filter/go/filtervisitor/visitor.go",
-        "cmd/actuator/config.go",
         "cmd/actuator/metadata.go",
         "cmd/log_monitor/database.go",
         "cmd/reconciler/config.go",
@@ -97,7 +96,7 @@ LEGACY_UNPAIRED_ALLOWLIST: frozenset[str] = frozenset(
 _TS_EXT_RE = re.compile(r"\.[cm]?tsx?$")
 _SCREENSHOT_BAD_SPEC_RE = re.compile(r"(?:_test|_spec|\.test|\.spec)\.[cm]?tsx?$")
 _NON_SCREENSHOT_BAD_TS_RE = re.compile(r"(?:\.spec|_spec|\.test)\.[cm]?tsx?$")
-_KARMA_TS_TEST_RE = re.compile(r"_test\.[cm]?tsx?$")
+_VITEST_TS_TEST_RE = re.compile(r"_test\.[cm]?tsx?$")
 _BAD_WORKFLOW_TEST_RE = re.compile(
     r"(?:_test|_spec|\.spec)\.[cm]?[jt]sx?$"
     r"|(?:\.test)\.(?:[cm]js|[cm]?tsx?)$"
@@ -141,6 +140,9 @@ _NON_BAZEL_PY_TEST_DIRS = (
     # Wheel/sdist-only tests requiring generated protos or PyPI deps not packaged in Bazel.
     "sdks/python/xmanager-cloud/src/xm_cloud/artifact_test.py",
     "sdks/python/xmanager-cloud/src/xm_cloud/dashboard_test.py",
+    "sdks/python/xmanager-cloud/src/xm_cloud/executor_test.py",
+    "sdks/python/xmanager-cloud/src/xm_cloud/experiment_test.py",
+    "sdks/python/xmanager-cloud/src/xm_cloud/packaging/",
     "sdks/python/xmanager-cloud/src/xm_cloud/snapshot_code_test.py",
 )
 _NIGHTLY_EXAMPLES_BUILD = "tools/nightly_tests/examples_verification/BUILD.bazel"
@@ -180,11 +182,11 @@ def _check_ts_test_outside_screenshots(path: str) -> str | None:
         )
     if not path.startswith("cmd/ui/"):
         return None
-    if _KARMA_TS_TEST_RE.search(path) and not (
+    if _VITEST_TS_TEST_RE.search(path) and not (
         path.startswith("cmd/ui/app/") and path.endswith("_test.ts")
     ):
         return (
-            "Angular Karma unit test specs must live under cmd/ui/app/ and use "
+            "Angular Vitest unit test specs must live under cmd/ui/app/ and use "
             "*_test.ts (cmd/ui/angular.json runs only app/**/*_test.ts)."
         )
     return None

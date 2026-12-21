@@ -303,7 +303,7 @@ func TestPostgresStore_ConcurrentObservationAndSoftDeletion(t *testing.T) {
 
 	errs := runConcurrently(
 		func() error {
-			_, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, message)
+			_, err := s.UpdateObservedGeneration(ctx, name, 1, nil, componentspb.ComponentState_COMPONENT_STATE_ENABLED, message, nil)
 			return err
 		},
 		func() error {

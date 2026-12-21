@@ -20,6 +20,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	constants "xmanager_cloud/internal/kubernetes/common/constants"
 	"xmanager_cloud/internal/logging"
 )
 
@@ -43,7 +44,8 @@ func (c *Client) createNamespace(ctx context.Context, namespace string) error {
 		ObjectMeta: metav1.ObjectMeta{
 			Name: namespace,
 			Labels: map[string]string{
-				"managed-by": "xmc-actuator",
+				"managed-by":                          "xmc-actuator",
+				constants.MetricsClientNamespaceLabel: constants.MetricsClientLabelValue,
 			},
 		},
 	}

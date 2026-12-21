@@ -329,7 +329,8 @@ jobs:
 
       - name: 'Reclaim Unused Runner Disk Space'
         run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          sudo bash -c 'for d in "$@"; do [[ -d "$d" ]] && ionice -c 3 nice -n 19 rm -rf "$d"; done' _ \
+            /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost </dev/null >/dev/null 2>&1 &
           df -h /
 
       - name: 'Restore Bazel Repository Cache'
@@ -346,9 +347,9 @@ jobs:
         uses: 'actions/cache/restore@d4323d4df104b026a6aa633fdb11d772146be0bf' # v4.2.2
         with:
           path: ~/.cache/bazel-disk
-          key: bazel-disk-${{ runner.os }}-${{ github.sha }}
+          key: bazel-disk-v4-${{ runner.os }}-${{ github.sha }}
           restore-keys: |
-            bazel-disk-${{ runner.os }}-
+            bazel-disk-v4-${{ runner.os }}-
 
       - name: 'Configure Bazel Cache Settings'
         run: |

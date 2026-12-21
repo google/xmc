@@ -81,7 +81,8 @@ class XmcLogger(Logger):  # type: ignore[misc]
             name: String name for the logger experiment. Defaults to 'xmc'.
             version: Optional experiment version string. Defaults to execution_id.
             prefix: Optional string prefix to prepend to metric names.
-            client: Optional explicit Client instance. Defaults to global xmc flusher.
+            client: Optional explicit MetricsFlusher (or compatible logger exposing log_metric).
+                Defaults to global xmc flusher.
             execution_id: Optional explicit execution ID.
         """
         super().__init__()

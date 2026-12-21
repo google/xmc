@@ -263,7 +263,7 @@ class MetricsFlusher:
         self,
         name: str,
         value: Any,
-        step: Any,
+        step: Any = None,
         timestamp: Any | None = None,
     ) -> None:
         """Buffers a metric, lazily starts flusher thread, and notifies on batch threshold.
@@ -271,8 +271,8 @@ class MetricsFlusher:
         Args:
             name: Metric name string.
             value: Metric value (coerced to float).
-            step: Step index (coerced to int).
-            timestamp: Optional epoch timestamp (coerced to int per metrics.proto int64).
+            step: Optional step index (coerced to int; defaults to 0 when None).
+            timestamp: Optional epoch timestamp (coerced to float; defaults to current time).
         """
         if self._shutdown_event.is_set() or self._is_silenced:
             return
@@ -288,7 +288,8 @@ class MetricsFlusher:
         """Buffers multiple metrics, lazily starts flusher, and notifies on batch threshold.
 
         Args:
-            metrics: Iterable of metric tuples (name, value, step[, timestamp]).
+            metrics: Iterable of metric tuples (name, value, step[, timestamp]), where step
+                defaults to 0 when None.
         """
         if self._shutdown_event.is_set() or self._is_silenced:
             return

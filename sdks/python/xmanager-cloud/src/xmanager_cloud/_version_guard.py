@@ -74,7 +74,6 @@ def check_xmanager_compatibility() -> None:
             f"xmanager-cloud is incompatible with xmanager {installed}: releases before "
             "0.9.0rc1 can bundle their own xmanager_cloud protos and xdash. Upgrading "
             "xmanager deletes those shared files, so reinstall xmanager-cloud afterwards: "
-            'pip install -U "xmanager>=0.9.0" && '
-            "pip install --force-reinstall --no-deps xmanager-cloud "
-            "(add --pre to the first command while only a 0.9.0 release candidate exists)."
+            'pip install -U "xmanager>=0.9.0rc1" && '
+            "pip install --force-reinstall --no-deps xmanager-cloud"
         )

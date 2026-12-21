@@ -29,7 +29,7 @@ describe('Header Component', () => {
     });
 
     router = get(Router);
-    spyOn(router, 'navigate');
+    vi.spyOn(router, 'navigate').mockResolvedValue(true);
   });
 
   it('should be created', () => {

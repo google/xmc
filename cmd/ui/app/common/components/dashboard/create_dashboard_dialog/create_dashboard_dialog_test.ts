@@ -11,11 +11,11 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 import { TestbedHarnessEnvironment } from '@angular/cdk/testing/testbed';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { MatDialogRef } from '@angular/material/dialog';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
+import type { MockedObject } from 'vitest';
 
 import { LayoutType, PlotType } from 'app/service/dashboard_models';
 
@@ -30,10 +30,12 @@ describe('CreateDashboardDialogComponent', () => {
   let fixture: ComponentFixture<CreateDashboardDialogComponent>;
   let component: CreateDashboardDialogComponent;
   let harness: CreateDashboardDialogHarness;
-  let dialogRefSpy: jasmine.SpyObj<MatDialogRef<CreateDashboardDialogComponent>>;
+  let dialogRefSpy: Pick<MockedObject<MatDialogRef<CreateDashboardDialogComponent>>, 'close'>;
 
   beforeEach(async () => {
-    dialogRefSpy = jasmine.createSpyObj('MatDialogRef', ['close']);
+    dialogRefSpy = {
+      close: vi.fn().mockName('MatDialogRef.close'),
+    };
 
     await TestBed.configureTestingModule({
       imports: [CreateDashboardDialogComponent, NoopAnimationsModule],
@@ -50,7 +52,7 @@ describe('CreateDashboardDialogComponent', () => {
   });
 
   it('should initialize with default plot specs and invalid form', async () => {
-    expect(component.form.invalid).toBeTrue();
+    expect(component.form.invalid).toBe(true);
     expect(await harness.getPlotCount()).toBe(getDefaultPlotSpecs().length);
     expect(component.plots().length).toBe(getDefaultPlotSpecs().length);
   });
@@ -155,7 +157,7 @@ describe('CreateDashboardDialogComponent', () => {
       title: 'VCC tuned_v1',
     });
 
-    expect(await harness.isAddComparisonButtonDisabled()).toBeFalse();
+    expect(await harness.isAddComparisonButtonDisabled()).toBe(false);
     await harness.clickAddComparison();
 
     expect(await harness.getComparisonCount()).toBe(1);
@@ -174,8 +176,8 @@ describe('CreateDashboardDialogComponent', () => {
       xid: 234911123,
       wid: null,
     });
-    expect(component.newComparisonForm.invalid).toBeTrue();
-    expect(await harness.isAddComparisonButtonDisabled()).toBeTrue();
+    expect(component.newComparisonForm.invalid).toBe(true);
+    expect(await harness.isAddComparisonButtonDisabled()).toBe(true);
     await harness.clickAddComparison();
     expect(await harness.getComparisonCount()).toBe(0);
   });
@@ -186,7 +188,7 @@ describe('CreateDashboardDialogComponent', () => {
       baseXid: 234911122,
       baseWid: null,
     });
-    expect(component.form.invalid).toBeTrue();
+    expect(component.form.invalid).toBe(true);
   });
 
   it('should return the dashboard draft and the charts to provision on submit', async () => {
@@ -205,22 +207,22 @@ describe('CreateDashboardDialogComponent', () => {
     });
     await harness.clickAddComparison();
 
-    expect(component.form.valid).toBeTrue();
-    expect(await harness.isSubmitButtonDisabled()).toBeFalse();
+    expect(component.form.valid).toBe(true);
+    expect(await harness.isSubmitButtonDisabled()).toBe(false);
     await harness.clickSubmit();
 
     expect(dialogRefSpy.close).toHaveBeenCalledTimes(1);
-    const result = dialogRefSpy.close.calls.mostRecent().args[0] as CreateDashboardDialogResult;
+    const result = vi.mocked(dialogRefSpy.close).mock.lastCall![0] as CreateDashboardDialogResult;
 
     const want = {
-      dashboard: jasmine.objectContaining({
+      dashboard: expect.objectContaining({
         title: 'Custom Evaluation Benchmark',
         description: 'Benchmark dashboard comparing tuning iterations',
         chartLayout: { type: LayoutType.SIDE_BY_SIDE },
       }),
       charts: [
-        jasmine.objectContaining({ xid: 234911122, wid: 1, title: 'VCC Baseline' }),
-        jasmine.objectContaining({ xid: 234911123, wid: 1, title: 'VCC tuned_v1' }),
+        expect.objectContaining({ xid: 234911122, wid: 1, title: 'VCC Baseline' }),
+        expect.objectContaining({ xid: 234911123, wid: 1, title: 'VCC tuned_v1' }),
       ],
     };
 
@@ -240,10 +242,10 @@ describe('CreateDashboardDialogComponent', () => {
 
     await harness.clickSubmit();
 
-    const result = dialogRefSpy.close.calls.mostRecent().args[0] as CreateDashboardDialogResult;
+    const result = vi.mocked(dialogRefSpy.close).mock.lastCall![0] as CreateDashboardDialogResult;
     expect(result.dashboard.name).toBeUndefined();
     expect(result.dashboard.chartIds).toBeUndefined();
-    expect(result.charts.every((chart) => chart.name === undefined)).toBeTrue();
+    expect(result.charts.every((chart) => chart.name === undefined)).toBe(true);
   });
 
   it('should close without value on cancel', async () => {

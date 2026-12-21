@@ -83,7 +83,7 @@ def _build_payload_writable_fields() -> MappingProxyType[str, MappingProxyType[s
 _PAYLOAD_WRITABLE_FIELDS = _build_payload_writable_fields()
 
 
-def _get_xmanager_ui_url() -> str:
+def get_xmanager_ui_url() -> str:
     """Returns the validated `XMANAGER_UI_URL` without trailing slashes, or `""` if unset.
 
     Raises:
@@ -119,7 +119,7 @@ def _get_xmanager_ui_url() -> str:
 
 def _default_artifact_url(parent_resource_name: str) -> str:
     """Builds the default UI URL pointing at the parent experiment or work unit."""
-    ui_url = _get_xmanager_ui_url()
+    ui_url = get_xmanager_ui_url()
     return f"{ui_url}/{parent_resource_name}"
 
 

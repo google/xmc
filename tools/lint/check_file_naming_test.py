@@ -47,7 +47,6 @@ class ClassifyPathViolationTest(unittest.TestCase):
             "cmd/ui/main.ts",
             "cmd/ui/playwright.config.ts",
             "cmd/ui/eslint.config.js",
-            "cmd/ui/karma.conf.js",
             "cmd/ui/server_test.py",
             "cmd/ui/screenshot_tests/test_utils.ts",
             "cmd/ui/screenshot_tests/rod/rod.screenshot.spec.ts",
@@ -384,6 +383,18 @@ class CheckFileNamingEndToEndTest(unittest.TestCase):
         )
         self._write_and_stage(
             "sdks/python/xmanager-cloud/src/xm_cloud/dashboard_test.py",
+            "import unittest\n",
+        )
+        self._write_and_stage(
+            "sdks/python/xmanager-cloud/src/xm_cloud/executor_test.py",
+            "import unittest\n",
+        )
+        self._write_and_stage(
+            "sdks/python/xmanager-cloud/src/xm_cloud/experiment_test.py",
+            "import unittest\n",
+        )
+        self._write_and_stage(
+            "sdks/python/xmanager-cloud/src/xm_cloud/packaging/router_test.py",
             "import unittest\n",
         )
         self._write_and_stage(

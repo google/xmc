@@ -27,6 +27,7 @@ import (
 	dpb "xmanager_cloud/api/protos/dashboard"
 	"xmanager_cloud/internal/grpcerr"
 	"xmanager_cloud/internal/prototest"
+	storagetest "xmanager_cloud/internal/storage/testing"
 )
 
 func TestCreateDashboard_Success(t *testing.T) {
@@ -159,4 +160,19 @@ func TestCreateDashboard_DuplicateInlineChartIDReturnsAlreadyExists(t *testing.T
 	if diff := cmp.Diff(original, got, protocmp.Transform()); diff != "" {
 		t.Errorf("chart changed after rejected CreateDashboard (-want +got):\n%s", diff)
 	}
+}
+
+func TestCreateDashboard_DuplicateIDReturnsAlreadyExists(t *testing.T) {
+	ctx := context.Background()
+	repo := setupDashboardRepository(ctx, t)
+
+	const existingChartID = "3b4c5d6e-7f8a-4b9c-8d0e-1f2a3b4c5d6e"
+	if err := repo.CreateChart(ctx, blankChartProto(existingChartID, 100, 1)); err != nil {
+		t.Fatalf("CreateChart(existing) failed: %v", err)
+	}
+
+	base := blankDashboardProto("dashboards/test-dup-dash")
+	base.ChartIds = []string{existingChartID}
+	inlineChart := blankChartProto("4c5d6e7f-8a9b-4c0d-9e1f-2a3b4c5d6e7f", 100, 1)
+	storagetest.AssertDuplicateDashboardRejected(ctx, t, repo, base, inlineChart)
 }
