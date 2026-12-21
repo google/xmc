@@ -105,6 +105,18 @@ func TestResolveTrialJobContainerArgs_Success(t *testing.T) {
 			},
 		},
 		{
+			name: "append_mode_skips_nil_jobs",
+			workUnit: trialWorkUnit(
+				map[string]*structpb.Value{"lr": structpb.NewNumberValue(0.01)},
+				nil,
+				testJob("job1", []string{"--existing=1"}, nil, nil),
+			),
+			want: []resolvedJobContainerArgs{
+				{},
+				{primaryArgsList: []string{"--existing=1", "--lr=0.01"}},
+			},
+		},
+		{
 			name: "placeholder_mode_multi_job_containers_and_passthrough",
 			workUnit: trialWorkUnit(
 				map[string]*structpb.Value{
@@ -221,7 +233,7 @@ func TestResolveTrialJobContainerArgs_Errors(t *testing.T) {
 		{
 			name:        "no_jobs_with_parameters",
 			workUnit:    trialWorkUnit(validParams),
-			wantErrSubs: "at least one job",
+			wantErrSubs: "at least one non-nil job",
 		},
 		{
 			name:        "multi_job_without_placeholders",
@@ -231,7 +243,7 @@ func TestResolveTrialJobContainerArgs_Errors(t *testing.T) {
 		{
 			name:        "nil_single_job_append_mode",
 			workUnit:    trialWorkUnit(validParams, nil),
-			wantErrSubs: "non-nil primary container spec",
+			wantErrSubs: "at least one non-nil job",
 		},
 		{
 			name:        "nil_primary_spec_append_mode",

@@ -122,23 +122,35 @@ func specHasTrialPlaceholder(spec *esspb.ExecutableSpec) bool {
 }
 
 func appendSingleJobTrialParams(jobs []*esspb.KubernetesJob, formattedParams map[string]string) ([]resolvedJobContainerArgs, error) {
-	if len(jobs) == 0 {
-		return nil, fmt.Errorf("trial parameters require at least one job in jobset")
+	var nonNilJob *esspb.KubernetesJob
+	nonNilIdx := -1
+	nonNilCount := 0
+	for i, job := range jobs {
+		if job == nil {
+			continue
+		}
+		nonNilCount++
+		if nonNilCount > 1 {
+			return nil, fmt.Errorf("multi-job jobset (%d jobs) requires explicit ${trial.<parameter_id>} placeholders in args_list", len(jobs))
+		}
+		nonNilJob = job
+		nonNilIdx = i
 	}
-	if len(jobs) > 1 {
-		return nil, fmt.Errorf("multi-job jobset (%d jobs) requires explicit ${trial.<parameter_id>} placeholders in args_list", len(jobs))
+	if nonNilJob == nil {
+		return nil, fmt.Errorf("trial parameters require at least one non-nil job in jobset")
 	}
-	job := jobs[0]
-	if job == nil || job.GetSpec() == nil {
+	if nonNilJob.GetSpec() == nil {
 		return nil, fmt.Errorf("trial parameter injection requires a non-nil primary container spec")
 	}
-	existing := job.GetSpec().GetArgsList()
+	existing := nonNilJob.GetSpec().GetArgsList()
 	argsList := make([]string, 0, len(existing)+len(formattedParams))
 	argsList = append(argsList, existing...)
 	for _, id := range slices.Sorted(maps.Keys(formattedParams)) {
 		argsList = append(argsList, fmt.Sprintf("--%s=%s", id, formattedParams[id]))
 	}
-	return []resolvedJobContainerArgs{{primaryArgsList: argsList}}, nil
+	resolved := make([]resolvedJobContainerArgs, len(jobs))
+	resolved[nonNilIdx] = resolvedJobContainerArgs{primaryArgsList: argsList}
+	return resolved, nil
 }
 
 func substituteJobSetTrialPlaceholders(jobs []*esspb.KubernetesJob, formattedParams map[string]string) ([]resolvedJobContainerArgs, error) {
