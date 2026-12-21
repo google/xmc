@@ -144,25 +144,13 @@ describe('ResourceAvailabilityComponent', () => {
       of({
         queues: [
           createQueue('zeta-h100-queue', [
-            { resourceType: 'cpu', totalCapacity: 128, freeCapacity: 64 },
-            { ...BASE_CAPACITY, totalCapacity: 32, freeCapacity: 8, freeCapacityWithBorrowing: 40 },
+            cap('cpu', 128, 64),
+            cap(BASE_CAPACITY.resourceType!, 32, 8, 40),
           ]),
-          createQueue('alpha-h100-queue', [
-            {
-              ...BASE_CAPACITY,
-              totalCapacity: 16,
-              freeCapacity: 10,
-              freeCapacityWithBorrowing: 16,
-            },
-          ]),
+          createQueue('alpha-h100-queue', [cap(BASE_CAPACITY.resourceType!, 16, 10, 16)]),
           createQueue('a100-queue', [
-            {
-              resourceType: 'nvidia.com/gpu: nvidia-tesla-a100',
-              totalCapacity: 8,
-              freeCapacity: 2,
-              freeCapacityWithBorrowing: 12,
-            },
-            { resourceType: 'memory', totalCapacity: 2048, freeCapacity: 1024 },
+            cap('nvidia.com/gpu: nvidia-tesla-a100', 8, 2, 12),
+            cap('memory', 2048, 1024),
           ]),
         ],
       }),
@@ -233,16 +221,7 @@ describe('ResourceAvailabilityComponent', () => {
       of({
         queues: [
           {
-            queueCapacity: [
-              {
-                resourceType: 'nvidia-tesla-h100',
-                totalCapacity: 8,
-                freeCapacity: 12,
-              },
-              {
-                resourceType: 'tpu-v5p',
-              },
-            ],
+            queueCapacity: [cap('nvidia-tesla-h100', 8, 12), cap('tpu-v5p')],
           },
         ],
       }),
@@ -596,14 +575,7 @@ describe('ResourceAvailabilityComponent', () => {
     state.resourceService.getClusterQueues.mockReturnValue(
       of({
         queues: [
-          createQueue('a100-queue', [
-            {
-              resourceType: 'nvidia.com/gpu: nvidia-tesla-a100',
-              totalCapacity: 8,
-              freeCapacity: 2,
-              freeCapacityWithBorrowing: 12,
-            },
-          ]),
+          createQueue('a100-queue', [cap('nvidia.com/gpu: nvidia-tesla-a100', 8, 2, 12)]),
           createQueue('alpha-h100-queue', [BASE_CAPACITY]),
           createQueue('zeta-h100-queue', [BASE_CAPACITY]),
         ],
@@ -669,13 +641,7 @@ describe('ResourceAvailabilityComponent', () => {
     state.resourceService.getClusterQueues.mockReturnValue(
       of({
         queues: [
-          createQueue('a100-queue', [
-            {
-              resourceType: 'nvidia.com/gpu: nvidia-tesla-a100',
-              totalCapacity: 8,
-              freeCapacity: 2,
-            },
-          ]),
+          createQueue('a100-queue', [cap('nvidia.com/gpu: nvidia-tesla-a100', 8, 2)]),
           createQueue('h100-queue', [BASE_CAPACITY]),
         ],
       }),
