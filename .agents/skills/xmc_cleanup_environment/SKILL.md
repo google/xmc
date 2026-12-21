@@ -26,8 +26,8 @@ Before starting the teardown, verify you are operating on the correct environmen
     *   If no `./ctk-out/` directory exists in your immediate directory, note that no active cloud environment was deployed from this folder and stop execution.
     *   Present a clear plan to the user listing exactly what will be deleted:
         *   **Cloud Spanner**: The instance `xmc-<environment>`, all databases, and **all active backups** (backups must be deleted first to allow instance teardown).
-        *   **GKE Cluster**: The GKE cluster and all running applications.
-        *   **VPC Network**: VPC network, subnetworks, routers, and static IPs.
+        *   **GKE Gateway & Cluster**: The `Gateway` resource `xmc-gateway` (deleted and finalized before cluster teardown so GKE removes the GCP Load Balancer stack natively), the GKE cluster, and all running applications.
+        *   **VPC Network & Certificates**: VPC network, subnetworks, routers, Certificate Manager maps (`xmc-cert-map-<environment>`), and static IPs (`xmc-gateway-static-ip-<environment>`).
         *   **Local Config / Deployment Directory** (e.g., `ctk-out/<deployment_name>` and Kubeconfig contexts)
     *   Ask for explicit user approval on this plan using the `ask_question` tool before executing any destructive commands.
 3.  **Verify Cluster Connection** (if cloud cleanup is needed): Run `kubectl get nodes` to ensure you are targeting the correct active cluster.
@@ -58,17 +58,29 @@ Cloud Spanner instances cannot be deleted if they contain active backups. You mu
     gcloud spanner backups delete <backup_id> --instance=xmc-<environment> --project=<project_id> --quiet
     ```
 
-### Step 2: Run Standard Destroy
+### Step 2: Delete GKE Gateway & Wait for Load Balancer Finalizer (Mandatory Before `gcluster destroy`)
 
-Attempt to run the standard Toolkit destroy command:
+`gcluster destroy` runs `helm uninstall` in `xmc_app`, which does not wait for `networking.gke.io/gateway-finalizer` to finish tearing down GCP Load Balancer resources before `compute` deletes the GKE cluster (and `--auto-approve` continues into `compute` even if `xmc_app` fails). While the GKE cluster is still reachable, explicitly delete `gateway/xmc-gateway` and wait for finalizer completion so the GKE Gateway controller natively cleans up the entire LB stack (forwarding rules, target HTTP/HTTPS proxies, URL maps, backend services, health checks, zonal NEGs, and firewall rules):
 
 ```bash
-./cluster-toolkit/gcluster destroy ctk-out/<deployment_name> --auto-approve
+NAMESPACE="xmc"
+kubectl delete gateway xmc-gateway -n "${NAMESPACE}" --ignore-not-found --wait=true --timeout=5m
 ```
 
-Wait until the command completes successfully. If it succeeds, proceed to **Step 3 (Delete Cloud DNS Records)**. If it fails, follow the mitigations in **Section 3 (Mitigations for Teardown Failures)**.
+*(Note: If the GKE cluster was already deleted or is unreachable, skip this step and use the dead-cluster `cleanup-gateway` recovery path in [Section 3](#3-mitigations-for-teardown-failures) before retrying `primary` teardown.)*
 
-### Step 3: Delete Cloud DNS Records (Mandatory for Automated Setup)
+### Step 3: Run Standard Destroy
+
+Run the standard Cluster Toolkit destroy command:
+
+```bash
+DEPLOYMENT_NAME="<deployment_name>"
+./cluster-toolkit/gcluster destroy "ctk-out/${DEPLOYMENT_NAME}" --auto-approve
+```
+
+Wait until the command completes. If it succeeds, proceed to **Step 4 (Delete Cloud DNS Records)**. If it fails (for example, if `xmc_app` times out, node pools hang in `STOPPING`, or `primary` fails with `resourceInUseByAnotherResource` after an abrupt cluster teardown), follow [Section 3](#3-mitigations-for-teardown-failures).
+
+### Step 4: Delete Cloud DNS Records (Mandatory for Automated Setup)
 
 The automated deployment script (`deploy_dev_env.py`) creates Cloud DNS A records using `gcloud dns` CLI transactions. These are not managed by Terraform. To prevent resource leakage, you must delete them manually after destroying the cluster.
 
@@ -89,7 +101,7 @@ The automated deployment script (`deploy_dev_env.py`) creates Cloud DNS A record
     gcloud dns record-sets delete grpc.<environment>.<domain_name>. --type=A --zone=<dns_zone_name> --project=<dns_project_id> --quiet
     ```
 
-### Step 4: Local Configurations & Files Cleanup
+### Step 5: Local Configurations & Files Cleanup
 
 1.  **Kubeconfig Contexts**: The local kubeconfig will still have the context entry for the deleted cluster. Clean it up:
     ```bash
@@ -112,10 +124,14 @@ The automated deployment script (`deploy_dev_env.py`) creates Cloud DNS A record
 If `gcluster destroy` gets stuck or fails, use the following workarounds depending on the failure reason:
 
 ### Scenario A: Helm Timeout / Connection issues in `xmc_app`
-If the destroy gets stuck on the `xmc_app` group (often due to Helm release deletion timeouts because GKE nodes are scaling down or unreachable), retry skipping `xmc_app`:
-```bash
-./cluster-toolkit/gcluster destroy ctk-out/<deployment_name> --auto-approve --skip xmc_app
-```
+If the destroy gets stuck on the `xmc_app` group (often due to Helm release deletion timeouts):
+1.  If the GKE cluster API server is still reachable, ensure [Step 2](#step-2-delete-gke-gateway--wait-for-load-balancer-finalizer-mandatory-before-gcluster-destroy) (`kubectl delete gateway xmc-gateway ... --wait=true`) has completed first so skipping `xmc_app` does not orphan the GCP Load Balancer stack when `compute` deletes the cluster.
+2.  Retry destroy skipping `xmc_app`:
+    ```bash
+    DEPLOYMENT_NAME="<deployment_name>"
+    ./cluster-toolkit/gcluster destroy "ctk-out/${DEPLOYMENT_NAME}" --auto-approve --skip xmc_app
+    ```
+    *(If the cluster was already unreachable and `primary` subsequently fails with `resourceInUseByAnotherResource`, follow [Scenario C](#scenario-c-dead-cluster-gateway-load-balancer-recovery-resourceinusebyanotherresource-in-primary).)*
 
 ### Scenario B: GKE Node Pool stuck in `STOPPING` state
 If the destroy fails because GKE node pools are stuck deleting (which prevents subnetwork deletion):
@@ -123,7 +139,32 @@ If the destroy fails because GKE node pools are stuck deleting (which prevents s
     ```bash
     gcloud container clusters delete xmc-<deployment_name>-<environment> --location=<location> --project=<project_id> --quiet
     ```
-2.  **Retry destroy** skipping both `xmc_app` and `kubernetes_prereqs` (since the cluster is already gone):
+2.  **Run dead-cluster Gateway Load Balancer recovery** (preview with `--dry-run` first, then execute) to remove any orphaned GCP Load Balancer resources before retrying `primary` destroy:
     ```bash
-    ./cluster-toolkit/gcluster destroy ctk-out/<deployment_name> --auto-approve --skip xmc_app,kubernetes_prereqs
+    DEPLOYMENT_CONFIG="<deployment_config_path>" # e.g., deploy/ctk_v2/xmanager-cloud-deployment.yaml
+    python3 tools/dev_env/dev_env.py cleanup-gateway -c "${DEPLOYMENT_CONFIG}" --dry-run
+    python3 tools/dev_env/dev_env.py cleanup-gateway -c "${DEPLOYMENT_CONFIG}"
+    ```
+3.  **Retry destroy** skipping both `xmc_app` and `kubernetes_prereqs` (since the cluster is already gone):
+    ```bash
+    DEPLOYMENT_NAME="<deployment_name>"
+    ./cluster-toolkit/gcluster destroy "ctk-out/${DEPLOYMENT_NAME}" --auto-approve --skip xmc_app,kubernetes_prereqs
+    ```
+
+### Scenario C: Dead-Cluster Gateway Load Balancer Recovery (`resourceInUseByAnotherResource` in `primary`)
+When a GKE cluster was deleted before `gateway/xmc-gateway` finalized, orphaned GKE Gateway resources remain in GCP and block `primary` teardown (`gkegw1-*` global forwarding rules holding `xmc-gateway-static-ip-<environment>`, target HTTPS proxies holding `xmc-cert-map-<environment>`, URL maps, backend services, health checks, zonal `k8s1-*` / `gkegw1-*` NEGs, and `gkegw1-l7-*` firewall rules blocking `xmc-<deployment_name>-net` / subnetwork deletion).
+
+> [!IMPORTANT]
+> `cleanup-gateway` is strictly a **dead-cluster recovery** tool. Its live-cluster guard refuses to run while the target GKE cluster still exists in the project.
+
+1.  **Inspect and delete the orphaned Gateway Load Balancer chain** (`--dry-run` preflight first, then full reference-walked cleanup):
+    ```bash
+    DEPLOYMENT_CONFIG="<deployment_config_path>" # e.g., deploy/ctk_v2/xmanager-cloud-deployment.yaml
+    python3 tools/dev_env/dev_env.py cleanup-gateway -c "${DEPLOYMENT_CONFIG}" --dry-run
+    python3 tools/dev_env/dev_env.py cleanup-gateway -c "${DEPLOYMENT_CONFIG}"
+    ```
+2.  **Retry destroy** skipping `xmc_app` and `kubernetes_prereqs` (since the cluster is already deleted):
+    ```bash
+    DEPLOYMENT_NAME="<deployment_name>"
+    ./cluster-toolkit/gcluster destroy "ctk-out/${DEPLOYMENT_NAME}" --auto-approve --skip xmc_app,kubernetes_prereqs
     ```
