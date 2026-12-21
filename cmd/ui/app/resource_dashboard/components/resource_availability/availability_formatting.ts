@@ -122,47 +122,61 @@ export function formatAcceleratorDisplay(resourceType: string): AcceleratorDispl
   return { title, subtitle: raw === title ? '' : raw, unitPlural };
 }
 
-function mkHeadroom(l: string, c: string, s = '', i = '', t = ''): HeadroomDisplay {
-  return {
-    headroomLabel: l,
-    headroomSubtext: s,
-    headroomClass: c,
-    headroomIcon: i,
-    headroomTooltip: t,
-  };
+function createHeadroomDisplay({
+  headroomLabel,
+  headroomClass,
+  headroomSubtext = '',
+  headroomIcon = '',
+  headroomTooltip = '',
+}: Pick<HeadroomDisplay, 'headroomLabel' | 'headroomClass'> &
+  Partial<HeadroomDisplay>): HeadroomDisplay {
+  return { headroomLabel, headroomSubtext, headroomClass, headroomIcon, headroomTooltip };
 }
 
 function buildBorrowingHeadroom(
   withUnit: string,
-  compact: string,
   freeCapacity: number,
   cohort: ReturnType<typeof getCohortStateInfo>,
 ): HeadroomDisplay {
   if (freeCapacity <= 0) {
-    const tip = cohort.tooltip ?? `Can borrow up to +${compact} from cohort.`;
-    return mkHeadroom(withUnit, 'headroom-borrowing-only', '(borrowable)', '', tip);
+    return createHeadroomDisplay({
+      headroomLabel: withUnit,
+      headroomClass: 'headroom-borrowing-only',
+      headroomSubtext: '(borrowable)',
+      headroomTooltip: cohort.tooltip,
+    });
   }
-  const subtext = `(incl. ${formatCompactNumber(cohort.delta)} borrowable)`;
-  return mkHeadroom(withUnit, 'headroom-positive', subtext, '', cohort.tooltip);
+  return createHeadroomDisplay({
+    headroomLabel: withUnit,
+    headroomClass: 'headroom-positive',
+    headroomSubtext: `(incl. ${formatCompactNumber(cohort.delta)} borrowable)`,
+    headroomTooltip: cohort.tooltip,
+  });
 }
 
 /** Builds color-coded headroom label, subtext, icon, and tooltip with squeezed checked before <= 0. */
 export function buildHeadroomDisplay(
   cap: QueueResourceCapacity,
-  freeCapacity: number,
-  headroom: number,
   unitPlural: string,
 ): HeadroomDisplay {
+  const freeCapacity = cap.freeCapacity ?? 0;
+  const headroom = Math.max(0, cap.freeCapacityWithBorrowing ?? freeCapacity);
   const cohort = getCohortStateInfo(cap);
   const compact = formatCompactNumber(headroom);
   const withUnit = unitPlural ? `${compact} ${unitPlural}` : compact;
   if (cohort.state === COHORT_STATE_SQUEEZED) {
-    const label = headroom > 0 ? withUnit : '0';
-    return mkHeadroom(label, 'headroom-squeezed', '', 'warning', cohort.tooltip);
+    return createHeadroomDisplay({
+      headroomLabel: headroom > 0 ? withUnit : '0',
+      headroomClass: 'headroom-squeezed',
+      headroomIcon: 'warning',
+      headroomTooltip: cohort.tooltip,
+    });
   }
-  if (headroom <= 0) return mkHeadroom('0', 'headroom-empty');
-  if (freeCapacity <= 0 || cohort.state === COHORT_STATE_BORROWING) {
-    return buildBorrowingHeadroom(withUnit, compact, freeCapacity, cohort);
+  if (headroom <= 0) {
+    return createHeadroomDisplay({ headroomLabel: '0', headroomClass: 'headroom-empty' });
   }
-  return mkHeadroom(withUnit, 'headroom-positive');
+  if (cohort.state === COHORT_STATE_BORROWING) {
+    return buildBorrowingHeadroom(withUnit, freeCapacity, cohort);
+  }
+  return createHeadroomDisplay({ headroomLabel: withUnit, headroomClass: 'headroom-positive' });
 }

@@ -310,34 +310,17 @@
   }
 }
 
-.th-content,
-.headroom-cell {
+.th-content {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   white-space: nowrap;
 }
-.headroom-cell,
 .accel-name,
 .queue-name,
 .allocated-value,
 .total-cell {
   font-weight: 600;
-}
-.headroom-cell {
-  border-radius: 4px;
-  &:focus-visible {
-    outline: 2px solid #1a73e8;
-    outline-offset: 2px;
-  }
-}
-.headroom-subtext {
-  font-size: 12px;
-  font-weight: 400;
-  color: #5f6368;
-  &[hidden] {
-    display: none;
-  }
 }
 .tip-trigger-btn {
   display: inline-flex;
@@ -359,9 +342,6 @@
   font-size: 15px;
   width: 15px;
   height: 15px;
-  &[hidden] {
-    display: none;
-  }
 }
 
 .accel-cell,
@@ -395,18 +375,6 @@
   height: 100%;
   background: #1a73e8;
   border-radius: 3px;
-}
-
-.headroom-positive {
-  color: #137333;
-}
-.headroom-borrowing-only,
-.headroom-squeezed {
-  color: #b06000;
-}
-.headroom-empty {
-  color: #5f6368;
-  font-weight: 400;
 }
 
 .mono {

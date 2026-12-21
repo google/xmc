@@ -1,0 +1,58 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+:host {
+  display: inline-flex;
+  align-items: center;
+}
+
+.headroom-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  font-weight: 600;
+  border-radius: 4px;
+
+  &:focus-visible {
+    outline: 2px solid #1a73e8;
+    outline-offset: 2px;
+  }
+}
+
+.headroom-subtext {
+  font-size: 12px;
+  font-weight: 400;
+  color: #5f6368;
+}
+
+.headroom-icon {
+  font-size: 15px;
+  width: 15px;
+  height: 15px;
+}
+
+.headroom-positive {
+  color: #137333;
+}
+
+.headroom-borrowing-only,
+.headroom-squeezed {
+  color: #b06000;
+}
+
+.headroom-empty {
+  color: #5f6368;
+  font-weight: 400;
+}

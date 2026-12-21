@@ -42,6 +42,7 @@ import {
   formatAcceleratorDisplay,
   HeadroomDisplay,
 } from './availability_formatting';
+import { AvailabilityHeadroomCellComponent } from './availability_headroom_cell/availability_headroom_cell';
 
 /** Flattened accelerator quota & availability row for a single (Accelerator Type, Queue) pair. */
 export interface AcceleratorQuotaRow extends HeadroomDisplay {
@@ -142,7 +143,7 @@ function toQuotaRow(queueName: string, cap: QueueResourceCapacity): AcceleratorQ
     freeCapacity,
     totalCapacity,
     freeCapacityWithBorrowing: headroom,
-    ...buildHeadroomDisplay(cap, freeCapacity, headroom, display.unitPlural),
+    ...buildHeadroomDisplay(cap, display.unitPlural),
   };
 }
 
@@ -193,6 +194,7 @@ function compareQuotaRows(
   selector: 'xmc-rod-resource-availability',
   standalone: true,
   imports: [
+    AvailabilityHeadroomCellComponent,
     CompactNumberPipe,
     DecimalPipe,
     ErrorBannerComponent,
