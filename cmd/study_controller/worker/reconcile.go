@@ -138,9 +138,12 @@ func dispatchTrials(ctx context.Context, ess ExperimentReader, engine study.Stud
 }
 
 func summarizeWorkUnits(workUnits []*spb.WorkUnit) (totalTrials, activeTrials int, existing map[string]struct{}) {
-	totalTrials = len(workUnits)
 	existing = make(map[string]struct{}, len(workUnits))
 	for _, wu := range workUnits {
+		if wu == nil {
+			continue
+		}
+		totalTrials++
 		if id := wu.GetTrialId(); id != "" {
 			existing[id] = struct{}{}
 		}

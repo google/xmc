@@ -704,7 +704,7 @@ func TestESSReconciler_TrialDispatch(t *testing.T) {
 			wantCount  int32
 			wantClient string
 		}{
-			{name: "parallelism cap minus active excludes terminal states", exp: makeActiveStudy(3, 10), workUnits: makeWorkUnitsWithStates(spb.WorkUnitStatus_RUNNING, spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_FAILED, spb.WorkUnitStatus_STOPPED), wantCount: 2, wantClient: "study-42-trial-4"},
+			{name: "parallelism cap minus active excludes terminal states", exp: makeActiveStudy(3, 10), workUnits: append(makeWorkUnitsWithStates(spb.WorkUnitStatus_RUNNING, spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_FAILED, spb.WorkUnitStatus_STOPPED), nil), wantCount: 2, wantClient: "study-42-trial-4"},
 			{name: "budget cap smaller than parallelism cap", exp: makeActiveStudy(5, 6), workUnits: makeWorkUnitsWithStates(spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_RUNNING), wantCount: 2, wantClient: "study-42-trial-4"},
 			{name: "500 batch cap clamps large budget and parallelism", exp: makeActiveStudy(1000, 1000), wantCount: 500, wantClient: "study-42-trial-0"},
 			{name: "no-op when active equals max parallel", exp: makeActiveStudy(2, 10), workUnits: makeWorkUnitsWithStates(spb.WorkUnitStatus_SCHEDULING, spb.WorkUnitStatus_RUNNING)},
