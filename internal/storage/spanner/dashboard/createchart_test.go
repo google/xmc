@@ -83,37 +83,6 @@ func TestCreateChart_DuplicateIDReturnsAlreadyExists(t *testing.T) {
 	}
 }
 
-func TestCreateChart_NoArtifactChartsCreated(t *testing.T) {
-	ctx := context.Background()
-	repo := setupDashboardRepository(ctx, t)
-
-	chart := blankChartProto("test-create-chart-no-art", 100, 1)
-	if err := repo.CreateChart(ctx, chart); err != nil {
-		t.Fatalf("CreateChart failed: %v", err)
-	}
-
-	stmt := spanner.Statement{
-		SQL: "SELECT COUNT(1) FROM ArtifactCharts WHERE ChartId = @chartId",
-		Params: map[string]interface{}{
-			"chartId": "test-create-chart-no-art",
-		},
-	}
-	iter := repo.client.Single().Query(ctx, stmt)
-	defer iter.Stop()
-
-	row, err := iter.Next()
-	if err != nil {
-		t.Fatalf("Failed to query ArtifactCharts: %v", err)
-	}
-	var count int64
-	if err := row.Column(0, &count); err != nil {
-		t.Fatalf("Failed to read count: %v", err)
-	}
-	if count != 0 {
-		t.Errorf("Expected 0 ArtifactCharts rows for new chart, got %d", count)
-	}
-}
-
 func TestExperimentLevelChart_NullWidRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	repo := setupDashboardRepository(ctx, t)

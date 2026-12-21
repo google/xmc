@@ -473,20 +473,6 @@ CREATE TABLE ChartPlots (
 ) PRIMARY KEY (ChartId, PlotId),
   INTERLEAVE IN PARENT Charts ON DELETE CASCADE;
 
-CREATE TABLE ArtifactCharts (
-  Xid INT64 NOT NULL,
-  BitReversedXid INT64 NOT NULL AS (BIT_REVERSE(Xid, FALSE)) STORED,
-  WorkUnitId INT64,
-  ArtifactId INT64 NOT NULL,
-  ArtifactChartId STRING(MAX) NOT NULL,
-  ChartId STRING(MAX) NOT NULL,
-  CreatedAt TIMESTAMP NOT NULL OPTIONS (allow_commit_timestamp = TRUE),
-  CONSTRAINT FK_ArtifactChart_ChartId FOREIGN KEY (ChartId) REFERENCES Charts(ChartId)
-) PRIMARY KEY (BitReversedXid, WorkUnitId, ArtifactId, ArtifactChartId),
-  INTERLEAVE IN PARENT Artifacts ON DELETE CASCADE;
-
-CREATE INDEX ArtifactChartsByChartId ON ArtifactCharts (ChartId);
-
 -- Table: Components
 CREATE TABLE Components (
   ComponentId INT64 NOT NULL,

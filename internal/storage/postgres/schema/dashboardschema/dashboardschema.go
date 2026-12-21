@@ -28,7 +28,6 @@ const (
 	DashboardChartsTableName   = "DashboardCharts"
 	ChartsTableName            = "Charts"
 	ChartPlotsTableName        = "ChartPlots"
-	ArtifactChartsTableName    = "ArtifactCharts"
 	DashboardIDTableField      = querytools.TableField("dashboard_id")
 	DashboardChartIDTableField = querytools.TableField("dashboard_chart_id")
 	TitleTableField            = querytools.TableField("title")
