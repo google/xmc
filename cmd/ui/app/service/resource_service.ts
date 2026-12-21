@@ -39,7 +39,7 @@ export class ResourceService {
   /**
    * Fetches the list of cluster queues strictly matching the ListClusterQueuesResponse proto shape.
    */
-  getClusterQueues(): Observable<ListClusterQueuesResponse> {
+  getClusterQueues(rethrowErrors = false): Observable<ListClusterQueuesResponse> {
     return this.http
       .get<ListClusterQueuesResponse>(`${XMC_API_DOMAIN}/clusterqueues`, {
         withCredentials: true,
@@ -47,6 +47,9 @@ export class ResourceService {
       .pipe(
         catchError((error) => {
           console.error('Failed to fetch cluster queues:', error);
+          if (rethrowErrors) {
+            return throwError(() => error);
+          }
           return of({ queues: [] });
         }),
       );

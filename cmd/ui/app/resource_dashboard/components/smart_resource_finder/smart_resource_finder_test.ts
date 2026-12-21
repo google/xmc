@@ -26,11 +26,13 @@ import { SmartResourceFinderHarness } from './smart_resource_finder_harness';
   template: `
     <xmc-smart-resource-finder
       [availableResourceTypes]="['cpu', 'nvidia.com/gpu', 'tpu']"
+      [initialResourceType]="initialResourceType()"
       (findMatchingQueues)="lastQuery.set($event)"
     />
   `,
 })
 class TestHostComponent {
+  readonly initialResourceType = signal('');
   readonly lastQuery = signal<ResourceRequirementQuery | null>(null);
 }
 
@@ -198,5 +200,19 @@ describe('SmartResourceFinderComponent', () => {
       'Remove nvidia.com/gpu (row 1)',
       'Remove tpu (row 2)',
     ]);
+  });
+
+  it('should pre-select initialResourceType and emit it on init when provided', async () => {
+    const customFixture = TestBed.createComponent(TestHostComponent);
+    customFixture.componentInstance.initialResourceType.set('nvidia.com/gpu');
+    customFixture.detectChanges();
+    const customHarness = await TestbedHarnessEnvironment.loader(customFixture).getHarness(
+      SmartResourceFinderHarness,
+    );
+
+    expect(await customHarness.getResourceTypeSelectValue(0)).toBe('nvidia.com/gpu');
+    expect(customFixture.componentInstance.lastQuery()).toEqual({
+      requirements: [expect.objectContaining({ amount: 1, resourceType: 'nvidia.com/gpu' })],
+    });
   });
 });

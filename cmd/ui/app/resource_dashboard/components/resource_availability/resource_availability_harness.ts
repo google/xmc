@@ -56,6 +56,10 @@ export class AcceleratorCardHarness extends ComponentHarness {
     return (await (await this.host()).getAttribute('aria-pressed')) === 'true';
   }
 
+  async hasAvailableAccent(): Promise<boolean> {
+    return (await this.host()).hasClass('kpi-card-available');
+  }
+
   private async getTrimmedText(locator: () => Promise<TestElement>): Promise<string> {
     return (await (await locator()).text()).trim();
   }
@@ -66,6 +70,13 @@ export class AvailabilityRowHarness extends ComponentHarness {
   static hostSelector = '[data-testid="availability-row"]';
 
   private readonly cells = this.locatorForAll('td');
+  private readonly viewJobsBtn = this.locatorFor('[data-testid="view-queue-jobs-btn"]');
+  private readonly allocatedBarFill = this.locatorFor('.allocated-bar-fill');
+
+  /** Clicks the row's "View jobs & users" navigation action. */
+  async clickViewJobs(): Promise<void> {
+    await (await this.viewJobsBtn()).click();
+  }
 
   /** Returns the trimmed text of all cells in the row. */
   async getCellTexts(): Promise<string[]> {
@@ -77,6 +88,12 @@ export class AvailabilityRowHarness extends ComponentHarness {
   async getCellTitles(): Promise<Array<string | null>> {
     const cellEls = await this.cells();
     return Promise.all(cellEls.map((cell) => cell.getAttribute('title')));
+  }
+
+  /** Returns the inline width percentage of the allocated progress bar fill. */
+  async getAllocatedBarWidth(): Promise<string | null> {
+    const style = await (await this.allocatedBarFill()).getAttribute('style');
+    return style?.match(/width:\s*([^;]+)/)?.[1]?.trim() ?? null;
   }
 }
 
