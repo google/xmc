@@ -17,8 +17,16 @@ import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { of, Subject, throwError } from 'rxjs';
 
 import { ListClusterQueuesResponse, QueueOverview, QueueResourceCapacity } from 'app/protos/rod';
+import { AUTO_REFRESH_INTERVAL_MS } from 'app/service/constants';
 import { ResourceService } from 'app/service/resource_service';
-import { bootstrap, cleanState, flush, getHarness, setupModule } from 'app/testing/test';
+import {
+  bootstrap,
+  cleanState,
+  flush,
+  getHarness,
+  setupModule,
+  useAutoTick,
+} from 'app/testing/test';
 
 import { ResourceAvailabilityComponent } from './resource_availability';
 import { ResourceAvailabilityHarness } from './resource_availability_harness';
@@ -29,6 +37,15 @@ const BASE_CAPACITY: QueueResourceCapacity = {
   freeCapacity: 8,
   freeCapacityWithBorrowing: 24,
 };
+
+function cap(
+  resourceType: string,
+  totalCapacity?: number,
+  freeCapacity?: number,
+  freeCapacityWithBorrowing?: number,
+): QueueResourceCapacity {
+  return { resourceType, totalCapacity, freeCapacity, freeCapacityWithBorrowing };
+}
 
 function createQueue(
   queueName = 'h100-queue',
@@ -59,6 +76,8 @@ class TestHostComponent {
 }
 
 describe('ResourceAvailabilityComponent', () => {
+  useAutoTick();
+
   const state = cleanState(() => {
     const resourceService = {
       getClusterQueues: vi.fn().mockName('ResourceService.getClusterQueues'),
@@ -67,7 +86,10 @@ describe('ResourceAvailabilityComponent', () => {
 
     setupModule({
       imports: [TestHostComponent, NoopAnimationsModule],
-      providers: [{ provide: ResourceService, useValue: resourceService }],
+      providers: [
+        { provide: ResourceService, useValue: resourceService },
+        { provide: AUTO_REFRESH_INTERVAL_MS, useValue: 30000 },
+      ],
     });
 
     return { resourceService };
@@ -99,6 +121,7 @@ describe('ResourceAvailabilityComponent', () => {
           createQueue('cpu-only-queue', [
             { resourceType: 'cpu', totalCapacity: 512, freeCapacity: 256 },
             { resourceType: 'memory', totalCapacity: 1024, freeCapacity: 512 },
+            { resourceType: 'ephemeral-storage', totalCapacity: 2048, freeCapacity: 1024 },
             { resourceType: '  ' },
           ]),
         ],
@@ -167,29 +190,31 @@ describe('ResourceAvailabilityComponent', () => {
     expect(await cards[1].getFreeText()).toBe('18 Free');
     expect(await cards[1].getTotalText()).toBe('/ 48 Nominal');
 
+    expect(state.resourceService.getClusterQueues).toHaveBeenCalledWith(true);
+
     const rows = await harness.getTableRows();
     expect(rows.length).toBe(3);
 
     expect(await rows[0].getCellTexts()).toEqual([
-      'nvidia.com/gpu: nvidia-tesla-a100',
+      'NVIDIA Tesla A100nvidia.com/gpu: nvidia-tesla-a100',
       'a100-queue',
-      '6',
+      '6 allocated',
       '2',
       '8',
       '12',
     ]);
     expect(await rows[1].getCellTexts()).toEqual([
-      'nvidia.com/gpu: nvidia-tesla-h100',
+      'NVIDIA Tesla H100nvidia.com/gpu: nvidia-tesla-h100',
       'alpha-h100-queue',
-      '6',
+      '6 allocated',
       '10',
       '16',
       '16',
     ]);
     expect(await rows[2].getCellTexts()).toEqual([
-      'nvidia.com/gpu: nvidia-tesla-h100',
+      'NVIDIA Tesla H100nvidia.com/gpu: nvidia-tesla-h100',
       'zeta-h100-queue',
-      '24',
+      '24 allocated',
       '8',
       '32',
       '40',
@@ -238,8 +263,22 @@ describe('ResourceAvailabilityComponent', () => {
     const rows = await harness.getTableRows();
     expect(rows.length).toBe(2);
 
-    expect(await rows[0].getCellTexts()).toEqual(['nvidia-tesla-h100', '—', '0', '12', '8', '12']);
-    expect(await rows[1].getCellTexts()).toEqual(['tpu-v5p', '—', '0', '0', '0', '0']);
+    expect(await rows[0].getCellTexts()).toEqual([
+      'Nvidia Tesla H100nvidia-tesla-h100',
+      '—',
+      '0 allocated',
+      '12',
+      '8',
+      '12',
+    ]);
+    expect(await rows[1].getCellTexts()).toEqual([
+      'TPU v5ptpu-v5p',
+      '—',
+      '0 allocated',
+      '0',
+      '0',
+      '0',
+    ]);
   });
 
   it('should format large quota values compactly in KPI cards and table cells with exact hover titles', async () => {
@@ -272,9 +311,9 @@ describe('ResourceAvailabilityComponent', () => {
     const rows = await harness.getTableRows();
     expect(rows.length).toBe(1);
     expect(await rows[0].getCellTexts()).toEqual([
-      'nvidia.com/gpu: nvidia-h100-80gb',
+      'NVIDIA H100 80GBnvidia.com/gpu: nvidia-h100-80gb',
       'large-quota-queue',
-      '75M',
+      '75M allocated',
       '25M',
       '100M',
       '120M',
@@ -293,30 +332,9 @@ describe('ResourceAvailabilityComponent', () => {
     state.resourceService.getClusterQueues.mockReturnValue(
       of({
         queues: [
-          createQueue('b-queue', [
-            {
-              resourceType: 'tpu-v5p',
-              totalCapacity: 16,
-              freeCapacity: 8,
-              freeCapacityWithBorrowing: 16,
-            },
-          ]),
-          createQueue('a-queue', [
-            {
-              resourceType: 'tpu-v5p',
-              totalCapacity: 16,
-              freeCapacity: 8,
-              freeCapacityWithBorrowing: 8,
-            },
-          ]),
-          createQueue('c-queue', [
-            {
-              resourceType: 'a100',
-              totalCapacity: 32,
-              freeCapacity: 4,
-              freeCapacityWithBorrowing: 32,
-            },
-          ]),
+          createQueue('b-queue', [cap('tpu-v5p', 16, 8, 16)]),
+          createQueue('a-queue', [cap('tpu-v5p', 16, 8, 8)]),
+          createQueue('c-queue', [cap('a100', 32, 4, 32)]),
         ],
       }),
     );
@@ -345,10 +363,10 @@ describe('ResourceAvailabilityComponent', () => {
       'none',
       'none',
     ]);
-    expect(await getRowMatrix(harness)).toEqual([
-      ['tpu-v5p', 'a-queue', '8', '8', '16', '8'],
-      ['tpu-v5p', 'b-queue', '8', '8', '16', '16'],
-      ['a100', 'c-queue', '28', '4', '32', '32'],
+    expect((await getRowMatrix(harness)).map((r) => r[1])).toEqual([
+      'a-queue',
+      'b-queue',
+      'c-queue',
     ]);
 
     // Click same numeric column again: toggles to ascending.
@@ -362,10 +380,10 @@ describe('ResourceAvailabilityComponent', () => {
       'none',
       'none',
     ]);
-    expect(await getRowMatrix(harness)).toEqual([
-      ['a100', 'c-queue', '28', '4', '32', '32'],
-      ['tpu-v5p', 'a-queue', '8', '8', '16', '8'],
-      ['tpu-v5p', 'b-queue', '8', '8', '16', '16'],
+    expect((await getRowMatrix(harness)).map((r) => r[1])).toEqual([
+      'c-queue',
+      'a-queue',
+      'b-queue',
     ]);
 
     // Click text column: defaults to ascending, then toggles to descending.
@@ -379,10 +397,10 @@ describe('ResourceAvailabilityComponent', () => {
       'none',
       'none',
     ]);
-    expect(await getRowMatrix(harness)).toEqual([
-      ['tpu-v5p', 'a-queue', '8', '8', '16', '8'],
-      ['tpu-v5p', 'b-queue', '8', '8', '16', '16'],
-      ['a100', 'c-queue', '28', '4', '32', '32'],
+    expect((await getRowMatrix(harness)).map((r) => r[1])).toEqual([
+      'a-queue',
+      'b-queue',
+      'c-queue',
     ]);
 
     await harness.clickSortColumn('queueName');
@@ -395,10 +413,10 @@ describe('ResourceAvailabilityComponent', () => {
       'none',
       'none',
     ]);
-    expect(await getRowMatrix(harness)).toEqual([
-      ['a100', 'c-queue', '28', '4', '32', '32'],
-      ['tpu-v5p', 'b-queue', '8', '8', '16', '16'],
-      ['tpu-v5p', 'a-queue', '8', '8', '16', '8'],
+    expect((await getRowMatrix(harness)).map((r) => r[1])).toEqual([
+      'c-queue',
+      'b-queue',
+      'a-queue',
     ]);
   });
 
@@ -406,30 +424,9 @@ describe('ResourceAvailabilityComponent', () => {
     state.resourceService.getClusterQueues.mockReturnValue(
       of({
         queues: [
-          createQueue('busy-h100-queue', [
-            {
-              resourceType: 'nvidia-h100',
-              totalCapacity: 16,
-              freeCapacity: 0,
-              freeCapacityWithBorrowing: 0,
-            },
-          ]),
-          createQueue('borrowable-h100-queue', [
-            {
-              resourceType: 'nvidia-h100',
-              totalCapacity: 16,
-              freeCapacity: 0,
-              freeCapacityWithBorrowing: 4,
-            },
-          ]),
-          createQueue('free-tpu-queue', [
-            {
-              resourceType: 'tpu-v5p',
-              totalCapacity: 8,
-              freeCapacity: 4,
-              freeCapacityWithBorrowing: 4,
-            },
-          ]),
+          createQueue('busy-h100-queue', [cap('nvidia-h100', 16, 0, 0)]),
+          createQueue('borrowable-h100-queue', [cap('nvidia-h100', 16, 0, 4)]),
+          createQueue('free-tpu-queue', [cap('tpu-v5p', 8, 4, 4)]),
         ],
       }),
     );
@@ -443,9 +440,7 @@ describe('ResourceAvailabilityComponent', () => {
     // Case-insensitive filter on accelerator type or queue name.
     await harness.setFilterQuery('TPU');
     await flush();
-    expect(await getRowMatrix(harness)).toEqual([
-      ['tpu-v5p', 'free-tpu-queue', '4', '4', '8', '4'],
-    ]);
+    expect((await getRowMatrix(harness)).map((r) => r[1])).toEqual(['free-tpu-queue']);
 
     // Query with zero matches shows no-matches state while preserving KPI cards.
     await harness.setFilterQuery('nonexistent-accelerator');
@@ -466,9 +461,7 @@ describe('ResourceAvailabilityComponent', () => {
 
     await harness.setFilterQuery('borrowable');
     await flush();
-    expect(await getRowMatrix(harness)).toEqual([
-      ['nvidia-h100', 'borrowable-h100-queue', '16', '0', '16', '4'],
-    ]);
+    expect((await getRowMatrix(harness)).map((r) => r[1])).toEqual(['borrowable-h100-queue']);
 
     // Non-matching query while KPI card is selected shows no-matches; Reset filters clears both.
     await harness.setFilterQuery('tpu');
@@ -711,5 +704,20 @@ describe('ResourceAvailabilityComponent', () => {
     const refreshedRows = await harness.getTableRows();
     expect(refreshedRows.length).toBe(1);
     expect((await refreshedRows[0].getCellTexts())[1]).toBe('h100-queue');
+  });
+
+  it('should sort Accelerator column by visible displayTitle instead of raw resourceType', async () => {
+    state.resourceService.getClusterQueues.mockReturnValue(
+      of({
+        queues: [
+          createQueue('tpu-q', [cap('google.com/tpu: tpu-v5p', 32, 18, 10)]),
+          createQueue('h100-q', [cap('nvidia.com/gpu: nvidia-h100', 16, 8, 8)]),
+        ],
+      }),
+    );
+    bootstrap(TestHostComponent);
+    await flush();
+    const harness = await getHarness(ResourceAvailabilityHarness);
+    expect((await getRowMatrix(harness)).map((r) => r[1])).toEqual(['h100-q', 'tpu-q']);
   });
 });

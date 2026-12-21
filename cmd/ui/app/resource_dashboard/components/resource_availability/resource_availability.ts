@@ -20,6 +20,7 @@ import {
   DestroyRef,
   inject,
   linkedSignal,
+  OnDestroy,
   OnInit,
   signal,
 } from '@angular/core';
@@ -28,16 +29,22 @@ import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { catchError, EMPTY, Subject, switchMap } from 'rxjs';
 
+import { AutoReloadService } from 'app/common/components/autoreloader/autoreloader_service';
 import { ErrorBannerComponent } from 'app/common/components/error_banner/error_banner';
 import { QueueOverview, QueueResourceCapacity } from 'app/protos/rod';
 import { CompactNumberPipe } from 'app/resource_dashboard/pipes/resource_dashboard_pipes';
 import { ResourceService } from 'app/service/resource_service';
 
+import { formatAcceleratorDisplay } from './availability_formatting';
+
 /** Flattened accelerator quota & availability row for a single (Accelerator Type, Queue) pair. */
 export interface AcceleratorQuotaRow {
   resourceType: string;
+  displayTitle: string;
+  displaySubtitle: string;
   queueName: string;
   allocated: number;
+  allocatedPercent: number;
   freeCapacity: number;
   totalCapacity: number;
   freeCapacityWithBorrowing: number;
@@ -53,7 +60,13 @@ export interface AcceleratorCardSummary {
 }
 
 /** Sortable columns in the accelerator quota & availability table. */
-export type AvailabilitySortColumn = keyof AcceleratorQuotaRow;
+export type AvailabilitySortColumn =
+  | 'resourceType'
+  | 'queueName'
+  | 'allocated'
+  | 'freeCapacity'
+  | 'totalCapacity'
+  | 'freeCapacityWithBorrowing';
 
 /** Sort direction for table columns. */
 export type SortDirection = 'asc' | 'desc';
@@ -63,7 +76,7 @@ const TABLE_COLUMNS: readonly {
   readonly label: string;
   readonly numeric: boolean;
 }[] = [
-  { key: 'resourceType', label: 'Accelerator Type', numeric: false },
+  { key: 'resourceType', label: 'Accelerator', numeric: false },
   { key: 'queueName', label: 'Queue', numeric: false },
   { key: 'allocated', label: 'Allocated', numeric: true },
   { key: 'freeCapacity', label: 'Free Nominal Quota', numeric: true },
@@ -72,7 +85,7 @@ const TABLE_COLUMNS: readonly {
 ];
 
 const NUMERIC_SORT_COLUMNS = new Set(TABLE_COLUMNS.filter((c) => c.numeric).map((c) => c.key));
-const NON_ACCELERATOR_RESOURCES = new Set(['cpu', 'memory']);
+const NON_ACCELERATOR_RESOURCES = new Set(['cpu', 'memory', 'ephemeral-storage']);
 const TIME_FORMATTER = new Intl.DateTimeFormat('en-GB', {
   hour: '2-digit',
   minute: '2-digit',
@@ -86,12 +99,19 @@ function isAcceleratorResource(resourceType: string | undefined): resourceType i
 }
 
 function toQuotaRow(queueName: string, cap: QueueResourceCapacity): AcceleratorQuotaRow {
+  const resourceType = cap.resourceType!.trim();
+  const display = formatAcceleratorDisplay(resourceType);
   const totalCapacity = cap.totalCapacity ?? 0;
   const freeCapacity = cap.freeCapacity ?? 0;
+  const allocated = Math.max(0, totalCapacity - freeCapacity);
   return {
-    resourceType: cap.resourceType!.trim(),
+    resourceType,
+    displayTitle: display.title,
+    displaySubtitle: display.subtitle,
     queueName,
-    allocated: Math.max(0, totalCapacity - freeCapacity),
+    allocated,
+    allocatedPercent:
+      totalCapacity > 0 ? Math.min(100, Math.round((allocated / totalCapacity) * 100)) : 0,
     freeCapacity,
     totalCapacity,
     freeCapacityWithBorrowing: cap.freeCapacityWithBorrowing ?? freeCapacity,
@@ -122,13 +142,19 @@ function compareQuotaRows(
   direction: SortDirection,
 ): number {
   const primary =
-    column === 'resourceType' || column === 'queueName'
-      ? a[column].localeCompare(b[column])
-      : a[column] - b[column];
+    column === 'resourceType'
+      ? a.displayTitle.localeCompare(b.displayTitle) || a.resourceType.localeCompare(b.resourceType)
+      : column === 'queueName'
+        ? a.queueName.localeCompare(b.queueName)
+        : a[column] - b[column];
   if (primary !== 0) {
     return direction === 'asc' ? primary : -primary;
   }
-  return a.resourceType.localeCompare(b.resourceType) || a.queueName.localeCompare(b.queueName);
+  return (
+    a.displayTitle.localeCompare(b.displayTitle) ||
+    a.resourceType.localeCompare(b.resourceType) ||
+    a.queueName.localeCompare(b.queueName)
+  );
 }
 
 /**
@@ -143,10 +169,11 @@ function compareQuotaRows(
   styleUrl: './resource_availability.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class ResourceAvailabilityComponent implements OnInit {
+export class ResourceAvailabilityComponent implements OnInit, OnDestroy {
   private readonly resourceService = inject(ResourceService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly reloadTrigger$ = new Subject<void>();
+  private readonly reloader = inject(AutoReloadService).createReloader({ emitOnStart: false });
 
   protected readonly loading = signal(true);
   protected readonly queues = signal<QueueOverview[]>([]);
@@ -214,6 +241,7 @@ export class ResourceAvailabilityComponent implements OnInit {
         const matchesQuery =
           !query ||
           row.resourceType.toLowerCase().includes(query) ||
+          row.displayTitle.toLowerCase().includes(query) ||
           row.queueName.toLowerCase().includes(query);
         return matchesAccelerator && matchesQuery;
       })
@@ -224,7 +252,7 @@ export class ResourceAvailabilityComponent implements OnInit {
     this.reloadTrigger$
       .pipe(
         switchMap(() =>
-          this.resourceService.getClusterQueues().pipe(
+          this.resourceService.getClusterQueues(true).pipe(
             catchError(() => {
               this.errorMessage.set('Failed to load resource availability.');
               this.loading.set(false);
@@ -239,7 +267,15 @@ export class ResourceAvailabilityComponent implements OnInit {
         this.lastUpdatedText.set(`Updated ${TIME_FORMATTER.format(new Date())}`);
         this.loading.set(false);
       });
+    this.reloader.reloader$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.loadAvailability());
+    this.reloader.start();
     this.loadAvailability();
+  }
+
+  ngOnDestroy(): void {
+    this.reloader.stop();
   }
 
   protected toggleSort(column: AvailabilitySortColumn): void {
