@@ -66,6 +66,7 @@ export class AvailabilityRowHarness extends ComponentHarness {
   static hostSelector = '[data-testid="availability-row"]';
 
   private readonly cells = this.locatorForAll('td');
+  private readonly allocatedBarFill = this.locatorFor('.allocated-bar-fill');
 
   /** Returns the trimmed text of all cells in the row. */
   async getCellTexts(): Promise<string[]> {
@@ -77,6 +78,12 @@ export class AvailabilityRowHarness extends ComponentHarness {
   async getCellTitles(): Promise<Array<string | null>> {
     const cellEls = await this.cells();
     return Promise.all(cellEls.map((cell) => cell.getAttribute('title')));
+  }
+
+  /** Returns the inline width percentage of the allocated progress bar fill. */
+  async getAllocatedBarWidth(): Promise<string | null> {
+    const style = await (await this.allocatedBarFill()).getAttribute('style');
+    return style?.match(/width:\s*([^;]+)/)?.[1]?.trim() ?? null;
   }
 }
 
