@@ -235,9 +235,9 @@ every other user, calls with their own identity. The email comes from the Google
 that ESS verifies (the `x-goog-user-email` header is not trusted), so it never matches the
 configured study controller, and `BatchCreateWorkUnits` fails with `PERMISSION_DENIED`. XID ACLs
 grant nothing there. Conversely, the configured `parameters.studyControllerServiceAccount` identity
-bypasses deployment admission and XID ACLs to call `GetExperiment` and `BatchCreateWorkUnits` on all
-`STUDY` experiments (on non-`STUDY` experiments, `GetExperiment` returns `PERMISSION_DENIED` and
-`BatchCreateWorkUnits` returns `UNIMPLEMENTED`).
+bypasses deployment admission and XID ACLs to call `GetExperiment`, `ListWorkUnits`, and
+`BatchCreateWorkUnits` on all `STUDY` experiments (on non-`STUDY` experiments, `GetExperiment` and
+`ListWorkUnits` return `PERMISSION_DENIED` and `BatchCreateWorkUnits` returns `UNIMPLEMENTED`).
 
 The check is only as strong as control over the configured identity. These principals can pass it:
 

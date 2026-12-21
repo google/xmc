@@ -23,6 +23,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
+	componentspb "xmanager_cloud/api/protos/components/v1alpha1"
 	apipb "xmanager_cloud/api/protos/experiment"
 	xidapipb "xmanager_cloud/api/protos/xid"
 	"xmanager_cloud/cmd/experiment_state_server/config"
@@ -295,4 +296,251 @@ func createExperimentStateServerWithMockXid(ctx context.Context, t *testing.T) (
 		withXidClient(xidClient),
 	)
 	return server, xidClient
+}
+
+func TestListWorkUnits_StudyControllerAuthz(t *testing.T) {
+	ctx := context.Background()
+	req := &apipb.ListWorkUnitsRequest{Parent: "experiments/123", PageSize: 10}
+	studyExp := &apipb.Experiment{
+		Name:           "experiments/123",
+		Title:          "hpo study",
+		ExperimentType: apipb.Experiment_STUDY,
+	}
+	standardExp := &apipb.Experiment{
+		Name:           "experiments/123",
+		Title:          "standard exp",
+		ExperimentType: apipb.Experiment_STANDARD,
+	}
+	storedWUs := []*apipb.WorkUnit{
+		{Name: "experiments/123/workUnits/1", TrialId: "trial-1"},
+		{Name: "experiments/123/workUnits/2", TrialId: "trial-2"},
+	}
+	disabledHPORepo := func() *storage.MockComponentRepository {
+		repo := newHPOComponentRepo(testStudyControllerSA)
+		repo.Records["hpo"].State = componentspb.ComponentState_COMPONENT_STATE_DISABLED
+		return repo
+	}
+
+	testCases := []struct {
+		name             string
+		search           bool
+		caller           string
+		components       storage.ComponentRepository
+		exp              *apipb.Experiment
+		fetchErr         error
+		xidAuthorized    bool
+		xidErr           error
+		wantErr          error
+		wantCatalogCalls int
+		wantResp         *apipb.ListWorkUnitsResponse
+	}{
+		{
+			name:             "controller_lists_study_after_xid_false",
+			caller:           testStudyControllerSA,
+			components:       newHPOComponentRepo(testStudyControllerSA),
+			exp:              studyExp,
+			xidAuthorized:    false,
+			wantCatalogCalls: 1,
+			wantResp:         &apipb.ListWorkUnitsResponse{WorkUnits: storedWUs, NextPageToken: "next-page"},
+		},
+		{
+			name:             "controller_lists_study_after_xid_permission_denied",
+			caller:           testStudyControllerSA,
+			components:       newHPOComponentRepo(testStudyControllerSA),
+			exp:              studyExp,
+			xidErr:           grpcerr.ErrPermissionDenied,
+			wantCatalogCalls: 1,
+			wantResp:         &apipb.ListWorkUnitsResponse{WorkUnits: storedWUs, NextPageToken: "next-page"},
+		},
+		{
+			name:             "controller_lists_study_during_xid_internal_error",
+			caller:           testStudyControllerSA,
+			components:       newHPOComponentRepo(testStudyControllerSA),
+			exp:              studyExp,
+			xidErr:           grpcerr.ErrInternal,
+			wantCatalogCalls: 1,
+			wantResp:         &apipb.ListWorkUnitsResponse{WorkUnits: storedWUs, NextPageToken: "next-page"},
+		},
+		{
+			name:             "controller_denied_on_standard_experiment",
+			caller:           testStudyControllerSA,
+			components:       newHPOComponentRepo(testStudyControllerSA),
+			exp:              standardExp,
+			xidAuthorized:    false,
+			wantErr:          grpcerr.ErrPermissionDenied,
+			wantCatalogCalls: 1,
+		},
+		{
+			name:             "controller_study_not_found_err",
+			caller:           testStudyControllerSA,
+			components:       newHPOComponentRepo(testStudyControllerSA),
+			xidErr:           grpcerr.ErrPermissionDenied,
+			fetchErr:         grpcerr.ErrNotFound,
+			wantErr:          grpcerr.ErrNotFound,
+			wantCatalogCalls: 1,
+		},
+		{
+			name:             "controller_study_nil_experiment_returns_not_found",
+			caller:           testStudyControllerSA,
+			components:       newHPOComponentRepo(testStudyControllerSA),
+			exp:              nil,
+			xidAuthorized:    false,
+			wantErr:          grpcerr.ErrNotFound,
+			wantCatalogCalls: 1,
+		},
+		{
+			name:             "controller_fetch_experiment_error_returns_internal",
+			caller:           testStudyControllerSA,
+			components:       newHPOComponentRepo(testStudyControllerSA),
+			xidAuthorized:    false,
+			fetchErr:         errors.New("db outage"),
+			wantErr:          grpcerr.ErrInternal,
+			wantCatalogCalls: 1,
+		},
+		{
+			name:             "controller_with_empty_sa_fails_closed",
+			caller:           testStudyControllerSA,
+			components:       newHPOComponentRepo(""),
+			exp:              studyExp,
+			xidAuthorized:    false,
+			wantErr:          grpcerr.ErrPermissionDenied,
+			wantCatalogCalls: 1,
+		},
+		{
+			name:             "controller_with_mismatched_sa_fails_closed",
+			caller:           testStudyControllerSA,
+			components:       newHPOComponentRepo("other-sa@my-project.iam.gserviceaccount.com"),
+			exp:              studyExp,
+			xidAuthorized:    false,
+			wantErr:          grpcerr.ErrPermissionDenied,
+			wantCatalogCalls: 1,
+		},
+		{
+			name:             "controller_with_missing_hpo_component_fails_closed",
+			caller:           testStudyControllerSA,
+			components:       &storage.MockComponentRepository{},
+			exp:              studyExp,
+			xidAuthorized:    false,
+			wantErr:          grpcerr.ErrPermissionDenied,
+			wantCatalogCalls: 1,
+		},
+		{
+			name:             "controller_with_disabled_hpo_component_fails_closed",
+			caller:           testStudyControllerSA,
+			components:       disabledHPORepo(),
+			exp:              studyExp,
+			xidAuthorized:    false,
+			wantErr:          grpcerr.ErrPermissionDenied,
+			wantCatalogCalls: 1,
+		},
+		{
+			name:             "component_store_error_returns_internal",
+			caller:           testStudyControllerSA,
+			components:       &storage.MockComponentRepository{GetActiveComponentErr: errors.New("db outage")},
+			exp:              studyExp,
+			xidAuthorized:    false,
+			wantErr:          grpcerr.ErrInternal,
+			wantCatalogCalls: 1,
+		},
+		{
+			name:             "normal_user_authorized_with_zero_catalog_lookups",
+			caller:           "alice@example.com",
+			components:       newHPOComponentRepo(testStudyControllerSA),
+			exp:              studyExp,
+			xidAuthorized:    true,
+			wantCatalogCalls: 0,
+			wantResp:         &apipb.ListWorkUnitsResponse{WorkUnits: storedWUs, NextPageToken: "next-page"},
+		},
+		{
+			name:             "xid_not_found_short_circuits_without_catalog_lookup",
+			caller:           "alice@example.com",
+			components:       newHPOComponentRepo(testStudyControllerSA),
+			xidErr:           grpcerr.ErrNotFound,
+			wantErr:          grpcerr.ErrNotFound,
+			wantCatalogCalls: 0,
+		},
+		{
+			name:             "non_controller_denied_when_xid_false",
+			caller:           "bob@example.com",
+			components:       newHPOComponentRepo(testStudyControllerSA),
+			exp:              studyExp,
+			xidAuthorized:    false,
+			wantErr:          grpcerr.ErrPermissionDenied,
+			wantCatalogCalls: 1,
+		},
+		{
+			name:             "non_controller_propagates_xid_internal_error",
+			caller:           "bob@example.com",
+			components:       newHPOComponentRepo(testStudyControllerSA),
+			exp:              studyExp,
+			xidErr:           grpcerr.ErrInternal,
+			wantErr:          grpcerr.ErrInternal,
+			wantCatalogCalls: 1,
+		},
+		{
+			name:             "search_work_units_denies_controller_without_xid_acl",
+			search:           true,
+			caller:           testStudyControllerSA,
+			components:       newHPOComponentRepo(testStudyControllerSA),
+			exp:              studyExp,
+			xidAuthorized:    false,
+			wantErr:          grpcerr.ErrPermissionDenied,
+			wantCatalogCalls: 0,
+		},
+		{
+			name:             "search_work_units_propagates_xid_error_without_catalog_lookup",
+			search:           true,
+			caller:           testStudyControllerSA,
+			components:       newHPOComponentRepo(testStudyControllerSA),
+			exp:              studyExp,
+			xidErr:           grpcerr.ErrInternal,
+			wantErr:          grpcerr.ErrInternal,
+			wantCatalogCalls: 0,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			xidClient := &mockXidClient{
+				checkUserAuthorizationResp: &xidapipb.CheckUserAuthorizationResponse{Authorized: proto.Bool(tc.xidAuthorized)},
+				checkUserAuthorizationErr:  tc.xidErr,
+			}
+			counting := &countingComponentRepository{ComponentRepository: tc.components}
+			mockStorage := &storage.MockStorage{
+				Experiment:          tc.exp,
+				FetchExperimentErr:  tc.fetchErr,
+				ListWorkUnitsResp:   storedWUs,
+				NextPageToken:       "next-page",
+				ComponentRepository: counting,
+			}
+			srv := newTestServer(t,
+				withStorage(mockStorage),
+				withAuthorizer(&mockAuthenticator{email: tc.caller}),
+				withXidClient(xidClient),
+			)
+
+			var got *apipb.ListWorkUnitsResponse
+			var err error
+			if tc.search {
+				got, err = srv.SearchWorkUnits(ctx, req)
+			} else {
+				got, err = srv.ListWorkUnits(ctx, req)
+			}
+			if counting.calls != tc.wantCatalogCalls {
+				t.Errorf("catalog lookups = %d, want %d", counting.calls, tc.wantCatalogCalls)
+			}
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Errorf("err = %v, want %v", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected err = %v", err)
+			}
+			if diff := cmp.Diff(tc.wantResp, got, protocmp.Transform()); diff != "" {
+				t.Errorf("response mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
 }

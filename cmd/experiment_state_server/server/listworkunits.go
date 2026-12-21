@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"xmanager_cloud/internal/grpcerr"
 	"xmanager_cloud/internal/logging"
 	"xmanager_cloud/internal/validator"
+	"xmanager_cloud/internal/workunit"
 )
 
 const (
@@ -37,7 +39,7 @@ const (
 func (h *WorkUnitHandler) ListWorkUnits(ctx context.Context, req *apipb.ListWorkUnitsRequest) (*apipb.ListWorkUnitsResponse, error) {
 	ctx = logging.InjectOperation(ctx, "")
 	logging.Info(ctx, "Fetch work units", "request", req)
-	resp, err := h.listWorkUnitsWithStaleness(ctx, req, 0*time.Second)
+	resp, err := h.listWorkUnitsWithStaleness(ctx, req, 0*time.Second, true)
 	logging.Info(ctx, "Fetched work units", "response", resp)
 	return resp, err
 }
@@ -45,12 +47,12 @@ func (h *WorkUnitHandler) ListWorkUnits(ctx context.Context, req *apipb.ListWork
 func (h *WorkUnitHandler) SearchWorkUnits(ctx context.Context, req *apipb.ListWorkUnitsRequest) (*apipb.ListWorkUnitsResponse, error) {
 	ctx = logging.InjectOperation(ctx, "")
 	logging.Info(ctx, "Search work units", "request", req)
-	resp, err := h.listWorkUnitsWithStaleness(ctx, req, workUnitSearchStaleness)
+	resp, err := h.listWorkUnitsWithStaleness(ctx, req, workUnitSearchStaleness, false)
 	logging.Info(ctx, "Searched work units", "response", resp)
 	return resp, err
 }
 
-func (h *WorkUnitHandler) listWorkUnitsWithStaleness(ctx context.Context, req *apipb.ListWorkUnitsRequest, staleness time.Duration) (*apipb.ListWorkUnitsResponse, error) {
+func (h *WorkUnitHandler) listWorkUnitsWithStaleness(ctx context.Context, req *apipb.ListWorkUnitsRequest, staleness time.Duration, allowStudyController bool) (*apipb.ListWorkUnitsResponse, error) {
 	// 1. Authenticate the user.
 	email, _, err := h.auth.AuthenticateUserFromContext(ctx)
 	if err != nil {
@@ -76,13 +78,8 @@ func (h *WorkUnitHandler) listWorkUnitsWithStaleness(ctx context.Context, req *a
 	ctx = logging.WithExperimentName(ctx, req.GetParent())
 
 	// 3. Authorize the caller to get the work units for this experiment.
-	authorized, err := h.checkUserAuthorization(ctx, validator.ConstructXIDName(xid), email, xidmsgpb.XidAcls_READER.Enum())
-	if err != nil {
+	if err := h.authorizeListWorkUnits(ctx, xid, email, allowStudyController); err != nil {
 		return nil, err
-	}
-	if !authorized {
-		logging.Warn(ctx, "User not authorized to list work units", "user", email, "xid", xid)
-		return nil, fmt.Errorf("user %s is not authorized to list work units for XID %d: %w", email, xid, grpcerr.ErrPermissionDenied)
 	}
 
 	// 3. Get the list of WorkUnits from the storage layer.
@@ -108,4 +105,50 @@ func (h *WorkUnitHandler) listWorkUnitsWithStaleness(ctx context.Context, req *a
 		WorkUnits:     workUnits,
 		NextPageToken: nextPageToken,
 	}, nil
+}
+
+func (h *WorkUnitHandler) authorizeListWorkUnits(ctx context.Context, xid int64, email string, allowStudyController bool) error {
+	authorized, err := h.checkUserAuthorization(ctx, validator.ConstructXIDName(xid), email, xidmsgpb.XidAcls_READER.Enum())
+	if err == nil && authorized {
+		return nil
+	}
+	if !allowStudyController || status.Code(err) == codes.NotFound || errors.Is(err, grpcerr.ErrNotFound) {
+		if err != nil {
+			return err
+		}
+		logging.Warn(ctx, "User not authorized to list work units", "user", email, "xid", xid)
+		return fmt.Errorf("user %s is not authorized to list work units for XID %d: %w", email, xid, grpcerr.ErrPermissionDenied)
+	}
+
+	isCtrl, ctrlErr := workunit.IsStudyController(ctx, h.storage.Components(), email)
+	if ctrlErr != nil {
+		logging.Error(ctx, "Failed to check study controller identity", "error", ctrlErr)
+		return fmt.Errorf("failed to check study controller identity: %w (%v)", grpcerr.ErrInternal, ctrlErr)
+	}
+	if !isCtrl {
+		if err != nil {
+			return err
+		}
+		logging.Warn(ctx, "User not authorized to list work units", "user", email, "xid", xid)
+		return fmt.Errorf("user %s is not authorized to list work units for XID %d: %w", email, xid, grpcerr.ErrPermissionDenied)
+	}
+
+	return h.authorizeStudyControllerListWorkUnits(ctx, xid)
+}
+
+func (h *WorkUnitHandler) authorizeStudyControllerListWorkUnits(ctx context.Context, xid int64) error {
+	exp, err := h.storage.FetchExperiment(ctx, xid)
+	if status.Code(err) == codes.NotFound || (err == nil && exp == nil) {
+		logging.Warn(ctx, "Experiment not found in storage", "xid", xid)
+		return fmt.Errorf("experiment %d not found: %w", xid, grpcerr.ErrNotFound)
+	}
+	if err != nil {
+		logging.Error(ctx, "Failed to retrieve experiment from storage", "xid", xid, "error", err)
+		return fmt.Errorf("failed to retrieve experiment %d from storage: %w (%v)", xid, grpcerr.ErrInternal, err)
+	}
+	if exp.GetExperimentType() != apipb.Experiment_STUDY {
+		logging.Warn(ctx, "Study controller denied access to list work units of non-STUDY experiment", "experiment_type", exp.GetExperimentType())
+		return fmt.Errorf("study controller is only authorized to list work units of STUDY experiments: %w", grpcerr.ErrPermissionDenied)
+	}
+	return nil
 }
