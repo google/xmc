@@ -260,6 +260,15 @@
   .num-col {
     font-variant-numeric: tabular-nums;
   }
+
+  td.free-cell-available {
+    font-weight: 600;
+    color: #137333;
+  }
+
+  td.free-cell-empty {
+    color: #5f6368;
+  }
 }
 
 .sort-header-btn {
@@ -301,11 +310,38 @@
   }
 }
 
+.th-content {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
 .accel-name,
 .queue-name,
 .allocated-value,
 .total-cell {
   font-weight: 600;
+}
+.tip-trigger-btn {
+  display: inline-flex;
+  padding: 2px;
+  border: none;
+  background: transparent;
+  color: #9aa0a6;
+  cursor: pointer;
+  border-radius: 50%;
+  &:hover,
+  &:focus-visible {
+    color: #5f6368;
+  }
+  &:focus-visible {
+    outline: 2px solid #1a73e8;
+  }
+}
+.tip-icon {
+  font-size: 15px;
+  width: 15px;
+  height: 15px;
 }
 
 .accel-cell,
@@ -339,11 +375,6 @@
   height: 100%;
   background: #1a73e8;
   border-radius: 3px;
-}
-
-.free-cell {
-  font-weight: 500;
-  color: #1a73e8;
 }
 
 .mono {

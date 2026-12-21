@@ -119,20 +119,33 @@
             <tr>
               @for (col of columnHeaders(); track col.key) {
                 <th [attr.aria-sort]="col.ariaSort">
-                  <button
-                    class="sort-header-btn"
-                    type="button"
-                    [attr.data-testid]="'sort-col-' + col.key"
-                    (click)="toggleSort(col.key)"
-                  >
-                    <span>{{ col.label }}</span>
-                    <mat-icon
-                      class="sort-icon"
-                      aria-hidden="true"
-                      [class.sort-icon-active]="col.isActive"
-                      >{{ col.sortIcon }}</mat-icon
+                  <span class="th-content">
+                    <button
+                      class="sort-header-btn"
+                      type="button"
+                      [attr.data-testid]="'sort-col-' + col.key"
+                      (click)="toggleSort(col.key)"
                     >
-                  </button>
+                      <span>{{ col.label }}</span>
+                      <mat-icon
+                        class="sort-icon"
+                        aria-hidden="true"
+                        [class.sort-icon-active]="col.isActive"
+                        >{{ col.sortIcon }}</mat-icon
+                      >
+                    </button>
+                    @if (col.tooltip) {
+                      <button
+                        class="tip-trigger-btn"
+                        type="button"
+                        matTooltipClass="rod-term-tooltip"
+                        [attr.aria-label]="'About ' + col.label"
+                        [matTooltip]="col.tooltip"
+                      >
+                        <mat-icon class="tip-icon" aria-hidden="true">help_outline</mat-icon>
+                      </button>
+                    }
+                  </span>
                 </th>
               }
             </tr>
@@ -162,14 +175,24 @@
                     </div>
                   </div>
                 </td>
-                <td class="num-col free-cell" [attr.title]="row.freeCapacity | number">
+                <td
+                  class="num-col"
+                  [class.free-cell-available]="row.freeCapacity > 0"
+                  [class.free-cell-empty]="row.freeCapacity <= 0"
+                  [attr.title]="row.freeCapacity | number"
+                >
                   {{ row.freeCapacity | compactNumber }}
                 </td>
                 <td class="num-col total-cell" [attr.title]="row.totalCapacity | number">
                   {{ row.totalCapacity | compactNumber }}
                 </td>
-                <td class="num-col" [attr.title]="row.freeCapacityWithBorrowing | number">
-                  {{ row.freeCapacityWithBorrowing | compactNumber }}
+                <td
+                  class="num-col"
+                  [attr.title]="
+                    row.headroomTooltip ? null : (row.freeCapacityWithBorrowing | number)
+                  "
+                >
+                  <xmc-rod-availability-headroom-cell [headroom]="row" />
                 </td>
               </tr>
             } @empty {

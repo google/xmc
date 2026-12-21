@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { formatAcceleratorDisplay } from './availability_formatting';
+import { buildHeadroomDisplay, formatAcceleratorDisplay } from './availability_formatting';
 
 describe('availability_formatting', () => {
   describe('formatAcceleratorDisplay', () => {
@@ -20,10 +20,12 @@ describe('availability_formatting', () => {
       expect(formatAcceleratorDisplay('nvidia.com/gpu: nvidia-tesla-h100')).toEqual({
         title: 'NVIDIA Tesla H100',
         subtitle: 'nvidia.com/gpu: nvidia-tesla-h100',
+        unitPlural: 'GPUs',
       });
       expect(formatAcceleratorDisplay('nvidia.com/gpu: nvidia-a100-80gb')).toEqual({
         title: 'NVIDIA A100 80GB',
         subtitle: 'nvidia.com/gpu: nvidia-a100-80gb',
+        unitPlural: 'GPUs',
       });
       expect(formatAcceleratorDisplay('nvidia.com/gpu: nvidia-l4').title).toBe('NVIDIA L4');
       expect(formatAcceleratorDisplay('nvidia.com/gpu: nvidia-v100').title).toBe('NVIDIA V100');
@@ -45,6 +47,7 @@ describe('availability_formatting', () => {
       expect(formatAcceleratorDisplay('nvidia.com/gpu')).toEqual({
         title: 'NVIDIA GPU',
         subtitle: 'nvidia.com/gpu',
+        unitPlural: 'GPUs',
       });
       expect(formatAcceleratorDisplay('google.com/tpu').title).toBe('TPU');
     });
@@ -53,18 +56,97 @@ describe('availability_formatting', () => {
       expect(formatAcceleratorDisplay('custom-accel')).toEqual({
         title: 'Custom Accel',
         subtitle: 'custom-accel',
+        unitPlural: '',
       });
-      expect(formatAcceleratorDisplay('')).toEqual({ title: '', subtitle: '' });
-      expect(formatAcceleratorDisplay('   ')).toEqual({ title: '', subtitle: '' });
-      expect(formatAcceleratorDisplay('TPU')).toEqual({ title: 'TPU', subtitle: '' });
-      expect(formatAcceleratorDisplay('GPU')).toEqual({ title: 'GPU', subtitle: '' });
-      expect(formatAcceleratorDisplay('X100')).toEqual({ title: 'X100', subtitle: '' });
+      expect(formatAcceleratorDisplay('')).toEqual({ title: '', subtitle: '', unitPlural: '' });
+      expect(formatAcceleratorDisplay('   ')).toEqual({ title: '', subtitle: '', unitPlural: '' });
+      expect(formatAcceleratorDisplay('TPU')).toEqual({
+        title: 'TPU',
+        subtitle: '',
+        unitPlural: 'TPUs',
+      });
+      expect(formatAcceleratorDisplay('GPU')).toEqual({
+        title: 'GPU',
+        subtitle: '',
+        unitPlural: 'GPUs',
+      });
+      expect(formatAcceleratorDisplay('X100')).toEqual({
+        title: 'X100',
+        subtitle: '',
+        unitPlural: '',
+      });
       expect(formatAcceleratorDisplay('amd.com/gpu: ').title).toBe('GPU');
       expect(formatAcceleratorDisplay('habana.ai/gaudi: ').title).toBe('HABANA');
       expect(formatAcceleratorDisplay('k8s.io/gpu').title).toBe('GPU');
       expect(formatAcceleratorDisplay('x-k8s.io/tpu').title).toBe('TPU');
       expect(formatAcceleratorDisplay('localhost/gpu').title).toBe('GPU');
       expect(formatAcceleratorDisplay('/gpu').title).toBe('GPU');
+    });
+  });
+
+  describe('buildHeadroomDisplay', () => {
+    it('marks squeezed queues with amber warning and no plus sign even when headroom is 0', () => {
+      const partialSqueeze = buildHeadroomDisplay(
+        { freeCapacity: 18, freeCapacityWithBorrowing: 10 },
+        'GPUs',
+      );
+      expect(partialSqueeze.headroomLabel).toBe('10 GPUs');
+      expect(partialSqueeze.headroomClass).toBe('headroom-squeezed');
+      expect(partialSqueeze.headroomIcon).toBe('warning');
+      expect(partialSqueeze.headroomTooltip).toContain('Shared cohort pool depleted');
+
+      const fullSqueeze = buildHeadroomDisplay(
+        { freeCapacity: 8, freeCapacityWithBorrowing: 0 },
+        'GPUs',
+      );
+      expect(fullSqueeze.headroomLabel).toBe('0');
+      expect(fullSqueeze.headroomClass).toBe('headroom-squeezed');
+      expect(fullSqueeze.headroomIcon).toBe('warning');
+      expect(fullSqueeze.headroomTooltip).toContain('Shared cohort pool depleted');
+    });
+
+    it('renders total headroom with borrowable subtext and tooltips across borrowing, balanced, custom-unit, and saturated rows', () => {
+      const borrowingOnly = buildHeadroomDisplay(
+        { freeCapacity: 0, freeCapacityWithBorrowing: 8 },
+        'GPUs',
+      );
+      expect(borrowingOnly.headroomLabel).toBe('8 GPUs');
+      expect(borrowingOnly.headroomSubtext).toBe('(borrowable)');
+      expect(borrowingOnly.headroomClass).toBe('headroom-borrowing-only');
+      expect(borrowingOnly.headroomIcon).toBe('');
+      expect(borrowingOnly.headroomTooltip).toContain('Can borrow up to +8');
+
+      const borrowingWithFree = buildHeadroomDisplay(
+        { freeCapacity: 32, freeCapacityWithBorrowing: 48 },
+        'GPUs',
+      );
+      expect(borrowingWithFree.headroomLabel).toBe('48 GPUs');
+      expect(borrowingWithFree.headroomSubtext).toBe('(incl. 16 borrowable)');
+      expect(borrowingWithFree.headroomClass).toBe('headroom-positive');
+      expect(borrowingWithFree.headroomIcon).toBe('');
+      expect(borrowingWithFree.headroomTooltip).toContain('Can borrow up to +16');
+
+      const unitless = buildHeadroomDisplay({ freeCapacity: 6, freeCapacityWithBorrowing: 10 }, '');
+      expect(unitless.headroomLabel).toBe('10');
+      expect(unitless.headroomSubtext).toBe('(incl. 4 borrowable)');
+      expect(unitless.headroomTooltip).toContain('Can borrow up to +4');
+
+      const balanced = buildHeadroomDisplay(
+        { freeCapacity: 10, freeCapacityWithBorrowing: 10 },
+        'TPUs',
+      );
+      expect(balanced.headroomLabel).toBe('10 TPUs');
+      expect(balanced.headroomSubtext).toBe('');
+      expect(balanced.headroomClass).toBe('headroom-positive');
+      expect(balanced.headroomIcon).toBe('');
+      expect(balanced.headroomTooltip).toBe('');
+
+      const empty = buildHeadroomDisplay({ freeCapacity: 0, freeCapacityWithBorrowing: 0 }, 'GPUs');
+      expect(empty.headroomLabel).toBe('0');
+      expect(empty.headroomSubtext).toBe('');
+      expect(empty.headroomClass).toBe('headroom-empty');
+      expect(empty.headroomIcon).toBe('');
+      expect(empty.headroomTooltip).toBe('');
     });
   });
 });
