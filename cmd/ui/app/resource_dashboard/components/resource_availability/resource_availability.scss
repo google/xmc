@@ -119,6 +119,7 @@
   cursor: pointer;
   background: #fff;
   border: 1px solid #dadce0;
+  border-left: 4px solid #dadce0;
   border-radius: 8px;
   padding: 14px 16px;
   display: flex;
@@ -129,8 +130,18 @@
     background-color 150ms ease,
     box-shadow 150ms ease;
 
+  &.kpi-card-available {
+    border-left-color: #188038;
+  }
+
+  &.kpi-card-squeezed {
+    border-left-color: #b06000;
+  }
+
   &:hover {
-    border-color: #aecbfa;
+    border-top-color: #aecbfa;
+    border-right-color: #aecbfa;
+    border-bottom-color: #aecbfa;
     box-shadow: 0 1px 4px rgba(60, 64, 67, 0.12);
   }
 
@@ -172,9 +183,9 @@
 }
 
 .kpi-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: #3c4043;
+  font-size: 12px;
+  font-weight: 500;
+  color: #5f6368;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -194,6 +205,11 @@
   &.kpi-free-badge-empty {
     background-color: #f1f3f4;
     color: #5f6368;
+  }
+
+  &.kpi-free-badge-squeezed {
+    background-color: #fef7e0;
+    color: #b06000;
   }
 }
 
@@ -219,9 +235,32 @@
 }
 
 .kpi-subtitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 12px;
   color: #5f6368;
   font-variant-numeric: tabular-nums;
+}
+
+.kpi-squeezed-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #b06000;
+  font-weight: 500;
+  white-space: nowrap;
+
+  &[hidden] {
+    display: none;
+  }
+}
+
+.kpi-squeezed-icon {
+  font-size: 14px;
+  width: 14px;
+  height: 14px;
 }
 
 .table-wrapper {
@@ -343,14 +382,12 @@
   width: 15px;
   height: 15px;
 }
-
 .accel-cell,
 .allocated-cell {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
-
 .accel-raw {
   font-size: 11px;
   color: #5f6368;
@@ -358,11 +395,10 @@
     display: none;
   }
 }
-
-.allocated-value {
+.allocated-value,
+.actions-col {
   white-space: nowrap;
 }
-
 .allocated-bar-track {
   width: 140px;
   height: 6px;
@@ -370,11 +406,26 @@
   border-radius: 3px;
   overflow: hidden;
 }
-
 .allocated-bar-fill {
   height: 100%;
   background: #1a73e8;
   border-radius: 3px;
+}
+.view-queue-link {
+  padding: 4px 0;
+  border: none;
+  background: transparent;
+  color: #1a73e8;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  &:hover {
+    text-decoration: underline;
+  }
+  &:focus-visible {
+    outline: 2px solid #1a73e8;
+    border-radius: 4px;
+  }
 }
 
 .mono {

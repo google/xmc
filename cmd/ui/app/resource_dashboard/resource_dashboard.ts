@@ -42,7 +42,10 @@ import {
   DEFAULT_SPLIT_RATIO_PERCENT,
   ResizeDividerComponent,
 } from './components/resize_divider/resize_divider';
-import { ResourceAvailabilityComponent } from './components/resource_availability/resource_availability';
+import {
+  AvailabilityQueueSelection,
+  ResourceAvailabilityComponent,
+} from './components/resource_availability/resource_availability';
 import {
   ResourceRequirementQuery,
   ResourceRequirementRow,
@@ -97,6 +100,9 @@ export class ResourceDashboard implements OnInit, OnDestroy {
   protected readonly activeTab = signal<DashboardTab>(TAB_SMART_FINDER);
   protected readonly velocityPeriod = signal<string>('1h');
   protected readonly activeQuery = signal<ResourceRequirementQuery | null>(null);
+  protected readonly initialFinderResourceType = signal<string>('');
+  protected readonly pinnedQueue = signal<string | null>(null);
+  private skipNextPinClear = false;
   protected readonly secondaryDataMap = signal<Record<string, ClusterQueueSecondaryMetrics>>({});
   protected readonly isSecondaryLoading = signal<boolean>(true);
   protected readonly isJobsFullWidth = signal<boolean>(readJobsFullWidthPreference());
@@ -204,7 +210,9 @@ export class ResourceDashboard implements OnInit, OnDestroy {
       return allQueues;
     }
 
+    const pinned = this.pinnedQueue();
     return allQueues.filter((queue) => {
+      if (pinned && queue.queueName === pinned) return true;
       const capacities = queue.queueCapacity ?? [];
       return query.requirements.every((row) => matchesRequirementRow(capacities, row));
     });
@@ -246,14 +254,36 @@ export class ResourceDashboard implements OnInit, OnDestroy {
     this.selectedQueue.set(queueName);
   }
 
+  protected onAvailabilityQueueSelect(selection: AvailabilityQueueSelection) {
+    this.activeQuery.set(null);
+    this.initialFinderResourceType.set(selection.resourceType);
+    this.selectedQueue.set(selection.queueName);
+    this.pinnedQueue.set(selection.queueName);
+    this.skipNextPinClear = true;
+    this.activeTab.set(TAB_SMART_FINDER);
+  }
+
   protected onTabChange(tab: DashboardTab) {
+    if (tab === this.activeTab()) {
+      return;
+    }
     if (tab === TAB_RESOURCE_AVAILABILITY && !this.isResourceAvailabilityEnabled) {
       return;
+    }
+    if (tab === TAB_SMART_FINDER) {
+      this.initialFinderResourceType.set('');
+      this.pinnedQueue.set(null);
+      this.skipNextPinClear = false;
     }
     this.activeTab.set(tab);
   }
 
   protected onFindMatchingQueues(query: ResourceRequirementQuery) {
+    if (this.skipNextPinClear) {
+      this.skipNextPinClear = false;
+    } else {
+      this.pinnedQueue.set(null);
+    }
     this.activeQuery.set(query);
   }
 

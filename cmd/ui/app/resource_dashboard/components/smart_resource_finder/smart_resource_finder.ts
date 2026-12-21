@@ -61,6 +61,7 @@ function createRow(amount = 1, resourceType = ''): ResourceRequirementRow {
 })
 export class SmartResourceFinderComponent implements OnInit {
   readonly availableResourceTypes = input<string[]>([]);
+  readonly initialResourceType = input<string>('');
   readonly findMatchingQueues = output<ResourceRequirementQuery>();
 
   protected readonly dominantTooltip = ROD_TERM_TOOLTIPS.dominantResource;
@@ -72,6 +73,10 @@ export class SmartResourceFinderComponent implements OnInit {
   );
 
   ngOnInit() {
+    const initial = this.initialResourceType().trim();
+    if (initial) {
+      this.rows.set([createRow(1, initial)]);
+    }
     this.emitQuery();
   }
 

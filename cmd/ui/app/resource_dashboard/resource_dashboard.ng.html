@@ -22,6 +22,7 @@
   @if (activeTab() === TAB_SMART_FINDER) {
     <xmc-smart-resource-finder
       [availableResourceTypes]="availableResourceTypes()"
+      [initialResourceType]="initialFinderResourceType()"
       (findMatchingQueues)="onFindMatchingQueues($event)"
     />
     <div #splitContainer class="rod-split-container" [class.full-width]="isJobsFullWidth()">
@@ -63,7 +64,7 @@
     </div>
   } @else if (isResourceAvailabilityEnabled && activeTab() === TAB_RESOURCE_AVAILABILITY) {
     <div class="resource-availability-container">
-      <xmc-rod-resource-availability />
+      <xmc-rod-resource-availability (selectQueue)="onAvailabilityQueueSelect($event)" />
     </div>
   }
 </div>
