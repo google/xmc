@@ -71,12 +71,8 @@ func runWith(args []string, logOut io.Writer, getConfig func() (*rest.Config, er
 	return 0
 }
 
-func defaultRuntimeOptions() dispatcher.RuntimeOptions {
-	return dispatcher.RuntimeOptions{
-		Setup: dispatcher.NewReconcilerSetup(dispatcher.Collaborators{}),
-	}
-}
-
 func main() {
-	os.Exit(runWith(os.Args[1:], os.Stderr, ctrl.GetConfig, defaultRuntimeOptions()))
+	os.Exit(runWith(os.Args[1:], os.Stderr, ctrl.GetConfig, dispatcher.RuntimeOptions{
+		Setup: dispatcher.NewReconcilerSetup(dispatcher.Collaborators{}),
+	}))
 }

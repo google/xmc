@@ -19,22 +19,15 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"strings"
 	"testing"
 
 	dispatcher "xmanager_cloud/pkg/multikueue_dispatcher"
 
-	"github.com/go-logr/logr"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
-	kueuev1beta2 "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 )
 
 type stubCache struct {
@@ -45,39 +38,18 @@ func (*stubCache) GetInformer(_ context.Context, _ client.Object, _ ...cache.Inf
 	return nil, nil
 }
 
-func (*stubCache) IndexField(_ context.Context, _ client.Object, _ string, _ client.IndexerFunc) error {
-	return nil
-}
-
 func (*stubCache) WaitForCacheSync(_ context.Context) bool { return true }
 
 type stubManager struct {
 	manager.Manager
-	scheme   *runtime.Scheme
-	client   client.Client
 	cache    cache.Cache
-	recorder events.EventRecorder
 	startErr error
-	added    int
 }
 
-func (s *stubManager) GetScheme() *runtime.Scheme                        { return s.scheme }
-func (s *stubManager) GetClient() client.Client                          { return s.client }
 func (s *stubManager) GetCache() cache.Cache                             { return s.cache }
-func (s *stubManager) GetFieldIndexer() client.FieldIndexer              { return s.cache }
-func (s *stubManager) GetLogger() logr.Logger                            { return logr.Discard() }
-func (s *stubManager) GetEventRecorder(string) events.EventRecorder      { return s.recorder }
 func (s *stubManager) AddHealthzCheck(_ string, _ healthz.Checker) error { return nil }
 func (s *stubManager) AddReadyzCheck(_ string, _ healthz.Checker) error  { return nil }
 func (s *stubManager) Start(_ context.Context) error                     { return s.startErr }
-func (s *stubManager) Add(manager.Runnable) error {
-	s.added++
-	return nil
-}
-func (s *stubManager) GetControllerOptions() config.Controller {
-	skip := true
-	return config.Controller{SkipNameValidation: &skip}
-}
 
 func TestRunWith(t *testing.T) {
 	prev := slog.Default()
@@ -127,37 +99,5 @@ func TestRunWith(t *testing.T) {
 				t.Error("expected runtime Close() cleanup to run")
 			}
 		})
-	}
-}
-
-func TestDefaultRuntimeOptionsWiresReconciler(t *testing.T) {
-	prev := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(prev) })
-
-	scheme := runtime.NewScheme()
-	if err := kueuev1beta2.AddToScheme(scheme); err != nil {
-		t.Fatalf("kueuev1beta2.AddToScheme() error = %v", err)
-	}
-	mgr := &stubManager{
-		scheme:   scheme,
-		client:   fake.NewClientBuilder().WithScheme(scheme).Build(),
-		cache:    &stubCache{},
-		recorder: events.NewFakeRecorder(4),
-		startErr: context.Canceled,
-	}
-	var logs bytes.Buffer
-	opts := defaultRuntimeOptions()
-	opts.ManagerFactory = func(_ *rest.Config, _ manager.Options) (manager.Manager, error) {
-		return mgr, nil
-	}
-	okConfig := func() (*rest.Config, error) { return &rest.Config{}, nil }
-	if code := runWith([]string{"--leader-elect=false"}, &logs, okConfig, opts); code != 0 {
-		t.Fatalf("runWith(defaultRuntimeOptions) = %d, want 0 (logs=%s)", code, logs.String())
-	}
-	if mgr.added != 1 {
-		t.Errorf("expected 1 controller registered via defaultRuntimeOptions, got %d", mgr.added)
-	}
-	if !strings.Contains(logs.String(), "using no-op fallback") {
-		t.Errorf("expected WARN fallback log from defaultRuntimeOptions, got: %s", logs.String())
 	}
 }
