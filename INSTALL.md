@@ -5,7 +5,7 @@ This guide details how to install a fresh deployment of XManager on Cloud (XMC) 
 1. **Automated Agent Deployment**: Using the pre-configured [xmc_deploy skill](.agents/skills/xmc_deploy/SKILL.md) for fresh installations.
 2. **Cluster Toolkit Blueprint v2**: The recommended manual pathway for fresh installations using automated orchestration blueprints.
 3. **Terraform and Helm**: The direct, hands-on infrastructure deployment pathway.
-4. **Upgrading an Existing Installation**: Step-by-step instructions for upgrading existing deployments, running incremental Cloud Spanner schema migrations, building updated container images, and rolling out application upgrades.
+4. **Upgrading an Existing Installation**: Step-by-step instructions for upgrading existing deployments, running incremental database schema migrations (Cloud Spanner CLI or automated PostgreSQL Helm Job), building updated container images, and rolling out application upgrades.
 5. **Local KinD Development & Fast Reload**: Rapid inner-loop local development using `python3 tools/dev_env/dev_env.py up` and `dev_env.py reload [-w] [--helm]` (see [`deploy/local/README.md`](deploy/local/README.md)).
 
 > [!IMPORTANT]
@@ -255,6 +255,95 @@ gts_hmac_key: "your-gts-hmac-key"
 
 ---
 
+## Strictly-BYO PostgreSQL Setup & Operations (GKE)
+
+XMC supports **Strictly Bring-Your-Own (BYO) PostgreSQL 16+ on GKE** alongside **Cloud Spanner** (default). Neither the Helm chart (`deploy/helm`) nor Cluster Toolkit v2 (`deploy/ctk_v2`) provisions or manages a PostgreSQL server. Setting `database_backend: "postgres"` (`database.backend: "postgres"` in Helm) skips all Cloud Spanner resources, Spanner schema appliers, and the `spanner.googleapis.com` API.
+
+> [!NOTE]
+> **GA Scope Boundary**: Supported GA deployments run on **GKE with BYO PostgreSQL 16+** — including Cloud SQL for PostgreSQL, AlloyDB for PostgreSQL, or any network-reachable managed/self-hosted PostgreSQL 16+ instance. Full off-GCP / multi-cloud Kubernetes portability (removing GCP Application Default Credentials / Cloud Identity, GCE metadata, and Pub/Sub log monitoring) is a separate track.
+
+Before deploying with `database_backend: "postgres"` (`database.backend: "postgres"`), complete these operator prerequisites:
+
+### 1. Pre-Create Logical Databases & Role Privileges
+
+Create two logical databases on your PostgreSQL 16+ server before deploying:
+- An **ESS database** (`postgres_ess_database` / `database.postgres.essDatabase`, e.g. `ess`).
+- An **XID database** (`postgres_xid_database` / `database.postgres.xidDatabase`, e.g. `xid`).
+
+Privilege requirements depend on whether migrations run in-cluster:
+- **In-cluster Helm migrations (`run_postgres_migrations: true` / `database.postgres.runMigrations: true`, default)**: Grant the configured PostgreSQL role (`postgres_user` / `database.postgres.user`) DDL privileges (`CREATE` / schema ownership on the `public` schema) in addition to standard DML privileges (`SELECT`, `INSERT`, `UPDATE`, `DELETE`) on both databases so the `postgres-migrations-r<revision>` Job can apply incremental migrations.
+- **Out-of-band DDL (`run_postgres_migrations: false` / `database.postgres.runMigrations: false`)**: Run XMC workloads with a least-privilege DML-only runtime role and execute migrations separately with a privileged migration role (see [Migrations & Manual Helm Flags](#5-migrations--manual-helm-flags)). Also configure `ALTER DEFAULT PRIVILEGES` for the migration role (or re-grant DML after each migration) so the runtime role retains access to tables created by future schema upgrades:
+  ```sql
+  ALTER DEFAULT PRIVILEGES FOR ROLE <migrator> IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO <runtime>;
+  ```
+
+### 2. TLS Verification & Custom CA Bundles
+
+- **`sslMode` default**: The chart defaults to `database.postgres.sslMode: "verify-full"` (leaving `postgres_ssl_mode` empty in Cluster Toolkit v2 inherits `"verify-full"`). Use `verify-full` when connecting via a hostname present in the server certificate's SAN (such as Cloud SQL managed DNS or an AWS RDS endpoint). Use `verify-ca` when connecting by raw private IP to a server whose certificate lacks IP SANs (such as Cloud SQL's default `GOOGLE_MANAGED_INTERNAL_CA` or AlloyDB raw private IP). Plaintext (`disable`) must be chosen explicitly.
+- **Custom CA bundle (`caCertConfigMap`)**: For servers signed by a CA outside the container image's system trust store, create (or update idempotently) a ConfigMap in the release namespace **before** running `helm upgrade` or `gcluster deploy --only xmc_app`:
+  ```bash
+  kubectl create configmap postgres-ca --from-file=ca.crt=server-ca.pem -n xmc --dry-run=client -o yaml | kubectl apply -f -
+  ```
+  Then set `postgres_ca_cert_configmap: "postgres-ca"` (`database.postgres.caCertConfigMap: "postgres-ca"`) and optionally `postgres_ca_cert_key` (`database.postgres.caCertKey`, default `"ca.crt"`). Setting `caCertConfigMap` requires `sslMode` to be `"verify-full"` or `"verify-ca"`.
+- **Trust scoping & CA rotation**: The chart mounts the CA bundle read-only at `/etc/postgres-ca/ca.crt` on all 8 DB-backed Deployments and both containers of `postgres-migrations-r<revision>`, setting `PGSSLROOTCERT=/etc/postgres-ca/ca.crt` in `db-config`. Using `PGSSLROOTCERT` scopes trust exclusively to PostgreSQL so outbound HTTPS calls to Google APIs and OAuth2 continue using system CAs. Because `PGSSLROOTCERT` **replaces** system root CAs for PostgreSQL connections and `pgxpool` reads it once at startup, include both old and new CAs in the PEM bundle during rotation and restart the DB-backed Deployments (or use a controller such as Reloader) after in-place ConfigMap updates:
+  - **Cluster Toolkit**: `python3 tools/dev_env/dev_env.py gke-upgrade --only restart --config <path>` (restarts all present services, skipping disabled ones).
+  - **Direct Helm**:
+    ```bash
+    kubectl rollout restart deployment -n xmc \
+      actuator-deployment \
+      experiment-state-server-deployment \
+      health-service-deployment \
+      log-monitor-deployment \
+      reconciler-deployment \
+      rod-data-provider-deployment \
+      xid-service-deployment
+    # Include dashboard-service-deployment if dashboardServiceDeployment.enabled=true.
+    ```
+
+### 3. Secret Management & Credential Rotation
+
+- **Externally managed Secret (recommended for production)**: Set `postgres_existing_secret` (`database.postgres.existingSecret`) to a pre-existing Kubernetes Secret in the release namespace (managed by External Secrets Operator, Vault, Sealed Secrets, or `kubectl create secret`) and leave `postgres_password` (`database.postgres.password`) empty (setting both fails Helm template rendering). Override the key inside the Secret with `postgres_existing_secret_password_key` (`database.postgres.existingSecretPasswordKey`, default `"postgres-password"`). Because out-of-band in-place rotations do not alter Helm-rendered manifests, restart the DB-backed Deployments using the Cluster Toolkit helper or `kubectl rollout restart` command from [TLS Verification & Custom CA Bundles](#2-tls-verification--custom-ca-bundles) (or use Reloader) after rotating credentials.
+- **Chart-managed Secret**: Leave `existingSecret` empty and set `postgres_password` (`database.postgres.password`). Helm renders `Secret/postgres-secret` and stamps a `checksum/postgres-secret` pod annotation on all 8 DB-backed Deployments so rotating the password in Helm triggers an automatic rolling restart.
+
+### 4. Connection Pool Sizing (`maxConns`)
+
+With default HPAs (`ess` 3–10 replicas, `xid` 3–10 replicas) plus the single-replica DB-backed services (`actuator`, `reconciler`, `rod`, `log-monitor`, and `health-service`, which opens **2 pools** for ESS and XID), default deployments run **12–26 concurrent connection pools** across 7 active DB-backed Deployments (`dashboard-service` is disabled by default via `dashboardServiceDeployment.enabled: false` / `dashboard_service_deployment_enabled: false`), and **13–27 concurrent connection pools** once `dashboard-service` is enabled.
+
+Set `postgres_max_conns` (`database.postgres.maxConns`) to a positive integer (`1..2147483647`) to configure `POSTGRES_MAX_CONNS` in `db-config` (leaving it at `0` uses `pgxpool`'s default of `max(4, runtime.NumCPU())` per pool). Size `maxConns` against your server's `max_connections` budget:
+
+```text
+max_pools * maxConns + headroom <= max_connections
+```
+
+For example, `maxConns: 5` caps 26 pools (default) at `<= 130` connections (`<= 135` across 27 pools with `dashboard-service` enabled), leaving headroom for administrative and migration connections.
+
+### 5. Migrations & Manual Helm Flags
+
+- **Automated Helm Job (`runMigrations: true`, default)**: Renders a regular `batch/v1` Job `postgres-migrations-r<revision>` (not a `helm.sh/hook` `pre-upgrade` hook), running `--command=up --connect_timeout=90s` sequentially for `xid` (`initContainers`) and `ess` (`containers`) concurrently with Deployment rollouts. Cluster Toolkit auto-wires `postgres_migrator_image` from `image_registry`; direct Helm installs must override `postgres_migrator_custom_image` in `values.yaml` (whose default points to a placeholder `YOUR_GCP_PROJECT_ID` image).
+- **Manual Helm flags**: When running `helm upgrade --install` directly against PostgreSQL, pass `--wait --wait-for-jobs --timeout 10m` so Helm waits for both `postgres-migrations-r<revision>` and the rolling Deployments to complete (matching Cluster Toolkit's `wait: true`, `wait_for_jobs: true`, and `timeout: 600`).
+- **Out-of-band DDL**: Set `run_postgres_migrations: false` (`database.postgres.runMigrations: false`) and run the migrator CLI directly before upgrading workloads. Pass credentials via `POSTGRES_PASSWORD_FILE` or `PGPASSFILE` rather than embedding a password in `--postgres_dsn` CLI arguments (which would expose it in process listings, shell history, and Bazel logs), and set `PGSSLROOTCERT` as well if using a custom CA bundle. Always use **absolute paths** for `POSTGRES_PASSWORD_FILE`, `PGPASSFILE`, and `PGSSLROOTCERT` because `bazel run` executes inside the Bazel execroot rather than your shell working directory:
+  ```bash
+  export DB_BACKEND=postgres \
+    POSTGRES_HOST="<HOST>" \
+    POSTGRES_PORT="5432" \
+    POSTGRES_USER="<USER>" \
+    POSTGRES_PASSWORD_FILE="/absolute/path/to/migration-password" \
+    POSTGRES_XID_DATABASE="<XID_DB>" \
+    POSTGRES_ESS_DATABASE="<ESS_DB>" \
+    POSTGRES_SSLMODE="verify-full"
+
+  bazel run //internal/storage/postgres/migrations:migrations -- \
+    --migrations_dir=xid --command=up --connect_timeout=90s
+
+  bazel run //internal/storage/postgres/migrations:migrations -- \
+    --migrations_dir=ess --command=up --connect_timeout=90s
+  ```
+
+For complete parameter details, see [Cluster Toolkit v2 Database Backend](deploy/ctk_v2/README.md#database-backend-spanner-or-postgresql) and [Helm PostgreSQL Credentials, Rollouts & Pool Sizing](deploy/helm/README.md#postgresql-credentials-rollouts--pool-sizing).
+
+---
+
 ## Approach 1: Automated Agent Deployment (xmc_deploy)
 
 If you are running an AI-assisted agent session, the agent can automate the entire deployment of the Cluster Toolkit v2 blueprint. 
@@ -354,12 +443,13 @@ For direct control over your infrastructure:
    - VPC network and subnetworks.
    - GKE cluster with Workload Identity enabled.
    - Cloud Storage FUSE CSI driver add-on enabled on the GKE cluster (required for GCS volumes).
-   - Cloud Spanner database instance.
+   - Database backend: Cloud Spanner database instance (default) or a network-reachable Strictly-BYO PostgreSQL 16+ server with pre-created `ess` and `xid` databases (see [Strictly-BYO PostgreSQL Setup & Operations (GKE)](#strictly-byo-postgresql-setup--operations-gke)).
    - Memorystore Redis cache.
 2. **Deploy Helm Release**: Point your local kubeconfig context to the cluster and deploy the application chart:
    ```bash
    helm upgrade --install xmc ./deploy/helm -n xmc --create-namespace -f my-values.yaml
    ```
+   *(For PostgreSQL deployments with `database.postgres.runMigrations: true`, add `--wait --wait-for-jobs --timeout 10m` so Helm blocks until the `postgres-migrations-r<revision>` Job completes.)*
    *For details on configuring values, refer to [deploy/helm/values.yaml](deploy/helm/values.yaml).*
    `xmc-bridge` is a mandatory controller in `1.0.0+`: set `xmc_bridge_custom_image` (and `ingestion_gateway_custom_image`, which `xmc-bridge` uses as the default Ingestion Gateway image) like the other `*_custom_image` values. When `xmc_bridge_custom_image` is empty the chart derives `us-docker.pkg.dev/<projectId>/xmc/xmc-bridge-<environment>:<imageTag>`, which only matches the push commands above if `<LOCATION>` is `us` and `imageTag` equals `BUILD_TAG`.
 3. **Install Optional Catalog Components (`stable-2026a` Profile)**: Every optional catalog component (`redpanda`, `clickhouse`, `ingestion-gateway`) is **disabled by default**. Create a `profile-values.yaml` that enables the ones you need (see the example in Approach 2, step 3), then install the [`stable-2026a` catalog profile](deploy/profiles/stable-2026a/README.md):
@@ -372,7 +462,7 @@ For direct control over your infrastructure:
 
 ## Upgrading an Existing Installation
 
-When updating an existing XMC installation to a newer version or release branch, infrastructure resources (such as VPC networks, GKE clusters, Spanner instances, and OAuth configuration) remain in place. Upgrading requires applying incremental database schema migrations, building updated container images, and rolling out application workload updates to your Kubernetes cluster.
+When updating an existing XMC installation to a newer version or release branch, infrastructure resources (such as VPC networks, GKE clusters, Cloud Spanner instances or BYO PostgreSQL servers, and OAuth configuration) remain in place. Upgrading requires applying incremental database schema migrations, building updated container images, and rolling out application workload updates to your Kubernetes cluster.
 
 You can perform the upgrade either using the automated script (recommended for development environments) or manually step-by-step.
 
@@ -603,6 +693,7 @@ If managing workloads via direct Helm releases, point your `kubectl` context to 
 ```bash
 helm upgrade --install xmc ./deploy/helm -n xmc --create-namespace -f my-values.yaml
 ```
+*(For PostgreSQL deployments with `database.postgres.runMigrations: true`, add `--wait --wait-for-jobs --timeout 10m` so Helm blocks until the `postgres-migrations-r<revision>` Job completes.)*
 
 ##### Upgrade the `xmc-profile` Catalog Release (When Installed)
 
@@ -635,7 +726,7 @@ Supply these parameters in your Cluster Toolkit overrides file (`xmanager-cloud-
 | `deployment_name` | **Yes** | - | Unique prefix for resource naming (e.g. `xmc-v2-run`) |
 | `region` | **Yes** | - | Google Cloud region for resource provisioning (e.g. `us-west1`) |
 | `domain_name` | **Yes** | - | Base DNS domain name for external endpoints (e.g. `example.com`) |
-| `environment` | **Yes** | - | Sub-environment descriptor for Spanner database keys (e.g. `dev`) |
+| `environment` | **Yes** | - | Sub-environment descriptor for resource naming and database keys (e.g. `dev`) |
 | `iap_client_id` | **Yes** | - | Google OAuth Client ID for identity verification |
 | `iap_client_secret`| **Yes** | - | Google OAuth Client Secret for identity verification |
 | `jwt_secret` | **Yes** | - | Secret key used by ESS backend to sign session cookies |
@@ -654,8 +745,23 @@ Supply these parameters in your Cluster Toolkit overrides file (`xmanager-cloud-
 | `task_signature_ttl_seconds` | No | `86400` | Validity duration of task signature tokens |
 | `pause_scheduling_enabled` | No | `true` | Enables the global workload scheduling pause feature across the Admin Panel, Health Service, Actuator, and ESS |
 | `log_monitor_deployment_enabled` | No | `true` | Provisions the Log Monitor GKE Deployment |
-| `health_scheduling_resume_batch_size` | No | `100` | Number of paused tasks replayed per batch from Spanner during unpause resumption |
+| `health_scheduling_resume_batch_size` | No | `100` | Number of paused tasks replayed per batch from the database (Cloud Spanner or PostgreSQL) during unpause resumption |
 | `health_scheduling_resume_max_backlog` | No | `500` | Maximum unprocessed tasks in `xmc-tasks-stream` before resumption worker pauses replay |
 | `use_redis_queue` | No | `true` | Uses Memorystore Redis for internal queues when true |
 | `deploy_redis` | No | `true` | Provisions Memorystore Redis instance when true |
 | `redis_region` | No | - | Memorystore Redis region (defaults to region above) |
+| `database_backend` | No | `"spanner"` | Primary database backend (`"spanner"` or `"postgres"`; Helm: `database.backend`) |
+| `postgres_host` | Conditional | `""` | Strictly-BYO PostgreSQL 16+ hostname or IP reachable from GKE (required when `database_backend: "postgres"`; Helm: `database.postgres.host`) |
+| `postgres_port` | No | `5432` | PostgreSQL server port (Helm: `database.postgres.port`) |
+| `postgres_user` | Conditional | `""` | PostgreSQL role name (required when `database_backend: "postgres"`; Helm: `database.postgres.user`) |
+| `postgres_password` | Conditional | `""` | PostgreSQL password rendered into chart-managed `Secret/postgres-secret` (mutually exclusive with `postgres_existing_secret`; Helm: `database.postgres.password`) |
+| `postgres_existing_secret` | Conditional | `""` | Pre-existing Kubernetes Secret in the release namespace holding the PostgreSQL password (mutually exclusive with `postgres_password`; Helm: `database.postgres.existingSecret`) |
+| `postgres_existing_secret_password_key` | No | `"postgres-password"` | Key inside `postgres_existing_secret` holding the PostgreSQL password (Helm: `database.postgres.existingSecretPasswordKey`) |
+| `postgres_ess_database` | Conditional | `""` | Pre-created PostgreSQL logical database name for ESS (required when `database_backend: "postgres"`; Helm: `database.postgres.essDatabase`) |
+| `postgres_xid_database` | Conditional | `""` | Pre-created PostgreSQL logical database name for XID (required when `database_backend: "postgres"`; Helm: `database.postgres.xidDatabase`) |
+| `postgres_ssl_mode` | No | `""` (chart: `"verify-full"`) | libpq `sslmode` (`"verify-full"`, `"verify-ca"`, `"require"`, `"prefer"`, `"allow"`, `"disable"`; Helm: `database.postgres.sslMode`) |
+| `postgres_ca_cert_configmap` | No | `""` | Pre-existing ConfigMap in the release namespace containing a custom PostgreSQL PEM CA bundle mounted at `/etc/postgres-ca/ca.crt` via `PGSSLROOTCERT` (Helm: `database.postgres.caCertConfigMap`) |
+| `postgres_ca_cert_key` | No | `"ca.crt"` | Key inside `postgres_ca_cert_configmap` holding the PEM CA bundle (Helm: `database.postgres.caCertKey`) |
+| `postgres_max_conns` | No | `0` | Per-pool `POSTGRES_MAX_CONNS` cap (`0` uses `pgxpool` default `max(4, runtime.NumCPU())`; Helm: `database.postgres.maxConns`) |
+| `run_postgres_migrations` | No | `true` | Runs the `postgres-migrations-r<revision>` Helm Job for `xid` and `ess` during install/upgrade (Helm: `database.postgres.runMigrations`) |
+| `postgres_migrator_image` | No | `"$(vars.image_registry)/postgres-migrator-$(vars.environment):$(vars.image_tag)"` | Container image for `postgres-migrations-r<revision>` (Cluster Toolkit auto-wires from `image_registry`; Helm: `postgres_migrator_custom_image`, which must be overridden on direct Helm installs) |

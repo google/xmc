@@ -79,10 +79,13 @@ python3 tools/dev_env/dev_env.py gke-upgrade --only check
 ```
 
 ### Step 2: Check for Pending Database Migrations
-Verify if there are any pending Spanner database migrations:
+Verify if there are any pending database migrations:
 ```bash
 python3 tools/dev_env/dev_env.py gke-upgrade --only migrate
 ```
+
+> [!NOTE]
+> **PostgreSQL Backend (`database_backend: "postgres"`)**: Set `database_backend: "postgres"` directly in the deployment YAML (do not rely on `DB_BACKEND=postgres` alone: `gke-upgrade --only migrate` reads `DB_BACKEND`, but `gcluster create` compiles the deployment YAML without forwarding `DB_BACKEND`, so exporting only the env var skips Spanner migration checks while `app` still deploys the YAML's backend, default `"spanner"`). With `database_backend: "postgres"` in the deployment YAML, `dev_env.py gke-upgrade --only migrate` skips the Spanner migration check and exits `0` (currently logging `"No pending migrations found. Databases are up to date."`, even when `run_postgres_migrations: false`); PostgreSQL schema migrations run automatically in-cluster via the `postgres-migrations-r<rev>` Helm `Job` during the `app` step when `run_postgres_migrations: true` (default).
 
 > [!IMPORTANT]
 > **Migration Decision**:

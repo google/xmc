@@ -36,7 +36,8 @@ Four nested concepts carry almost all of XMC's behaviour. They are defined preci
 
 One more resource sits beside the chain rather than inside it: an **Artifact** (`aid`) is a named
 output or reference attached to an experiment or work unit — a checkpoint path, a dataset URI, a
-link to an external system. It is pure Spanner CRUD and never reaches the cluster.
+link to an external system. It is pure database CRUD (Cloud Spanner or PostgreSQL) and never
+reaches the cluster.
 
 ```mermaid
 graph LR
@@ -78,7 +79,7 @@ graph TD
     end
 
     subgraph Data["Data Stores"]
-        SP[("Cloud Spanner")]
+        SP[("Cloud Spanner (default)<br/>or BYO PostgreSQL")]
         RD[("Redis")]
         CH[("ClickHouse")]
         RP[("Redpanda / Kafka")]
@@ -101,13 +102,13 @@ graph TD
     CP --> CH
 ```
 
-Spanner and Redis are drawn bidirectionally on purpose: the control and execution planes both read
-and write each of them. ESS writes experiment state and reads it back on every request; the
-Actuator consumes from the Redis stream and writes operation results to Spanner; the Reconciler
-writes execution updates and reads what it needs to convert them. The one-way arrows are the paths
-that genuinely only flow one direction — the Ingestion Gateway produces to Redpanda without
-consuming, ClickHouse consumes from Redpanda without producing, and the Log Monitor writes status
-messages to Spanner without reading them back.
+The primary database (Cloud Spanner or PostgreSQL) and Redis are drawn bidirectionally on purpose:
+the control and execution planes both read and write each of them. ESS writes experiment state and
+reads it back on every request; the Actuator consumes from the Redis stream and writes operation
+results to the database; the Reconciler writes execution updates and reads what it needs to convert
+them. The one-way arrows are the paths that genuinely only flow one direction — the Ingestion
+Gateway produces to Redpanda without consuming, ClickHouse consumes from Redpanda without producing,
+and the Log Monitor writes status messages to the database without reading them back.
 
 The Gateway is the only externally reachable component. Everything else is cluster-internal and
 reached through Kubernetes `Service` objects. The routing table that maps external paths onto
@@ -137,8 +138,9 @@ API surface and own all authoritative state: experiments, work units, executions
 status messages; the allocation of experiment IDs and the authorization decisions attached to them;
 platform health; dashboard and chart definitions; and cluster capacity views.
 
-The control plane is stateless — all durable state lives in Cloud Spanner. ESS and XID scale
-horizontally behind HPAs, since XID is on the critical path of every ESS mutation.
+The control plane is stateless — all durable state lives in Cloud Spanner (default) or
+Strictly-BYO PostgreSQL. ESS and XID scale horizontally behind HPAs, since XID is on the critical
+path of every ESS mutation.
 
 **Reference:** [Component Reference §2](components.md#2-control-plane).
 
@@ -148,8 +150,8 @@ The **Actuator** and the **Reconciler**, and the split between them is the point
 the only component that *writes* workload resources to the cluster: it consumes actuation tasks
 from a Redis stream and creates, deletes, restarts, or re-prioritises `JobSet` resources. The
 Reconciler is the only component that *derives state* from them, watching `JobSet`, Kueue
-`Workload`, and `ClusterQueue` resources and batching the results into Spanner. Neither talks to
-the other directly — they meet in Spanner and in the Kubernetes API.
+`Workload`, and `ClusterQueue` resources and batching the results into the database. Neither talks
+to the other directly — they meet in the database and in the Kubernetes API.
 
 Scheduling itself is delegated to third-party controllers: **Kueue** admits workloads against
 `ClusterQueue` quota, and the **JobSet controller** expands a JobSet into Jobs and Pods.
@@ -160,8 +162,8 @@ Scheduling itself is delegated to third-party controllers: **Kueue** admits work
 
 The **Ingestion Gateway** receives metric batches from training jobs over HTTP and publishes them
 to the metrics message bus; it runs in GKE. The **Log Monitor** pulls filtered workload log entries
-from a Pub/Sub subscription, parses them into structured status messages, and writes them to
-Spanner; it runs as a GKE `Deployment`.
+from a Pub/Sub subscription, parses them into structured status messages, and writes them to the
+database; it runs as a GKE `Deployment`.
 
 Metrics never transit the control plane: the SDK writes straight to the Ingestion Gateway, and
 ClickHouse consumes from the bus on its own. See
@@ -174,7 +176,7 @@ ClickHouse consumes from the bus on its own. See
 The **Component Manager Service (CMS)**, hosted inside the ESS gRPC server, is the control plane
 for reusable platform components: registration, dependency DAG validation, snapshot resolution, and
 lifecycle intents. **XMC Bridge** reconciles `Component.xmc.dev/v1alpha1` custom resources against
-it, bridging GitOps manifests and the Spanner catalog. **Component Linter** is a standalone CLI that
+it, bridging GitOps manifests and the database-backed catalog. **Component Linter** is a standalone CLI that
 statically validates component manifests in CI, before they reach a cluster.
 
 **Reference:** [Components Subsystem README](../../pkg/components/README.md),
@@ -220,7 +222,7 @@ graph TD
     end
 
     subgraph Stores["Data Stores"]
-        SPAN[("Cloud Spanner<br/>ESS db + XID db")]
+        SPAN[("Cloud Spanner (default)<br/>or BYO PostgreSQL<br/>ESS db + XID db")]
         REDIS[("Redis<br/>task stream + sessions")]
         RP[("Redpanda / Kafka")]
         CHDB[("ClickHouse")]
@@ -276,8 +278,8 @@ Almost every behaviour in XMC is one of two loops:
    immediately, and hands actuation to the Actuator through Redis. The Actuator makes the cluster
    match the intent and marks the operation done.
 2. **Observation loop (read path)** — the Reconciler watches cluster resources, converts what it
-   sees into work unit execution updates, batches them, and writes them to Spanner. Clients read
-   that state back through ESS.
+   sees into work unit execution updates, batches them, and writes them to the database. Clients
+   read that state back through ESS.
 
 The loops are decoupled: neither blocks on the other, and both are individually retryable. This
 is why `CreateWorkUnit` can return before a single pod exists, and why killing the Actuator does
@@ -309,8 +311,8 @@ their sub-paths before the ESS catch-all sees them. Full routing, TLS, and IAM d
 
 | Store | Role | Written by | Read by |
 | :--- | :--- | :--- | :--- |
-| **Cloud Spanner** (ESS database) | Source of truth for experiments, work units, executions, operations, artifacts, status messages, dashboards, components, global scheduling pause state (`PauseSchedulingState`), and buffered paused tasks (`PausedTasks`). | ESS, Actuator, Reconciler, Log Monitor, Dashboard Service, Health Service | ESS, Actuator, Health Service, ROD, Dashboard Service |
-| **Cloud Spanner** (XID database) | Experiment ID allocation and authorization records. | XID Service | XID Service, Health Service |
+| **Cloud Spanner (default) or BYO PostgreSQL 16+** (ESS database) | Source of truth for experiments, work units, executions, operations, artifacts, status messages, dashboards, components, global scheduling pause state (`PauseSchedulingState`), and buffered paused tasks (`PausedTasks`). | ESS, Actuator, Reconciler, Log Monitor, Dashboard Service, Health Service | ESS, Actuator, Health Service, ROD, Dashboard Service |
+| **Cloud Spanner (default) or BYO PostgreSQL 16+** (XID database) | Experiment ID allocation and authorization records. | XID Service | XID Service, Health Service |
 | **Redis** (Memorystore or in-cluster) | Actuation task stream (`xmc-tasks-stream`), dead-letter stream (`xmc-dlq-stream`), pause broadcast stream (`xmc-pause-stream`), resumption trigger stream (`xmc-scheduling-resume-stream`), study reconcile tick stream (`xmc-study-reconcile-stream`), its dead-letter stream (`xmc-study-reconcile-dlq-stream`), and delayed tick ZSET/payload/dedup keys (`delayed:<stream>:zset`, `delayed:<stream>:payload:<dedupKey>`, `delayed:<stream>:dedup:<dedupKey>`), OAuth2 session cache. | ESS, Actuator, Health Service, Study Controller | Actuator, ESS, Health Service, Study Controller |
 | **Redpanda / Kafka** | Durable buffer for the metrics firehose (topic `xmc-metrics`). Cloud Pub/Sub is a supported alternative backend, chosen with the Ingestion Gateway's `-message_bus` flag. | Ingestion Gateway | ClickHouse |
 | **ClickHouse** | Analytical store for time-series metrics (`xmc_metrics` table). | ClickHouse Kafka engine + materialized view | Dashboard Service |
@@ -319,7 +321,10 @@ their sub-paths before the ESS catch-all sees them. Full routing, TLS, and IAM d
 
 Redpanda and ClickHouse are **bring-your-own** infrastructure in XMC v2 — they are deployed as
 Helm addons ([`deploy/addons/metrics`](../../deploy/addons/metrics)) rather than bundled into the
-product chart.
+product chart. When `database.backend: "postgres"` is selected instead of Cloud Spanner, the
+PostgreSQL 16+ server is likewise **Strictly-BYO** infrastructure managed outside the Helm chart
+and Cluster Toolkit blueprint (see
+[Strictly-BYO PostgreSQL Setup & Operations (GKE)](../../INSTALL.md#strictly-byo-postgresql-setup--operations-gke)).
 
 ---
 
@@ -367,7 +372,7 @@ The `xid` / `wid` / `eid` triple is stamped onto every Kubernetes object XMC cre
 (`xmc.google.com/experiment-id`, `xmc.google.com/work-unit-id`, `xmc.google.com/execution-id`) and
 injected into containers as environment variables (`XMC_EXPERIMENT_ID`, `XMC_WORK_UNIT_ID`,
 `XMC_EXECUTION_ID`, and others). This is what lets the Reconciler map an arbitrary cluster event
-back to a row in Spanner, and what lets the `xmc` SDK tag metrics without configuration.
+back to a database row, and what lets the `xmc` SDK tag metrics without configuration.
 
 These are reserved system keys: user-supplied labels, annotations, and environment variables can
 never overwrite them. The full table is in
