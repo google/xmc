@@ -305,14 +305,21 @@ For example, `maxConns: 5` caps 27 pools at `<= 135` connections, leaving headro
 
 - **Automated Helm Job (`runMigrations: true`, default)**: Renders `batch/v1` Job `postgres-migrations-r<revision>`, running `--command=up --connect_timeout=90s` sequentially for `xid` (`initContainers`) and `ess` (`containers`).
 - **Manual Helm flags**: When running `helm upgrade --install` directly against PostgreSQL, pass `--wait --wait-for-jobs --timeout 10m` so Helm waits for `postgres-migrations-r<revision>` to complete (matching Cluster Toolkit's `wait: true`, `wait_for_jobs: true`, and `timeout: 600`).
-- **Out-of-band DDL**: Set `run_postgres_migrations: false` (`database.postgres.runMigrations: false`) and run the migrator CLI directly before upgrading workloads:
+- **Out-of-band DDL**: Set `run_postgres_migrations: false` (`database.postgres.runMigrations: false`) and run the migrator CLI directly before upgrading workloads (pass credentials via `POSTGRES_PASSWORD_FILE` or `PGPASSFILE` rather than embedding a password in `--postgres_dsn` CLI arguments, which would expose it in process listings, shell history, and Bazel logs; set `PGSSLROOTCERT` as well if using a custom CA bundle):
   ```bash
+  export DB_BACKEND=postgres \
+    POSTGRES_HOST="<HOST>" \
+    POSTGRES_PORT="5432" \
+    POSTGRES_USER="<USER>" \
+    POSTGRES_PASSWORD_FILE="/path/to/migration-password" \
+    POSTGRES_XID_DATABASE="<XID_DB>" \
+    POSTGRES_ESS_DATABASE="<ESS_DB>" \
+    POSTGRES_SSLMODE="verify-full"
+
   bazel run //internal/storage/postgres/migrations:migrations -- \
-    --postgres_dsn="postgres://<USER>:<PASSWORD>@<HOST>:5432/<XID_DB>?sslmode=verify-full" \
     --migrations_dir=xid --command=up
 
   bazel run //internal/storage/postgres/migrations:migrations -- \
-    --postgres_dsn="postgres://<USER>:<PASSWORD>@<HOST>:5432/<ESS_DB>?sslmode=verify-full" \
     --migrations_dir=ess --command=up
   ```
 
