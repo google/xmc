@@ -589,6 +589,46 @@ Read-only volumeMount exposing the projected custom PostgreSQL CA bundle at /etc
 {{- end -}}
 
 {{/*
+Returns "true" when VerticalPodAutoscaler resources should be rendered (vpa.enabled is true or
+unset/null/non-map), and "false" when explicitly disabled.
+*/}}
+{{- define "xmanager-cloud.vpaEnabled" -}}
+{{- $vpa := ternary .Values.vpa (dict) (kindIs "map" .Values.vpa) -}}
+{{- $raw := true -}}
+{{- if and (hasKey $vpa "enabled") (not (kindIs "invalid" $vpa.enabled)) -}}
+{{- $raw = $vpa.enabled -}}
+{{- end -}}
+{{- if eq (include "xmanager-cloud.authFlagEnabled" $raw) "true" -}}true{{- else -}}false{{- end -}}
+{{- end -}}
+
+{{/*
+Returns "true" when gateway.enabled is true or unset/null/non-map, and "false" when explicitly
+disabled. Safely handles nil or scalar overrides of gateway.
+*/}}
+{{- define "xmanager-cloud.gatewayEnabled" -}}
+{{- $gw := ternary .Values.gateway (dict) (kindIs "map" .Values.gateway) -}}
+{{- $raw := true -}}
+{{- if and (hasKey $gw "enabled") (not (kindIs "invalid" $gw.enabled)) -}}
+{{- $raw = $gw.enabled -}}
+{{- end -}}
+{{- if eq (include "xmanager-cloud.authFlagEnabled" $raw) "true" -}}true{{- else -}}false{{- end -}}
+{{- end -}}
+
+{{/*
+Returns "true" when GKE-specific Gateway resources (such as HealthCheckPolicy) should be rendered
+(gateway.gke.enabled is true or unset/null/non-map), and "false" when explicitly disabled.
+*/}}
+{{- define "xmanager-cloud.gatewayGkeEnabled" -}}
+{{- $gw := ternary .Values.gateway (dict) (kindIs "map" .Values.gateway) -}}
+{{- $gke := ternary $gw.gke (dict) (kindIs "map" $gw.gke) -}}
+{{- $raw := true -}}
+{{- if and (hasKey $gke "enabled") (not (kindIs "invalid" $gke.enabled)) -}}
+{{- $raw = $gke.enabled -}}
+{{- end -}}
+{{- if eq (include "xmanager-cloud.authFlagEnabled" $raw) "true" -}}true{{- else -}}false{{- end -}}
+{{- end -}}
+
+{{/*
 Trimmed certs.type value (empty string when certs or certs.type is unset, null, or non-map).
 */}}
 {{- define "xmanager-cloud.certsType" -}}
@@ -615,17 +655,6 @@ certs.validator.existingSecret when non-empty, otherwise the chart-managed "vali
 */}}
 {{- define "xmanager-cloud.validatorSecretName" -}}
 {{- include "xmanager-cloud.validatorExistingSecret" . | default "validation-secret" -}}
-{{- end -}}
-
-{{/*
-Reports whether the Gateway is enabled (gateway.enabled is truthy per authFlagEnabled).
-Nil-safe and avoids `default true` so explicit false or string "false" stays false.
-*/}}
-{{- define "xmanager-cloud.gatewayEnabled" -}}
-{{- $gw := ternary .Values.gateway (dict) (kindIs "map" .Values.gateway) -}}
-{{- if and (hasKey $gw "enabled") (not (kindIs "invalid" $gw.enabled)) -}}
-{{- include "xmanager-cloud.authFlagEnabled" $gw.enabled -}}
-{{- end -}}
 {{- end -}}
 
 {{/*
@@ -657,7 +686,7 @@ Reports whether Gateway-managed TLS certificate templates are active: gateway.en
 gateway.certMap is empty. Nil-safe and avoids `default true` so explicit false stays false.
 */}}
 {{- define "xmanager-cloud.gatewayCertsEnabled" -}}
-{{- if and (include "xmanager-cloud.gatewayEnabled" .) (eq (include "xmanager-cloud.gatewayCertMap" .) "") -}}true{{- end -}}
+{{- if and (eq (include "xmanager-cloud.gatewayEnabled" .) "true") (eq (include "xmanager-cloud.gatewayCertMap" .) "") -}}true{{- end -}}
 {{- end -}}
 
 {{/*

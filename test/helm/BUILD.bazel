@@ -382,6 +382,22 @@ py_test(
 )
 
 py_test(
+    name = "gke_crd_gating_test",
+    srcs = ["gke_crd_gating_test.py"],
+    data = ["//deploy/helm:chart"],
+    imports = [
+        ".",
+        "../..",
+    ],
+    main = "gke_crd_gating_test.py",
+    tags = [
+        "local",
+        "manual",
+    ],
+    deps = [":chart_test_lib"],
+)
+
+py_test(
     name = "certs_config_test",
     srcs = ["certs_config_test.py"],
     data = ["//deploy/helm:chart"],

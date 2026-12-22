@@ -13,7 +13,7 @@
 # limitations under the License.
 
 {{- include "xmanager-cloud.validateCertsConfig" . }}
-{{- if include "xmanager-cloud.gatewayEnabled" . }}
+{{- if eq (include "xmanager-cloud.gatewayEnabled" .) "true" }}
 {{- $gatewayCertMap := include "xmanager-cloud.gatewayCertMap" . }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway

@@ -267,6 +267,24 @@ helm upgrade --install xmc deploy/helm \
 
 Production installations typically deploy via HPC Cluster Toolkit blueprints (`deploy/ctk_v2/`) which render values dynamically from `xmanager-cloud-deployment.yaml`.
 
+### Non-GKE Kubernetes Deployments (EKS, AKS, Vanilla K8s, KinD)
+
+GKE-specific networking (`networking.gke.io/v1 HealthCheckPolicy`) and `VerticalPodAutoscaler` (`autoscaling.k8s.io/v1`) resources are enabled by default for backward compatibility with GKE deployments and can be disabled via Helm values on clusters that do not install those CRDs:
+
+```yaml
+vpa:
+  enabled: false        # Omit actuator-vpa and reconciler-vpa (autoscaling.k8s.io/v1)
+
+gateway:
+  enabled: true         # Set to false to omit Gateway, HTTPRoutes, and HealthCheckPolicy altogether
+  gke:
+    enabled: false      # Omit GKE-only networking.gke.io/v1 HealthCheckPolicy
+  staticIp: ""          # Clear staticIp when using a non-GKE Gateway API implementation
+```
+
+- Set `gateway.enabled: false` and `vpa.enabled: false` when managing ingress externally (for example, via an existing `Ingress` controller or port-forwarding) so the chart emits no `cloud.google.com/*`, `networking.gke.io/*`, or `autoscaling.k8s.io/*` CRDs.
+- When keeping Kubernetes Gateway API enabled (`gateway.enabled: true`) on a non-GKE cluster, set `gateway.gke.enabled: false`, override `gateway.className` for your controller, and set `gateway.staticIp: ""` to avoid rendering a GKE `NamedAddress` entry.
+
 ### PostgreSQL Credentials, Rollouts & Pool Sizing
 
 When `database.backend: "postgres"` and `database.experimentalPostgres: true` are set:
