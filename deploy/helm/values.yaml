@@ -151,11 +151,27 @@ gcpServiceAccount: "YOUR_GCP_SERVICE_ACCOUNT_EMAIL"
 managedXprofGcsBucket: ""
 
 certs:
+  # Gateway TLS certificate mode when gateway.enabled is true and gateway.certMap is empty:
+  # - "gts" (default): Google Trust Services ACME via cert-manager (requires gts.keyId and gts.hmacKey).
+  # - "letsencrypt": Let's Encrypt ACME via cert-manager.
+  # - "self-signed": Self-signed certificate via cert-manager.
+  # - "existing": Bring-your-own pre-existing kubernetes.io/tls Secret named by gateway.sslCertificateName
+  #   (skips cert-manager Certificate/Issuer templates and xmc-bootstrap-tls).
   type: "gts"
   email: "YOUR_EMAIL_FOR_CERTS"
   gts:
     keyId: "YOUR_GTS_KEY_ID"
     hmacKey: "YOUR_GTS_HMAC_KEY"
+  validator:
+    # Name of a pre-existing Secret in the release namespace holding the RSA signing/verification key pair
+    # for ess (tls.key) and actuator (tls.crt). When non-empty, skips rendering cert-manager validator-ca
+    # (and self-signed-issuer unless certs.type is "self-signed" with Gateway certs active).
+    # Contract: tls.key MUST be a >=2048-bit RSA private key in PKCS#8 PEM format
+    # (-----BEGIN PRIVATE KEY-----; internal/security/keyreloader parses strictly with
+    # x509.ParsePKCS8PrivateKey, NOT PKCS#1, and Tink RS256 enforces a 2048-bit RSA floor)
+    # and tls.crt MUST be a valid, currently active X.509 certificate PEM for the matching RSA public key.
+    # Both ess and actuator load keys eagerly at startup and hot-reload rotated Secret files natively.
+    existingSecret: ""
 
 experimentStateServer:
   iap:

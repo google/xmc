@@ -627,3 +627,79 @@ Returns "true" when GKE-specific Gateway resources (such as HealthCheckPolicy) s
 {{- end -}}
 {{- if eq (include "xmanager-cloud.authFlagEnabled" $raw) "true" -}}true{{- else -}}false{{- end -}}
 {{- end -}}
+
+{{/*
+Trimmed certs.type value (empty string when certs or certs.type is unset, null, or non-map).
+*/}}
+{{- define "xmanager-cloud.certsType" -}}
+{{- $certs := ternary .Values.certs (dict) (kindIs "map" .Values.certs) -}}
+{{- if and (hasKey $certs "type") (not (kindIs "invalid" $certs.type)) -}}
+{{- toString $certs.type | trim -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Trimmed certs.validator.existingSecret value (empty string when unset, null, whitespace, or non-map).
+*/}}
+{{- define "xmanager-cloud.validatorExistingSecret" -}}
+{{- $certs := ternary .Values.certs (dict) (kindIs "map" .Values.certs) -}}
+{{- $validator := ternary $certs.validator (dict) (and (hasKey $certs "validator") (kindIs "map" $certs.validator)) -}}
+{{- if and (hasKey $validator "existingSecret") (not (kindIs "invalid" $validator.existingSecret)) -}}
+{{- toString $validator.existingSecret | trim -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Kubernetes Secret name holding the ESS/actuator task signing and verification key pair:
+certs.validator.existingSecret when non-empty, otherwise the chart-managed "validation-secret".
+*/}}
+{{- define "xmanager-cloud.validatorSecretName" -}}
+{{- include "xmanager-cloud.validatorExistingSecret" . | default "validation-secret" -}}
+{{- end -}}
+
+{{/*
+Trimmed gateway.certMap value (empty string when gateway or gateway.certMap is unset, null,
+whitespace-only, or non-map).
+*/}}
+{{- define "xmanager-cloud.gatewayCertMap" -}}
+{{- $gw := ternary .Values.gateway (dict) (kindIs "map" .Values.gateway) -}}
+{{- if and (hasKey $gw "certMap") (not (kindIs "invalid" $gw.certMap)) -}}
+{{- toString $gw.certMap | trim -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Trimmed gateway.sslCertificateName value, defaulting to "xmc-grpc-tls" when unset, null,
+whitespace-only, or when gateway is not a map.
+*/}}
+{{- define "xmanager-cloud.gatewaySslCertificateName" -}}
+{{- $gw := ternary .Values.gateway (dict) (kindIs "map" .Values.gateway) -}}
+{{- $name := "" -}}
+{{- if and (hasKey $gw "sslCertificateName") (not (kindIs "invalid" $gw.sslCertificateName)) -}}
+{{- $name = toString $gw.sslCertificateName | trim -}}
+{{- end -}}
+{{- default "xmc-grpc-tls" $name -}}
+{{- end -}}
+
+{{/*
+Reports whether Gateway-managed TLS certificate templates are active: gateway.enabled is true and
+gateway.certMap is empty. Nil-safe and avoids `default true` so explicit false stays false.
+*/}}
+{{- define "xmanager-cloud.gatewayCertsEnabled" -}}
+{{- if and (eq (include "xmanager-cloud.gatewayEnabled" .) "true") (eq (include "xmanager-cloud.gatewayCertMap" .) "") -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Validates certs.type when Gateway-managed TLS certificates are active (gateway.enabled is true and
+gateway.certMap is empty). Fails closed unless certs.type is one of "gts", "letsencrypt",
+"self-signed", or "existing". Scoped to gatewayCertsEnabled so clearing certs.type when the Gateway
+is disabled or using Certificate Manager (gateway.certMap) is permitted.
+*/}}
+{{- define "xmanager-cloud.validateCertsConfig" -}}
+{{- if include "xmanager-cloud.gatewayCertsEnabled" . -}}
+{{- $certsType := include "xmanager-cloud.certsType" . -}}
+{{- if not (has $certsType (list "gts" "letsencrypt" "self-signed" "existing")) -}}
+{{- fail (printf `invalid certs.type %q: must be one of "gts", "letsencrypt", "self-signed", or "existing" when gateway.enabled is true and gateway.certMap is empty` $certsType) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

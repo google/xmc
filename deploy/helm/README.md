@@ -325,3 +325,70 @@ When ClickHouse CSI mode is inactive (`secrets.csi.enabled: false` or `secrets.c
   - **Migrating an existing release in place**: `templates/metrics/clickhouse-secret.yaml` does not carry `helm.sh/resource-policy: keep`, so switching an existing release from chart-managed `clickhouse-secret` to `metrics.clickhouse.existingSecret` using the same Secret name causes `helm upgrade` to prune the previously chart-managed Secret (running `dashboard-service` pods keep serving via `pingActive` fallback, but new or restarted pods fail `/readyz` until the Secret exists again). Either point `metrics.clickhouse.existingSecret` (and `components.clickhouse.parameters.secretName` in `xmc-profile`) at a **new** Secret name, or ensure an external reconciler (such as ESO or Vault) recreates and re-syncs the Secret immediately after `helm upgrade`.
 - **Zero-restart credential rotation**: Unlike PostgreSQL (`secretKeyRef` environment variables), `dashboard-service` reads the ClickHouse Secret dynamically via the Kubernetes API on its `/readyz` probe (`OptionsFingerprint`) and hot-swaps connections with fail-safe fallback. ClickHouse Secret rotations—both chart-managed and `existingSecret`—are picked up automatically without pod restarts.
 - **GCP Secret Manager CSI**: When both `secrets.csi.enabled: true` and `secrets.csi.clickhousePasswordSecretName` are set, the password is mounted via CSI (`/etc/gcp-secrets/clickhouse-password`) and both `metrics.clickhouse.existingSecret` and `metrics.clickhouse.password` are ignored.
+
+---
+
+## Certificates, BYO TLS & Zero-`cert-manager` Deployments
+
+By default, the chart uses `cert-manager` (`certs.type: "gts"` and `certs.validator.existingSecret: ""`) to provision Gateway TLS certificates and the internal `validation-secret` RSA key pair. Clusters without `cert-manager` CRDs — or environments managing TLS certificates externally (for example via Vault, External Secrets Operator, or an upstream ingress/LB) — can disable all `cert-manager.io/v1` resources using the two settings below.
+
+### Gateway TLS (`certs.type`)
+
+When `gateway.enabled: true` and `gateway.certMap: ""`, `certs.type` must be one of:
+
+- `"gts"` (default): Google Trust Services ACME via `cert-manager` (renders `gts-prod-issuer`, `gts-eab-secret`, `experiment-state-server-cert`, and `xmc-bootstrap-tls`).
+- `"letsencrypt"`: Let's Encrypt ACME via `cert-manager` (renders `letsencrypt-prod-issuer`, `experiment-state-server-cert`, and `xmc-bootstrap-tls`).
+- `"self-signed"`: Self-signed certificate via `cert-manager` (renders `self-signed-issuer`, `experiment-state-server-cert`, and `xmc-bootstrap-tls`).
+- `"existing"`: Bring-your-own TLS Secret. Expects a pre-existing `kubernetes.io/tls` Secret named by `gateway.sslCertificateName` (default `"xmc-grpc-tls"`) in the release namespace **before** running `helm upgrade --install`. Skips all `cert-manager` Gateway templates and `xmc-bootstrap-tls`, attaching only `gateway.sslCertificateName` as the Gateway's single `certificateRef`.
+  - **Required SANs**: The certificate in `gateway.sslCertificateName` must cover all three configured hostnames — `uiHostname`, `apiHostname`, and `grpcHostname` (matching [`templates/certs/ess-grpc-cert.yaml`](templates/certs/ess-grpc-cert.yaml)) — or a matching wildcard; otherwise API/gRPC traffic through the Gateway fails TLS verification.
+  - **Migrating an existing release off `cert-manager`**: Switching an existing release to `certs.type: "existing"` (reusing `xmc-grpc-tls`) or `certs.validator.existingSecret: "validation-secret"` deletes `Certificate/experiment-state-server-cert` and `Certificate/validator-ca`. On clusters running `cert-manager` with `--enable-certificate-owner-ref=true`, Kubernetes garbage-collects the backing `Secret` when the `Certificate` is deleted. Use a distinct Secret name or strip `metadata.ownerReferences` from the Secret before upgrading.
+  - **Orphaned `xmc-bootstrap-tls`**: Because [`templates/ess/bootstrap-tls.yaml`](templates/ess/bootstrap-tls.yaml) carries `"helm.sh/resource-policy": keep`, migrating an existing release to `certs.type: "existing"` detaches `xmc-bootstrap-tls` from the `Gateway` while leaving the old Secret (and its self-signed private key) in the namespace until deleted manually (for example, `kubectl delete secret xmc-bootstrap-tls -n xmc`).
+
+When `gateway.enabled: false` or `gateway.certMap` is non-empty, all Gateway certificate templates (and `xmc-bootstrap-tls`) are omitted and `certs.type` validation is inactive.
+
+> **GKE HTTP-01 caveat:** The `gts` and `letsencrypt` ACME issuers use `http01.gatewayHTTPRoute` solvers attached to the XMC `Gateway` and rely on `xmc-bootstrap-tls` so GKE Gateway listeners come up before ACME issuance completes. Under `certs.type: "existing"`, `xmc-bootstrap-tls` is omitted because your pre-existing `gateway.sslCertificateName` Secret must already be valid and present in the release namespace.
+
+### External Task Signing / Verification Secret (`certs.validator.existingSecret`)
+
+`ess` signs work-unit payloads using `/etc/signing-key/tls.key` and `actuator` verifies them using `/etc/verification-key/tls.crt`. To supply this key pair externally without `cert-manager`:
+
+1. Generate an **RSA PKCS#8** private key (`>= 2048`-bit, `-----BEGIN PRIVATE KEY-----`) and matching X.509 certificate, create a `kubernetes.io/tls` Secret in the release namespace, and remove the local key material from disk:
+
+   ```bash
+   (
+     umask 077
+     openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out tls.key
+     openssl req -new -x509 -key tls.key -out tls.crt -days 365 -subj "/CN=validator-ca"
+     kubectl create secret tls my-validation-secret \
+       --cert=tls.crt \
+       --key=tls.key \
+       -n xmc
+     rm -f tls.key tls.crt
+   )
+   ```
+
+   > **Important:** `tls.key` **must** be an RSA key of **at least 2048 bits** (enforced by Tink RS256) in PKCS#8 PEM encoding (`openssl genpkey`, producing `-----BEGIN PRIVATE KEY-----`), not legacy PKCS#1 (`-----BEGIN RSA PRIVATE KEY-----`), because [`internal/security/keyreloader/key_reloader.go`](../../internal/security/keyreloader/key_reloader.go) parses keys strictly with `x509.ParsePKCS8PrivateKey`. `tls.crt` must be a valid, currently active X.509 certificate matching that RSA key. Both `ess` and `actuator` load keys eagerly at startup (a missing or invalid Secret fails pod startup) and hot-reload rotated Secret files natively without pod restarts.
+   >
+   > **Rotation skew & restart caveat:** Because `ess` and `actuator` mount the same Secret, kubelet propagates Secret volume updates asynchronously across pods (~60–120s skew), and `VerifierReloader.recentKeys` in [`internal/security/keyreloader/key_reloader.go`](../../internal/security/keyreloader/key_reloader.go) is in-memory only and dropped on pod restart. Updating `tls.key` and `tls.crt` simultaneously in-place can therefore cause transient verification failures if `ess` reloads before `actuator` or if an `actuator` pod restarts during the propagation window.
+
+2. Configure Helm to mount the pre-existing Secret (this omits `validator-cert.yaml` and omits `issuer.yaml` unless `certs.type: "self-signed"` is active on the Gateway):
+
+   ```yaml
+   # Option A: External ingress/proxy (gateway disabled, zero cert-manager CRDs)
+   gateway:
+     enabled: false
+   certs:
+     validator:
+       existingSecret: "my-validation-secret"
+   ```
+
+   ```yaml
+   # Option B: Gateway enabled with BYO TLS Secret (zero cert-manager CRDs)
+   gateway:
+     enabled: true
+     sslCertificateName: "my-gateway-tls"
+   certs:
+     type: "existing"
+     validator:
+       existingSecret: "my-validation-secret"
+   ```
