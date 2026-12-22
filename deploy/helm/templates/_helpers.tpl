@@ -221,12 +221,57 @@ Returns "true" when dashboardServiceDeployment.enabled is truthy, safely handlin
 {{- end -}}
 
 {{/*
-Kubernetes Secret name holding the ClickHouse password when ClickHouse CSI mode is inactive.
+Trimmed metrics.clickhouse.existingSecret string (empty when unset, null, whitespace, or when
+metrics / metrics.clickhouse is null or non-map). Fails if metrics.clickhouse.existingSecret is a
+non-string, non-null YAML value (e.g. false, 0, {}, []).
+*/}}
+{{- define "xmanager-cloud.clickhouseExistingSecret" -}}
+{{- $metrics := ternary .Values.metrics (dict) (kindIs "map" .Values.metrics) -}}
+{{- $clickhouse := ternary $metrics.clickhouse (dict) (kindIs "map" $metrics.clickhouse) -}}
+{{- if and (hasKey $clickhouse "existingSecret") (not (kindIs "invalid" $clickhouse.existingSecret)) -}}
+{{- if not (kindIs "string" $clickhouse.existingSecret) -}}
+{{- fail (printf "metrics.clickhouse.existingSecret must be a string, got %T (%v)" $clickhouse.existingSecret $clickhouse.existingSecret) -}}
+{{- end -}}
+{{- trim $clickhouse.existingSecret -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Kubernetes Secret name holding the ClickHouse password when ClickHouse CSI mode is inactive:
+metrics.clickhouse.existingSecret when non-empty, otherwise metrics.clickhouse.secretName
+(defaulting to "clickhouse-secret").
 */}}
 {{- define "xmanager-cloud.clickhouseSecretName" -}}
+{{- $existing := include "xmanager-cloud.clickhouseExistingSecret" . -}}
+{{- if ne $existing "" -}}
+{{- $existing -}}
+{{- else -}}
 {{- $metrics := ternary .Values.metrics (dict) (kindIs "map" .Values.metrics) -}}
 {{- $clickhouse := ternary $metrics.clickhouse (dict) (kindIs "map" $metrics.clickhouse) -}}
 {{- (($clickhouse.secretName | default "") | toString | trim) | default "clickhouse-secret" -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Validates ClickHouse secret configuration when ClickHouse CSI mode is inactive:
+- Rejects setting both metrics.clickhouse.existingSecret and a non-empty metrics.clickhouse.password
+  (checked without trimming or Sprig default, so whitespace-only or "0" passwords also fail).
+*/}}
+{{- define "xmanager-cloud.validateClickhouseSecret" -}}
+{{- if ne (include "xmanager-cloud.clickhouseUsesCsi" .) "true" -}}
+{{- $existing := include "xmanager-cloud.clickhouseExistingSecret" . -}}
+{{- if ne $existing "" -}}
+{{- $metrics := ternary .Values.metrics (dict) (kindIs "map" .Values.metrics) -}}
+{{- $clickhouse := ternary $metrics.clickhouse (dict) (kindIs "map" $metrics.clickhouse) -}}
+{{- $password := "" -}}
+{{- if and (hasKey $clickhouse "password") (not (kindIs "invalid" $clickhouse.password)) -}}
+{{- $password = toString $clickhouse.password -}}
+{{- end -}}
+{{- if ne $password "" -}}
+{{- fail "metrics.clickhouse.existingSecret and metrics.clickhouse.password are mutually exclusive; unset one of them" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*

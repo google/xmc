@@ -129,6 +129,21 @@ py_test(
 )
 
 py_test(
+    name = "metrics_addon_values_test",
+    srcs = ["metrics_addon_values_test.py"],
+    data = [
+        "//deploy/addons/metrics:clickhouse/values.yaml",
+        "//deploy/addons/metrics:redpanda/values.yaml",
+    ],
+    imports = [
+        ".",
+        "../..",
+    ],
+    main = "metrics_addon_values_test.py",
+    deps = [":chart_test_lib"],
+)
+
+py_test(
     name = "workload_identity_binding_test",
     srcs = ["workload_identity_binding_test.py"],
     data = [

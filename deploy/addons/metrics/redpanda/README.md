@@ -47,16 +47,18 @@ helm repo add redpanda https://charts.redpanda.com
 helm repo update
 ```
 
-#### Option B: Mirror Charts to Artifact Registry (For Air-Gapped / Restricted Networks)
+#### Option B: Mirror Charts to an OCI Registry (For Air-Gapped / Restricted Networks)
 
 > [!CAUTION]
-> Restricted environments or air-gapped networks may block access to external Helm repositories (`dial tcp: lookup... no such host`). If you cannot access external Helm repositories directly, mirror the chart to Google Cloud Artifact Registry or your enterprise container registry from an internet-enabled environment.
+> Restricted environments or air-gapped networks may block access to external Helm repositories (`dial tcp: lookup... no such host`). If you cannot access external Helm repositories directly, mirror the chart to an OCI-compatible container registry (such as Google Cloud Artifact Registry, AWS ECR, Azure ACR, Harbor, or GHCR) from an internet-enabled environment.
 
-To pull and mirror the chart to your project's Artifact Registry:
+To pull and mirror the chart to an OCI registry (shown with Google Cloud Artifact Registry; substitute `helm registry login <REGISTRY_HOST>` and `oci://<REGISTRY_HOST>/<NAMESPACE>` for other registries):
 
 ```bash
-# 1. Authenticate Helm with Google Cloud Artifact Registry
+# 1. Authenticate Helm with your OCI registry (e.g., Google Cloud Artifact Registry)
 gcloud auth configure-docker us-central1-docker.pkg.dev
+# Or for a generic OCI registry (ECR, ACR, Harbor, GHCR):
+# helm registry login <REGISTRY_HOST>
 
 # 2. Pull chart (version 5.8.3 packages Redpanda v24.1.x application binary) and push to OCI registry
 helm pull redpanda/redpanda --version 5.8.3
@@ -68,7 +70,7 @@ helm push redpanda-5.8.3.tgz oci://us-central1-docker.pkg.dev/[PROJECT_ID]/[REPO
 Review and adjust `deploy/addons/metrics/redpanda/values.yaml` as needed for your cluster:
 - **`statefulset.replicas`**: Default is `1` for testing and benchmarking.
 - **`service.ports`**: Exposes Kafka (`9092`), Schema Registry (`8081`), PandaProxy (`8082`), and Admin (`9644`) ports.
-- **`storage`**: Requests a `10Gi` PersistentVolumeClaim using the `standard-rwo` GKE storage class.
+- **`storage`**: Requests a `10Gi` PersistentVolumeClaim using the cluster's default `StorageClass` (`standard-rwo` on GKE, `gp3`/`gp2` on EKS, `managed-csi` on AKS). Uncomment `storage.persistentVolume.storageClass` in `values.yaml` to pin a specific `StorageClass`. Existing GKE installs originally deployed with `standard-rwo` must keep `storageClass: standard-rwo` uncommented during in-place `helm upgrade` because `StatefulSet.spec.volumeClaimTemplates` is immutable; clusters without a default `StorageClass` will leave PVCs `Pending` until `storageClass` is set explicitly.
 - **`resources`**: Configured with `1` CPU core limit and `2Gi` memory limit.
 - **`nodeSelector`**: Targets `cloud.google.com/gke-nodepool: main-pool`. Comment this out if your cluster does not use a `main-pool` nodepool.
 

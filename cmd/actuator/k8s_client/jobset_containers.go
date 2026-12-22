@@ -53,7 +53,7 @@ func injectManagedXprofGCSEnvVarsToContainers(containers []corev1.Container, xpr
 	}
 }
 
-func (c *Client) buildInitContainersForJob(job *esspb.KubernetesJob) []corev1.Container {
+func (c *Client) buildInitContainersForJob(job *esspb.KubernetesJob, initArgsLists, sidecarArgsLists [][]string) []corev1.Container {
 	total := len(job.GetInitContainers()) + len(job.GetSidecars())
 	if total == 0 {
 		return nil
@@ -61,7 +61,11 @@ func (c *Client) buildInitContainersForJob(job *esspb.KubernetesJob) []corev1.Co
 	initContainers := make([]corev1.Container, 0, total)
 	for i, initContainer := range job.GetInitContainers() {
 		name := jobsetutil.InitContainerName(job, initContainer, i)
-		container := c.buildContainer(name, initContainer)
+		argsList := initContainer.GetArgsList()
+		if i < len(initArgsLists) {
+			argsList = initArgsLists[i]
+		}
+		container := c.buildContainer(name, initContainer, argsList)
 		if strings.EqualFold(initContainer.GetRestartPolicy(), "Always") {
 			restartPolicyAlways := corev1.ContainerRestartPolicyAlways
 			container.RestartPolicy = &restartPolicyAlways
@@ -71,17 +75,21 @@ func (c *Client) buildInitContainersForJob(job *esspb.KubernetesJob) []corev1.Co
 	restartPolicyAlways := corev1.ContainerRestartPolicyAlways
 	for i, sidecar := range job.GetSidecars() {
 		name := jobsetutil.SidecarContainerName(job, sidecar, i)
-		container := c.buildContainer(name, sidecar)
+		argsList := sidecar.GetArgsList()
+		if i < len(sidecarArgsLists) {
+			argsList = sidecarArgsLists[i]
+		}
+		container := c.buildContainer(name, sidecar, argsList)
 		container.RestartPolicy = &restartPolicyAlways
 		initContainers = append(initContainers, container)
 	}
 	return initContainers
 }
 
-func (c *Client) buildContainersForJob(job *esspb.KubernetesJob) []corev1.Container {
+func (c *Client) buildContainersForJob(job *esspb.KubernetesJob, primaryArgsList []string) []corev1.Container {
 	primaryName := jobsetutil.PrimaryContainerName(job)
 	return []corev1.Container{
-		c.buildContainer(primaryName, job.GetSpec()),
+		c.buildContainer(primaryName, job.GetSpec(), primaryArgsList),
 	}
 }
 
@@ -110,7 +118,7 @@ func buildContainerPorts(spec *esspb.ExecutableSpec) []corev1.ContainerPort {
 	return ports
 }
 
-func buildContainerArgs(spec *esspb.ExecutableSpec) []string {
+func buildContainerArgs(spec *esspb.ExecutableSpec, argsList []string) []string {
 	var args []string
 	specArgs := spec.GetArgs()
 	if len(specArgs) > 0 {
@@ -123,10 +131,10 @@ func buildContainerArgs(spec *esspb.ExecutableSpec) []string {
 			args = append(args, fmt.Sprintf("--%s=%s", k, specArgs[k]))
 		}
 	}
-	return append(args, spec.GetArgsList()...)
+	return append(args, argsList...)
 }
 
-func (c *Client) buildContainer(containerName string, spec *esspb.ExecutableSpec) corev1.Container {
+func (c *Client) buildContainer(containerName string, spec *esspb.ExecutableSpec, argsList []string) corev1.Container {
 	sc := defaultSecurityContext()
 	if c != nil && c.RuntimeConfig.AllowPrivilegedContainers && spec.GetPrivileged() {
 		sc.Privileged = ptr.To(true)
@@ -140,7 +148,7 @@ func (c *Client) buildContainer(containerName string, spec *esspb.ExecutableSpec
 		TerminationMessagePath:   "/dev/termination-log",
 		TerminationMessagePolicy: corev1.TerminationMessageReadFile,
 		Command:                  spec.GetCommand(),
-		Args:                     buildContainerArgs(spec),
+		Args:                     buildContainerArgs(spec, argsList),
 		Env:                      c.generateEnvVarsForSpec(spec),
 		Ports:                    buildContainerPorts(spec),
 		SecurityContext:          sc,

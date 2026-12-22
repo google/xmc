@@ -59,6 +59,7 @@ func newWithFactory(ctx context.Context, addr, audience string, factory tokenSou
 		addr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithPerRPCCredentials(creds),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(essMaxRecvMsgSize)),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create ESS gRPC client: %w", err)
@@ -66,12 +67,61 @@ func newWithFactory(ctx context.Context, addr, audience string, factory tokenSou
 	return &Client{conn: conn, ess: spb.NewExperimentStateServiceClient(conn)}, nil
 }
 
+const (
+	essMaxRecvMsgSize     = 32 << 20 // 32 MiB; accommodates full WorkUnit pages with JobSets/diagnostics.
+	listWorkUnitsPageSize = 100
+	listWorkUnitsOrderBy  = "work_unit_id"
+)
+
 // GetExperiment fetches the named experiment ("experiments/{xid}") from ESS.
 func (c *Client) GetExperiment(ctx context.Context, name string) (*spb.Experiment, error) {
 	if c == nil || c.ess == nil {
 		return nil, errors.New("ess client is not initialized")
 	}
 	return c.ess.GetExperiment(ctx, &spb.GetExperimentRequest{Name: name})
+}
+
+// ListWorkUnits lists all work units under experimentName ("experiments/{xid}"), paginating
+// deterministically by work_unit_id and rejecting repeating next_page_token cycles.
+func (c *Client) ListWorkUnits(ctx context.Context, experimentName string) ([]*spb.WorkUnit, error) {
+	if c == nil || c.ess == nil {
+		return nil, errors.New("ess client is not initialized")
+	}
+	var all []*spb.WorkUnit
+	var pageToken string
+	seenTokens := make(map[string]struct{})
+	for {
+		resp, err := c.ess.ListWorkUnits(ctx, &spb.ListWorkUnitsRequest{
+			Parent:    experimentName,
+			PageSize:  listWorkUnitsPageSize,
+			PageToken: pageToken,
+			OrderBy:   listWorkUnitsOrderBy,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list work units for %s: %w", experimentName, err)
+		}
+		all = append(all, resp.GetWorkUnits()...)
+		next := resp.GetNextPageToken()
+		if next == "" {
+			return all, nil
+		}
+		if _, seen := seenTokens[next]; seen {
+			return nil, fmt.Errorf("list work units for %s: repeating next_page_token %q", experimentName, next)
+		}
+		seenTokens[next] = struct{}{}
+		pageToken = next
+	}
+}
+
+// BatchCreateWorkUnits creates a batch of work units in ESS.
+func (c *Client) BatchCreateWorkUnits(ctx context.Context, req *spb.BatchCreateWorkUnitsRequest) (*spb.BatchCreateWorkUnitsResponse, error) {
+	if c == nil || c.ess == nil {
+		return nil, errors.New("ess client is not initialized")
+	}
+	if req == nil {
+		return nil, errors.New("batch create work units request must not be nil")
+	}
+	return c.ess.BatchCreateWorkUnits(ctx, req)
 }
 
 // Close closes the underlying gRPC connection.

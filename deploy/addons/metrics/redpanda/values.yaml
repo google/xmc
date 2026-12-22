@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# values.yaml - Configuration for Redpanda Helm Chart on GKE
+# values.yaml - Configuration for Redpanda Helm Chart
 # Used to support metrics system testing and Go Ingestion Gateway in XManager on Cloud (XMC).
 # Chart Reference: https://github.com/redpanda-data/redpanda-k8s-operator/tree/main/charts/redpanda
 
@@ -31,7 +31,12 @@ storage:
   persistentVolume:
     enabled: true
     size: 10Gi
-    storageClass: standard-rwo
+    # Leave unset for fresh installs to use the cluster's default StorageClass (e.g., standard-rwo
+    # on GKE, gp3/gp2 on EKS, managed-csi on AKS). Uncomment to pin a specific StorageClass:
+    # - Existing GKE installs deployed with standard-rwo MUST keep it uncommented during in-place
+    #   `helm upgrade` because StatefulSet.spec.volumeClaimTemplates is immutable.
+    # - Clusters without a default StorageClass leave PVCs Pending until set explicitly.
+    # storageClass: standard-rwo
 
 service:
   type: ClusterIP

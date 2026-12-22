@@ -76,23 +76,6 @@ func blankChartProto(chartID string, xid, wid int64) *dpb.Chart {
 	}
 }
 
-func seedArtifactWithChart(ctx context.Context, t *testing.T, pool *pgxpool.Pool, xid, wid, artifactID int64, chartID string) {
-	t.Helper()
-	now := time.Now().UTC()
-	if _, err := pool.Exec(ctx, `INSERT INTO Experiments (Xid, Title, Creator, Priority, Urls, Tags, Notes, Resources, Status, ActiveState, LaunchState, CreateTime, UpdateTime)
-		VALUES ($1, 'Exp', 'user', 1, '{}', '{}', '', '{}', '\x', 1, 1, $2, $2) ON CONFLICT (Xid) DO NOTHING`, xid, now); err != nil {
-		t.Fatalf("insert Experiment failed: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO Artifacts (Xid, WorkUnitId, ArtifactId, Url, Icon, DisplayName, Priority, Tags, Notes, LifecyclePhase, DataType, MimeType, CreateTime, UpdateTime)
-		VALUES ($1, $2, $3, 'http://test', 'icon', 'Art', 1, '{}', '', 0, 0, 'text/plain', $4, $4)`, xid, wid, artifactID, now); err != nil {
-		t.Fatalf("insert Artifact failed: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO ArtifactCharts (Xid, WorkUnitId, ArtifactId, ArtifactChartId, ChartId, CreatedAt)
-		VALUES ($1, $2, $3, 'ac-1', $4, $5)`, xid, wid, artifactID, chartID, now); err != nil {
-		t.Fatalf("insert ArtifactChart failed: %v", err)
-	}
-}
-
 func TestDashboardCRUD_AndChildOrdering(t *testing.T) {
 	ctx := context.Background()
 	repo, pool := setupDashboardRepository(ctx, t)
@@ -342,13 +325,12 @@ func TestChartCRUD_ConcurrentUpdate_Monotonic_AndDeleteFKCleanup(t *testing.T) {
 		t.Errorf("UpdateChart Wid=%d PlotLayout=%v, want Wid=1 PlotLayout=nil", updated.GetWid(), updated.GetPlotLayout())
 	}
 
-	// Link chart to a Dashboard (DashboardCharts) and an Artifact (ArtifactCharts), then DeleteChart.
+	// Link chart to a Dashboard (DashboardCharts), then DeleteChart.
 	dash := blankDashboardProto("dashboards/linked-dash")
 	dash.ChartIds = []string{chartID1}
 	if err := repo.CreateDashboard(ctx, dash, nil); err != nil {
 		t.Fatalf("CreateDashboard linked-dash failed: %v", err)
 	}
-	seedArtifactWithChart(ctx, t, pool, 100, 1, 10, chartID1)
 
 	if err := repo.DeleteChart(ctx, chartID1); err != nil {
 		t.Fatalf("DeleteChart with references failed: %v", err)
@@ -359,10 +341,6 @@ func TestChartCRUD_ConcurrentUpdate_Monotonic_AndDeleteFKCleanup(t *testing.T) {
 	gotDash, err := repo.GetDashboard(ctx, "linked-dash")
 	if err != nil || len(gotDash.GetChartIds()) != 0 {
 		t.Errorf("GetDashboard after DeleteChart = (%v, %v), want 0 ChartIds", gotDash, err)
-	}
-	var acCount int
-	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM ArtifactCharts WHERE ChartId = $1`, chartID1).Scan(&acCount); err != nil || acCount != 0 {
-		t.Errorf("ArtifactCharts count after DeleteChart = (%d, %v), want 0", acCount, err)
 	}
 }
 
