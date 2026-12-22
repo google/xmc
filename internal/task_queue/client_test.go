@@ -589,6 +589,32 @@ func TestOidcTokenProvider_PerRPCCredentials(t *testing.T) {
 	}
 }
 
+func TestOidcTokenProvider_InFlightContextCancellation(t *testing.T) {
+	t.Parallel()
+	unblock := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-unblock:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(unblock)
+
+	p := NewOidcTokenProvider(OidcTokenProviderConfig{
+		TokenURL: srv.URL,
+		ClientID: "xmc-client",
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+
+	_, err := p.GenerateToken(ctx, "", "xmc-client")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("GenerateToken() error = %v, want context.DeadlineExceeded", err)
+	}
+}
+
 func TestGcpIAMTokenProvider_EmptyArgs(t *testing.T) {
 	p := &GcpIAMTokenProvider{}
 	t.Run("empty invokerSA", func(t *testing.T) {

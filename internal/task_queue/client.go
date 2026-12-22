@@ -188,7 +188,7 @@ func (p *OidcTokenProvider) GenerateToken(ctx context.Context, invokerSA, audien
 	}
 	p.mu.RUnlock()
 
-	res, err, _ := p.sfGroup.Do("fetchToken", func() (any, error) {
+	ch := p.sfGroup.DoChan("fetchToken", func() (any, error) {
 		p.mu.RLock()
 		if p.token != "" && time.Now().Add(1*time.Minute).Before(p.expiry) {
 			token := p.token
@@ -197,7 +197,9 @@ func (p *OidcTokenProvider) GenerateToken(ctx context.Context, invokerSA, audien
 		}
 		p.mu.RUnlock()
 
-		token, ttl, err := p.fetchToken(ctx)
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		token, ttl, err := p.fetchToken(fetchCtx)
 		if err != nil {
 			return "", err
 		}
@@ -209,14 +211,20 @@ func (p *OidcTokenProvider) GenerateToken(ctx context.Context, invokerSA, audien
 
 		return token, nil
 	})
-	if err != nil {
-		return "", err
+
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return "", res.Err
+		}
+		token, ok := res.Val.(string)
+		if !ok {
+			return "", fmt.Errorf("unexpected token type from singleflight: %T", res.Val)
+		}
+		return token, nil
 	}
-	token, ok := res.(string)
-	if !ok {
-		return "", fmt.Errorf("unexpected token type from singleflight: %T", res)
-	}
-	return token, nil
 }
 
 func (p *OidcTokenProvider) buildTokenRequest(ctx context.Context) (*http.Request, error) {
