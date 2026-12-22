@@ -128,8 +128,9 @@ name, so those lead the key and let ClickHouse prune almost everything before re
 
 `GetChartData` resolves the chart, authorizes the caller against the experiment's XID ACLs — the
 _same_ check the ESS applies, so dashboards cannot leak data the user could not read directly —
-and compiles the plot spec into SQL against `xmc_metrics`. `PARALLEL_COORDINATES` plots are the
-exception: they read the study configuration and work units from the experiment store instead (see
+and compiles the plot spec into SQL against `xmc_metrics`. `PARALLEL_COORDINATES` plots combine
+the study configuration and work unit parameters from the experiment store with a single batched
+goal-best objective query against the metrics store (see
 [Study Lifecycle](study_lifecycle.md#3-study-visualization-parallel-coordinates-chart)).
 
 Charts are downsampled server-side. The client sends its plot width in pixels; the engine divides

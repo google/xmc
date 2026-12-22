@@ -106,9 +106,10 @@ Key boundaries in this topology:
   [Architecture Overview §7.2](../architecture/overview.md#72-inter-service-task-authentication)
   for the trust-boundary exception.
 - **Study chart reads**: the Dashboard Service serves the experiment-level parallel-coordinates
-  chart from the experiment database it already opens (the `StudyConfig` and the study's work units)
-  after the same XID ACL check as ESS; it never calls `xmc-study-controller` or Vizier (see
-  [§3](#3-study-visualization-parallel-coordinates-chart)).
+  chart by combining the experiment database it already opens (the `StudyConfig` and the study's
+  work units, including their trial parameters) with a single batched goal-best objective query
+  against the configured metrics store after the same XID ACL check as ESS; it never calls
+  `xmc-study-controller` or Vizier (see [§3](#3-study-visualization-parallel-coordinates-chart)).
 
 ---
 
@@ -222,6 +223,7 @@ sequenceDiagram
     participant ESS as Experiment State Server
     participant XID as XID Service
     participant DB as Spanner / Postgres
+    participant MS as ClickHouse / BigQuery
     participant DS as Dashboard Service
 
     Client->>ESS: CreateExperiment(STUDY)
@@ -240,8 +242,9 @@ sequenceDiagram
     DS-->>Client: ListChartsResponse (experiment-level charts only)
     Client->>DS: GET /v1/experiments/{xid}/charts/study-{xid}-parallel-coordinates:getData
     DS->>XID: CheckUserAuthorization(xids/{xid}, READER)
-    DS->>DB: read the experiment's StudyConfig and page through all work units
-    DS-->>Client: ParallelCoordinatesData (axes, objective, trajectories)
+    DS->>DB: read the experiment's StudyConfig and page through all work units (with parameters)
+    DS->>MS: single batched goal-best objective query across all work units (ClickHouse; BigQuery degrades with unset objectives)
+    DS-->>Client: ParallelCoordinatesData (axes, objective + bounds, populated trajectories)
 ```
 
 - **Post-commit auto-provisioning**: after the `STUDY` creation transaction commits (next to the
@@ -290,8 +293,17 @@ sequenceDiagram
   configuration order, discrete values ascending, plus the parameter's scale), followed by the
   objective metric and its goal.
 - **Trajectories**: one per work unit in ascending ID order, with the state of its current
-  execution, its creation time, and the time it completed (unset while it runs). Trajectories do not
-  carry parameter values or the objective value yet.
+  execution, creation and completion times (completion time unset while running), declared numeric
+  and categorical parameter values from `WorkUnit.parameters`, and the goal-best objective value
+  fetched via a single batched metrics-store query per study (`QueryBestByWorkUnit` on ClickHouse,
+  deduplicating to the latest `execution_id` per step across jobs/replicas before averaging). Trials
+  without measurements stay present with `objective_value` unset. `Objective.min_value` and
+  `Objective.max_value` span all present finite objective values across all trajectories regardless
+  of work unit state, falling back to `[0, 1]` when none exist (constant values report `[v, v]`).
+  On BigQuery, `QueryBestByWorkUnit` returns `Unimplemented`; the Dashboard Service logs a warning
+  and returns trajectories with `objective_value` unset and `[0, 1]` bounds. Because work units are
+  bounded by `maxTrialBudget` and objectives are fetched in one batched query per study rather than
+  per work unit, no extra trajectory cap is needed.
 - **Failure modes & recovery**: provisioning failures never fail `CreateExperiment(STUDY)` — `ESS`
   logs the error and increments `xmc_ess_study_chart_provisioning_failures_total` with
   `stage="artifact"` (child XID allocation or artifact insert failure) or `stage="chart"`

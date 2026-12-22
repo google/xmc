@@ -15,7 +15,10 @@
 package dataengine
 
 import (
+	"math"
 	"slices"
+
+	"google.golang.org/protobuf/types/known/structpb"
 
 	dpb "xmanager_cloud/api/protos/dashboard"
 	essmsgpb "xmanager_cloud/api/protos/experiment"
@@ -73,4 +76,46 @@ func objectiveFromStudyConfig(config *essmsgpb.StudyConfig) *dpb.ParallelCoordin
 		MetricId: metrics[0].GetMetricId(),
 		Goal:     dpb.ParallelCoordinatesData_Objective_GoalType(metrics[0].GetGoal()),
 	}
+}
+
+// trajectoryParameters extracts declared parameter values from a work unit into numeric and
+// categorical maps. Absent, nil, wrong-kind, or non-finite values are omitted; real 0.0 and ""
+// values are preserved.
+func trajectoryParameters(workUnit *essmsgpb.WorkUnit, specs []*essmsgpb.ParameterSpec) (map[string]float64, map[string]string) {
+	fields := workUnit.GetParameters().GetFields()
+	if len(fields) == 0 || len(specs) == 0 {
+		return nil, nil
+	}
+	var numeric map[string]float64
+	var categorical map[string]string
+	for _, spec := range specs {
+		paramID := spec.GetParameterId()
+		val := fields[paramID]
+		if val == nil {
+			continue
+		}
+		switch spec.GetParameterValueSpec().(type) {
+		case *essmsgpb.ParameterSpec_DoubleValueSpec,
+			*essmsgpb.ParameterSpec_IntegerValueSpec,
+			*essmsgpb.ParameterSpec_DiscreteValueSpec:
+			if n, ok := val.GetKind().(*structpb.Value_NumberValue); ok && isFinite(n.NumberValue) {
+				if numeric == nil {
+					numeric = make(map[string]float64)
+				}
+				numeric[paramID] = n.NumberValue
+			}
+		case *essmsgpb.ParameterSpec_CategoricalValueSpec:
+			if s, ok := val.GetKind().(*structpb.Value_StringValue); ok {
+				if categorical == nil {
+					categorical = make(map[string]string)
+				}
+				categorical[paramID] = s.StringValue
+			}
+		}
+	}
+	return numeric, categorical
+}
+
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
