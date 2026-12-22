@@ -220,6 +220,13 @@ def touches_helm_suite(files: list[str]) -> bool:
     )
 
 
+def touches_proto_breaking(files: list[str]) -> bool:
+    """Returns True if any modified file touches api/ or core CI/Bazel infrastructure."""
+    return any(
+        (clean_f := f.strip()) in CORE_INFRA_FILES or clean_f.startswith("api/") for f in files
+    )
+
+
 def _get_merge_base(ref_a: str, ref_b: str) -> str | None:
     """Returns the merge-base commit SHA between ref_a and ref_b, or None on failure."""
     res = subprocess.run(
@@ -679,15 +686,14 @@ def resolve_test_scope(
 ) -> dict[str, object]:
     """Main entry point for test scope resolution.
 
-    Full regressions also select the Helm chart suite; otherwise run_helm follows
-    touches_helm_suite, independently of the backend and UI scope.
+    Full regressions also select the Helm chart suite and protobuf breaking-change
+    coverage check; otherwise run_helm and run_proto_breaking follow touches_helm_suite
+    and touches_proto_breaking, independently of the backend and UI scope.
     """
     # Main branch push / dispatch / schedule events always run full regression suites
-    if event_name in {"push", "workflow_dispatch", "schedule"} and ref in {
-        "refs/heads/main",
-        "main",
-        "",
-    }:
+    if event_name in {"workflow_dispatch", "schedule"} or (
+        event_name == "push" and ref in {"refs/heads/main", "main", ""}
+    ):
         return {
             "run_backend": True,
             "run_ui": True,
@@ -695,6 +701,7 @@ def resolve_test_scope(
             "bazel_targets": FULL_BACKEND_TARGETS,
             "reason": "main branch push full regression",
             "run_helm": True,
+            "run_proto_breaking": True,
         }
 
     if not any(f.strip() for f in files):
@@ -705,10 +712,14 @@ def resolve_test_scope(
             "bazel_targets": FULL_BACKEND_TARGETS,
             "reason": "no modified files detected; defaulting to full test suite for safety",
             "run_helm": True,
+            "run_proto_breaking": True,
         }
 
     scope = _resolve_code_scope(files, use_rdeps, cwd, repository_cache)
-    return scope | {"run_helm": touches_helm_suite(files)}
+    return scope | {
+        "run_helm": touches_helm_suite(files),
+        "run_proto_breaking": touches_proto_breaking(files),
+    }
 
 
 def _resolve_code_scope(
@@ -778,6 +789,7 @@ def write_github_output(github_output_path: str, result: dict[str, object]) -> N
         f.write(f"run_backend={str(result['run_backend']).lower()}\n")
         f.write(f"run_ui={str(result['run_ui']).lower()}\n")
         f.write(f"run_helm={str(result['run_helm']).lower()}\n")
+        f.write(f"run_proto_breaking={str(result['run_proto_breaking']).lower()}\n")
         f.write(f"backend_mode={result['backend_mode']}\n")
         f.write(f"bazel_targets={result['bazel_targets']}\n")
         f.write(f"reason={result['reason']}\n")
@@ -862,6 +874,7 @@ def resolve_local_scope(
             "bazel_targets": "",
             "reason": f"no files changed since the merge base with {base_ref}",
             "run_helm": False,
+            "run_proto_breaking": False,
             "changed_files": [],
         }
     scope = resolve_test_scope(
@@ -882,11 +895,15 @@ def resolve_ci_scope(args: argparse.Namespace, env: Mapping[str, str]) -> dict[s
     if args.files is not None:
         modified_files = args.files
     else:
-        modified_files = get_git_modified_files(
-            base_ref=args.base,
-            head_ref=args.head,
-            base_branch=args.base_branch,
-        )
+        try:
+            modified_files = get_git_modified_files(
+                base_ref=args.base,
+                head_ref=args.head,
+                base_branch=args.base_branch,
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            warn_full_backend_fallback(f"git changed-files discovery failed: {e}")
+            modified_files = []
 
     print(f"DEBUG modified_files: {modified_files}", file=sys.stderr)
 
