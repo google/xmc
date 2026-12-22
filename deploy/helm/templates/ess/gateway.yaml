@@ -12,15 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-{{- if .Values.gateway.enabled }}
+{{- include "xmanager-cloud.validateCertsConfig" . }}
+{{- if eq (include "xmanager-cloud.gatewayEnabled" .) "true" }}
+{{- $gatewayCertMap := include "xmanager-cloud.gatewayCertMap" . }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
   name: {{ .Values.gateway.name }}
   namespace: {{ .Release.Namespace }}
   annotations:
-    {{- if .Values.gateway.certMap }}
-    networking.gke.io/certmap: {{ .Values.gateway.certMap | quote }}
+    {{- if $gatewayCertMap }}
+    networking.gke.io/certmap: {{ $gatewayCertMap | quote }}
     {{- end }}
 spec:
   gatewayClassName: {{ .Values.gateway.className | quote }}
@@ -42,13 +44,15 @@ spec:
       allowedRoutes:
         namespaces:
           from: Same
-      {{- if not .Values.gateway.certMap }}
+      {{- if not $gatewayCertMap }}
       tls:
         mode: Terminate
         certificateRefs:
-          - name: {{ .Values.gateway.sslCertificateName | default "xmc-grpc-tls" | quote }}
+          - name: {{ include "xmanager-cloud.gatewaySslCertificateName" . | quote }}
             kind: Secret
+          {{- if ne (include "xmanager-cloud.certsType" .) "existing" }}
           - name: xmc-bootstrap-tls
             kind: Secret
+          {{- end }}
       {{- end }}
 {{- end }}

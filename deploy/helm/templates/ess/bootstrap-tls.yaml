@@ -12,7 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-{{- if .Values.gateway.enabled }}
+{{- include "xmanager-cloud.validateCertsConfig" . }}
+{{- if and (include "xmanager-cloud.gatewayCertsEnabled" .) (ne (include "xmanager-cloud.certsType" .) "existing") }}
 {{- if not (lookup "v1" "Secret" .Release.Namespace "xmc-bootstrap-tls") }}
 {{- $commonName := include "xmanager-cloud.uiHostname" . -}}
 {{- $altNames := list (include "xmanager-cloud.apiHostname" .) (include "xmanager-cloud.grpcHostname" .) -}}
