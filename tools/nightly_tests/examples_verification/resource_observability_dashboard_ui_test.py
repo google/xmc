@@ -199,7 +199,7 @@ def _verify_smart_finder_rows_and_empty_state(session: Session, timeout_ms: int 
     session.settle_and_wait_fonts()
     if session.page.locator(sel.RESOURCE_AMOUNT_INPUT_SEL).count() != 2:
         raise UIError("Expected 2 Smart Resource Finder rows after clicking '+ Add resource type'.")
-    session.page.locator(sel.REMOVE_RESOURCE_BTN_SEL).first.click()
+    session.page.locator(sel.REMOVE_RESOURCE_BTN_SEL).last.click()
     session.settle_and_wait_fonts()
     if session.page.locator(sel.RESOURCE_AMOUNT_INPUT_SEL).count() != 1:
         raise UIError("Expected 1 Smart Resource Finder row after removing filter row.")
