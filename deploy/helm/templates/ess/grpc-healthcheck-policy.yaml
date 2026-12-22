@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+{{- if and (eq (include "xmanager-cloud.gatewayEnabled" .) "true") (eq (include "xmanager-cloud.gatewayGkeEnabled" .) "true") }}
 apiVersion: networking.gke.io/v1
 kind: HealthCheckPolicy
 metadata:
@@ -27,3 +28,4 @@ spec:
     group: ""
     kind: Service
     name: grpc-service
+{{- end }}
