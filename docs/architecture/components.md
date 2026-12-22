@@ -319,7 +319,7 @@ declarations fail the build rather than a deployment.
 
 | Package | Responsibility |
 | :--- | :--- |
-| [`internal/storage`](../../internal/storage) | Cloud Spanner and PostgreSQL data access, schema migrations, and the storage interfaces used by ESS, Actuator, Reconciler, Health Service, Dashboard Service, ROD Data Provider, and Log Monitor. |
+| [`internal/storage`](../../internal/storage) | Cloud Spanner and PostgreSQL data access, schema migrations, and the storage interfaces used by ESS, XID Service, Actuator, Reconciler, Health Service, Dashboard Service, ROD Data Provider, and Log Monitor. |
 | [`internal/task_queue`](../../internal/task_queue) | Builds, signs, and enqueues actuator payloads. Owns the idempotency key and JWT/OIDC signing scheme. |
 | [`internal/task_queue_redis`](../../internal/task_queue_redis) | Redis Streams publisher, consumer, and ZSET-backed delayed scheduling with consumer groups, retries, abandoned-message reclamation, and dead-lettering. |
 | [`internal/redislock`](../../internal/redislock) | Distributed Redis lease lock (`SET ... NX PX` with token-checked Lua release). |
