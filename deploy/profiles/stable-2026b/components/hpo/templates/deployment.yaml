@@ -80,6 +80,29 @@ spec:
             secretKeyRef:
               name: redis-secret
               key: redis-password
+        {{- if $deploy.isNonProdAuth }}
+        - name: IS_NON_PROD_AUTH
+          value: "true"
+        - name: TOKEN_URL
+          value: {{ required "hpoDeployment.oidcTokenUrl is required when hpoDeployment.isNonProdAuth is true" $deploy.oidcTokenUrl | quote }}
+        - name: CLIENT_ID
+          value: {{ required "hpoDeployment.oidcClientId is required when hpoDeployment.isNonProdAuth is true" $deploy.oidcClientId | quote }}
+        - name: CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: backend-oauth-secrets
+              key: client-secret
+        - name: OIDC_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: study-controller-oidc
+              key: username
+        - name: OIDC_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: study-controller-oidc
+              key: password
+        {{- end }}
         ports:
         - containerPort: {{ $port }}
           name: http-port

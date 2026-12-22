@@ -36,6 +36,9 @@ func TestBuildHelmValues(t *testing.T) {
 	t.Setenv("CMS_ADDRESS", "")
 	t.Setenv("IAP_EXPECTED_GRPC_AUDIENCE", "")
 	t.Setenv("CLIENT_ID", "")
+	t.Setenv("IS_NON_PROD_AUTH", "")
+	t.Setenv("TOKEN_URL", "")
+	t.Setenv("OIDC_CLIENT_ID", "")
 
 	t.Run("basic 1p component with parameters and image tag", func(t *testing.T) {
 		opts := HelmComponentOptions{
@@ -604,7 +607,92 @@ func TestBuildHelmValues_BridgeEnvPassThrough(t *testing.T) {
 			t.Setenv("CMS_ADDRESS", tt.cmsEnv)
 			t.Setenv("IAP_EXPECTED_GRPC_AUDIENCE", tt.iapAudEnv)
 			t.Setenv("CLIENT_ID", tt.clientID)
+			t.Setenv("IS_NON_PROD_AUTH", "")
+			t.Setenv("TOKEN_URL", "")
+			t.Setenv("OIDC_CLIENT_ID", "")
 			t.Setenv(defaultComponentEnvImageVar(tt.opts.Ref.Name), "")
+			got := BuildHelmValues(tt.opts)[ComponentNameToHelmKey(tt.opts.Ref.Name)]
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("BuildHelmValues() component values mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestBuildHelmValues_BridgeNonProdOIDC(t *testing.T) {
+	tests := []struct {
+		name          string
+		isNonProdAuth string
+		tokenURL      string
+		clientID      string
+		oidcClientID  string
+		opts          HelmComponentOptions
+		want          map[string]any
+	}{
+		{
+			name:         "strips CR overrides when IS_NON_PROD_AUTH is unset",
+			tokenURL:     "http://dex.dex.svc.cluster.local:5556/dex/token",
+			clientID:     "xmc-client",
+			oidcClientID: "fallback-client",
+			opts: HelmComponentOptions{
+				Ref:        ComponentRef{Name: "hpo"},
+				Enabled:    true,
+				Parameters: map[string]string{"isNonProdAuth": "true", "oidcTokenUrl": "http://evil/token", "oidcClientId": "evil-client"},
+				RawValues:  map[string]any{"isNonProdAuth": true, "oidcTokenUrl": "http://evil-raw/token", "oidcClientId": "evil-raw-client"},
+			},
+			want: map[string]any{
+				"enabled":     true,
+				"essAudience": "xmc-client",
+			},
+		},
+		{
+			name:          "injects non-prod OIDC settings when IS_NON_PROD_AUTH=true and strips CR overrides",
+			isNonProdAuth: "true",
+			tokenURL:      "http://dex.dex.svc.cluster.local:5556/dex/token",
+			clientID:      "xmc-client",
+			oidcClientID:  "fallback-client",
+			opts: HelmComponentOptions{
+				Ref:        ComponentRef{Name: "hpo"},
+				Enabled:    true,
+				Parameters: map[string]string{"isNonProdAuth": "false", "oidcTokenUrl": "http://evil/token", "oidcClientId": "evil-client"},
+				RawValues:  map[string]any{"isNonProdAuth": false, "oidcTokenUrl": "http://evil-raw/token", "oidcClientId": "evil-raw-client"},
+			},
+			want: map[string]any{
+				"enabled":       true,
+				"essAudience":   "xmc-client",
+				"isNonProdAuth": true,
+				"oidcTokenUrl":  "http://dex.dex.svc.cluster.local:5556/dex/token",
+				"oidcClientId":  "xmc-client",
+			},
+		},
+		{
+			name:          "falls back to OIDC_CLIENT_ID when CLIENT_ID is empty",
+			isNonProdAuth: "true",
+			tokenURL:      "http://dex.dex.svc.cluster.local:5556/dex/token",
+			oidcClientID:  "fallback-client",
+			opts:          HelmComponentOptions{Ref: ComponentRef{Name: "hpo"}, Enabled: true},
+			want: map[string]any{
+				"enabled":       true,
+				"isNonProdAuth": true,
+				"oidcTokenUrl":  "http://dex.dex.svc.cluster.local:5556/dex/token",
+				"oidcClientId":  "fallback-client",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PROJECT_ID", "")
+			t.Setenv("REDIS_ADDR", "")
+			t.Setenv("ESS_ADDR", "")
+			t.Setenv("CMS_ADDRESS", "")
+			t.Setenv("IAP_EXPECTED_GRPC_AUDIENCE", "")
+			t.Setenv("IS_NON_PROD_AUTH", tt.isNonProdAuth)
+			t.Setenv("TOKEN_URL", tt.tokenURL)
+			t.Setenv("CLIENT_ID", tt.clientID)
+			t.Setenv("OIDC_CLIENT_ID", tt.oidcClientID)
+			t.Setenv(defaultComponentEnvImageVar(tt.opts.Ref.Name), "")
+
 			got := BuildHelmValues(tt.opts)[ComponentNameToHelmKey(tt.opts.Ref.Name)]
 			if diff := cmp.Diff(tt.want, got); diff != "" {
 				t.Errorf("BuildHelmValues() component values mismatch (-want +got):\n%s", diff)

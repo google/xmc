@@ -29,6 +29,8 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	spb "xmanager_cloud/api/protos/experiment"
+	tq "xmanager_cloud/internal/task_queue"
+	xmcoauth "xmanager_cloud/pkg/auth/oauth2"
 )
 
 type tokenSourceFactory func(context.Context, string, ...idtoken.ClientOption) (oauth2.TokenSource, error)
@@ -51,7 +53,7 @@ func newWithFactory(ctx context.Context, addr, audience string, factory tokenSou
 	if addr == "" {
 		return nil, errors.New("ess address must not be empty")
 	}
-	creds, err := newIDTokenCredentials(ctx, audience, factory)
+	creds, err := resolvePerRPCCredentials(ctx, audience, factory)
 	if err != nil {
 		return nil, err
 	}
@@ -65,6 +67,24 @@ func newWithFactory(ctx context.Context, addr, audience string, factory tokenSou
 		return nil, fmt.Errorf("create ESS gRPC client: %w", err)
 	}
 	return &Client{conn: conn, ess: spb.NewExperimentStateServiceClient(conn)}, nil
+}
+
+func resolvePerRPCCredentials(ctx context.Context, audience string, factory tokenSourceFactory) (credentials.PerRPCCredentials, error) {
+	oidcCfg, err := xmcoauth.LoadNonProdOIDCConfig()
+	if err != nil {
+		return nil, err
+	}
+	if oidcCfg.Enabled {
+		return tq.NewOidcTokenProvider(tq.OidcTokenProviderConfig{
+			TokenURL:     oidcCfg.TokenURL,
+			ClientID:     oidcCfg.ClientID,
+			ClientSecret: oidcCfg.ClientSecret,
+			Username:     oidcCfg.Username,
+			Password:     oidcCfg.Password,
+			Scope:        "openid email profile",
+		}).PerRPCCredentials(oidcCfg.ClientID), nil
+	}
+	return newIDTokenCredentials(ctx, audience, factory)
 }
 
 const (

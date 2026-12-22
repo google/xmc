@@ -561,6 +561,34 @@ func TestOidcTokenProvider_PreflightContextCancellation(t *testing.T) {
 	}
 }
 
+func TestOidcTokenProvider_PerRPCCredentials(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id_token":"oidc-id-tok","expires_in":300}`))
+	}))
+	defer srv.Close()
+
+	creds := NewOidcTokenProvider(OidcTokenProviderConfig{
+		TokenURL:     srv.URL,
+		ClientID:     "xmc-client",
+		ClientSecret: "xmc-secret",
+		Username:     "study-controller@xmc.local",
+		Password:     "password123",
+	}).PerRPCCredentials("xmc-client")
+
+	if creds.RequireTransportSecurity() {
+		t.Error("RequireTransportSecurity() = true, want false")
+	}
+	md, err := creds.GetRequestMetadata(t.Context())
+	if err != nil {
+		t.Fatalf("GetRequestMetadata() error = %v", err)
+	}
+	if diff := cmp.Diff(map[string]string{"authorization": "Bearer oidc-id-tok"}, md); diff != "" {
+		t.Errorf("GetRequestMetadata() mismatch (-want +got):\n%s", diff)
+	}
+}
+
 func TestGcpIAMTokenProvider_EmptyArgs(t *testing.T) {
 	p := &GcpIAMTokenProvider{}
 	t.Run("empty invokerSA", func(t *testing.T) {
