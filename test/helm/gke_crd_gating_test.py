@@ -22,8 +22,19 @@ from chart_test_lib import render_chart, render_template, require_helm
 HEALTHCHECK_POLICY_TEMPLATE = "templates/ess/grpc-healthcheck-policy.yaml"
 ACTUATOR_VPA_TEMPLATE = "templates/actuator/vpa.yaml"
 RECONCILER_VPA_TEMPLATE = "templates/reconciler/vpa.yaml"
+HTTPROUTE_TEMPLATES: tuple[tuple[str, dict[str, str]], ...] = (
+    ("templates/ess/httproute.yaml", {}),
+    ("templates/rod/httproute.yaml", {"rodDeployment.enabled": "true"}),
+    ("templates/health-service/httproute.yaml", {"healthServiceDeployment.enabled": "true"}),
+    ("templates/dashboard-service/httproute.yaml", {"dashboardServiceDeployment.enabled": "true"}),
+)
 
 _API_VERSION_RE = re.compile(r"^apiVersion:\s*(\S+)", re.MULTILINE)
+_FORBIDDEN_NON_GKE_API_PREFIXES = (
+    "cloud.google.com/",
+    "networking.gke.io/",
+    "autoscaling.k8s.io/",
+)
 
 
 class GkeCrdGatingTest(unittest.TestCase):
@@ -121,19 +132,54 @@ class GkeCrdGatingTest(unittest.TestCase):
                 self.assertIn("kind: HealthCheckPolicy", manifest)
                 self.assertIn("name: grpc-service-hc-policy", manifest)
 
+    def _assert_no_gke_or_vpa_crds(self, manifests: str) -> None:
+        """Asserts rendered manifests contain no GKE or VPA CRD apiVersions."""
+        api_versions = set(_API_VERSION_RE.findall(manifests))
+        offending = sorted(
+            api_ver
+            for api_ver in api_versions
+            if api_ver.startswith(_FORBIDDEN_NON_GKE_API_PREFIXES)
+        )
+        self.assertEqual(offending, [])
+
+    def test_httproutes_respect_gateway_enabled_helper(self) -> None:
+        """All HTTPRoute templates honor xmanager-cloud.gatewayEnabled for string false and null."""
+        for template, base_values in HTTPROUTE_TEMPLATES:
+            for label, values, string_values in (
+                ("bool false", {**base_values, "gateway.enabled": "false"}, None),
+                ("string false", base_values, {"gateway.enabled": "false"}),
+            ):
+                with self.subTest(template=template, case=label):
+                    manifest = render_template(template, values, string_values=string_values)
+                    self.assertNotIn("kind: HTTPRoute", manifest)
+            with self.subTest(template=template, case="gateway.enabled null"):
+                manifest = render_template(template, {**base_values, "gateway.enabled": "null"})
+                self.assertIn("kind: HTTPRoute", manifest)
+
     def test_non_gke_flags_emit_no_gke_or_vpa_crds(self) -> None:
         """Full chart render with gateway.enabled=false and vpa.enabled=false emits no GKE/VPA CRDs."""
         manifests = render_chart({"gateway.enabled": "false", "vpa.enabled": "false"})
-        api_versions = set(_API_VERSION_RE.findall(manifests))
-        forbidden_prefixes = (
-            "cloud.google.com/",
-            "networking.gke.io/",
-            "autoscaling.k8s.io/",
+        self._assert_no_gke_or_vpa_crds(manifests)
+
+    def test_non_gke_gateway_api_mode_emits_no_gke_or_vpa_crds_and_keeps_gateway(self) -> None:
+        """Full chart render in non-GKE Gateway API mode omits GKE/VPA CRDs and NamedAddress."""
+        manifests = render_chart(
+            {
+                "gateway.enabled": "true",
+                "gateway.gke.enabled": "false",
+                "vpa.enabled": "false",
+                "gateway.staticIp": "",
+            }
         )
-        offending = sorted(
-            api_ver for api_ver in api_versions if api_ver.startswith(forbidden_prefixes)
-        )
-        self.assertEqual(offending, [])
+        self._assert_no_gke_or_vpa_crds(manifests)
+        gateway_docs = [
+            doc
+            for doc in manifests.split("\n---")
+            if re.search(r"^kind:\s*Gateway\s*$", doc, re.MULTILINE)
+        ]
+        self.assertEqual(len(gateway_docs), 1)
+        self.assertNotIn("NamedAddress", gateway_docs[0])
+        self.assertIn("kind: HTTPRoute", manifests)
 
 
 if __name__ == "__main__":
