@@ -14,10 +14,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
+
+	"xmanager_cloud/internal/logging"
 )
 
 // TestNewMLRunCreatorReturnsNilInterfaceOnError guards against the typed-nil
@@ -40,6 +45,65 @@ func TestNewMLRunCreatorReturnsNilInterfaceOnError(t *testing.T) {
 			got := newMLRunCreator(context.Background(), "test-project", tc.environment, "us-central1", "")
 			if got != nil {
 				t.Errorf("newMLRunCreator() = %v, want nil interface on init failure", got)
+			}
+		})
+	}
+}
+
+func TestNewMLRunCreatorDisabledOffGCP(t *testing.T) {
+	tests := []struct {
+		name          string
+		projectID     string
+		environment   string
+		impersonateSA string
+	}{
+		{
+			name:          "empty_project_id",
+			projectID:     "",
+			environment:   "prod",
+			impersonateSA: "mlrun-sa@example.iam.gserviceaccount.com",
+		},
+		{
+			name:          "placeholder_project_id",
+			projectID:     "YOUR_GCP_PROJECT_ID",
+			environment:   "prod",
+			impersonateSA: "mlrun-sa@example.iam.gserviceaccount.com",
+		},
+		{
+			name:          "empty_environment",
+			projectID:     "real-project",
+			environment:   "",
+			impersonateSA: "mlrun-sa@example.iam.gserviceaccount.com",
+		},
+		{
+			name:          "disabled_environment_lowercase",
+			projectID:     "real-project",
+			environment:   "disabled",
+			impersonateSA: "mlrun-sa@example.iam.gserviceaccount.com",
+		},
+		{
+			name:          "disabled_environment_uppercase",
+			projectID:     "real-project",
+			environment:   "DISABLED",
+			impersonateSA: "mlrun-sa@example.iam.gserviceaccount.com",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var logBuf bytes.Buffer
+			ctx := logging.WithLogger(context.Background(), slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+
+			got := newMLRunCreator(ctx, tc.projectID, tc.environment, "us-central1", tc.impersonateSA)
+			if got != nil {
+				t.Fatalf("newMLRunCreator() = %v, want nil interface when disabled", got)
+			}
+			logOut := logBuf.String()
+			if !strings.Contains(logOut, "level=INFO") || !strings.Contains(logOut, "MLRun client disabled") {
+				t.Errorf("expected INFO log for disabled MLRun client, got %q", logOut)
+			}
+			if strings.Contains(logOut, "level=ERROR") {
+				t.Errorf("expected no ERROR logs when MLRun client is disabled, got %q", logOut)
 			}
 		})
 	}

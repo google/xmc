@@ -587,3 +587,44 @@ Read-only volumeMount exposing the projected custom PostgreSQL CA bundle at /etc
   readOnly: true
 {{- end -}}
 {{- end -}}
+
+{{/*
+Cluster metadata ConfigMap entries (XMC_PROJECT_ID, XMC_CLUSTER_NAME, XMC_CLUSTER_LOCATION) for
+actuator and reconciler.
+- When isDevEnvironment is true, emits all three entries with dev fallbacks.
+- When isDevEnvironment is false, emits XMC_CLUSTER_NAME and XMC_CLUSTER_LOCATION whenever set
+  (trimmed), and emits XMC_PROJECT_ID only when projectId is a non-placeholder value and both
+  clusterName and clusterLocation are set (keeping default GKE / CTK v2 ConfigMaps unchanged so
+  GCE metadata auto-detection is never shadowed by the default placeholder).
+*/}}
+{{- define "xmanager-cloud.clusterMetadataConfigData" -}}
+{{- $clusterName := "" -}}
+{{- if and (hasKey .Values "clusterName") (not (kindIs "invalid" .Values.clusterName)) -}}
+{{- $clusterName = toString .Values.clusterName | trim -}}
+{{- end -}}
+{{- $clusterLocation := "" -}}
+{{- if and (hasKey .Values "clusterLocation") (not (kindIs "invalid" .Values.clusterLocation)) -}}
+{{- $clusterLocation = toString .Values.clusterLocation | trim -}}
+{{- end -}}
+{{- $projectId := "" -}}
+{{- if and (hasKey .Values "projectId") (not (kindIs "invalid" .Values.projectId)) -}}
+{{- $projectId = toString .Values.projectId | trim -}}
+{{- end -}}
+{{- if .Values.isDevEnvironment -}}
+XMC_PROJECT_ID: {{ $projectId | quote }}
+XMC_CLUSTER_NAME: {{ $clusterName | default (printf "xmc-%s" (.Values.environment | default "")) | quote }}
+XMC_CLUSTER_LOCATION: {{ $clusterLocation | default "local" | quote }}
+{{- else -}}
+{{- $lines := list -}}
+{{- if and (ne $projectId "") (ne $projectId "YOUR_GCP_PROJECT_ID") (ne $clusterName "") (ne $clusterLocation "") -}}
+{{- $lines = append $lines (printf "XMC_PROJECT_ID: %s" ($projectId | quote)) -}}
+{{- end -}}
+{{- if ne $clusterName "" -}}
+{{- $lines = append $lines (printf "XMC_CLUSTER_NAME: %s" ($clusterName | quote)) -}}
+{{- end -}}
+{{- if ne $clusterLocation "" -}}
+{{- $lines = append $lines (printf "XMC_CLUSTER_LOCATION: %s" ($clusterLocation | quote)) -}}
+{{- end -}}
+{{- join "\n" $lines -}}
+{{- end -}}
+{{- end -}}

@@ -28,10 +28,11 @@ The chart orchestrates the following backend and frontend microservices:
 ### 1. Global & Environment Settings
 
 ```yaml
-global:
-  environment: "dev"       # Deployment environment tag ("dev", "staging", "prod")
-  projectId: ""            # Google Cloud Project ID
-  region: "us-central1"    # Primary GCP region
+projectId: ""              # Optional Google Cloud Project ID (leave empty on non-GCP clusters)
+environment: "dev"         # Deployment environment tag ("dev", "staging", "prod")
+domainSuffix: "example.com"
+clusterName: ""            # Optional cluster name (XMC_CLUSTER_NAME for actuator/reconciler; auto-detected on GKE)
+clusterLocation: ""        # Optional cluster location (XMC_CLUSTER_LOCATION for actuator/reconciler; auto-detected on GKE)
 
 isDevEnvironment: false    # Set to true for local development / KinD clusters
 
@@ -39,6 +40,12 @@ featureFlags:
   pause_scheduling_enabled: true  # Enable global workload scheduling pause (XMC_PAUSE_SCHEDULING_ENABLED)
   rod_resource_availability_screen: true  # Enable ROD Resource Availability tab (XMC_ROD_RESOURCE_AVAILABILITY_SCREEN)
 ```
+
+#### Non-GCE / Off-GCP Cluster Metadata & Optional `projectId`
+
+- **Automatic GCE detection**: On GKE / GCE clusters, leave `clusterName` and `clusterLocation` empty so `actuator` and `reconciler` auto-detect cluster metadata from the GCE metadata server. On non-GCE Kubernetes clusters (for example EKS, AKS, bare-metal, or on-prem clusters with `isDevEnvironment: false`), `actuator` and `reconciler` detect that they are not running on GCE via a bounded metadata probe, log a warning, and start cleanly without crashing.
+- **Explicit cluster identity (`clusterName`, `clusterLocation`)**: Set top-level `clusterName` and `clusterLocation` to inject `XMC_CLUSTER_NAME` and `XMC_CLUSTER_LOCATION` into `actuator-config` and `reconciler-config` (even when `isDevEnvironment: false`). Both Deployments carry a `checksum/config` pod annotation so updates trigger automatic rollouts. Note that top-level `clusterName` is distinct from `componentsDeployment.clusterName` (the CMS ownership fence label used by `xmc-bridge`).
+- **Optional `projectId`**: `actuator`, `reconciler`, and `experiment-state-server` accept an empty `projectId: ""`. When `projectId` is empty or the default placeholder `"YOUR_GCP_PROJECT_ID"`, `reconciler` automatically disables the Hypercompute MLRun client with an `INFO` log instead of attempting GCP ADC / service-account impersonation, and Helm never injects the placeholder `XMC_PROJECT_ID` into non-dev ConfigMaps.
 
 ### 2. Microservice Deployment Settings
 

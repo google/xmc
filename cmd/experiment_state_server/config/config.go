@@ -121,9 +121,6 @@ func Load() Config {
 }
 
 func validate() error {
-	if cfg.ProjectID == "" {
-		return fmt.Errorf("failed to load configuration, project ID is empty")
-	}
 	if cfg.RedisAddr == "" {
 		return fmt.Errorf("-redis_addr must be provided")
 	}

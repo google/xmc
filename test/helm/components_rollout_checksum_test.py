@@ -23,6 +23,7 @@ COMPONENT_AWARE_DEPLOYMENTS: tuple[tuple[str, str], ...] = (
     ("templates/ess/deployment.yaml", "experiment-state-server-deployment"),
     ("templates/dashboard-service/deployment.yaml", "dashboard-service-deployment"),
     ("templates/actuator/deployment.yaml", "actuator-deployment"),
+    ("templates/reconciler/deployment.yaml", "reconciler-deployment"),
     ("templates/health-service/deployment.yaml", "health-service-deployment"),
     ("templates/components/deployment.yaml", "xmc-bridge-deployment"),
 )
@@ -50,6 +51,12 @@ CONFIG_MUTATIONS: tuple[tuple[str, str, dict[str, str], str | None], ...] = (
         "templates/actuator/deployment.yaml",
         "actuator-deployment",
         {"domainSuffix": "mutated.example.com"},
+        None,
+    ),
+    (
+        "templates/reconciler/deployment.yaml",
+        "reconciler-deployment",
+        {"clusterName": "mutated-cluster"},
         None,
     ),
     (

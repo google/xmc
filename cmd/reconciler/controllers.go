@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"google.golang.org/api/impersonate"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -34,11 +35,22 @@ import (
 	"xmanager_cloud/internal/workunit"
 )
 
+const defaultPlaceholderProjectID = "YOUR_GCP_PROJECT_ID"
+
 // newMLRunCreator builds the MLRun control-plane client. It returns a nil
-// MLRunCreator interface (never a typed-nil *ControlPlaneClient) when
-// initialization fails, so the reconciler's r.MLRunClient == nil guard is not
-// defeated by a non-nil interface that wraps a nil pointer.
+// MLRunCreator interface (never a typed-nil *ControlPlaneClient) when MLRun is
+// disabled or initialization fails, so the reconciler's r.MLRunClient == nil
+// guard is not defeated by a non-nil interface that wraps a nil pointer.
 func newMLRunCreator(ctx context.Context, projectID, environment, location, impersonateSA string) jobset.MLRunCreator {
+	if env := strings.TrimSpace(environment); env == "" || strings.EqualFold(env, "disabled") {
+		logging.Info(ctx, "MLRun client disabled by environment configuration", "environment", environment)
+		return nil
+	}
+	if proj := strings.TrimSpace(projectID); proj == "" || proj == defaultPlaceholderProjectID {
+		logging.Info(ctx, "MLRun client disabled: no GCP project ID configured", "project_id", projectID)
+		return nil
+	}
+
 	var opts []hypercomputeclient.Option
 	if impersonateSA != "" {
 		ts, err := impersonate.CredentialsTokenSource(ctx, impersonate.CredentialsConfig{
