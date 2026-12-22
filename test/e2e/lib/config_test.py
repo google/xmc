@@ -59,13 +59,17 @@ class TestE2EConfig(unittest.TestCase):
         )
         self.assertEqual(workload_cfg.tier, E2ETier.WORKLOAD)
         self.assertEqual(workload_cfg.venv_dependencies, E2E_WORKLOAD_VENV_DEPENDENCIES)
-        self.assertTrue(
-            any(
-                dep.startswith("xmanager>=") and "<0.9.0" in dep
-                for dep in workload_cfg.venv_dependencies
-            )
-        )
-        self.assertNotIn("xmanager", workload_cfg.venv_dependencies)
+        self.assertFalse(any(dep.startswith("xmanager") for dep in workload_cfg.venv_dependencies))
+        for expected_dep in (
+            "playwright",
+            "requests",
+            "grpcio",
+            "protobuf",
+            "absl-py",
+            "python-dotenv",
+            "google-auth",
+        ):
+            self.assertIn(expected_dep, workload_cfg.venv_dependencies)
 
     def test_post_init_coerces_string_tier_to_enum(self) -> None:
         kwargs: dict[str, Any] = {
