@@ -53,6 +53,20 @@ VELOCITY_PILL_SEL_TMPL = 'button[data-testid="velocity-pill"]:has-text("{tf}")'
 ACTIVE_PILL_SEL_TMPL = 'button[data-testid="velocity-pill"][aria-pressed="true"]:has-text("{tf}")'
 AVAILABILITY_TAB_SEL = 'button[data-testid="subnav-tab-resource-availability"]'
 SMART_FINDER_TAB_SEL = 'button[data-testid="subnav-tab-smart-finder"]'
+QUEUE_STATUS_BADGE_SEL = '[data-testid="queue-status-badge"]'
+COPY_FLAG_BTN_SEL = 'button[data-testid="copy-flag-button"]'
+MAX_SCHEDULABLE_VAL_SEL = '[data-testid="max-schedulable-value"]'
+NOMINAL_QUOTA_VAL_SEL = '[data-testid="nominal-quota-value"]'
+RESOURCE_AMOUNT_INPUT_SEL = 'input[data-testid="resource-amount-input"]'
+REMOVE_RESOURCE_BTN_SEL = 'button[data-testid="remove-resource-button"]'
+ADD_RESOURCE_BTN_SEL = 'button[data-testid="add-resource-button"]'
+QUEUE_LIST_EMPTY_STATE_SEL = '[data-testid="queue-list-empty-state"]'
+
+WORK_UNIT_LINK_SEL = 'xmc-work-units-table a[href*="/workUnits/"]'
+WORK_UNIT_PAGE_ROOT_SEL = "xmc-work-unit-page"
+WORK_UNIT_JOBS_TABLE_SEL = "xmc-work-unit-jobs-table"
+ARTIFACTS_LIST_SEL = "xmc-artifacts-list"
+STATUS_MESSAGES_LIST_SEL = "xmc-status-messages-list"
 
 DASHBOARDS_LIST_ROOT_SEL = '[data-testid="dashboards-list-page"]'
 DASHBOARDS_DETAIL_ROOT_SEL = '[data-testid="dashboards-page"]'
