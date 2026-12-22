@@ -10,16 +10,16 @@ The chart orchestrates the following backend and frontend microservices:
 
 | Microservice | Role & Responsibility | Primary Dependencies |
 | :--- | :--- | :--- |
-| **`ess`** | Experiment State Server exposing gRPC and HTTP APIs for experiment/work unit lifecycle management. | Cloud Spanner (`experiment-db`), Redis, Dashboard Service (optional, `dashboardServiceDeployment.enabled`, for chart artifact and `STUDY` chart provisioning) |
-| **`actuator`** | Workload creation engine translating pending work units into Kubernetes `JobSet` resources. | Cloud Spanner, Kubernetes API (In-Cluster or Remote), Redis |
-| **`reconciler`** | Workload status watcher observing Kubernetes `JobSet` pod events and synchronizing state back to the database. | Cloud Spanner, Kubernetes API (In-Cluster or Remote) |
-| **`xid_service`** | Unique distributed identifier generator for experiments and work units. | Cloud Spanner (`xids-db`) |
+| **`ess`** | Experiment State Server exposing gRPC and HTTP APIs for experiment/work unit lifecycle management. | Cloud Spanner / PostgreSQL (`experiment-db` / `ess`), Redis, Dashboard Service (optional, `dashboardServiceDeployment.enabled`, for chart artifact and `STUDY` chart provisioning) |
+| **`actuator`** | Workload creation engine translating pending work units into Kubernetes `JobSet` resources. | Cloud Spanner / PostgreSQL, Kubernetes API (In-Cluster or Remote), Redis |
+| **`reconciler`** | Workload status watcher observing Kubernetes `JobSet` pod events and synchronizing state back to the database. | Cloud Spanner / PostgreSQL, Kubernetes API (In-Cluster or Remote) |
+| **`xid_service`** | Unique distributed identifier generator for experiments and work units. | Cloud Spanner / PostgreSQL (`xids-db` / `xid`) |
 | **`ui`** | Angular-based web management console. | ESS, Dex / OAuth2 Gateway |
 | **`xmc_bridge`** | Mandatory Component controller reconciling `components.xmc.dev` CRs (`xmc-profile`), probing 3P backing services, and actuating 1P component charts (e.g., `ingestion-gateway`). | ESS (Component Manager Service, CMS), Kubernetes API |
 | **`dashboard_service`** | Optional dashboard & chart data service (`dashboardServiceDeployment.enabled`) resolving ClickHouse/BigQuery coordinates from `Component` CRs (falling back to static configuration). When enabled, Helm also sets `ess_dashboard_service_addr` in `ess-config`; when disabled, ESS skips `STUDY` chart auto-provisioning and marks client work-unit `ChartArtifact` payloads `FAILED`. | Cloud Spanner / PostgreSQL, XID, ClickHouse / BigQuery, Kubernetes API (`Component` CRs, Secrets), Cloud Identity |
-| **`rod`** | Resource Observability Dashboard (ROD) data provider serving Kueue ClusterQueue capacity, running/pending jobs, and queue-velocity APIs (`rodDeployment.enabled`, default `true`). | Kubernetes API (Kueue `clusterqueues`/`localqueues`/`resourceflavors`/`workloads`), Cloud Spanner / PostgreSQL (`experiment-db`) |
-| **`health_service`** | Platform health diagnostics, runtime configuration inspection, and global workload scheduling pause/resume controls. | Cloud Spanner (`experiment-db`, `xids-db`), Redis, ESS, XID, Log Monitor, Cloud Identity |
-| **`log_monitor`** | Pub/Sub subscriber turning filtered workload log entries into work unit status messages. Needs the subscription from `deploy/ctk_v2/modules/log_monitor`. | Pub/Sub, Cloud Spanner (`experiment-db`) |
+| **`rod`** | Resource Observability Dashboard (ROD) data provider serving Kueue ClusterQueue capacity, running/pending jobs, and queue-velocity APIs (`rodDeployment.enabled`, default `true`). | Kubernetes API (Kueue `clusterqueues`/`localqueues`/`resourceflavors`/`workloads`), Cloud Spanner / PostgreSQL (`experiment-db` / `ess`) |
+| **`health_service`** | Platform health diagnostics, runtime configuration inspection, and global workload scheduling pause/resume controls. | Cloud Spanner / PostgreSQL (`experiment-db` / `ess`, `xids-db` / `xid`), Redis, ESS, XID, Log Monitor, Cloud Identity |
+| **`log_monitor`** | Pub/Sub subscriber turning filtered workload log entries into work unit status messages. Needs the subscription from `deploy/ctk_v2/modules/log_monitor`. | Pub/Sub, Cloud Spanner / PostgreSQL (`experiment-db` / `ess`) |
 
 ---
 
@@ -114,8 +114,8 @@ existing `/api/callback`, reusing the Dashboard OAuth client and its redirect UR
 so no OAuth client changes are needed. The callback applies the
 [sign-in identity checks](#sign-in-identity-checks) and
 [deployment admission](#deployment-admission), then hands the CLI a one-time code
-through its `127.0.0.1` listener. Codes live in the `CliLoginCodes` Spanner table
-(migration 016) for at most 60 seconds (120 seconds in manual mode).
+through its `127.0.0.1` listener. Codes live in the `CliLoginCodes` table
+(Cloud Spanner / PostgreSQL, migration 016) for at most 60 seconds (120 seconds in manual mode).
 
 `/api/cli/login` rejects cross-site web navigations and embedded frames: browsers that
 report fetch metadata must send `Sec-Fetch-Site: none` and `Sec-Fetch-Dest: document`

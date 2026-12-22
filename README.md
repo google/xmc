@@ -9,7 +9,7 @@ XManager on Cloud (XMC) serves as a central command platform for both human rese
 | Capability | What XMC provides |
 | :--- | :--- |
 | **Workload execution & agent integration** | Reliable workload launching alongside first-class agent interaction capabilities. |
-| **Persistent experiment storage** | High-performance, persistent storage for experiment metadata and research artifacts. |
+| **Persistent experiment storage** | High-performance, persistent storage for experiment metadata and research artifacts, supporting both **Cloud Spanner** (default) and **Strictly-BYO PostgreSQL 16+** on GKE (Cloud SQL, AlloyDB, or network-reachable managed/self-hosted PostgreSQL). |
 | **Resource visibility & scheduling** | Out-of-the-box visibility into TPU and GPU availability and scheduling states, with full compatibility and configurable support for Kueue. |
 | **Kubernetes-native deployment** | Built on standard Kubernetes primitives (Kueue, JobSet). GKE is the supported, documented target; other Kubernetes environments (other clouds, on-premises) are possible with additional configuration. |
 | **Metrics & profiling (optional)** | Training metric streaming with charts and dashboards, and Managed XProf hardware profiles attached to work units. Both are off by default. |
@@ -44,8 +44,8 @@ The [Architecture Overview](docs/architecture/overview.md) and [Execution Model]
 You can deploy XMC to GKE or evaluate it locally on KinD in three steps:
 
 1. **Stand up an XMC environment**
-   - For GKE deployments, provision a stack with Cluster Toolkit v2 or Terraform and Helm using the [Installation & Deployment Guide](INSTALL.md).
-   - For local evaluation, boot a KinD control plane with `python3 tools/dev_env/dev_env.py up` (requires a GCP project for Cloud Spanner, `gcloud`, and `bazel`; see [Local & Hybrid Development](tools/dev_env/README.md)).
+   - For GKE deployments, provision a stack with Cluster Toolkit v2 or Terraform and Helm using the [Installation & Deployment Guide](INSTALL.md) (supports **Cloud Spanner** by default or **Strictly-BYO PostgreSQL 16+**).
+   - For local evaluation, boot a KinD control plane with `python3 tools/dev_env/dev_env.py up` (currently uses Cloud Spanner dev databases and requires a GCP project, `gcloud`, and `bazel`; direct Helm deployments also support BYO PostgreSQL — see [Local & Hybrid Development](tools/dev_env/README.md) and [`deploy/helm/README.md`](deploy/helm/README.md#postgresql-credentials-rollouts--pool-sizing)).
 2. **Install the XManager launcher and sign in**
    The launcher and `xmanager` CLI come from [google-deepmind/xmanager](https://github.com/google-deepmind/xmanager), published on PyPI:
    ```bash

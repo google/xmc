@@ -66,11 +66,11 @@ Responsibilities beyond CRUD:
   `ess-group` consumer group on `xmc-scheduling-resume-stream`
   ([`cmd/experiment_state_server/resumption`](../../cmd/experiment_state_server/resumption)) that
   claims resumption triggers published by the Health Service and replays buffered `PausedTasks`
-  from Spanner back to `xmc-tasks-stream` in priority order with backlog throttling.
+  from the database back to `xmc-tasks-stream` in priority order with backlog throttling.
 - **OAuth2 endpoints.** The application-level OAuth2 login, callback, and session handling live in
   [`pkg/auth/oauth2`](../../pkg/auth/oauth2) and are mounted by ESS.
 
-**Depends on:** Cloud Spanner (ESS database), XID Service, Redis.
+**Depends on:** Cloud Spanner or PostgreSQL (ESS database), XID Service, Redis.
 
 ### 2.2 XID Service
 
@@ -83,9 +83,9 @@ gRPC on `:50051` with `GetXidEntry`, `CreateXidEntry`, `UpdateXidEntry`, `ListXi
 `SearchXidEntries`, and `CheckUserAuthorization`.
 
 It is on the critical path of every ESS mutation, which is why it runs behind its own HPA and
-keeps its own Spanner database separate from the ESS database.
+keeps its own database separate from the ESS database.
 
-**Depends on:** Cloud Spanner (XID database).
+**Depends on:** Cloud Spanner or PostgreSQL (XID database).
 
 ### 2.3 Health Service
 
@@ -94,7 +94,7 @@ keeps its own Spanner database separate from the ESS database.
 
 The operator-facing diagnostic and scheduling control surface, reachable at `/v1/health`:
 
-- `GetHealthStatus` — runs checks in parallel against the ESS and XID Spanner databases (including
+- `GetHealthStatus` — runs checks in parallel against the ESS and XID databases (including
   reporting the applied schema migration version), Redis, peer gRPC services via the standard gRPC
   health protocol, and peer HTTP services (including the Log Monitor).
 - `ListConfigEntries` — returns the effective runtime configuration of the deployment, so operators
@@ -104,11 +104,11 @@ The operator-facing diagnostic and scheduling control surface, reachable at `/v1
 - `GetSchedulingStatus` — returns whether global workload scheduling is currently paused so the UI
   can surface a status banner to all authenticated users.
 - `PauseScheduling` / `ResumeScheduling` — administrative RPCs that toggle the global workload
-  scheduling pause state in Spanner (`PauseSchedulingState`), broadcast state transitions to
+  scheduling pause state in the database (`PauseSchedulingState`), broadcast state transitions to
   Actuator replicas over `xmc-pause-stream`, and (on resume) publish a resumption trigger to
   `xmc-scheduling-resume-stream` for the ESS resumption worker.
 
-**Depends on:** Cloud Spanner (both databases), Redis, ESS, XID, Log Monitor, Cloud Identity API.
+**Depends on:** Cloud Spanner or PostgreSQL (both databases), Redis, ESS, XID, Log Monitor, Cloud Identity API.
 
 ### 2.4 Dashboard Service
 
@@ -116,7 +116,7 @@ The operator-facing diagnostic and scheduling control surface, reachable at `/v1
 **API:** [`api/protos/dashboard/dashboard_service.proto`](../../api/protos/dashboard/dashboard_service.proto)
 
 Backs the metrics visualisation experience. Dashboard and chart *definitions* are CRUD resources in
-Spanner (`CreateDashboard`, `ListCharts`, `UpdateChart`, …); chart *data* is produced on demand by
+the database (`CreateDashboard`, `ListCharts`, `UpdateChart`, …); chart *data* is produced on demand by
 `GetChartData`, which compiles the chart definition into a ClickHouse or BigQuery query depending on
 the active `METRICS_STORE` (`clickhouse` or `bigquery`).
 
@@ -125,7 +125,7 @@ turns predicates, series definitions, and summary boxes into SQL executed throug
 [`pkg/clickhouse`](../../pkg/clickhouse) or [`pkg/bigquery`](../../pkg/bigquery). Keeping the engine
 separate from the RPC handlers means chart semantics are unit-testable without a server.
 
-**Depends on:** Cloud Spanner, ClickHouse or BigQuery, Cloud Identity API.
+**Depends on:** Cloud Spanner or PostgreSQL, ClickHouse or BigQuery, Cloud Identity API.
 
 ### 2.5 ROD Data Provider
 
@@ -140,9 +140,9 @@ Rather than querying the Kubernetes API on every request, it runs its own contro
 reconcilers over Kueue `ClusterQueue`, `LocalQueue`, and `ResourceFlavor` resources and maintains
 warm caches ([`cmd/rod_data_provider/cache`](../../cmd/rod_data_provider/cache)) of queue
 inventory and accumulated resource usage. Secondary data — the experiment and work unit context
-behind a queued job — is joined in from Spanner.
+behind a queued job — is joined in from the database.
 
-**Depends on:** Kubernetes API (Kueue resources), Cloud Spanner.
+**Depends on:** Kubernetes API (Kueue resources), Cloud Spanner or PostgreSQL.
 
 ### 2.6 Web UI
 
@@ -181,17 +181,17 @@ Operation:
 2. Validates the message's OIDC token and its Tink-signed payload hash
    ([`cmd/actuator/workunittaskhandler`](../../cmd/actuator/workunittaskhandler)).
 3. If global workload scheduling is paused (`XMC_PAUSE_SCHEDULING_ENABLED`) and the action is
-   `Create`, `Restart`, or `Update`, intercepts the task, buffers it in the Spanner `PausedTasks`
+   `Create`, `Restart`, or `Update`, intercepts the task, buffers it in the `PausedTasks` database
    table, and transitions `Create` and `Restart` executions to `SCHEDULING_PAUSED`
    ([`cmd/actuator/pausescheduling`](../../cmd/actuator/pausescheduling)). `Delete` actions bypass
    the pause so users can always stop work. Each replica keeps an in-memory pause state cache seeded
-   from Spanner on startup and updated via `xmc-pause-stream` broadcasts (or fast-forwarded by a
+   from the database on startup and updated via `xmc-pause-stream` broadcasts (or fast-forwarded by a
    newer `resumption_time` on replayed task metadata).
 4. Otherwise dispatches on the payload's action — `Create`, `Delete`, `Restart`, or `Update` — into
    [`cmd/actuator/k8s_client`](../../cmd/actuator/k8s_client), which builds the `JobSet`
    (labels, annotations, environment variables, Kueue queue and priority-class labels, init
    containers, TPU/GPU node selectors, managed-`xprof` GCS wiring).
-5. Marks the corresponding Spanner `Operation` done (for tasks buffered in step 3, the `Operation` remains pending until replay).
+5. Marks the corresponding `Operation` record done in the database (for tasks buffered in step 3, the `Operation` remains pending until replay).
 
 Delivery semantics are configured in
 [`internal/kubernetes/common/constants`](../../internal/kubernetes/common/constants/constants.go):
@@ -202,7 +202,7 @@ duplicate work.
 The Actuator enforces the [non-restarting JobSets contract](execution_model.md#4-the-non-restarting-jobsets-contract)
 at construction time — it refuses to submit a JobSet whose `FailurePolicy.MaxRestarts` is not `0`.
 
-**Depends on:** Redis, Kubernetes API (JobSet, Kueue), Cloud Spanner.
+**Depends on:** Redis, Kubernetes API (JobSet, Kueue), Cloud Spanner or PostgreSQL.
 
 ### 3.2 Reconciler
 
@@ -217,13 +217,13 @@ cluster reality into persisted work unit execution state.
 | Workload reconciler | [`workload`](../../cmd/reconciler/workload) | Watches Kueue `Workload` resources for admission, preemption, and inadmissibility signals. |
 | ClusterQueue reconciler | [`clusterqueue`](../../cmd/reconciler/clusterqueue) | Maintains an in-memory cache of `ClusterQueue` names for the Kueue sync worker. |
 | Kueue sync worker | [`kueue_sync`](../../cmd/reconciler/kueue_sync) | Periodically polls Kueue's pending-workloads endpoint per cluster queue to surface queue position for jobs that have not been admitted. |
-| Batcher | [`shared`](../../cmd/reconciler/shared) | Coalesces updates from all sources, keyed `xid → wid → source`, and flushes them to Spanner on a tick. |
+| Batcher | [`shared`](../../cmd/reconciler/shared) | Coalesces updates from all sources, keyed `xid → wid → source`, and flushes them to the database on a tick. |
 
 The batcher exists because a single scheduling event can produce updates from three sources at
-once; writing each one straight through would multiply Spanner write load and cause lost-update
+once; writing each one straight through would multiply database write load and cause lost-update
 races between sources. See [Reconciliation Flows](../flows/reconciliation.md).
 
-**Depends on:** Kubernetes API (JobSet, Kueue `Workload` and `ClusterQueue`, Pods), Cloud Spanner.
+**Depends on:** Kubernetes API (JobSet, Kueue `Workload` and `ClusterQueue`, Pods), Cloud Spanner or PostgreSQL.
 
 ---
 
@@ -267,11 +267,11 @@ unit in the UI. A Cloud Logging sink selects container logs that carry XMC's man
 `xid`/`wid`/`eid` labels *and* match an error signature (a Python traceback or a configurable
 keyword), and publishes them to a Pub/Sub topic. The Log Monitor pulls that subscription, parses
 each entry into a `StructuredMessage` with a mapped severity and extracted stack trace, groups the
-batch by experiment, and writes the updates to Spanner.
+batch by experiment, and writes the updates to the database.
 
 Because the filter is applied at the sink, the Log Monitor never sees the full log firehose.
 
-**Depends on:** Pub/Sub, Cloud Spanner.
+**Depends on:** Pub/Sub, Cloud Spanner or PostgreSQL.
 
 ---
 
@@ -302,7 +302,7 @@ before it is persisted.
 
 A controller daemon that watches `Component.xmc.dev/v1alpha1` custom resources and reconciles them
 against CMS over gRPC. It is the seam between GitOps-managed cluster manifests and the
-Spanner-backed catalog: cluster intent flows in, observed generation flows back.
+database-backed catalog: cluster intent flows in, observed generation flows back.
 
 ### 5.3 Component Linter
 
@@ -319,7 +319,7 @@ declarations fail the build rather than a deployment.
 
 | Package | Responsibility |
 | :--- | :--- |
-| [`internal/storage`](../../internal/storage) | Spanner data access, schema migrations, and the storage interfaces used by ESS, Actuator, Reconciler, Health Service, and Log Monitor. |
+| [`internal/storage`](../../internal/storage) | Cloud Spanner and PostgreSQL data access, schema migrations, and the storage interfaces used by ESS, Actuator, Reconciler, Health Service, Dashboard Service, ROD Data Provider, and Log Monitor. |
 | [`internal/task_queue`](../../internal/task_queue) | Builds, signs, and enqueues actuator payloads. Owns the idempotency key and JWT/OIDC signing scheme. |
 | [`internal/task_queue_redis`](../../internal/task_queue_redis) | Redis Streams publisher, consumer, and ZSET-backed delayed scheduling with consumer groups, retries, abandoned-message reclamation, and dead-lettering. |
 | [`internal/redislock`](../../internal/redislock) | Distributed Redis lease lock (`SET ... NX PX` with token-checked Lua release). |

@@ -79,10 +79,13 @@ python3 tools/dev_env/dev_env.py gke-upgrade --only check
 ```
 
 ### Step 2: Check for Pending Database Migrations
-Verify if there are any pending Spanner database migrations:
+Verify if there are any pending database migrations:
 ```bash
 python3 tools/dev_env/dev_env.py gke-upgrade --only migrate
 ```
+
+> [!NOTE]
+> **PostgreSQL Backend (`database_backend: "postgres"`)**: When `database_backend: "postgres"` (or `DB_BACKEND=postgres`) is configured, `dev_env.py gke-upgrade --only migrate` skips the Spanner migration check and exits `0`. PostgreSQL schema migrations run automatically in-cluster via the `postgres-migrations-r<rev>` Helm `Job` during the `app` step when `run_postgres_migrations: true` (default).
 
 > [!IMPORTANT]
 > **Migration Decision**:
