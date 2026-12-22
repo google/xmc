@@ -32,8 +32,36 @@ import (
 	"xmanager_cloud/internal/workunit"
 )
 
+var (
+	// ErrStudyLaunchCompletionForbidden is returned when a non-study-controller caller
+	// attempts to transition a STUDY experiment's launch state to COMPLETED.
+	ErrStudyLaunchCompletionForbidden = fmt.Errorf("only the study controller may mark a study experiment launch as COMPLETED: %w", grpcerr.ErrFailedPrecondition)
+
+	// ErrStudyControllerNonStudyExperiment is returned when the study controller attempts
+	// to update the launch state of a non-STUDY experiment.
+	ErrStudyControllerNonStudyExperiment = fmt.Errorf("study controller is only authorized to update launch state of STUDY experiments: %w", grpcerr.ErrPermissionDenied)
+
+	// ErrStudyAlreadyFailed is returned when the study controller attempts to mark a
+	// STUDY experiment as COMPLETED after it has already transitioned to FAILED.
+	ErrStudyAlreadyFailed = fmt.Errorf("cannot mark a FAILED study experiment as COMPLETED: %w", grpcerr.ErrFailedPrecondition)
+)
+
 // UpdateExperimentLaunchState updates the launch state of an experiment.
 func UpdateExperimentLaunchState(ctx context.Context, txRunner storage.TransactionRunner, xid int64, launchState essmsgpb.ExperimentStatus_LaunchState) (*essmsgpb.Experiment, error) {
+	return updateExperimentLaunchState(ctx, txRunner, xid, launchState, false)
+}
+
+// UpdateExperimentLaunchStateForStudyController updates the launch state of a STUDY experiment to
+// COMPLETED on behalf of the study controller, returning the existing experiment idempotently if it
+// is already COMPLETED.
+func UpdateExperimentLaunchStateForStudyController(ctx context.Context, txRunner storage.TransactionRunner, xid int64, launchState essmsgpb.ExperimentStatus_LaunchState) (*essmsgpb.Experiment, error) {
+	if launchState != essmsgpb.ExperimentStatus_COMPLETED {
+		return nil, fmt.Errorf("study controller may only set launch state to COMPLETED, got %v: %w", launchState, grpcerr.ErrPermissionDenied)
+	}
+	return updateExperimentLaunchState(ctx, txRunner, xid, launchState, true)
+}
+
+func updateExperimentLaunchState(ctx context.Context, txRunner storage.TransactionRunner, xid int64, launchState essmsgpb.ExperimentStatus_LaunchState, isStudyController bool) (*essmsgpb.Experiment, error) {
 	ctx = logging.WithExperimentName(ctx, validator.ConstructExperimentName(xid))
 	logging.Info(ctx, "Update experiment launch state", "launchState", launchState)
 
@@ -43,6 +71,7 @@ func UpdateExperimentLaunchState(ctx context.Context, txRunner storage.Transacti
 
 	var currentExp *essmsgpb.Experiment
 	var updatedExp *essmsgpb.Experiment
+	var idempotent bool
 	err := txRunner.RunInTransaction(ctx, func(ctx context.Context, tx *storage.Transaction) error {
 		var err error
 
@@ -54,8 +83,27 @@ func UpdateExperimentLaunchState(ctx context.Context, txRunner storage.Transacti
 
 		currentExp = proto.Clone(updatedExp).(*essmsgpb.Experiment)
 
-		if updatedExp.GetStatus().GetLaunchState() != essmsgpb.ExperimentStatus_LAUNCHING {
-			return fmt.Errorf("experiment launch state is %v, want LAUNCHING: %w", updatedExp.GetStatus().GetLaunchState(), grpcerr.ErrFailedPrecondition)
+		if isStudyController {
+			if updatedExp.GetExperimentType() != essmsgpb.Experiment_STUDY {
+				return fmt.Errorf("experiment %d has type %v: %w", xid, updatedExp.GetExperimentType(), ErrStudyControllerNonStudyExperiment)
+			}
+			switch updatedExp.GetStatus().GetLaunchState() {
+			case essmsgpb.ExperimentStatus_COMPLETED:
+				idempotent = true
+				return nil
+			case essmsgpb.ExperimentStatus_FAILED:
+				return fmt.Errorf("experiment %d is already FAILED: %w", xid, ErrStudyAlreadyFailed)
+			case essmsgpb.ExperimentStatus_LAUNCHING:
+			default:
+				return fmt.Errorf("experiment launch state is %v, want LAUNCHING: %w", updatedExp.GetStatus().GetLaunchState(), grpcerr.ErrFailedPrecondition)
+			}
+		} else {
+			if updatedExp.GetExperimentType() == essmsgpb.Experiment_STUDY && launchState == essmsgpb.ExperimentStatus_COMPLETED {
+				return fmt.Errorf("experiment %d is a study: %w", xid, ErrStudyLaunchCompletionForbidden)
+			}
+			if updatedExp.GetStatus().GetLaunchState() != essmsgpb.ExperimentStatus_LAUNCHING {
+				return fmt.Errorf("experiment launch state is %v, want LAUNCHING: %w", updatedExp.GetStatus().GetLaunchState(), grpcerr.ErrFailedPrecondition)
+			}
 		}
 
 		// 2. Update the experiment status and timestamps.
@@ -92,6 +140,10 @@ func UpdateExperimentLaunchState(ctx context.Context, txRunner storage.Transacti
 	if err != nil {
 		logging.Error(ctx, "Failed to update experiment launch state", "error", err)
 		return nil, err
+	}
+	if idempotent {
+		logging.Info(ctx, "Study experiment launch state already COMPLETED; returning idempotently", "experiment", updatedExp)
+		return updatedExp, nil
 	}
 
 	protoDiff := diff.Diff(prototext.Format(currentExp), prototext.Format(updatedExp))

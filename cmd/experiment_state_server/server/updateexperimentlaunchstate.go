@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"google.golang.org/grpc/codes"
@@ -25,6 +26,7 @@ import (
 	"xmanager_cloud/internal/grpcerr"
 	"xmanager_cloud/internal/logging"
 	"xmanager_cloud/internal/validator"
+	"xmanager_cloud/internal/workunit"
 )
 
 // UpdateExperimentLaunchState updates the launch state of an experiment. This should be called by
@@ -53,7 +55,19 @@ func (h *ExperimentHandler) UpdateExperimentLaunchState(ctx context.Context, req
 		return nil, fmt.Errorf("invalid launch state: %v, must be COMPLETED or FAILED: %w", req.GetLaunchState(), grpcerr.ErrInvalidArgument)
 	}
 
-	// 3. Authorize the user to update the experiment.
+	// 3. Check if the caller is the study controller principal before XID WRITER authorization so
+	// least-privilege restrictions (COMPLETED only, STUDY experiments only) apply even if the
+	// study controller also holds XID WRITER ACLs.
+	isCtrl, ctrlErr := workunit.IsStudyController(ctx, h.storage.Components(), email)
+	if ctrlErr != nil {
+		logging.Error(ctx, "Failed to check study controller identity", "error", ctrlErr)
+		return nil, fmt.Errorf("failed to check study controller identity: %w (%v)", grpcerr.ErrInternal, ctrlErr)
+	}
+	if isCtrl {
+		return h.updateExperimentLaunchStateForStudyController(ctx, name, xid, req.GetLaunchState())
+	}
+
+	// Regular caller: authorize via XID WRITER.
 	isAuthorized, err := h.checkUserAuthorization(ctx, validator.ConstructXIDName(xid), email, xidmsgpb.XidAcls_WRITER.Enum())
 	if err != nil {
 		return nil, err
@@ -67,13 +81,7 @@ func (h *ExperimentHandler) UpdateExperimentLaunchState(ctx context.Context, req
 	logging.Debug(ctx, "Updating experiment launch state in storage")
 	exp, err := experiment.UpdateExperimentLaunchState(ctx, h.storage, xid, req.GetLaunchState())
 	if err != nil {
-		if status.Code(err) == codes.NotFound {
-			logging.Warn(ctx, "Experiment not found in storage")
-			return nil, fmt.Errorf("experiment with ID %s not found: %w (%v)", name, grpcerr.ErrNotFound, err)
-		}
-
-		logging.Error(ctx, "Failed to update experiment launch state in storage", "error", err)
-		return nil, fmt.Errorf("failed to update experiment launch state for %s in storage: %w (%v)", name, grpcerr.ErrInternal, err)
+		return nil, mapUpdateExperimentLaunchStateError(ctx, name, err)
 	}
 
 	// 5. Retrieve the XID entry from the XID service. This is required to populate the ACLs in the
@@ -94,4 +102,36 @@ func (h *ExperimentHandler) UpdateExperimentLaunchState(ctx context.Context, req
 	// 6. Return the successful response.
 	logging.Info(ctx, "Updated experiment launch state", "experiment", exp)
 	return exp, nil
+}
+
+func (h *ExperimentHandler) updateExperimentLaunchStateForStudyController(ctx context.Context, name string, xid int64, launchState msgpb.ExperimentStatus_LaunchState) (*msgpb.Experiment, error) {
+	if launchState != msgpb.ExperimentStatus_COMPLETED {
+		logging.Warn(ctx, "Study controller denied setting non-COMPLETED launch state", "launch_state", launchState)
+		return nil, fmt.Errorf("study controller is only authorized to set launch state to COMPLETED: %w", grpcerr.ErrPermissionDenied)
+	}
+	logging.Debug(ctx, "Updating study experiment launch state in storage for study controller")
+	exp, err := experiment.UpdateExperimentLaunchStateForStudyController(ctx, h.storage, xid, launchState)
+	if err != nil {
+		return nil, mapUpdateExperimentLaunchStateError(ctx, name, err)
+	}
+	exp.Acls = nil
+	logging.Info(ctx, "Updated study experiment launch state for study controller", "experiment", exp)
+	return exp, nil
+}
+
+func mapUpdateExperimentLaunchStateError(ctx context.Context, name string, err error) error {
+	if status.Code(err) == codes.NotFound {
+		logging.Warn(ctx, "Experiment not found in storage")
+		return fmt.Errorf("experiment with ID %s not found: %w (%v)", name, grpcerr.ErrNotFound, err)
+	}
+	if errors.Is(err, experiment.ErrStudyControllerNonStudyExperiment) {
+		logging.Warn(ctx, "Study controller denied launch state update on non-STUDY experiment", "error", err)
+		return fmt.Errorf("study controller denied update for %s: %w", name, err)
+	}
+	if errors.Is(err, experiment.ErrStudyLaunchCompletionForbidden) || errors.Is(err, experiment.ErrStudyAlreadyFailed) {
+		logging.Warn(ctx, "UpdateExperimentLaunchState precondition failed on study experiment", "error", err)
+		return fmt.Errorf("cannot update launch state for %s: %w", name, err)
+	}
+	logging.Error(ctx, "Failed to update experiment launch state in storage", "error", err)
+	return fmt.Errorf("failed to update experiment launch state for %s in storage: %w (%v)", name, grpcerr.ErrInternal, err)
 }
