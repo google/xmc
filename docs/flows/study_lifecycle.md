@@ -48,6 +48,7 @@ flowchart LR
 
     subgraph Bus["Redis"]
         Stream[("xmc-study-reconcile-stream<br/>(study-controller-group)")]
+        Tasks[("xmc-tasks-stream")]
         Delayed[("delayed:xmc-study-reconcile-stream:*<br/>(10s ZSET + dedup, Lua promote)")]
         Lock[("xmc:study-reconcile-lock:{xid}<br/>(70s lease, Lua DEL)")]
         DLQ[("xmc-study-reconcile-dlq-stream")]
@@ -78,7 +79,7 @@ flowchart LR
     Delayed -.->|"XADD due tick"| Stream
     SC <-->|"SET NX PX 70s / Lua DEL<br/>& /readyz PING"| Lock
     SC -->|"GetExperiment, ListWorkUnits,<br/>BatchCreateWorkUnits (WI GSA token)"| ESS
-    ESS -.->|"Enqueue created WorkUnits<br/>(xmc-tasks-stream)"| Stream
+    ESS -.->|"Enqueue created WorkUnits<br/>(xmc-tasks-stream)"| Tasks
     SC -->|"CreateStudy, SuggestTrials + GetOperation<br/>& /readyz Health/Check"| Viz
     SC -.->|"Invalid payload / invalid study /<br/>exhausted retries"| DLQ
 
@@ -146,7 +147,7 @@ After `CreateStudy` succeeds for an `ACTIVE` `STUDY`, `xmc-study-controller` exe
 slot accounting and trial dispatch on each tick:
 
 1. **Slot accounting (`ListWorkUnits`)**: Pages through all existing `WorkUnit`s for
-   `experiments/{xid}` (`page_size = 500`, `order_by = "work_unit_id"`, rejecting repeating
+   `experiments/{xid}` (`page_size = 100`, `order_by = "work_unit_id"`, rejecting repeating
    `next_page_token` cycles). Computes `total_trials = len(work_units)`, `active_trials` (excluding
    terminal states `STOPPED`, `COMPLETED`, `FAILED`), and `existing_trial_ids`. Open slots are
    `M = min(max_parallel_trials - active_trials, max_trial_budget - total_trials, 500)`; when

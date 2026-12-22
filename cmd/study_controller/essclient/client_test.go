@@ -258,7 +258,7 @@ func TestClient_ListAndBatchCreateWorkUnits(t *testing.T) {
 		t.Fatal("BatchCreateWorkUnits(nil) error = nil, want error")
 	}
 
-	t.Run("multi-page ListWorkUnits with page_size=500 and order_by=work_unit_id", func(t *testing.T) {
+	t.Run("multi-page ListWorkUnits with page_size=100 and order_by=work_unit_id", func(t *testing.T) {
 		fakeSrv.listReqs = nil
 		fakeSrv.listFn = func(_ context.Context, req *spb.ListWorkUnitsRequest) (*spb.ListWorkUnitsResponse, error) {
 			switch req.GetPageToken() {
@@ -279,8 +279,8 @@ func TestClient_ListAndBatchCreateWorkUnits(t *testing.T) {
 			t.Fatalf("ListWorkUnits() mismatch (-want +got):\n%s", diff)
 		}
 		for i, req := range fakeSrv.listReqs {
-			if req.GetParent() != "experiments/42" || req.GetPageSize() != 500 || req.GetOrderBy() != "work_unit_id" {
-				t.Errorf("req[%d] = %+v, want parent=experiments/42 page_size=500 order_by=work_unit_id", i, req)
+			if req.GetParent() != "experiments/42" || req.GetPageSize() != 100 || req.GetOrderBy() != "work_unit_id" {
+				t.Errorf("req[%d] = %+v, want parent=experiments/42 page_size=100 order_by=work_unit_id", i, req)
 			}
 		}
 	})

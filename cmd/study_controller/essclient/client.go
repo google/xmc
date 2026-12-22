@@ -59,6 +59,7 @@ func newWithFactory(ctx context.Context, addr, audience string, factory tokenSou
 		addr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithPerRPCCredentials(creds),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(essMaxRecvMsgSize)),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create ESS gRPC client: %w", err)
@@ -67,7 +68,8 @@ func newWithFactory(ctx context.Context, addr, audience string, factory tokenSou
 }
 
 const (
-	listWorkUnitsPageSize = 500
+	essMaxRecvMsgSize     = 32 << 20 // 32 MiB; accommodates full WorkUnit pages with JobSets/diagnostics.
+	listWorkUnitsPageSize = 100
 	listWorkUnitsOrderBy  = "work_unit_id"
 )
 
