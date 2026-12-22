@@ -155,6 +155,7 @@ func TestValidatePreemptionProtection_Eligible(t *testing.T) {
 			jobSet.Labels = map[string]string{"team": "research"}
 			jobSet.Jobs[0].Labels = map[string]string{"role": "head"}
 		})},
+		{name: "no jobset, as in an experiment without a trial template"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
