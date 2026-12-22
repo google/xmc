@@ -82,7 +82,7 @@ helm push clickhouse-3.4.0.tgz oci://us-central1-docker.pkg.dev/[PROJECT_ID]/[RE
 Review and adjust `deploy/addons/metrics/clickhouse/values.yaml` as needed for your cluster:
 - **`replicaCount`**: Default is `1` for testing and benchmarking.
 - **`service.ports`**: Exposes HTTP (`8123`) and native TCP (`9000`) ports.
-- **`persistence`**: Requests a `10Gi` PersistentVolumeClaim using the cluster's default `StorageClass` (`standard-rwo` on GKE, `gp3`/`gp2` on EKS, `managed-csi` on AKS). Uncomment `persistence.storageClassName` in `values.yaml` to pin a specific `StorageClass`.
+- **`persistence`**: Requests a `10Gi` PersistentVolumeClaim using the cluster's default `StorageClass` (`standard-rwo` on GKE, `gp3`/`gp2` on EKS, `managed-csi` on AKS). Uncomment `persistence.storageClassName` in `values.yaml` to pin a specific `StorageClass`. Existing GKE installs originally deployed with `standard-rwo` must keep `storageClassName: standard-rwo` uncommented during in-place `helm upgrade` because `StatefulSet.spec.volumeClaimTemplates` is immutable; clusters without a default `StorageClass` will leave PVCs `Pending` until `storageClassName` is set explicitly.
 - **`resources`**: Configured with `2` CPU / `4Gi` memory limit and `100m` CPU / `512Mi` memory request.
 - **`nodeSelector`**: Targets `cloud.google.com/gke-nodepool: main-pool`. Comment this out if your cluster does not use a `main-pool` nodepool.
 

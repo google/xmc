@@ -23,9 +23,8 @@ least-privilege Role granting dashboard-service access to Component CRs and the 
 
 import re
 import unittest
-from pathlib import Path
 
-from chart_test_lib import find_repo_file, render_template, require_helm
+from chart_test_lib import render_chart, render_template, require_helm
 
 DASHBOARD_DEPLOYMENT = "templates/dashboard-service/deployment.yaml"
 DASHBOARD_CONFIGMAP = "templates/dashboard-service/configmap.yaml"
@@ -334,6 +333,35 @@ class DashboardServiceClickhouseConfigTest(unittest.TestCase):
                 self.assertIn('resources: ["secrets"]', rbac)
                 self.assertIn(f'resourceNames: ["{expected_secret}"]', rbac)
 
+        full_chart = render_chart(
+            {
+                "dashboardServiceDeployment.enabled": "true",
+                "metrics.clickhouse.existingSecret": "byo-ch-secret",
+            }
+        )
+        self.assertNotIn("name: clickhouse-secret", full_chart)
+        self.assertNotIn("name: byo-ch-secret", full_chart)
+        self.assertIn('resourceNames: ["byo-ch-secret"]', full_chart)
+
+    def test_non_string_existing_secret_is_rejected(self) -> None:
+        """Non-string, non-null YAML values for metrics.clickhouse.existingSecret fail rendering."""
+        cases = (
+            ("bool_false", {"metrics.clickhouse.existingSecret": "false"}),
+            ("int_zero", {"metrics.clickhouse.existingSecret": "0"}),
+            ("empty_list", {"metrics.clickhouse.existingSecret": "{}"}),
+            ("map_value", {"metrics.clickhouse.existingSecret.nested": "foo"}),
+        )
+        for name, override in cases:
+            with self.subTest(name):
+                values = {"dashboardServiceDeployment.enabled": "true", **override}
+                for template in (CLICKHOUSE_SECRET, DASHBOARD_SERVICEACCOUNT):
+                    with self.assertRaises(RuntimeError) as raised:
+                        render_template(template, values)
+                    self.assertIn(
+                        "metrics.clickhouse.existingSecret must be a string",
+                        str(raised.exception),
+                    )
+
     def test_existing_secret_and_password_are_mutually_exclusive(self) -> None:
         """Setting both existingSecret and non-empty password fails when CSI is inactive."""
         for dash_enabled in ("true", "false"):
@@ -395,24 +423,6 @@ class DashboardServiceClickhouseConfigTest(unittest.TestCase):
                     {"dashboardServiceDeployment.enabled": "true", **extra},
                 )
                 self.assertNotIn("checksum/clickhouse-secret", deployment)
-
-    def test_metrics_addon_values_do_not_hardcode_gke_storage_class(self) -> None:
-        """Metrics addon values rely on the cluster default StorageClass rather than GKE standard-rwo."""
-        addon_files = (
-            ("clickhouse", "deploy/addons/metrics/clickhouse/values.yaml"),
-            ("redpanda", "deploy/addons/metrics/redpanda/values.yaml"),
-        )
-        for name, rel_path in addon_files:
-            with self.subTest(name):
-                raw_text = Path(find_repo_file(rel_path)).read_text(encoding="utf-8")
-                active_lines = "\n".join(
-                    line.split("#", 1)[0]
-                    for line in raw_text.splitlines()
-                    if line.split("#", 1)[0].strip()
-                )
-                self.assertNotIn("standard-rwo", active_lines)
-                self.assertNotRegex(active_lines, r"\bstorageClass(?:Name)?\s*:")
-                self.assertRegex(active_lines, r"(?m)^\s+enabled:\s*true\s*$")
 
 
 if __name__ == "__main__":

@@ -70,7 +70,7 @@ helm push redpanda-5.8.3.tgz oci://us-central1-docker.pkg.dev/[PROJECT_ID]/[REPO
 Review and adjust `deploy/addons/metrics/redpanda/values.yaml` as needed for your cluster:
 - **`statefulset.replicas`**: Default is `1` for testing and benchmarking.
 - **`service.ports`**: Exposes Kafka (`9092`), Schema Registry (`8081`), PandaProxy (`8082`), and Admin (`9644`) ports.
-- **`storage`**: Requests a `10Gi` PersistentVolumeClaim using the cluster's default `StorageClass` (`standard-rwo` on GKE, `gp3`/`gp2` on EKS, `managed-csi` on AKS). Uncomment `storage.persistentVolume.storageClass` in `values.yaml` to pin a specific `StorageClass`.
+- **`storage`**: Requests a `10Gi` PersistentVolumeClaim using the cluster's default `StorageClass` (`standard-rwo` on GKE, `gp3`/`gp2` on EKS, `managed-csi` on AKS). Uncomment `storage.persistentVolume.storageClass` in `values.yaml` to pin a specific `StorageClass`. Existing GKE installs originally deployed with `standard-rwo` must keep `storageClass: standard-rwo` uncommented during in-place `helm upgrade` because `StatefulSet.spec.volumeClaimTemplates` is immutable; clusters without a default `StorageClass` will leave PVCs `Pending` until `storageClass` is set explicitly.
 - **`resources`**: Configured with `1` CPU core limit and `2Gi` memory limit.
 - **`nodeSelector`**: Targets `cloud.google.com/gke-nodepool: main-pool`. Comment this out if your cluster does not use a `main-pool` nodepool.
 

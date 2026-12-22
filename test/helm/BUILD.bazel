@@ -115,11 +115,7 @@ py_test(
 py_test(
     name = "dashboard_service_clickhouse_config_test",
     srcs = ["dashboard_service_clickhouse_config_test.py"],
-    data = [
-        "//deploy/addons/metrics:clickhouse/values.yaml",
-        "//deploy/addons/metrics:redpanda/values.yaml",
-        "//deploy/helm:chart",
-    ],
+    data = ["//deploy/helm:chart"],
     imports = [
         ".",
         "../..",
@@ -129,6 +125,21 @@ py_test(
         "local",
         "manual",
     ],
+    deps = [":chart_test_lib"],
+)
+
+py_test(
+    name = "metrics_addon_values_test",
+    srcs = ["metrics_addon_values_test.py"],
+    data = [
+        "//deploy/addons/metrics:clickhouse/values.yaml",
+        "//deploy/addons/metrics:redpanda/values.yaml",
+    ],
+    imports = [
+        ".",
+        "../..",
+    ],
+    main = "metrics_addon_values_test.py",
     deps = [":chart_test_lib"],
 )
 

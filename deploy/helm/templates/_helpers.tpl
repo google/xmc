@@ -221,13 +221,18 @@ Returns "true" when dashboardServiceDeployment.enabled is truthy, safely handlin
 {{- end -}}
 
 {{/*
-Trimmed metrics.clickhouse.existingSecret value (empty string when unset, null, scalar, or whitespace).
+Trimmed metrics.clickhouse.existingSecret string (empty when unset, null, whitespace, or when
+metrics / metrics.clickhouse is null or non-map). Fails if metrics.clickhouse.existingSecret is a
+non-string, non-null YAML value (e.g. false, 0, {}, []).
 */}}
 {{- define "xmanager-cloud.clickhouseExistingSecret" -}}
 {{- $metrics := ternary .Values.metrics (dict) (kindIs "map" .Values.metrics) -}}
 {{- $clickhouse := ternary $metrics.clickhouse (dict) (kindIs "map" $metrics.clickhouse) -}}
 {{- if and (hasKey $clickhouse "existingSecret") (not (kindIs "invalid" $clickhouse.existingSecret)) -}}
-{{- toString $clickhouse.existingSecret | trim -}}
+{{- if not (kindIs "string" $clickhouse.existingSecret) -}}
+{{- fail (printf "metrics.clickhouse.existingSecret must be a string, got %T (%v)" $clickhouse.existingSecret $clickhouse.existingSecret) -}}
+{{- end -}}
+{{- trim $clickhouse.existingSecret -}}
 {{- end -}}
 {{- end -}}
 
