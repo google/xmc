@@ -207,6 +207,9 @@ func (a *Authorizer) isUserInGroup(ctx context.Context, userEmail, groupEmail st
 
 // checkGroupMembershipAPI is the internal helper that performs the actual network calls.
 func (a *Authorizer) checkGroupMembershipAPI(ctx context.Context, userEmail, groupEmail string) (bool, error) {
+	if a.IDService == nil {
+		return false, fmt.Errorf("cloud identity service is not configured")
+	}
 	// Step 1: Look up the group's unique resource name from its email.
 	lookupReq := a.IDService.Groups.Lookup().GroupKeyId(groupEmail)
 	lookupResp, err := lookupReq.Do()

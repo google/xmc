@@ -21,7 +21,6 @@ import (
 	"sync"
 	"time"
 
-	"google.golang.org/api/cloudidentity/v1beta1"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -137,18 +136,31 @@ func initDashboardClient(ctx context.Context, cfg *config.Config) (*toollibs.Das
 func NewGRPCAuthorizer(ctx context.Context, cfg *config.Config, oauthCfg *oauth.Config, admission authz.AdmissionChecker) (authz.AuthorizerInterface, error) {
 	// Match the XID service's Cloud Identity client so that group-based ACL grants resolve the same
 	// way when CreateExperiment authorizes the creator locally before provisioning an XID.
-	idService, err := cloudidentity.NewService(ctx, option.WithQuotaProject(cfg.QuotaProjectID))
+	optional := oauthCfg != nil && oauthCfg.IsNonProdAuth()
+	idService, err := authz.NewCloudIdentityService(ctx, optional, option.WithQuotaProject(cfg.QuotaProjectID))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create cloud identity service: %w", err)
+		return nil, err
 	}
-	audiences := []string{cfg.HTTPAudience, cfg.GRPCAudience, oauthCfg.ClientID}
+	var audiences []string
+	for _, aud := range []string{cfg.HTTPAudience, cfg.GRPCAudience} {
+		if aud != "" {
+			audiences = append(audiences, aud)
+		}
+	}
+	var jwtSecret []byte
+	if oauthCfg != nil {
+		if oauthCfg.ClientID != "" {
+			audiences = append(audiences, oauthCfg.ClientID)
+		}
+		jwtSecret = []byte(oauthCfg.JWTSecret)
+	}
 	auth, err := authz.NewAuthorizer(authz.AuthorizerParams{
 		IDService:     idService,
 		CacheTTL:      10 * time.Minute,
 		CacheErrorTTL: time.Minute,
 		IAPAudiences:  audiences,
 		IAPIssuer:     cfg.IAPIssuer,
-		JWTSecret:     []byte(oauthCfg.JWTSecret),
+		JWTSecret:     jwtSecret,
 		Admission:     admission,
 	})
 	if err != nil {

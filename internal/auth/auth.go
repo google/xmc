@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"google.golang.org/api/cloudidentity/v1beta1"
+	"google.golang.org/api/option"
+	"xmanager_cloud/internal/logging"
 	"xmanager_cloud/pkg/auth/jwks"
 
 	xpb "xmanager_cloud/api/protos/xid"
@@ -110,6 +112,21 @@ type AuthorizerParams struct {
 // SetJWKSValidator configures a JWKS token validator for OIDC token verification.
 func (a *Authorizer) SetJWKSValidator(v TokenValidator) {
 	a.jwksValidator = v
+}
+
+// NewCloudIdentityService initializes a Cloud Identity client. When optional is true (e.g.,
+// non-production or local auth modes without GCP credentials), initialization failures log a
+// warning and return (nil, nil) so callers can start without group-based ACL resolution.
+func NewCloudIdentityService(ctx context.Context, optional bool, opts ...option.ClientOption) (*cloudidentity.Service, error) {
+	svc, err := cloudidentity.NewService(ctx, opts...)
+	if err != nil {
+		if optional {
+			logging.Warn(ctx, "Cloud Identity service unavailable; group-based ACL checks disabled", "error", err)
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to create cloud identity service: %w", err)
+	}
+	return svc, nil
 }
 
 // NewAuthorizer creates a new Authorizer with an initialized group cache.

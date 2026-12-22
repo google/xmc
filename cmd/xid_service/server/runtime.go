@@ -21,7 +21,6 @@ import (
 	"sync"
 	"time"
 
-	"google.golang.org/api/cloudidentity/v1beta1"
 	"google.golang.org/api/option"
 	apipb "xmanager_cloud/api/protos/xid"
 	"xmanager_cloud/cmd/xid_service/config"
@@ -68,13 +67,23 @@ func (r *RuntimeServer) Close() error {
 // initAuth builds the gRPC authorizer. admission runs the same allowlist and project IAM admission
 // pipeline the HTTP services use, so XID admits exactly the principals the rest of XMC admits.
 func initAuth(ctx context.Context, cfg *config.Config, oauthCfg *oauth.Config, admission authz.AdmissionChecker) (authz.AuthorizerInterface, error) {
-	idService, err := cloudidentity.NewService(ctx, option.WithQuotaProject(cfg.QuotaProjectID))
+	optional := oauthCfg != nil && oauthCfg.IsNonProdAuth()
+	idService, err := authz.NewCloudIdentityService(ctx, optional, option.WithQuotaProject(cfg.QuotaProjectID))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create cloud identity service: %w", err)
+		return nil, err
 	}
-	audiences := []string{cfg.HTTPAudience, cfg.GRPCAudience, oauthCfg.ClientID}
-	if cfg.Audience != "" {
-		audiences = append([]string{cfg.Audience}, audiences...)
+	var audiences []string
+	for _, aud := range []string{cfg.Audience, cfg.HTTPAudience, cfg.GRPCAudience} {
+		if aud != "" {
+			audiences = append(audiences, aud)
+		}
+	}
+	var jwtSecret []byte
+	if oauthCfg != nil {
+		if oauthCfg.ClientID != "" {
+			audiences = append(audiences, oauthCfg.ClientID)
+		}
+		jwtSecret = []byte(oauthCfg.JWTSecret)
 	}
 	auth, err := authz.NewAuthorizer(authz.AuthorizerParams{
 		IDService:     idService,
@@ -82,7 +91,7 @@ func initAuth(ctx context.Context, cfg *config.Config, oauthCfg *oauth.Config, a
 		CacheErrorTTL: time.Minute,
 		IAPAudiences:  audiences,
 		IAPIssuer:     cfg.IAPIssuer,
-		JWTSecret:     []byte(oauthCfg.JWTSecret),
+		JWTSecret:     jwtSecret,
 		Admission:     admission,
 	})
 	if err != nil {

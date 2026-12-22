@@ -17,6 +17,7 @@ package main
 import (
 	"testing"
 
+	"xmanager_cloud/internal/auth"
 	"xmanager_cloud/internal/storage/dbconfig"
 )
 
@@ -133,4 +134,28 @@ func TestGetBuildVersion(t *testing.T) {
 	if got := getBuildVersion(); got != "v1.2.3" {
 		t.Errorf("getBuildVersion() = %q, want %q", got, "v1.2.3")
 	}
+}
+
+func TestLoadConfig_AuthSettings(t *testing.T) {
+	t.Run("defaults IAPIssuer to DefaultIAPIssuer when IAP_EXPECTED_ISSUER is unset", func(t *testing.T) {
+		t.Setenv("IAP_EXPECTED_ISSUER", "")
+		got, err := LoadConfig()
+		if err != nil {
+			t.Fatalf("LoadConfig() unexpected error: %v", err)
+		}
+		if got.IAPIssuer != auth.DefaultIAPIssuer {
+			t.Errorf("LoadConfig().IAPIssuer = %q, want %q", got.IAPIssuer, auth.DefaultIAPIssuer)
+		}
+	})
+
+	t.Run("loads custom IAP_EXPECTED_ISSUER from environment", func(t *testing.T) {
+		t.Setenv("IAP_EXPECTED_ISSUER", "https://dex.example.com/dex")
+		got, err := LoadConfig()
+		if err != nil {
+			t.Fatalf("LoadConfig() unexpected error: %v", err)
+		}
+		if got.IAPIssuer != "https://dex.example.com/dex" {
+			t.Errorf("LoadConfig().IAPIssuer = %q, want %q", got.IAPIssuer, "https://dex.example.com/dex")
+		}
+	})
 }
