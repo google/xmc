@@ -37,34 +37,40 @@ import (
 
 const defaultPlaceholderProjectID = "YOUR_GCP_PROJECT_ID"
 
+var newControlPlaneClient = hypercomputeclient.NewControlPlaneClient
+
 // newMLRunCreator builds the MLRun control-plane client. It returns a nil
 // MLRunCreator interface (never a typed-nil *ControlPlaneClient) when MLRun is
 // disabled or initialization fails, so the reconciler's r.MLRunClient == nil
 // guard is not defeated by a non-nil interface that wraps a nil pointer.
 func newMLRunCreator(ctx context.Context, projectID, environment, location, impersonateSA string) jobset.MLRunCreator {
-	if env := strings.TrimSpace(environment); env == "" || strings.EqualFold(env, "disabled") {
+	env := strings.TrimSpace(environment)
+	if env == "" || strings.EqualFold(env, "disabled") {
 		logging.Info(ctx, "MLRun client disabled by environment configuration", "environment", environment)
 		return nil
 	}
-	if proj := strings.TrimSpace(projectID); proj == "" || proj == defaultPlaceholderProjectID {
+	proj := strings.TrimSpace(projectID)
+	if proj == "" || proj == defaultPlaceholderProjectID {
 		logging.Info(ctx, "MLRun client disabled: no GCP project ID configured", "project_id", projectID)
 		return nil
 	}
+	loc := strings.TrimSpace(location)
+	sa := strings.TrimSpace(impersonateSA)
 
 	var opts []hypercomputeclient.Option
-	if impersonateSA != "" {
+	if sa != "" {
 		ts, err := impersonate.CredentialsTokenSource(ctx, impersonate.CredentialsConfig{
-			TargetPrincipal: impersonateSA,
+			TargetPrincipal: sa,
 			Scopes:          []string{"https://www.googleapis.com/auth/cloud-platform"},
 		})
 		if err != nil {
-			logging.Error(ctx, "Failed to create impersonated token source for MLRun client", "targetSA", impersonateSA, "error", err)
+			logging.Error(ctx, "Failed to create impersonated token source for MLRun client", "targetSA", sa, "error", err)
 			return nil
 		}
-		logging.Info(ctx, "MLRun client will impersonate service account", "targetSA", impersonateSA)
+		logging.Info(ctx, "MLRun client will impersonate service account", "targetSA", sa)
 		opts = append(opts, hypercomputeclient.WithTokenSource(ts))
 	}
-	client, err := hypercomputeclient.NewControlPlaneClient(ctx, projectID, environment, location, opts...)
+	client, err := newControlPlaneClient(ctx, proj, env, loc, opts...)
 	if err != nil {
 		logging.Error(ctx, "Failed to create MLRun control plane client", "error", err)
 		return nil

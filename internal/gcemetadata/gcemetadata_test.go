@@ -129,6 +129,22 @@ func TestGet_FromEnvironment(t *testing.T) {
 				ClusterName: "primary-cluster",
 			},
 		},
+		{
+			name: "whitespace_trimmed_and_whitespace_primary_uses_fallback",
+			envMap: map[string]string{
+				"XMC_PROJECT_ID":       "   ",
+				"GCP_PROJECT_ID":       "  fallback-proj  ",
+				"XMC_CLUSTER_NAME":     "\tprimary-cluster\n",
+				"CLUSTER_NAME":         "fallback-cluster",
+				"XMC_CLUSTER_LOCATION": " ",
+				"CLUSTER_LOCATION":     "  fallback-loc ",
+			},
+			want: Metadata{
+				ProjectID:   "fallback-proj",
+				Location:    "fallback-loc",
+				ClusterName: "primary-cluster",
+			},
+		},
 	}
 
 	for _, tc := range tests {
@@ -195,6 +211,19 @@ func TestGet_OffGCE(t *testing.T) {
 				ClusterName: "kind-dev",
 			},
 		},
+		{
+			name: "all_whitespace_env_vars_do_not_bypass_probe",
+			envMap: map[string]string{
+				"XMC_PROJECT_ID":       "   ",
+				"XMC_CLUSTER_NAME":     "\t",
+				"XMC_CLUSTER_LOCATION": "\n ",
+			},
+			want: Metadata{},
+		},
+	}
+
+	if probeTimeout <= 5*time.Second {
+		t.Fatalf("probeTimeout = %v, want > 5s to cover metadata SDK tryHarder window", probeTimeout)
 	}
 
 	for _, tc := range tests {

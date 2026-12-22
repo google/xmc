@@ -19,6 +19,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"cloud.google.com/go/compute/metadata"
@@ -26,11 +27,16 @@ import (
 )
 
 var (
-	onGCEWithContext = metadata.OnGCEWithContext
+	// Use metadata.NewClient(nil) instead of package-level metadata.OnGCEWithContext
+	// so a canceled or timed-out startup probe cannot permanently latch false in the
+	// SDK's process-global onGCEOnce cache and poison downstream callers.
+	onGCEWithContext = metadata.NewClient(nil).OnGCEWithContext
 	getProjectID     = metadata.ProjectIDWithContext
 	getInstanceAttr  = metadata.InstanceAttributeValueWithContext
-	probeTimeout     = 3 * time.Second
-	fetchTimeout     = 10 * time.Second
+	// Exceeds the metadata SDK's 5s tryHarder window on GCE/GKE while off-GCE nodes
+	// still return on the first completed probe (DNS failure or 2s dial timeout).
+	probeTimeout = 6 * time.Second
+	fetchTimeout = 10 * time.Second
 )
 
 // Metadata holds cluster metadata such as project ID, location, and cluster name.
@@ -41,10 +47,10 @@ type Metadata struct {
 }
 
 func envOrFallback(primary, fallback string) string {
-	if val := os.Getenv(primary); val != "" {
+	if val := strings.TrimSpace(os.Getenv(primary)); val != "" {
 		return val
 	}
-	return os.Getenv(fallback)
+	return strings.TrimSpace(os.Getenv(fallback))
 }
 
 func fromEnv() Metadata {

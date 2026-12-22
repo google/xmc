@@ -58,6 +58,9 @@ POSTGRES_CA_MOUNT_RE = re.compile(
     r"(?P=indent)  mountPath: /etc/postgres-ca\n"
     r"(?P=indent)  readOnly: true$",
 )
+POD_CONFIG_CHECKSUM_PATTERN = re.compile(
+    r"template:\s*\n\s*metadata:\s*\n\s*annotations:(?:\s*\n\s*\S+:.*)*?\n\s*checksum/config:\s*([0-9a-f]{64})\b"
+)
 _MODULE_HEADER = re.compile(r"^\s*-\s+id:\s*([^\s#]+)", re.MULTILINE)
 _GROUP_HEADER = re.compile(r"^-\s+group:\s*([^\s#]+)", re.MULTILINE)
 _SET_VALUE_PAIR = re.compile(
@@ -133,6 +136,16 @@ def parse_set_values(module_block: str) -> dict[str, str]:
             val = value.split("#")[0].strip()
         res[name.strip("\"'")] = val
     return res
+
+
+def pod_config_checksum(manifest: str) -> str:
+    """Extracts the pod template metadata.annotations['checksum/config'] SHA-256 digest."""
+    match = POD_CONFIG_CHECKSUM_PATTERN.search(manifest)
+    if match is None:
+        raise AssertionError(
+            "pod template metadata.annotations['checksum/config'] SHA-256 digest not found"
+        )
+    return match.group(1)
 
 
 def probe_settings(manifest: str, probe_name: str) -> dict[str, str]:

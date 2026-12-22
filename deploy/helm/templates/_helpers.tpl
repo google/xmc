@@ -710,8 +710,9 @@ actuator and reconciler.
 - When isDevEnvironment is true, emits all three entries with dev fallbacks.
 - When isDevEnvironment is false, emits XMC_CLUSTER_NAME and XMC_CLUSTER_LOCATION whenever set
   (trimmed), and emits XMC_PROJECT_ID only when projectId is a non-placeholder value and both
-  clusterName and clusterLocation are set (keeping default GKE / CTK v2 ConfigMaps unchanged so
-  GCE metadata auto-detection is never shadowed by the default placeholder).
+  clusterName and clusterLocation are set (keeping GKE / CTK v2 ConfigMaps unchanged where CTK v2
+  passes a real projectId without clusterName/clusterLocation, so GCE metadata auto-detection is
+  never shadowed by either the default placeholder or CTK v2's projectId).
 */}}
 {{- define "xmanager-cloud.clusterMetadataConfigData" -}}
 {{- $clusterName := "" -}}

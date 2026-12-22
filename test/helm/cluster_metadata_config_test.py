@@ -14,25 +14,14 @@
 
 """Verifies optional clusterName/clusterLocation injection and GKE parity in actuator/reconciler."""
 
-import re
 import unittest
 
-from chart_test_lib import render_template, require_helm
+from chart_test_lib import pod_config_checksum, render_template, require_helm
 
 ACTUATOR_CONFIGMAP = "templates/actuator/configmap.yaml"
 RECONCILER_CONFIGMAP = "templates/reconciler/configmap.yaml"
 RECONCILER_DEPLOYMENT = "templates/reconciler/deployment.yaml"
 CONFIGMAPS: tuple[str, ...] = (ACTUATOR_CONFIGMAP, RECONCILER_CONFIGMAP)
-
-CHECKSUM_CONFIG_RE = re.compile(r"checksum/config:\s*([0-9a-f]{64})\b")
-
-
-def extract_checksum(manifest: str) -> str:
-    """Extracts the checksum/config SHA-256 digest from a rendered Deployment manifest."""
-    match = CHECKSUM_CONFIG_RE.search(manifest)
-    if match is None:
-        raise AssertionError("checksum/config annotation not found in manifest")
-    return match.group(1)
 
 
 class ClusterMetadataConfigTest(unittest.TestCase):
@@ -189,14 +178,14 @@ class ClusterMetadataConfigTest(unittest.TestCase):
 
     def test_reconciler_deployment_checksum_rotates_on_configmap_changes(self) -> None:
         """reconciler-deployment carries checksum/config that rotates on reconciler-config changes."""
-        baseline = extract_checksum(render_template(RECONCILER_DEPLOYMENT, {}))
-        mutated_cluster = extract_checksum(
+        baseline = pod_config_checksum(render_template(RECONCILER_DEPLOYMENT, {}))
+        mutated_cluster = pod_config_checksum(
             render_template(RECONCILER_DEPLOYMENT, {"clusterName": "onprem-1"})
         )
-        mutated_port = extract_checksum(
+        mutated_port = pod_config_checksum(
             render_template(RECONCILER_DEPLOYMENT, {"reconciler.monitoring.port": "9090"})
         )
-        null_reconciler = extract_checksum(
+        null_reconciler = pod_config_checksum(
             render_template(RECONCILER_DEPLOYMENT, {"reconciler": "null"})
         )
 

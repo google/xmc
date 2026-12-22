@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"xmanager_cloud/cmd/reconciler/hypercomputeclient"
 	"xmanager_cloud/internal/logging"
 )
 
@@ -52,41 +53,18 @@ func TestNewMLRunCreatorReturnsNilInterfaceOnError(t *testing.T) {
 
 func TestNewMLRunCreatorDisabledOffGCP(t *testing.T) {
 	tests := []struct {
-		name          string
-		projectID     string
-		environment   string
-		impersonateSA string
+		name        string
+		projectID   string
+		environment string
 	}{
-		{
-			name:          "empty_project_id",
-			projectID:     "",
-			environment:   "prod",
-			impersonateSA: "mlrun-sa@example.iam.gserviceaccount.com",
-		},
-		{
-			name:          "placeholder_project_id",
-			projectID:     "YOUR_GCP_PROJECT_ID",
-			environment:   "prod",
-			impersonateSA: "mlrun-sa@example.iam.gserviceaccount.com",
-		},
-		{
-			name:          "empty_environment",
-			projectID:     "real-project",
-			environment:   "",
-			impersonateSA: "mlrun-sa@example.iam.gserviceaccount.com",
-		},
-		{
-			name:          "disabled_environment_lowercase",
-			projectID:     "real-project",
-			environment:   "disabled",
-			impersonateSA: "mlrun-sa@example.iam.gserviceaccount.com",
-		},
-		{
-			name:          "disabled_environment_uppercase",
-			projectID:     "real-project",
-			environment:   "DISABLED",
-			impersonateSA: "mlrun-sa@example.iam.gserviceaccount.com",
-		},
+		{name: "empty_project_id", projectID: "", environment: "prod"},
+		{name: "placeholder_project_id", projectID: "YOUR_GCP_PROJECT_ID", environment: "prod"},
+		{name: "empty_environment", projectID: "real-project", environment: ""},
+		{name: "disabled_environment_lowercase", projectID: "real-project", environment: "disabled"},
+		{name: "disabled_environment_uppercase", projectID: "real-project", environment: "DISABLED"},
+		{name: "whitespace_only_project_id", projectID: "   ", environment: "prod"},
+		{name: "whitespace_padded_placeholder_project_id", projectID: "  YOUR_GCP_PROJECT_ID  ", environment: "prod"},
+		{name: "whitespace_padded_disabled_environment", projectID: "real-project", environment: "  disabled  "},
 	}
 
 	for _, tc := range tests {
@@ -94,7 +72,7 @@ func TestNewMLRunCreatorDisabledOffGCP(t *testing.T) {
 			var logBuf bytes.Buffer
 			ctx := logging.WithLogger(context.Background(), slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo})))
 
-			got := newMLRunCreator(ctx, tc.projectID, tc.environment, "us-central1", tc.impersonateSA)
+			got := newMLRunCreator(ctx, tc.projectID, tc.environment, "us-central1", "mlrun-sa@example.iam.gserviceaccount.com")
 			if got != nil {
 				t.Fatalf("newMLRunCreator() = %v, want nil interface when disabled", got)
 			}
@@ -106,6 +84,31 @@ func TestNewMLRunCreatorDisabledOffGCP(t *testing.T) {
 				t.Errorf("expected no ERROR logs when MLRun client is disabled, got %q", logOut)
 			}
 		})
+	}
+}
+
+func TestNewMLRunCreatorTrimsArguments(t *testing.T) {
+	orig := newControlPlaneClient
+	t.Cleanup(func() { newControlPlaneClient = orig })
+
+	var gotProject, gotEnv, gotLocation string
+	var gotOptsLen int
+	wantClient := &hypercomputeclient.ControlPlaneClient{}
+	newControlPlaneClient = func(_ context.Context, projectID, environment, location string, opts ...hypercomputeclient.Option) (*hypercomputeclient.ControlPlaneClient, error) {
+		gotProject = projectID
+		gotEnv = environment
+		gotLocation = location
+		gotOptsLen = len(opts)
+		return wantClient, nil
+	}
+
+	got := newMLRunCreator(context.Background(), "  my-proj  ", "  prod  ", "  us-central1  ", "   ")
+	if got != wantClient {
+		t.Fatalf("newMLRunCreator() = %v, want %v", got, wantClient)
+	}
+	if gotProject != "my-proj" || gotEnv != "prod" || gotLocation != "us-central1" || gotOptsLen != 0 {
+		t.Errorf("newControlPlaneClient called with (%q, %q, %q, opts=%d), want (%q, %q, %q, opts=0)",
+			gotProject, gotEnv, gotLocation, gotOptsLen, "my-proj", "prod", "us-central1")
 	}
 }
 
