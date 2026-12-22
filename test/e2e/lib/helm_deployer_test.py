@@ -116,7 +116,7 @@ class TestHelmDeployer(unittest.TestCase):
             values = f.read()
 
         self.assertIn('backend: "postgres"', values)
-        self.assertIn("experimentalPostgres: true", values)
+        self.assertNotIn("experimentalPostgres", values)
         self.assertIn('host: "pg.custom.svc"', values)
         self.assertIn("port: 5433", values)
         self.assertIn('user: "custom_user"', values)

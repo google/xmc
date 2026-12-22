@@ -586,9 +586,6 @@ deployment_groups:
         type: auto
       - name: database.backend
         value: $(vars.database_backend)
-      - name: database.experimentalPostgres
-        value: $(vars.database_backend == "postgres")
-        type: auto
       - name: database.postgres.host
         value: $(vars.postgres_host)
       - name: database.postgres.port

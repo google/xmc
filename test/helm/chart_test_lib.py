@@ -31,7 +31,6 @@ BLUEPRINT_PATH = os.path.join("deploy", "ctk_v2", "xmanager-cloud.yaml")
 # Shared PostgreSQL Helm test fixtures and custom CA assertions used across chart suites.
 POSTGRES_REQUIRED_VALUES: dict[str, str] = {
     "database.backend": "postgres",
-    "database.experimentalPostgres": "true",
     "database.postgres.host": "pg.internal",
     "database.postgres.user": "xmc_user",
     "database.postgres.essDatabase": "ess_db",
