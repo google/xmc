@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -34,6 +35,7 @@ import (
 	"xmanager_cloud/internal/logging"
 	"xmanager_cloud/internal/security/tlsutil"
 	"xmanager_cloud/internal/task_queue_redis/redisclient"
+	"xmanager_cloud/pkg/auth/jwks"
 	"xmanager_cloud/pkg/auth/oauth2"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -177,7 +179,10 @@ func initGRPCServer(ctx context.Context, cfg *Config, oauthCfg oauth2.Config, au
 		logging.Fatal(ctx, "Failed to create health checker", "error", err)
 	}
 
-	authorizer := initAuthorizer(ctx, oauthCfg, auth.DeploymentAdmission(authenticator))
+	authorizer, err := initAuthorizer(ctx, cfg, oauthCfg, auth.DeploymentAdmission(authenticator))
+	if err != nil {
+		logging.Fatal(ctx, "Failed to create authorizer", "error", err)
+	}
 	guard := NewAdminRoleGuard(AdminRoleGuardParams{
 		Authorizer:    authorizer,
 		Authenticator: authenticator,
@@ -261,10 +266,10 @@ func initGatewayMux(ctx context.Context, cfg *Config, authenticator *oauth2.Auth
 
 // initAuthorizer builds the gRPC authorizer. admission must come from the same oauth2.Authenticator
 // the HTTP middleware uses, so gRPC and HTTP admit exactly the same principals.
-func initAuthorizer(ctx context.Context, oauthCfg oauth2.Config, admission auth.AdmissionChecker) auth.AuthorizerInterface {
-	idService, err := cloudidentity.NewService(ctx, option.WithScopes(cloudidentity.CloudIdentityGroupsReadonlyScope))
+func initAuthorizer(ctx context.Context, cfg *Config, oauthCfg oauth2.Config, admission auth.AdmissionChecker) (auth.AuthorizerInterface, error) {
+	idService, err := auth.NewCloudIdentityService(ctx, oauthCfg.IsNonProdAuth(), option.WithScopes(cloudidentity.CloudIdentityGroupsReadonlyScope))
 	if err != nil {
-		logging.Fatal(ctx, "Failed to create Cloud Identity service", "error", err)
+		return nil, err
 	}
 
 	var audiences []string
@@ -272,18 +277,37 @@ func initAuthorizer(ctx context.Context, oauthCfg oauth2.Config, admission auth.
 		audiences = append(audiences, oauthCfg.ClientID)
 	}
 
+	issuer := auth.DefaultIAPIssuer
+	var jwksURL string
+	if cfg != nil {
+		if cfg.IAPIssuer != "" {
+			issuer = cfg.IAPIssuer
+		}
+		jwksURL = cfg.JWKSURL
+	}
+	if jwksURL == "" && oauthCfg.OIDCIssuerURL != "" {
+		jwksURL = fmt.Sprintf("%s/keys", strings.TrimSuffix(oauthCfg.OIDCIssuerURL, "/"))
+	}
+
 	authorizer, err := auth.NewAuthorizer(auth.AuthorizerParams{
 		IDService:     idService,
 		CacheTTL:      10 * time.Minute,
 		CacheErrorTTL: time.Minute,
 		IAPAudiences:  audiences,
-		IAPIssuer:     auth.DefaultIAPIssuer,
+		IAPIssuer:     issuer,
 		JWTSecret:     []byte(oauthCfg.JWTSecret),
 		Admission:     admission,
 	})
 	if err != nil {
-		logging.Fatal(ctx, "Failed to create authorizer", "error", err)
+		return nil, fmt.Errorf("failed to create authorizer: %w", err)
+	}
+	if jwksURL != "" {
+		authorizer.SetJWKSValidator(jwks.NewValidator(jwks.ValidatorConfig{
+			JWKSURL:          jwksURL,
+			AllowedAudiences: audiences,
+			ExpectedIssuer:   issuer,
+		}))
 	}
 
-	return authorizer
+	return authorizer, nil
 }

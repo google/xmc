@@ -58,6 +58,8 @@ type Config struct {
 	XidServiceAddr      string
 	MetricsStore        string
 	ComponentsNamespace string
+	IAPIssuer           string
+	JWKSURL             string
 }
 
 // Server implements the generated pb.DashboardServiceServer interface.
