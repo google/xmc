@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import logging
 import os
@@ -103,10 +104,13 @@ def verify_local_xmanager_sdk(expected_sdk_dir: Path) -> None:
             ``study`` / ``param`` exports, or PEP 610 local directory provenance are
             missing or do not match ``expected_sdk_dir``.
     """
-    import xm_cloud
-    import xmanager.xm_cloud  # noqa: F401
-    import xmanager_cloud.experiment_state_server.proto.api_pb2
-    import xmanager_cloud.experiment_state_server.proto.study_pb2  # noqa: F401
+    xm_cloud = importlib.import_module("xm_cloud")
+    for module_name in (
+        "xmanager.xm_cloud",
+        "xmanager_cloud.experiment_state_server.proto.api_pb2",
+        "xmanager_cloud.experiment_state_server.proto.study_pb2",
+    ):
+        importlib.import_module(module_name)
 
     if not (
         callable(getattr(xm_cloud, "study", None)) and callable(getattr(xm_cloud, "param", None))

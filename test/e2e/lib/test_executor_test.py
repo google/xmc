@@ -304,9 +304,8 @@ class TestPlaywrightTestExecutor(unittest.TestCase):
             None,  # install_xmanager.py
         ]
 
-        stale_xmanager = types.ModuleType("xmanager")
-        stale_xm_cloud_shim = types.ModuleType("xmanager.xm_cloud")
-        stale_xmanager.xm_cloud = stale_xm_cloud_shim  # type: ignore[attr-defined]
+        stale_xm_cloud_shim = types.SimpleNamespace()
+        stale_xmanager = types.SimpleNamespace(xm_cloud=stale_xm_cloud_shim)
 
         with (
             patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": "/custom/browsers"}),
@@ -350,9 +349,7 @@ class TestPlaywrightTestExecutor(unittest.TestCase):
         mock_dist.return_value.read_text.return_value = json.dumps(
             {"url": sdk_dir.resolve().as_uri(), "dir_info": {}}
         )
-        fake_xm_cloud = types.ModuleType("xm_cloud")
-        fake_xm_cloud.study = lambda *a, **k: None  # type: ignore[attr-defined]
-        fake_xm_cloud.param = lambda *a, **k: None  # type: ignore[attr-defined]
+        fake_xm_cloud = _fake_xm_cloud_module(with_study_and_param=True)
 
         with (
             patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": "/custom/browsers"}),
@@ -366,9 +363,19 @@ class TestPlaywrightTestExecutor(unittest.TestCase):
         self.assertEqual(py_bin, "/usr/bin/python3")
 
 
+def _fake_xm_cloud_module(*, with_study_and_param: bool) -> types.SimpleNamespace:
+    """Builds a synthetic xm_cloud namespace without dynamic-attribute type ignores."""
+    if with_study_and_param:
+        return types.SimpleNamespace(
+            study=lambda *a, **k: None,
+            param=lambda *a, **k: None,
+        )
+    return types.SimpleNamespace()
+
+
 def _fake_workload_sys_modules(
-    xm_cloud_mod: types.ModuleType,
-) -> dict[str, MagicMock | types.ModuleType]:
+    xm_cloud_mod: types.SimpleNamespace,
+) -> dict[str, MagicMock | types.SimpleNamespace]:
     """Builds sys.modules entries for in-process workload SDK verification tests."""
     return {
         "playwright": MagicMock(),
@@ -467,11 +474,8 @@ class TestLocalXmanagerSdkVerification(unittest.TestCase):
         return venv_python, Path(out)
 
     def test_verify_local_xmanager_sdk_rejection_cases(self):
-        valid_xm_cloud = types.ModuleType("xm_cloud")
-        valid_xm_cloud.study = lambda *a, **k: None  # type: ignore[attr-defined]
-        valid_xm_cloud.param = lambda *a, **k: None  # type: ignore[attr-defined]
-
-        missing_study_xm_cloud = types.ModuleType("xm_cloud")
+        valid_xm_cloud = _fake_xm_cloud_module(with_study_and_param=True)
+        missing_study_xm_cloud = _fake_xm_cloud_module(with_study_and_param=False)
 
         with patch.dict("sys.modules", _fake_workload_sys_modules(missing_study_xm_cloud)):
             with self.assertRaisesRegex(ImportError, "missing callable study or param"):
