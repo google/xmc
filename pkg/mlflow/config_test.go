@@ -16,6 +16,8 @@ package mlflow
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -173,6 +175,55 @@ func TestResolveConfig(t *testing.T) {
 			wantEnabled: true,
 			wantErr:     true,
 		},
+		{
+			name:      "embedded credentials in trackingUri rejected",
+			namespace: "xmc",
+			getter: &crreadertest.FakeGetter{
+				Components: map[string]*unstructured.Unstructured{
+					"xmc/mlflow": readyMLflowComponent("xmc", map[string]any{
+						"trackingUri": "https://user:pass@mlflow.internal:5000",
+					}),
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name:      "non-http scheme in trackingUri rejected",
+			namespace: "xmc",
+			getter: &crreadertest.FakeGetter{
+				Components: map[string]*unstructured.Unstructured{
+					"xmc/mlflow": readyMLflowComponent("xmc", map[string]any{
+						"trackingUri": "file:///etc/passwd",
+					}),
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name:      "query parameters in trackingUri rejected",
+			namespace: "xmc",
+			getter: &crreadertest.FakeGetter{
+				Components: map[string]*unstructured.Unstructured{
+					"xmc/mlflow": readyMLflowComponent("xmc", map[string]any{
+						"trackingUri": "https://mlflow.internal:5000?foo=bar",
+					}),
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name:      "embedded credentials in uiBaseUrl rejected",
+			namespace: "xmc",
+			getter: &crreadertest.FakeGetter{
+				Components: map[string]*unstructured.Unstructured{
+					"xmc/mlflow": readyMLflowComponent("xmc", map[string]any{
+						"trackingUri": "https://mlflow.internal:5000",
+						"uiBaseUrl":   "https://user:pass@mlflow.example.com",
+					}),
+				},
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -194,5 +245,22 @@ func TestResolveConfig(t *testing.T) {
 				t.Errorf("ResolveConfig() mismatch (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+func TestCredentials_RedactedFormatting(t *testing.T) {
+	cfg := &Config{
+		TrackingURI: "https://mlflow.internal:5000",
+		creds: Credentials{
+			token:    "super-secret-token",
+			username: "secret-user",
+			password: "secret-password",
+		},
+	}
+	formatted := fmt.Sprintf("%v %+v %#v %v %+v %#v", cfg, cfg, cfg, *cfg, *cfg, *cfg)
+	for _, secret := range []string{"super-secret-token", "secret-user", "secret-password"} {
+		if strings.Contains(formatted, secret) {
+			t.Errorf("formatted Config leaked credential %q: %s", secret, formatted)
+		}
 	}
 }

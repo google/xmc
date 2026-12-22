@@ -19,6 +19,7 @@ package mlflow
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -37,6 +38,16 @@ type Credentials struct {
 	password string
 }
 
+// String redacts secret credentials when formatted.
+func (Credentials) String() string {
+	return "[REDACTED]"
+}
+
+// GoString redacts secret credentials when formatted with %#v.
+func (Credentials) GoString() string {
+	return "Credentials{REDACTED}"
+}
+
 // Config holds the resolved MLflow component configuration and Secret key references.
 type Config struct {
 	TrackingURI       string
@@ -47,6 +58,18 @@ type Config struct {
 	SecretUsernameKey string
 	SecretPasswordKey string
 	creds             Credentials
+}
+
+// String formats Config with credentials redacted.
+func (c Config) String() string {
+	return fmt.Sprintf("{TrackingURI:%s UIBaseURL:%s SecretNamespace:%s SecretName:%s SecretTokenKey:%s SecretUsernameKey:%s SecretPasswordKey:%s creds:%s}",
+		c.TrackingURI, c.UIBaseURL, c.SecretNamespace, c.SecretName, c.SecretTokenKey, c.SecretUsernameKey, c.SecretPasswordKey, c.creds.String())
+}
+
+// GoString formats Config for %#v with credentials redacted.
+func (c Config) GoString() string {
+	return fmt.Sprintf("Config{TrackingURI:%q, UIBaseURL:%q, SecretNamespace:%q, SecretName:%q, SecretTokenKey:%q, SecretUsernameKey:%q, SecretPasswordKey:%q, creds:%s}",
+		c.TrackingURI, c.UIBaseURL, c.SecretNamespace, c.SecretName, c.SecretTokenKey, c.SecretUsernameKey, c.SecretPasswordKey, c.creds.GoString())
 }
 
 // ResolveConfig reads the mlflow Component CR from namespace (falling back to the
@@ -107,21 +130,28 @@ func buildConfigFromComponent(comp *unstructured.Unstructured, compNS string) (*
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse status.access.envVars from component %s/%s: %w", compNS, ComponentName, err)
 	}
-	trackingURI := firstNonEmptyToken(params["trackingUri"], envVars["TRACKING_URI"], envVars["ENDPOINT"])
-	if trackingURI == "" {
+	rawTrackingURI := firstNonEmptyToken(params["trackingUri"], envVars["TRACKING_URI"], envVars["ENDPOINT"])
+	if rawTrackingURI == "" {
 		return nil, fmt.Errorf("component %s/%s has no trackingUri configured", compNS, ComponentName)
 	}
-	uiBaseURL := firstNonEmptyToken(params["uiBaseUrl"], envVars["UI_BASE_URL"])
-	if uiBaseURL == "" {
-		uiBaseURL = trackingURI
+	trackingURI, err := validateHTTPBaseURL(rawTrackingURI, "trackingUri")
+	if err != nil {
+		return nil, fmt.Errorf("component %s/%s: %w", compNS, ComponentName, err)
+	}
+	uiBaseURL := trackingURI
+	if rawUIBaseURL := firstNonEmptyToken(params["uiBaseUrl"], envVars["UI_BASE_URL"]); rawUIBaseURL != "" {
+		uiBaseURL, err = validateHTTPBaseURL(rawUIBaseURL, "uiBaseUrl")
+		if err != nil {
+			return nil, fmt.Errorf("component %s/%s: %w", compNS, ComponentName, err)
+		}
 	}
 	secretNS := comp.GetNamespace()
 	if secretNS == "" {
 		secretNS = compNS
 	}
 	return &Config{
-		TrackingURI:       strings.TrimRight(trackingURI, "/"),
-		UIBaseURL:         strings.TrimRight(uiBaseURL, "/"),
+		TrackingURI:       trackingURI,
+		UIBaseURL:         uiBaseURL,
 		SecretNamespace:   secretNS,
 		SecretName:        firstNonEmpty(params["secretName"], envVars["SECRET_NAME"]),
 		SecretTokenKey:    firstNonEmpty(params["secretTokenKey"], envVars["SECRET_TOKEN_KEY"]),
@@ -199,4 +229,26 @@ func firstNonEmptyToken(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func validateHTTPBaseURL(raw, fieldName string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("%s is required", fieldName)
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid %s: %w", fieldName, err)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if (scheme != "http" && scheme != "https") || parsed.Host == "" {
+		return "", fmt.Errorf("invalid %s: must be an http or https URL with a host", fieldName)
+	}
+	if parsed.User != nil {
+		return "", fmt.Errorf("invalid %s: embedded credentials are not allowed", fieldName)
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", fmt.Errorf("invalid %s: query parameters and fragments are not allowed", fieldName)
+	}
+	return strings.TrimRight(trimmed, "/"), nil
 }

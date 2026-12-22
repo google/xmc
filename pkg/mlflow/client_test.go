@@ -248,3 +248,51 @@ func TestClient_NonJSONErrorFallback(t *testing.T) {
 		t.Fatalf("EnsureExperiment() error = %v, want raw body fallback", err)
 	}
 }
+
+func TestClient_BlocksRedirectsAndCredentialForwarding(t *testing.T) {
+	var targetHit bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/steal", http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	client, err := NewClient(&Config{
+		TrackingURI: redirector.URL,
+		creds:       Credentials{token: "secret-bearer"},
+	}, redirector.Client())
+	if err != nil {
+		t.Fatalf("NewClient() error: %v", err)
+	}
+	_, err = client.EnsureExperiment(context.Background(), "exp")
+	if err == nil {
+		t.Fatalf("EnsureExperiment() succeeded on HTTP redirect, want error")
+	}
+	if targetHit {
+		t.Errorf("redirect target was contacted; expected redirect to be blocked before forwarding credentials")
+	}
+}
+
+func TestNewClient_RejectsInvalidTrackingURI(t *testing.T) {
+	tests := []struct {
+		name string
+		uri  string
+	}{
+		{name: "embedded credentials", uri: "https://user:pass@mlflow.example.com"},
+		{name: "file scheme", uri: "file:///etc/passwd"},
+		{name: "query params", uri: "https://mlflow.example.com?foo=bar"},
+		{name: "fragment", uri: "https://mlflow.example.com#frag"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := NewClient(&Config{TrackingURI: tc.uri}, nil); err == nil {
+				t.Errorf("NewClient(%q) succeeded, want error", tc.uri)
+			}
+		})
+	}
+}

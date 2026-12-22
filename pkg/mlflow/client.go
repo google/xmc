@@ -46,12 +46,25 @@ func NewClient(cfg *Config, httpClient *http.Client) (*Client, error) {
 	if cfg == nil || strings.TrimSpace(cfg.TrackingURI) == "" {
 		return nil, fmt.Errorf("mlflow tracking URI is required")
 	}
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+	baseURL, err := validateHTTPBaseURL(cfg.TrackingURI, "mlflow tracking URI")
+	if err != nil {
+		return nil, err
+	}
+	var clientCopy http.Client
+	if httpClient != nil {
+		clientCopy = *httpClient
+	} else {
+		clientCopy.Timeout = defaultHTTPTimeout
+	}
+	if clientCopy.CheckRedirect == nil {
+		// Never forward Authorization headers or follow redirects to another host or downgraded scheme.
+		clientCopy.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+			return errors.New("mlflow client does not follow HTTP redirects")
+		}
 	}
 	return &Client{
-		baseURL:    strings.TrimRight(cfg.TrackingURI, "/"),
-		httpClient: httpClient,
+		baseURL:    baseURL,
+		httpClient: &clientCopy,
 		creds:      cfg.creds,
 	}, nil
 }
