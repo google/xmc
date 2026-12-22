@@ -1324,22 +1324,29 @@ class TestCiScope(unittest.TestCase):
     def test_git_discovery_failure_falls_back_to_full_suite_with_proto_breaking(
         self, mock_get_files
     ):
-        mock_get_files.side_effect = subprocess.CalledProcessError(128, ["git", "status"])
-        args = build_parser().parse_args(["--no-rdeps"])
-        stderr = io.StringIO()
-        with redirect_stderr(stderr):
-            scope = resolve_ci_scope(args, {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": "s"})
-        self.assertIn("git changed-files discovery failed", stderr.getvalue())
-        self.assertEqual(
-            (
-                scope["run_backend"],
-                scope["run_ui"],
-                scope["run_helm"],
-                scope["run_proto_breaking"],
-                scope["backend_mode"],
-            ),
-            (True, True, True, True, "all"),
-        )
+        for exc in (
+            subprocess.CalledProcessError(128, ["git", "status"]),
+            ValueError("unexpected git output"),
+        ):
+            with self.subTest(exc=type(exc).__name__):
+                mock_get_files.side_effect = exc
+                args = build_parser().parse_args(["--no-rdeps"])
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    scope = resolve_ci_scope(
+                        args, {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": "s"}
+                    )
+                self.assertIn("git changed-files discovery failed", stderr.getvalue())
+                self.assertEqual(
+                    (
+                        scope["run_backend"],
+                        scope["run_ui"],
+                        scope["run_helm"],
+                        scope["run_proto_breaking"],
+                        scope["backend_mode"],
+                    ),
+                    (True, True, True, True, "all"),
+                )
 
 
 class TestProtoBreakingScope(unittest.TestCase):

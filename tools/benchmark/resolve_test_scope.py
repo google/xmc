@@ -222,9 +222,7 @@ def touches_helm_suite(files: list[str]) -> bool:
 
 def touches_proto_breaking(files: list[str]) -> bool:
     """Returns True if any modified file touches api/ or core CI/Bazel infrastructure."""
-    return any(
-        (clean_f := f.strip()) in CORE_INFRA_FILES or clean_f.startswith("api/") for f in files
-    )
+    return any(f.strip() in CORE_INFRA_FILES or f.strip().startswith("api/") for f in files)
 
 
 def _get_merge_base(ref_a: str, ref_b: str) -> str | None:
@@ -901,7 +899,7 @@ def resolve_ci_scope(args: argparse.Namespace, env: Mapping[str, str]) -> dict[s
                 head_ref=args.head,
                 base_branch=args.base_branch,
             )
-        except (OSError, subprocess.SubprocessError) as e:
+        except Exception as e:
             warn_full_backend_fallback(f"git changed-files discovery failed: {e}")
             modified_files = []
 
