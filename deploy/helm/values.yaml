@@ -207,6 +207,10 @@ xidService:
 
 gateway:
   enabled: true
+  # GKE-specific Gateway networking resources (e.g., networking.gke.io/v1 HealthCheckPolicy).
+  # Set to false on non-GKE clusters using a non-GKE Gateway API implementation.
+  gke:
+    enabled: true
   name: "xmc-gateway"
   className: "gke-l7-global-external-managed"
   staticIp: "YOUR_GATEWAY_STATIC_IP"
@@ -215,6 +219,11 @@ gateway:
   grpcHostname: "YOUR_GRPC_HOSTNAME"
   certMap: ""
   sslCertificateName: "xmc-grpc-tls"
+
+# VerticalPodAutoscaler resources for actuator and reconciler (autoscaling.k8s.io/v1).
+# Set to false on clusters without the VPA CRD installed.
+vpa:
+  enabled: true
 
 secrets:
   csi:
