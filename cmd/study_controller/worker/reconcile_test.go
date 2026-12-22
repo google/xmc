@@ -29,6 +29,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/testing/protocmp"
+	"google.golang.org/protobuf/types/known/structpb"
 	spb "xmanager_cloud/api/protos/experiment"
 	taskpb "xmanager_cloud/api/protos/task_queue"
 	"xmanager_cloud/internal/experiment/experimenttest"
@@ -62,9 +63,15 @@ func (s *recordingScheduler) CancelDelayedMessage(ctx context.Context, dedupKey 
 }
 
 type fakeExperimentReader struct {
-	exp     *spb.Experiment
-	err     error
-	gotName string
+	exp       *spb.Experiment
+	err       error
+	gotName   string
+	workUnits []*spb.WorkUnit
+	listErr   error
+	listCalls int
+	batchReqs []*spb.BatchCreateWorkUnitsRequest
+	batchErr  error
+	batchFn   func(context.Context, *spb.BatchCreateWorkUnitsRequest) (*spb.BatchCreateWorkUnitsResponse, error)
 }
 
 func (f *fakeExperimentReader) GetExperiment(_ context.Context, name string) (*spb.Experiment, error) {
@@ -75,12 +82,41 @@ func (f *fakeExperimentReader) GetExperiment(_ context.Context, name string) (*s
 	return f.exp, nil
 }
 
+func (f *fakeExperimentReader) ListWorkUnits(_ context.Context, _ string) ([]*spb.WorkUnit, error) {
+	f.listCalls++
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.workUnits, nil
+}
+
+func (f *fakeExperimentReader) BatchCreateWorkUnits(ctx context.Context, req *spb.BatchCreateWorkUnitsRequest) (*spb.BatchCreateWorkUnitsResponse, error) {
+	f.batchReqs = append(f.batchReqs, req)
+	if f.batchFn != nil {
+		return f.batchFn(ctx, req)
+	}
+	if f.batchErr != nil {
+		return nil, f.batchErr
+	}
+	return &spb.BatchCreateWorkUnitsResponse{}, nil
+}
+
 type fakeStudyEngine struct {
-	calls    int
-	xid      int64
-	cfg      *spb.StudyConfig
-	err      error
-	onCreate func()
+	calls        int
+	xid          int64
+	cfg          *spb.StudyConfig
+	err          error
+	onCreate     func()
+	suggestCalls []suggestCall
+	suggestions  []study.TrialSuggestion
+	suggestErr   error
+	suggestFn    func(context.Context, string, int32, string) ([]study.TrialSuggestion, error)
+}
+
+type suggestCall struct {
+	studyName string
+	count     int32
+	clientID  string
 }
 
 func (f *fakeStudyEngine) CreateStudy(_ context.Context, xid int64, cfg *spb.StudyConfig) (string, error) {
@@ -94,6 +130,17 @@ func (f *fakeStudyEngine) CreateStudy(_ context.Context, xid int64, cfg *spb.Stu
 		return "", f.err
 	}
 	return fmt.Sprintf("owners/xmc/studies/study-%d", xid), nil
+}
+
+func (f *fakeStudyEngine) SuggestTrials(ctx context.Context, studyName string, count int32, clientID string) ([]study.TrialSuggestion, error) {
+	f.suggestCalls = append(f.suggestCalls, suggestCall{studyName: studyName, count: count, clientID: clientID})
+	if f.suggestFn != nil {
+		return f.suggestFn(ctx, studyName, count, clientID)
+	}
+	if f.suggestErr != nil {
+		return nil, f.suggestErr
+	}
+	return f.suggestions, nil
 }
 
 func TestNewESSReconciler_RejectsNilDependencies(t *testing.T) {
@@ -613,6 +660,172 @@ func TestESSReconciler_GateMatrix(t *testing.T) {
 		}
 		if engine.calls != 2 {
 			t.Errorf("CreateStudy calls = %d, want 2", engine.calls)
+		}
+	})
+}
+
+func makeWorkUnitsWithStates(states ...spb.WorkUnitStatus_WorkUnitState) []*spb.WorkUnit {
+	wus := make([]*spb.WorkUnit, 0, len(states))
+	for i, st := range states {
+		wus = append(wus, &spb.WorkUnit{
+			TrialId:                  fmt.Sprintf("existing-%d", i+1),
+			CurrentWorkUnitExecution: &spb.WorkUnitExecution{Status: &spb.WorkUnitStatus{State: st}},
+		})
+	}
+	return wus
+}
+
+func TestESSReconciler_TrialDispatch(t *testing.T) {
+	t.Parallel()
+
+	tmpl := &spb.TrialTemplate{
+		Priority:   7,
+		Executable: &spb.Executable{Type: &spb.Executable_Jobset{Jobset: &spb.JobSetExecutable{}}},
+	}
+	makeActiveStudy := func(maxParallel, maxBudget int32) *spb.Experiment {
+		cfg := experimenttest.StudyConfig()
+		cfg.MaxParallelTrials = maxParallel
+		cfg.MaxTrialBudget = maxBudget
+		cfg.TrialTemplate = tmpl
+		return &spb.Experiment{
+			Name:           "experiments/42",
+			ExperimentType: spb.Experiment_STUDY,
+			Status:         &spb.ExperimentStatus{ActiveState: spb.ExperimentStatus_ACTIVE},
+			TypeConfig:     &spb.Experiment_StudyConfig{StudyConfig: cfg},
+		}
+	}
+
+	t.Run("slot math, terminal states, and 500 batch cap", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct {
+			name       string
+			exp        *spb.Experiment
+			workUnits  []*spb.WorkUnit
+			wantCount  int32
+			wantClient string
+		}{
+			{name: "parallelism cap minus active excludes terminal states", exp: makeActiveStudy(3, 10), workUnits: append(makeWorkUnitsWithStates(spb.WorkUnitStatus_RUNNING, spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_FAILED, spb.WorkUnitStatus_STOPPED), nil), wantCount: 2, wantClient: "study-42-trial-4"},
+			{name: "budget cap smaller than parallelism cap", exp: makeActiveStudy(5, 6), workUnits: makeWorkUnitsWithStates(spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_RUNNING), wantCount: 2, wantClient: "study-42-trial-4"},
+			{name: "500 batch cap clamps large budget and parallelism", exp: makeActiveStudy(1000, 1000), wantCount: 500, wantClient: "study-42-trial-0"},
+			{name: "no-op when active equals max parallel", exp: makeActiveStudy(2, 10), workUnits: makeWorkUnitsWithStates(spb.WorkUnitStatus_SCHEDULING, spb.WorkUnitStatus_RUNNING)},
+			{name: "no-op when total equals max trial budget", exp: makeActiveStudy(5, 3), workUnits: makeWorkUnitsWithStates(spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_FAILED, spb.WorkUnitStatus_STOPPED)},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				reader := &fakeExperimentReader{exp: tc.exp, workUnits: tc.workUnits}
+				engine := &fakeStudyEngine{}
+				reconcile, err := NewESSReconciler(reader, engine, redisclient.NewFakeClient())
+				if err != nil {
+					t.Fatalf("NewESSReconciler() = %v", err)
+				}
+				delay, err := reconcile(context.Background(), 42)
+				if err != nil || delay != defaultReconcileTickDelay {
+					t.Fatalf("reconcile() = (%v, %v), want (%v, nil)", delay, err, defaultReconcileTickDelay)
+				}
+				if tc.wantCount == 0 {
+					if len(engine.suggestCalls) != 0 || len(reader.batchReqs) != 0 {
+						t.Fatalf("expected no-op, got suggest=%v batch=%v", engine.suggestCalls, reader.batchReqs)
+					}
+					return
+				}
+				if len(engine.suggestCalls) != 1 || engine.suggestCalls[0].count != tc.wantCount || engine.suggestCalls[0].clientID != tc.wantClient {
+					t.Fatalf("suggestCalls = %+v, want count=%d clientID=%q", engine.suggestCalls, tc.wantCount, tc.wantClient)
+				}
+			})
+		}
+	})
+
+	t.Run("defensive dedup, cloned template fields, and unset work_unit_id", func(t *testing.T) {
+		t.Parallel()
+		reader := &fakeExperimentReader{
+			exp:       makeActiveStudy(5, 10),
+			workUnits: []*spb.WorkUnit{{TrialId: "t-1"}},
+		}
+		srcParams := &structpb.Struct{Fields: map[string]*structpb.Value{"lr": structpb.NewNumberValue(0.01)}}
+		engine := &fakeStudyEngine{
+			suggestions: []study.TrialSuggestion{
+				{TrialID: "t-1", Parameters: srcParams},
+				{TrialID: "t-2", Parameters: srcParams},
+				{TrialID: "t-2", Parameters: srcParams},
+			},
+		}
+		reconcile, err := NewESSReconciler(reader, engine, redisclient.NewFakeClient())
+		if err != nil {
+			t.Fatalf("NewESSReconciler() = %v", err)
+		}
+		if _, err := reconcile(context.Background(), 42); err != nil {
+			t.Fatalf("reconcile() = %v", err)
+		}
+		if len(reader.batchReqs) != 1 || len(reader.batchReqs[0].GetRequests()) != 1 {
+			t.Fatalf("batchReqs = %+v, want 1 batch with 1 deduped request", reader.batchReqs)
+		}
+		req := reader.batchReqs[0].GetRequests()[0]
+		wu := req.GetWorkUnit()
+		if req.GetParent() != "experiments/42" || req.GetWorkUnitId() != 0 || wu.GetTrialId() != "t-2" ||
+			wu.GetWorkUnitType() != spb.WorkUnit_STANDARD || wu.GetPriority() != 7 {
+			t.Fatalf("unexpected CreateWorkUnitRequest: %+v", req)
+		}
+		if diff := cmp.Diff(tmpl.GetExecutable(), wu.GetExecutable(), protocmp.Transform()); diff != "" {
+			t.Fatalf("Executable mismatch (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(srcParams, wu.GetParameters(), protocmp.Transform()); diff != "" {
+			t.Fatalf("Parameters mismatch (-want +got):\n%s", diff)
+		}
+		if wu.GetExecutable() == tmpl.GetExecutable() || wu.GetParameters() == srcParams {
+			t.Fatal("Executable and Parameters must be deep-cloned")
+		}
+
+		// All-existing suggestions -> no BatchCreateWorkUnits call.
+		reader.batchReqs = nil
+		engine.suggestions = []study.TrialSuggestion{{TrialID: "t-1", Parameters: srcParams}}
+		if _, err := reconcile(context.Background(), 42); err != nil {
+			t.Fatalf("reconcile(all existing) = %v", err)
+		}
+		if len(reader.batchReqs) != 0 {
+			t.Fatalf("batchReqs = %d, want 0 when all suggestions exist", len(reader.batchReqs))
+		}
+	})
+
+	t.Run("deterministic client_id across crash retry before BatchCreateWorkUnits", func(t *testing.T) {
+		t.Parallel()
+		reader := &fakeExperimentReader{exp: makeActiveStudy(2, 10)}
+		reader.batchErr = status.Error(codes.Unavailable, "ess transient")
+		engine := &fakeStudyEngine{
+			suggestions: []study.TrialSuggestion{{TrialID: "t-1", Parameters: &structpb.Struct{}}},
+		}
+		reconcile, _ := NewESSReconciler(reader, engine, redisclient.NewFakeClient())
+
+		if delay, err := reconcile(context.Background(), 42); err == nil || delay != defaultReconcileTickDelay {
+			t.Fatalf("first reconcile() = (%v, %v), want (%v, err)", delay, err, defaultReconcileTickDelay)
+		}
+		reader.batchErr = nil
+		if delay, err := reconcile(context.Background(), 42); err != nil || delay != defaultReconcileTickDelay {
+			t.Fatalf("second reconcile() = (%v, %v), want (%v, nil)", delay, err, defaultReconcileTickDelay)
+		}
+		if len(engine.suggestCalls) != 2 || engine.suggestCalls[0].clientID != "study-42-trial-0" || engine.suggestCalls[1].clientID != "study-42-trial-0" {
+			t.Fatalf("suggestCalls = %+v, want identical client_id study-42-trial-0 on retry", engine.suggestCalls)
+		}
+	})
+
+	t.Run("ListWorkUnits and SuggestTrials errors are retryable", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name       string
+			listErr    error
+			suggestErr error
+		}{
+			{name: "ListWorkUnits error", listErr: status.Error(codes.Unavailable, "ess down")},
+			{name: "SuggestTrials error", suggestErr: status.Error(codes.DeadlineExceeded, "vizier timeout")},
+		} {
+			reader := &fakeExperimentReader{exp: makeActiveStudy(2, 10), listErr: tc.listErr}
+			engine := &fakeStudyEngine{suggestErr: tc.suggestErr}
+			reconcile, _ := NewESSReconciler(reader, engine, redisclient.NewFakeClient())
+			delay, err := reconcile(context.Background(), 42)
+			if err == nil || delay != defaultReconcileTickDelay || errors.Is(err, study.ErrInvalidStudyConfig) {
+				t.Fatalf("%s: reconcile() = (%v, %v), want retryable non-ErrInvalidStudyConfig", tc.name, delay, err)
+			}
 		}
 	})
 }

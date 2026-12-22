@@ -20,5 +20,8 @@ go_library(
     name = "study",
     srcs = ["engine.go"],
     importpath = "xmanager_cloud/pkg/study",
-    deps = ["//api/protos/experiment"],
+    deps = [
+        "//api/protos/experiment",
+        "@org_golang_google_protobuf//types/known/structpb",
+    ],
 )

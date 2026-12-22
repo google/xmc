@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/protobuf/testing/protocmp"
+	"google.golang.org/protobuf/types/known/structpb"
 	spb "xmanager_cloud/api/protos/experiment"
 	"xmanager_cloud/internal/experiment/experimenttest"
 	"xmanager_cloud/internal/prototest"
@@ -151,6 +152,84 @@ func TestToStudySpec_InvalidInputsAndPayloadFreeErrors(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), secret) {
 				t.Errorf("error %q leaked user payload %q", err.Error(), secret)
+			}
+		})
+	}
+}
+
+func TestToTrialSuggestions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("empty trials returns nil slice", func(t *testing.T) {
+		t.Parallel()
+		got, err := ToTrialSuggestions(nil)
+		if err != nil || len(got) != 0 {
+			t.Fatalf("ToTrialSuggestions(nil) = (%v, %v), want empty nil err", got, err)
+		}
+	})
+
+	t.Run("valid trials extract id, fallback name, and deep-clone parameters", func(t *testing.T) {
+		t.Parallel()
+		srcVal := structpb.NewNumberValue(0.01)
+		trials := []*vizierpb.Trial{
+			{
+				Id:   "1",
+				Name: "owners/xmc/studies/study-1/trials/1",
+				Parameters: []*vizierpb.Trial_Parameter{
+					{ParameterId: "lr", Value: srcVal},
+					{ParameterId: "opt", Value: structpb.NewStringValue("adam")},
+				},
+			},
+			{
+				Name: "owners/xmc/studies/study-1/trials/2",
+				Parameters: []*vizierpb.Trial_Parameter{
+					{ParameterId: "layers", Value: structpb.NewNumberValue(4)},
+				},
+			},
+		}
+		got, err := ToTrialSuggestions(trials)
+		if err != nil {
+			t.Fatalf("ToTrialSuggestions() error = %v", err)
+		}
+		want := []study.TrialSuggestion{
+			{TrialID: "1", Parameters: &structpb.Struct{Fields: map[string]*structpb.Value{"lr": structpb.NewNumberValue(0.01), "opt": structpb.NewStringValue("adam")}}},
+			{TrialID: "2", Parameters: &structpb.Struct{Fields: map[string]*structpb.Value{"layers": structpb.NewNumberValue(4)}}},
+		}
+		if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
+			t.Fatalf("ToTrialSuggestions() mismatch (-want +got):\n%s", diff)
+		}
+		srcVal.Kind.(*structpb.Value_NumberValue).NumberValue = 999
+		if got[0].Parameters.GetFields()["lr"].GetNumberValue() != 0.01 {
+			t.Fatal("ToTrialSuggestions() did not deep-clone parameter values")
+		}
+	})
+
+	invalidCases := []struct {
+		name   string
+		trials []*vizierpb.Trial
+	}{
+		{name: "nil trial", trials: []*vizierpb.Trial{nil}},
+		{name: "empty trial id and name", trials: []*vizierpb.Trial{{}}},
+		{name: "name without /trials/", trials: []*vizierpb.Trial{{Name: "owners/xmc/studies/study-1"}}},
+		{name: "trailing /trials/ with empty id", trials: []*vizierpb.Trial{{Name: "owners/xmc/studies/study-1/trials/"}}},
+		{name: "duplicate trial id", trials: []*vizierpb.Trial{{Id: "1"}, {Name: "owners/xmc/studies/study-1/trials/1"}}},
+		{name: "nil parameter", trials: []*vizierpb.Trial{{Id: "1", Parameters: []*vizierpb.Trial_Parameter{nil}}}},
+		{name: "empty parameter_id", trials: []*vizierpb.Trial{{Id: "1", Parameters: []*vizierpb.Trial_Parameter{{Value: structpb.NewNumberValue(1)}}}}},
+		{name: "duplicate parameter_id", trials: []*vizierpb.Trial{{Id: "1", Parameters: []*vizierpb.Trial_Parameter{{ParameterId: "x", Value: structpb.NewNumberValue(1)}, {ParameterId: "x", Value: structpb.NewNumberValue(2)}}}}},
+		{name: "nil value", trials: []*vizierpb.Trial{{Id: "1", Parameters: []*vizierpb.Trial_Parameter{{ParameterId: "x"}}}}},
+		{name: "NaN number value", trials: []*vizierpb.Trial{{Id: "1", Parameters: []*vizierpb.Trial_Parameter{{ParameterId: "x", Value: structpb.NewNumberValue(math.NaN())}}}}},
+		{name: "Inf number value", trials: []*vizierpb.Trial{{Id: "1", Parameters: []*vizierpb.Trial_Parameter{{ParameterId: "x", Value: structpb.NewNumberValue(math.Inf(1))}}}}},
+		{name: "unsupported bool value", trials: []*vizierpb.Trial{{Id: "1", Parameters: []*vizierpb.Trial_Parameter{{ParameterId: "x", Value: structpb.NewBoolValue(true)}}}}},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := ToTrialSuggestions(tc.trials)
+			if err == nil {
+				t.Fatal("ToTrialSuggestions() error = nil, want error")
+			}
+			if errors.Is(err, study.ErrInvalidStudyConfig) {
+				t.Fatalf("ToTrialSuggestions() error = %v, must not wrap ErrInvalidStudyConfig", err)
 			}
 		})
 	}
