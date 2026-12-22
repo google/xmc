@@ -350,6 +350,10 @@ message ParallelCoordinatesData {
     string metric_id = 1;
     // Whether the metric is maximized or minimized.
     GoalType goal = 2;
+    // Observed lower bound of finite objective values across all trajectories, or 0 when none exist.
+    double min_value = 3;
+    // Observed upper bound of finite objective values across all trajectories, or 1 when none exist.
+    double max_value = 4;
   }
 
   // One work unit (trial) of the study.
@@ -379,6 +383,14 @@ message ParallelCoordinatesData {
     google.protobuf.Timestamp create_time = 3;
     // When the work unit's current execution reached a terminal state. Unset until then.
     google.protobuf.Timestamp complete_time = 4;
+    // Numeric parameter values (double, integer, and discrete), keyed by parameter ID.
+    // An absent key denotes a missing value; a 0.0 entry is a real zero.
+    map<string, double> numeric_values = 5;
+    // Categorical parameter values, keyed by parameter ID.
+    // An absent key denotes a missing value; an empty string entry is a real empty value.
+    map<string, string> categorical_values = 6;
+    // Best observed value of the study's objective metric for this work unit. Unset until reported.
+    optional double objective_value = 7;
   }
 
   // One axis per study parameter, in the order of the study configuration.

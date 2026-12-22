@@ -15,25 +15,33 @@
 package dataengine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"math"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
+	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	dpb "xmanager_cloud/api/protos/dashboard"
 	essmsgpb "xmanager_cloud/api/protos/experiment"
 	"xmanager_cloud/internal/experiment/experimenttest"
 	"xmanager_cloud/internal/grpcerr"
+	"xmanager_cloud/internal/logging"
 	"xmanager_cloud/internal/prototest"
+	"xmanager_cloud/pkg/metricsquery"
 )
 
 type ctxMarkerKey struct{}
@@ -109,7 +117,23 @@ func baseStudyExperiment() *essmsgpb.Experiment {
 	}
 }
 
-func wantStudyPlotData(trajectories ...*dpb.ParallelCoordinatesData_RunTrajectory) *dpb.ChartData_PlotData {
+func multiAxisStudyExperiment(goal essmsgpb.MetricSpec_GoalType, metricID string) *essmsgpb.Experiment {
+	return &essmsgpb.Experiment{
+		Name:           "experiments/1001",
+		ExperimentType: essmsgpb.Experiment_STUDY,
+		TypeConfig: &essmsgpb.Experiment_StudyConfig{StudyConfig: &essmsgpb.StudyConfig{
+			Parameters: []*essmsgpb.ParameterSpec{
+				{ParameterId: "lr", ParameterValueSpec: &essmsgpb.ParameterSpec_DoubleValueSpec{DoubleValueSpec: &essmsgpb.DoubleValueSpec{MinValue: 0, MaxValue: 1}}, ScaleType: essmsgpb.ParameterSpec_LINEAR},
+				{ParameterId: "layers", ParameterValueSpec: &essmsgpb.ParameterSpec_IntegerValueSpec{IntegerValueSpec: &essmsgpb.IntegerValueSpec{MinValue: 0, MaxValue: 8}}},
+				{ParameterId: "batch", ParameterValueSpec: &essmsgpb.ParameterSpec_DiscreteValueSpec{DiscreteValueSpec: &essmsgpb.DiscreteValueSpec{Values: []float64{16, 32}}}},
+				{ParameterId: "opt", ParameterValueSpec: &essmsgpb.ParameterSpec_CategoricalValueSpec{CategoricalValueSpec: &essmsgpb.CategoricalValueSpec{Values: []string{"sgd", "adam", ""}}}},
+			},
+			Metrics: []*essmsgpb.MetricSpec{{MetricId: metricID, Goal: goal}},
+		}},
+	}
+}
+
+func wantStudyPlotData(minVal, maxVal float64, trajectories ...*dpb.ParallelCoordinatesData_RunTrajectory) *dpb.ChartData_PlotData {
 	return &dpb.ChartData_PlotData{
 		PlotId: "study",
 		Type:   dpb.PlotType_PARALLEL_COORDINATES,
@@ -119,7 +143,7 @@ func wantStudyPlotData(trajectories ...*dpb.ParallelCoordinatesData_RunTrajector
 				Values:      &dpb.ParallelCoordinatesData_Axis_DoubleRange_{DoubleRange: &dpb.ParallelCoordinatesData_Axis_DoubleRange{MinValue: 1e-5, MaxValue: 1e-1}},
 				ScaleType:   dpb.ParallelCoordinatesData_Axis_LOG,
 			}},
-			Objective:    &dpb.ParallelCoordinatesData_Objective{MetricId: "accuracy", Goal: dpb.ParallelCoordinatesData_Objective_MAXIMIZE},
+			Objective:    &dpb.ParallelCoordinatesData_Objective{MetricId: "accuracy", Goal: dpb.ParallelCoordinatesData_Objective_MAXIMIZE, MinValue: minVal, MaxValue: maxVal},
 			Trajectories: trajectories,
 		}},
 	}
@@ -136,8 +160,51 @@ func testWorkUnit(wid int64, state essmsgpb.WorkUnitStatus_WorkUnitState, comple
 	}
 }
 
+func testWorkUnitWithParams(wid int64, state essmsgpb.WorkUnitStatus_WorkUnitState, complete *timestamppb.Timestamp, fields map[string]*structpb.Value) *essmsgpb.WorkUnit {
+	wu := testWorkUnit(wid, state, complete)
+	wu.Parameters = &structpb.Struct{Fields: fields}
+	return wu
+}
+
 func testTrajectory(wid int64, state dpb.ParallelCoordinatesData_RunTrajectory_WorkUnitState, complete *timestamppb.Timestamp) *dpb.ParallelCoordinatesData_RunTrajectory {
 	return &dpb.ParallelCoordinatesData_RunTrajectory{Wid: wid, State: state, CreateTime: testCreateTime, CompleteTime: complete}
+}
+
+func testTrajectoryWithValues(wid int64, state dpb.ParallelCoordinatesData_RunTrajectory_WorkUnitState, complete *timestamppb.Timestamp, num map[string]float64, cat map[string]string, obj *float64) *dpb.ParallelCoordinatesData_RunTrajectory {
+	t := testTrajectory(wid, state, complete)
+	t.NumericValues, t.CategoricalValues, t.ObjectiveValue = num, cat, obj
+	return t
+}
+
+type objectiveQueryRecorder struct {
+	conn  *mockClickHouseConn
+	calls int
+	query string
+	args  []any
+}
+
+func newObjectiveQueryRecorder(rows [][]any, err error) *objectiveQueryRecorder {
+	rec := &objectiveQueryRecorder{}
+	rec.conn = &mockClickHouseConn{
+		queryFn: func(_ context.Context, query string, args ...any) (driver.Rows, error) {
+			rec.calls++
+			rec.query, rec.args = query, args
+			if err != nil {
+				return nil, err
+			}
+			return &mockRows{Data: rows}, nil
+		},
+	}
+	return rec
+}
+
+func newTestStudyEngine(t *testing.T, reader StudyReader, conn ClickHouseConn) *DataEngine {
+	t.Helper()
+	q, err := metricsquery.NewClickHouse(conn)
+	if err != nil {
+		t.Fatalf("metricsquery.NewClickHouse() error = %v", err)
+	}
+	return &DataEngine{querier: q, studies: reader}
 }
 
 var parallelCoordinatesPlot = &dpb.PlotSpec{PlotId: "study", Type: dpb.PlotType_PARALLEL_COORDINATES}
@@ -146,49 +213,206 @@ func TestFetchParallelCoordinatesData(t *testing.T) {
 	reader := &fakeStudyReader{
 		experiment: baseStudyExperiment(),
 		workUnits: []*essmsgpb.WorkUnit{
-			testWorkUnit(1, essmsgpb.WorkUnitStatus_COMPLETED, testCompleteTime),
-			testWorkUnit(2, essmsgpb.WorkUnitStatus_RUNNING, nil),
+			testWorkUnitWithParams(1, essmsgpb.WorkUnitStatus_COMPLETED, testCompleteTime, map[string]*structpb.Value{"learning_rate": structpb.NewNumberValue(0.01)}),
+			testWorkUnitWithParams(2, essmsgpb.WorkUnitStatus_RUNNING, nil, map[string]*structpb.Value{"learning_rate": structpb.NewNumberValue(0.001)}),
 		},
 	}
-	engine := &DataEngine{studies: reader}
+	rec := newObjectiveQueryRecorder([][]any{
+		{int64(1), 0.92, int64(50), testCompleteTime.AsTime()},
+		{int64(2), 0.75, int64(10), testCreateTime.AsTime()},
+	}, nil)
+	engine := newTestStudyEngine(t, reader, rec.conn)
 	ctx := context.WithValue(context.Background(), ctxMarkerKey{}, "req-1")
 
 	got, err := engine.fetchParallelCoordinatesData(ctx, 1001, parallelCoordinatesPlot)
 	if err != nil {
 		t.Fatalf("fetchParallelCoordinatesData() error = %v", err)
 	}
-
-	want := []*dpb.ChartData_PlotData{wantStudyPlotData(
-		testTrajectory(1, dpb.ParallelCoordinatesData_RunTrajectory_COMPLETED, testCompleteTime),
-		testTrajectory(2, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil),
+	want := []*dpb.ChartData_PlotData{wantStudyPlotData(0.75, 0.92,
+		testTrajectoryWithValues(1, dpb.ParallelCoordinatesData_RunTrajectory_COMPLETED, testCompleteTime, map[string]float64{"learning_rate": 0.01}, nil, proto.Float64(0.92)),
+		testTrajectoryWithValues(2, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil, map[string]float64{"learning_rate": 0.001}, nil, proto.Float64(0.75)),
 	)}
 	if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
 		t.Errorf("fetchParallelCoordinatesData() mismatch (-want +got):\n%s", diff)
 	}
-	if reader.listedParent != "experiments/1001" {
-		t.Errorf("ListWorkUnits parent = %q, want %q", reader.listedParent, "experiments/1001")
+	if rec.calls != 1 || !strings.Contains(rec.query, "step_value DESC") {
+		t.Errorf("objective query calls=%d query=%q, want 1 DESC query", rec.calls, rec.query)
 	}
-	if reader.listedOrder != "work_unit_id" {
-		t.Errorf("ListWorkUnits orderBy = %q, want %q", reader.listedOrder, "work_unit_id")
+	if diff := cmp.Diff([]any{int64(1001), "accuracy"}, rec.args); diff != "" {
+		t.Errorf("objective query args mismatch (-want +got):\n%s", diff)
+	}
+	if reader.listedParent != "experiments/1001" || reader.listedOrder != "work_unit_id" {
+		t.Errorf("ListWorkUnits = (%q, %q), want (experiments/1001, work_unit_id)", reader.listedParent, reader.listedOrder)
 	}
 	if reader.fetchCtx.Value(ctxMarkerKey{}) != "req-1" || reader.listCtx.Value(ctxMarkerKey{}) != "req-1" {
-		t.Errorf("ctx propagation = (%v, %v), want req-1 on both FetchExperiment and ListWorkUnits", reader.fetchCtx.Value(ctxMarkerKey{}), reader.listCtx.Value(ctxMarkerKey{}))
+		t.Errorf("ctx propagation = (%v, %v), want req-1", reader.fetchCtx.Value(ctxMarkerKey{}), reader.listCtx.Value(ctxMarkerKey{}))
 	}
 }
 
-func TestFetchParallelCoordinatesDataNoWorkUnits(t *testing.T) {
-	engine := &DataEngine{studies: &fakeStudyReader{experiment: baseStudyExperiment()}}
+func TestFetchParallelCoordinatesDataNoWorkUnitsSkipsMetricsQuery(t *testing.T) {
+	rec := newObjectiveQueryRecorder(nil, errors.New("must not query metrics"))
+	engine := newTestStudyEngine(t, &fakeStudyReader{experiment: baseStudyExperiment()}, rec.conn)
 
 	got, err := engine.fetchParallelCoordinatesData(context.Background(), 1001, parallelCoordinatesPlot)
 	if err != nil {
 		t.Fatalf("fetchParallelCoordinatesData() error = %v", err)
 	}
-	trajectories := got[0].GetParallelCoordinatesData().GetTrajectories()
-	if trajectories == nil || len(trajectories) != 0 {
-		t.Errorf("trajectories = %v, want an empty non-nil slice", trajectories)
+	if diff := cmp.Diff([]*dpb.ChartData_PlotData{wantStudyPlotData(0, 1)}, got, protocmp.Transform()); diff != "" {
+		t.Errorf("fetchParallelCoordinatesData() mismatch (-want +got):\n%s", diff)
 	}
-	if len(got[0].GetParallelCoordinatesData().GetAxes()) != 1 {
-		t.Errorf("axes = %v, want the study's single axis", got[0].GetParallelCoordinatesData().GetAxes())
+	if rec.calls != 0 {
+		t.Errorf("metrics query calls = %d, want 0", rec.calls)
+	}
+}
+
+func TestFetchParallelCoordinatesDataParametersObjectivesAndBounds(t *testing.T) {
+	ts := testCreateTime.AsTime()
+	tests := []struct {
+		name             string
+		experiment       *essmsgpb.Experiment
+		workUnits        []*essmsgpb.WorkUnit
+		metricRows       [][]any
+		wantDir          string
+		wantMin, wantMax float64
+		wantTrajs        []*dpb.ParallelCoordinatesData_RunTrajectory
+		wantNoQuery      bool
+	}{
+		{
+			name:       "minimize with all axis kinds, real zeros, empty string, wrong kind, and non-finite ignored",
+			experiment: multiAxisStudyExperiment(essmsgpb.MetricSpec_MINIMIZE, "val_loss"),
+			workUnits: []*essmsgpb.WorkUnit{
+				testWorkUnitWithParams(1, essmsgpb.WorkUnitStatus_COMPLETED, testCompleteTime, map[string]*structpb.Value{
+					"lr": structpb.NewNumberValue(0.0), "layers": structpb.NewNumberValue(0.0),
+					"batch": structpb.NewNumberValue(32), "opt": structpb.NewStringValue(""), "extra": structpb.NewNumberValue(99),
+				}),
+				testWorkUnitWithParams(2, essmsgpb.WorkUnitStatus_RUNNING, nil, map[string]*structpb.Value{
+					"lr": structpb.NewNumberValue(math.NaN()), "layers": structpb.NewNumberValue(math.Inf(1)),
+					"batch": structpb.NewStringValue("wrong-kind"), "opt": structpb.NewNumberValue(123),
+				}),
+				testWorkUnit(3, essmsgpb.WorkUnitStatus_SCHEDULING, nil),
+			},
+			metricRows: [][]any{{int64(1), 0.0, int64(10), ts}, {int64(2), 0.45, int64(5), ts}, {int64(3), math.NaN(), int64(1), ts}},
+			wantDir:    "step_value ASC", wantMin: 0.0, wantMax: 0.45,
+			wantTrajs: []*dpb.ParallelCoordinatesData_RunTrajectory{
+				testTrajectoryWithValues(1, dpb.ParallelCoordinatesData_RunTrajectory_COMPLETED, testCompleteTime, map[string]float64{"lr": 0.0, "layers": 0.0, "batch": 32}, map[string]string{"opt": ""}, proto.Float64(0.0)),
+				testTrajectoryWithValues(2, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil, nil, nil, proto.Float64(0.45)),
+				testTrajectory(3, dpb.ParallelCoordinatesData_RunTrajectory_SCHEDULING, nil),
+			},
+		},
+		{
+			name:       "constant objective [v, v] with RUNNING trial",
+			experiment: baseStudyExperiment(),
+			workUnits:  []*essmsgpb.WorkUnit{testWorkUnit(1, essmsgpb.WorkUnitStatus_RUNNING, nil), testWorkUnit(2, essmsgpb.WorkUnitStatus_COMPLETED, testCompleteTime)},
+			metricRows: [][]any{{int64(1), 0.5, int64(5), ts}, {int64(2), 0.5, int64(10), ts}},
+			wantDir:    "step_value DESC", wantMin: 0.5, wantMax: 0.5,
+			wantTrajs: []*dpb.ParallelCoordinatesData_RunTrajectory{
+				testTrajectoryWithValues(1, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil, nil, nil, proto.Float64(0.5)),
+				testTrajectoryWithValues(2, dpb.ParallelCoordinatesData_RunTrajectory_COMPLETED, testCompleteTime, nil, nil, proto.Float64(0.5)),
+			},
+		},
+		{
+			name:       "real zero constant objective [0, 0] distinct from empty [0, 1]",
+			experiment: baseStudyExperiment(),
+			workUnits:  []*essmsgpb.WorkUnit{testWorkUnit(1, essmsgpb.WorkUnitStatus_RUNNING, nil)},
+			metricRows: [][]any{{int64(1), 0.0, int64(1), ts}},
+			wantDir:    "step_value DESC", wantMin: 0.0, wantMax: 0.0,
+			wantTrajs: []*dpb.ParallelCoordinatesData_RunTrajectory{testTrajectoryWithValues(1, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil, nil, nil, proto.Float64(0.0))},
+		},
+		{
+			name:       "empty objectives fallback [0, 1] and retain unmeasured trial",
+			experiment: baseStudyExperiment(),
+			workUnits:  []*essmsgpb.WorkUnit{testWorkUnit(1, essmsgpb.WorkUnitStatus_RUNNING, nil)},
+			wantDir:    "step_value DESC", wantMin: 0.0, wantMax: 1.0,
+			wantTrajs: []*dpb.ParallelCoordinatesData_RunTrajectory{testTrajectory(1, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil)},
+		},
+		{
+			name:        "study without objective skips metrics query",
+			experiment:  prototest.Modify(baseStudyExperiment(), func(e *essmsgpb.Experiment) { e.GetStudyConfig().Metrics = nil }),
+			workUnits:   []*essmsgpb.WorkUnit{testWorkUnit(1, essmsgpb.WorkUnitStatus_RUNNING, nil)},
+			wantNoQuery: true,
+			wantTrajs:   []*dpb.ParallelCoordinatesData_RunTrajectory{testTrajectory(1, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil)},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := newObjectiveQueryRecorder(tt.metricRows, nil)
+			engine := newTestStudyEngine(t, &fakeStudyReader{experiment: tt.experiment, workUnits: tt.workUnits}, rec.conn)
+			got, err := engine.fetchParallelCoordinatesData(context.Background(), 1001, parallelCoordinatesPlot)
+			if err != nil {
+				t.Fatalf("fetchParallelCoordinatesData() error = %v", err)
+			}
+			pc := got[0].GetParallelCoordinatesData()
+			if diff := cmp.Diff(tt.wantTrajs, pc.GetTrajectories(), protocmp.Transform()); diff != "" {
+				t.Errorf("trajectories mismatch (-want +got):\n%s", diff)
+			}
+			if tt.wantNoQuery {
+				if rec.calls != 0 || pc.GetObjective() != nil {
+					t.Errorf("want no query and nil objective, got calls=%d objective=%v", rec.calls, pc.GetObjective())
+				}
+				return
+			}
+			if rec.calls != 1 || !strings.Contains(rec.query, tt.wantDir) {
+				t.Errorf("calls=%d query=%q, want 1 query containing %q", rec.calls, rec.query, tt.wantDir)
+			}
+			if pc.GetObjective().GetMinValue() != tt.wantMin || pc.GetObjective().GetMaxValue() != tt.wantMax {
+				t.Errorf("bounds = [%v, %v], want [%v, %v]", pc.GetObjective().GetMinValue(), pc.GetObjective().GetMaxValue(), tt.wantMin, tt.wantMax)
+			}
+		})
+	}
+}
+
+func TestFetchParallelCoordinatesDataBigQueryGracefulDegradation(t *testing.T) {
+	reader := &fakeStudyReader{
+		experiment: baseStudyExperiment(),
+		workUnits:  []*essmsgpb.WorkUnit{testWorkUnitWithParams(1, essmsgpb.WorkUnitStatus_RUNNING, nil, map[string]*structpb.Value{"learning_rate": structpb.NewNumberValue(0.01)})},
+	}
+	engine, err := NewBigQuery(&stubBigQueryConn{})
+	if err != nil {
+		t.Fatalf("NewBigQuery() error = %v", err)
+	}
+	engine = engine.withStudyReader(reader)
+
+	var logBuf bytes.Buffer
+	ctx := logging.WithLogger(context.Background(), slog.New(slog.NewTextHandler(&logBuf, nil)))
+	got, err := engine.fetchParallelCoordinatesData(ctx, 1001, parallelCoordinatesPlot)
+	if err != nil {
+		t.Fatalf("fetchParallelCoordinatesData() on BigQuery error = %v, want graceful degradation", err)
+	}
+	want := []*dpb.ChartData_PlotData{wantStudyPlotData(0, 1,
+		testTrajectoryWithValues(1, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil, map[string]float64{"learning_rate": 0.01}, nil, nil),
+	)}
+	if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
+		t.Errorf("BigQuery fallback mismatch (-want +got):\n%s", diff)
+	}
+	if !strings.Contains(logBuf.String(), "level=WARN") || !strings.Contains(logBuf.String(), "Objective aggregation is not supported") {
+		t.Errorf("BigQuery fallback log = %q, want WARN about unsupported objective aggregation", logBuf.String())
+	}
+}
+
+func TestFetchParallelCoordinatesDataMultiPageSingleObjectiveQuery(t *testing.T) {
+	const total = workUnitPageSize + 2
+	reader := &fakeStudyReader{experiment: baseStudyExperiment()}
+	for wid := int64(1); wid <= total; wid++ {
+		reader.workUnits = append(reader.workUnits, testWorkUnitWithParams(wid, essmsgpb.WorkUnitStatus_RUNNING, nil, map[string]*structpb.Value{
+			"learning_rate": structpb.NewNumberValue(float64(wid) * 1e-4),
+		}))
+	}
+	rec := newObjectiveQueryRecorder([][]any{
+		{int64(1), 0.25, int64(1), testCreateTime.AsTime()},
+		{int64(total), 0.95, int64(10), testCreateTime.AsTime()},
+	}, nil)
+	got, err := newTestStudyEngine(t, reader, rec.conn).fetchParallelCoordinatesData(context.Background(), 1001, parallelCoordinatesPlot)
+	if err != nil {
+		t.Fatalf("fetchParallelCoordinatesData() error = %v", err)
+	}
+	pc := got[0].GetParallelCoordinatesData()
+	if len(pc.GetTrajectories()) != total || reader.listCalls != 2 || rec.calls != 1 {
+		t.Fatalf("trajectories=%d listCalls=%d queryCalls=%d, want %d, 2, 1", len(pc.GetTrajectories()), reader.listCalls, rec.calls, total)
+	}
+	if pc.GetObjective().GetMinValue() != 0.25 || pc.GetObjective().GetMaxValue() != 0.95 ||
+		pc.GetTrajectories()[total-1].GetObjectiveValue() != 0.95 || pc.GetTrajectories()[1].ObjectiveValue != nil {
+		t.Errorf("unexpected multi-page objective join or bounds: obj=%v wid2=%v widLast=%v",
+			pc.GetObjective(), pc.GetTrajectories()[1].ObjectiveValue, pc.GetTrajectories()[total-1].ObjectiveValue)
 	}
 }
 
@@ -200,7 +424,7 @@ func TestListRunTrajectoriesFollowsEveryPage(t *testing.T) {
 				reader.workUnits = append(reader.workUnits, testWorkUnit(wid, essmsgpb.WorkUnitStatus_SCHEDULING, nil))
 			}
 
-			got, err := listRunTrajectories(context.Background(), reader, 1001)
+			got, err := listRunTrajectories(context.Background(), reader, 1001, nil)
 			if err != nil {
 				t.Fatalf("listRunTrajectories() error = %v", err)
 			}
@@ -221,30 +445,32 @@ func TestListRunTrajectoriesFollowsEveryPage(t *testing.T) {
 
 func TestFetchParallelCoordinatesDataErrors(t *testing.T) {
 	standard := prototest.Modify(baseStudyExperiment(), func(e *essmsgpb.Experiment) {
-		e.ExperimentType = essmsgpb.Experiment_STANDARD
-		e.TypeConfig = nil
+		e.ExperimentType, e.TypeConfig = essmsgpb.Experiment_STANDARD, nil
 	})
-	studyWithoutConfig := prototest.Modify(baseStudyExperiment(), func(e *essmsgpb.Experiment) {
-		e.TypeConfig = nil
+	studyWithoutConfig := prototest.Modify(baseStudyExperiment(), func(e *essmsgpb.Experiment) { e.TypeConfig = nil })
+	unspecifiedGoal := prototest.Modify(baseStudyExperiment(), func(e *essmsgpb.Experiment) {
+		e.GetStudyConfig().Metrics[0].Goal = essmsgpb.MetricSpec_GOAL_TYPE_UNSPECIFIED
 	})
+	emptyConn := newObjectiveQueryRecorder(nil, nil).conn
+	failingConn := newObjectiveQueryRecorder(nil, errors.New("clickhouse timeout")).conn
+	runningWU := []*essmsgpb.WorkUnit{testWorkUnit(1, essmsgpb.WorkUnitStatus_RUNNING, nil)}
+
 	tests := []struct {
 		name     string
 		engine   *DataEngine
 		wantCode codes.Code
 	}{
-		{name: "no study reader", engine: &DataEngine{}, wantCode: codes.FailedPrecondition},
-		{name: "standard experiment", engine: &DataEngine{studies: &fakeStudyReader{experiment: standard}}, wantCode: codes.FailedPrecondition},
-		{name: "study without study config", engine: &DataEngine{studies: &fakeStudyReader{experiment: studyWithoutConfig}}, wantCode: codes.FailedPrecondition},
-		{name: "experiment not found", engine: &DataEngine{studies: &fakeStudyReader{}}, wantCode: codes.NotFound},
-		{name: "experiment read fails", engine: &DataEngine{studies: &fakeStudyReader{fetchErr: errors.New("spanner unavailable")}}, wantCode: codes.Unknown},
-		{name: "work unit list fails", engine: &DataEngine{studies: &fakeStudyReader{experiment: baseStudyExperiment(), listErr: grpcerr.ErrUnavailable}}, wantCode: codes.Unavailable},
-		{name: "invalid work unit name", engine: &DataEngine{studies: &fakeStudyReader{
-			experiment: baseStudyExperiment(),
-			workUnits:  []*essmsgpb.WorkUnit{{Name: "experiments/1001/workUnits/0"}},
-		}}, wantCode: codes.Internal},
-		{name: "repeated page token", engine: &DataEngine{studies: &repeatingTokenReader{
-			fakeStudyReader: fakeStudyReader{experiment: baseStudyExperiment()},
-		}}, wantCode: codes.Internal},
+		{name: "no study reader", engine: newTestStudyEngine(t, nil, emptyConn), wantCode: codes.FailedPrecondition},
+		{name: "standard experiment", engine: newTestStudyEngine(t, &fakeStudyReader{experiment: standard}, emptyConn), wantCode: codes.FailedPrecondition},
+		{name: "study without study config", engine: newTestStudyEngine(t, &fakeStudyReader{experiment: studyWithoutConfig}, emptyConn), wantCode: codes.FailedPrecondition},
+		{name: "experiment not found", engine: newTestStudyEngine(t, &fakeStudyReader{}, emptyConn), wantCode: codes.NotFound},
+		{name: "experiment read fails", engine: newTestStudyEngine(t, &fakeStudyReader{fetchErr: errors.New("spanner unavailable")}, emptyConn), wantCode: codes.Unknown},
+		{name: "work unit list fails", engine: newTestStudyEngine(t, &fakeStudyReader{experiment: baseStudyExperiment(), listErr: grpcerr.ErrUnavailable}, emptyConn), wantCode: codes.Unavailable},
+		{name: "invalid work unit name", engine: newTestStudyEngine(t, &fakeStudyReader{experiment: baseStudyExperiment(), workUnits: []*essmsgpb.WorkUnit{{Name: "experiments/1001/workUnits/0"}}}, emptyConn), wantCode: codes.Internal},
+		{name: "repeated page token", engine: newTestStudyEngine(t, &repeatingTokenReader{fakeStudyReader: fakeStudyReader{experiment: baseStudyExperiment()}}, emptyConn), wantCode: codes.Internal},
+		{name: "nil querier with trajectories", engine: &DataEngine{studies: &fakeStudyReader{experiment: baseStudyExperiment(), workUnits: runningWU}}, wantCode: codes.FailedPrecondition},
+		{name: "unspecified objective goal", engine: newTestStudyEngine(t, &fakeStudyReader{experiment: unspecifiedGoal, workUnits: runningWU}, emptyConn), wantCode: codes.FailedPrecondition},
+		{name: "ordinary metrics query error propagated", engine: newTestStudyEngine(t, &fakeStudyReader{experiment: baseStudyExperiment(), workUnits: runningWU}, failingConn), wantCode: codes.Unknown},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -260,7 +486,7 @@ func TestFetchParallelCoordinatesDataErrors(t *testing.T) {
 }
 
 func TestRunTrajectoryWithoutExecution(t *testing.T) {
-	got, err := runTrajectory(&essmsgpb.WorkUnit{Name: "experiments/1001/workUnits/3", CreateTime: testCreateTime})
+	got, err := runTrajectory(&essmsgpb.WorkUnit{Name: "experiments/1001/workUnits/3", CreateTime: testCreateTime}, nil)
 	if err != nil {
 		t.Fatalf("runTrajectory() error = %v", err)
 	}
@@ -276,16 +502,21 @@ func TestProviderFetchChartDataServesParallelCoordinates(t *testing.T) {
 		workUnits:  []*essmsgpb.WorkUnit{testWorkUnit(1, essmsgpb.WorkUnitStatus_RUNNING, nil)},
 	}
 	fp := "fp-v1"
-	connector := &countingConnector{results: []func() (ClickHouseConn, error){succeeds}}
+	connectWithMetrics := func() (ClickHouseConn, error) {
+		return newObjectiveQueryRecorder([][]any{{int64(1), 0.88, int64(5), testCreateTime.AsTime()}}, nil).conn, nil
+	}
+	connector := &countingConnector{results: []func() (ClickHouseConn, error){connectWithMetrics, connectWithMetrics}}
 	provider := NewDynamicProvider(func(context.Context) (string, Connector, error) {
 		return fp, connector.connect, nil
 	}, WithStudyReader(reader), WithRetryInterval(0), WithCloseGracePeriod(0))
 	t.Cleanup(func() { _ = provider.Close() })
 	chart := &dpb.Chart{Name: "experiments/1001/charts/study", Xid: 1001, Plots: []*dpb.PlotSpec{parallelCoordinatesPlot}}
 	want := &dpb.ChartData{
-		Name:      "experiments/1001/charts/study",
-		Xid:       1001,
-		PlotsData: []*dpb.ChartData_PlotData{wantStudyPlotData(testTrajectory(1, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil))},
+		Name: "experiments/1001/charts/study",
+		Xid:  1001,
+		PlotsData: []*dpb.ChartData_PlotData{wantStudyPlotData(0.88, 0.88,
+			testTrajectoryWithValues(1, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil, nil, nil, proto.Float64(0.88)),
+		)},
 	}
 
 	firstEngine, err := provider.Engine(context.Background())

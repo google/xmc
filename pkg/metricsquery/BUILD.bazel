@@ -22,12 +22,15 @@ go_library(
         "querier.go",
         "series.go",
         "summary.go",
+        "workunit.go",
     ],
     importpath = "xmanager_cloud/pkg/metricsquery",
     visibility = ["//visibility:public"],
     deps = [
         "//pkg/bigquery",
         "@com_github_clickhouse_clickhouse_go_v2//lib/driver",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
     ],
 )
 
@@ -40,11 +43,33 @@ go_test(
         "querier_test.go",
         "series_test.go",
         "summary_test.go",
+        "workunit_test.go",
     ],
     embed = [":metricsquery"],
     deps = [
         "//pkg/bigquery",
         "//pkg/metricsquery/metricsquerytest",
+        "@com_github_clickhouse_clickhouse_go_v2//lib/driver",
+        "@com_github_google_go_cmp//cmp",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
+    ],
+)
+
+go_test(
+    name = "workunit_integration_test",
+    srcs = ["workunit_integration_test.go"],
+    data = [
+        "//api/protos/metrics:metrics.proto",
+        "//deploy/clickhouse:schema.sql",
+    ],
+    embed = [":metricsquery"],
+    tags = [
+        "local",
+        "manual",
+    ],
+    deps = [
+        "//test/metrics/infra",
         "@com_github_clickhouse_clickhouse_go_v2//lib/driver",
         "@com_github_google_go_cmp//cmp",
     ],
