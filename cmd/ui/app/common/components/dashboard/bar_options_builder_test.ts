@@ -42,7 +42,9 @@ describe('bar_options_builder', () => {
 
     it('should build bar chart with categories, values, and series name from spec title', () => {
       const option = buildBarOption(mockSpec, mockBarData);
-      const xAxis = option.xAxis as XAXisComponentOption & { data?: string[] };
+      const xAxis = option.xAxis as XAXisComponentOption & {
+        data?: string[];
+      };
       expect(xAxis?.data).toEqual(['WorkUnit 1', 'WorkUnit 2', 'WorkUnit 3']);
       const seriesArr = option.series as BarSeriesOption[];
       expect(seriesArr[0].type).toBe('bar');

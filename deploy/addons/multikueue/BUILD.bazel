@@ -21,6 +21,10 @@ exports_files([
     "manifests/management-multikueue.yaml",
     "manifests/multikueue-worker.yaml",
     "manifests/worker-queues.yaml",
+    "manifests/worker-topology/cpu-queue.yaml",
+    "manifests/worker-topology/gpu-queue.yaml",
+    "manifests/worker-topology/kustomization.yaml",
+    "manifests/worker-topology/tpu-queue.yaml",
     "setup_multikueue.sh",
 ])
 
@@ -35,4 +39,16 @@ py_test(
     srcs = ["configure_worker_cluster_test.py"],
     imports = ["../../.."],
     deps = [":configure_worker_cluster_lib"],
+)
+
+py_test(
+    name = "worker_topology_test",
+    srcs = ["worker_topology_test.py"],
+    data = [
+        "manifests/worker-topology/cpu-queue.yaml",
+        "manifests/worker-topology/gpu-queue.yaml",
+        "manifests/worker-topology/kustomization.yaml",
+        "manifests/worker-topology/tpu-queue.yaml",
+    ],
+    imports = ["../../.."],
 )

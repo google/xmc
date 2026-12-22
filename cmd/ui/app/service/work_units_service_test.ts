@@ -107,8 +107,8 @@ describe('WorkUnitsService', () => {
       const req = state.httpMock.expectOne((req: HttpRequest<unknown>) =>
         req.url.includes('/experiments/1/workUnits'),
       );
-      expect(req.request.params.has('filter')).toBeFalse();
-      expect(req.request.params.has('orderBy')).toBeFalse();
+      expect(req.request.params.has('filter')).toBe(false);
+      expect(req.request.params.has('orderBy')).toBe(false);
       req.flush({});
 
       await responsePromise;

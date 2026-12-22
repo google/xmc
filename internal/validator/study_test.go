@@ -257,6 +257,16 @@ func TestValidateCreateExperimentRequest_StudyConfig(t *testing.T) {
 			ParameterId: "x", ParameterValueSpec: &essmsgpb.ParameterSpec_CategoricalValueSpec{CategoricalValueSpec: nil}}), wantErr: grpcerr.ErrInvalidArgument},
 		{name: "discrete_spec_nil", req: parameterCase(&essmsgpb.ParameterSpec{
 			ParameterId: "x", ParameterValueSpec: &essmsgpb.ParameterSpec_DiscreteValueSpec{DiscreteValueSpec: nil}}), wantErr: grpcerr.ErrInvalidArgument},
+		{
+			name:    "trial_template_nil",
+			req:     studyConfigCase(func(cfg *essmsgpb.StudyConfig) { cfg.TrialTemplate = nil }),
+			wantErr: grpcerr.ErrInvalidArgument,
+		},
+		{
+			name:    "trial_template_priority_unknown",
+			req:     studyConfigCase(func(cfg *essmsgpb.StudyConfig) { cfg.TrialTemplate.Priority = essmsgpb.Priority(99) }),
+			wantErr: grpcerr.ErrInvalidArgument,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

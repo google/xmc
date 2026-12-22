@@ -154,13 +154,13 @@ describe('StatusMessage', () => {
 
       const containerEl = getEl(CONTAINER_SELECTOR);
       expect(containerEl).not.toBeNull();
-      expect(containerEl.classList.contains(`${tc.expectedPrefix}-message-container`)).toBeTrue();
-      expect(containerEl.classList.contains('severity_unspecified-message-container')).toBeFalse();
+      expect(containerEl.classList.contains(`${tc.expectedPrefix}-message-container`)).toBe(true);
+      expect(containerEl.classList.contains('severity_unspecified-message-container')).toBe(false);
 
       const lineEl = containerEl.firstElementChild as HTMLElement;
       const bodyEl = containerEl.lastElementChild as HTMLElement;
-      expect(lineEl.classList.contains(tc.expectedLineClass)).toBeTrue();
-      expect(bodyEl.classList.contains(`${tc.expectedPrefix}-message`)).toBeTrue();
+      expect(lineEl.classList.contains(tc.expectedLineClass)).toBe(true);
+      expect(bodyEl.classList.contains(`${tc.expectedPrefix}-message`)).toBe(true);
       expect(getEl(TEXT_SELECTOR).textContent?.trim()).toBe(`Payload for ${tc.label}`);
     });
   }
@@ -169,10 +169,10 @@ describe('StatusMessage', () => {
     const hostComp = bootstrap(TestHostComponent);
 
     let containerEl = getEl(CONTAINER_SELECTOR);
-    expect(containerEl.classList.contains('info-message-container')).toBeTrue();
+    expect(containerEl.classList.contains('info-message-container')).toBe(true);
     expect(
       (containerEl.firstElementChild as HTMLElement).classList.contains('blue-vertical-line'),
-    ).toBeTrue();
+    ).toBe(true);
 
     hostComp.message.set({
       userFacingText: 'Escalated error',
@@ -182,11 +182,11 @@ describe('StatusMessage', () => {
     await flush();
 
     containerEl = getEl(CONTAINER_SELECTOR);
-    expect(containerEl.classList.contains('info-message-container')).toBeFalse();
-    expect(containerEl.classList.contains('error-message-container')).toBeTrue();
+    expect(containerEl.classList.contains('info-message-container')).toBe(false);
+    expect(containerEl.classList.contains('error-message-container')).toBe(true);
     expect(
       (containerEl.firstElementChild as HTMLElement).classList.contains('red-vertical-line'),
-    ).toBeTrue();
+    ).toBe(true);
     expect(getEl(TEXT_SELECTOR).textContent?.trim()).toBe('Escalated error');
 
     hostComp.message.set({
@@ -197,11 +197,11 @@ describe('StatusMessage', () => {
     await flush();
 
     containerEl = getEl(CONTAINER_SELECTOR);
-    expect(containerEl.classList.contains('error-message-container')).toBeFalse();
-    expect(containerEl.classList.contains('info-message-container')).toBeTrue();
+    expect(containerEl.classList.contains('error-message-container')).toBe(false);
+    expect(containerEl.classList.contains('info-message-container')).toBe(true);
     expect(
       (containerEl.firstElementChild as HTMLElement).classList.contains('blue-vertical-line'),
-    ).toBeTrue();
+    ).toBe(true);
   });
 
   it('respects filterService when ignoreFilters is false and re-evaluates on filter changes', async () => {
@@ -209,12 +209,12 @@ describe('StatusMessage', () => {
     hostComp.ignoreFilters.set(false);
     await flush();
 
-    expect(hasEl(CONTAINER_SELECTOR)).toBeFalse();
+    expect(hasEl(CONTAINER_SELECTOR)).toBe(false);
 
     state.filterService.severitiesSubject.next(new Set(['INFO', 'WARNING', 'ERROR', 'FATAL']));
     await flush();
 
-    expect(hasEl(CONTAINER_SELECTOR)).toBeTrue();
+    expect(hasEl(CONTAINER_SELECTOR)).toBe(true);
   });
 
   it('toggles long stack traces and renders queue info and work unit metadata', async () => {
@@ -235,10 +235,10 @@ describe('StatusMessage', () => {
 
     expect(getEl(QUEUE_INFO_SELECTOR).textContent).toContain('Position in queue: 2 of 5');
     expect(getEl(METADATA_SELECTOR).textContent).toContain('Work Unit: 7');
-    expect(hasEl(STACK_TRACE_MORE_SELECTOR)).toBeFalse();
+    expect(hasEl(STACK_TRACE_MORE_SELECTOR)).toBe(false);
 
     await trigger(getEl(STACK_TRACE_BTN_SELECTOR), 'click');
-    expect(hasEl(STACK_TRACE_MORE_SELECTOR)).toBeTrue();
+    expect(hasEl(STACK_TRACE_MORE_SELECTOR)).toBe(true);
     expect(getEl(STACK_TRACE_MORE_SELECTOR).textContent).toContain('line6');
   });
 });

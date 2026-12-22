@@ -27,6 +27,9 @@ spec:
     metadata:
       annotations:
         checksum/db-config: {{ include (print $.Template.BasePath "/db-config.yaml") . | sha256sum }}
+        {{- with (include "xmanager-cloud.postgresSecretChecksumAnnotation" .) }}
+        {{ . }}
+        {{- end }}
       labels:
         app: xid-service
     spec:
@@ -47,6 +50,7 @@ spec:
           secret:
             secretName: backend-oauth-secrets
         {{- end }}
+        {{- include "xmanager-cloud.postgresCaVolume" . | nindent 8 }}
       containers:
       - name: xid-service
         image: {{ .Values.xid_custom_image | quote }}
@@ -64,6 +68,7 @@ spec:
           - name: gcp-secrets-volume
             mountPath: /etc/gcp-secrets
             readOnly: true
+          {{- include "xmanager-cloud.postgresCaVolumeMount" . | nindent 10 }}
         ports:
         - containerPort: 50051
           name: grpc-port

@@ -26,6 +26,7 @@ go_library(
         "jobset_queries.go",
         "k8sclient_test_utils.go",
         "namespace.go",
+        "trial_params.go",
         "volume.go",
     ],
     importpath = "xmanager_cloud/cmd/actuator/k8s_client",
@@ -67,6 +68,7 @@ go_library(
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//types/known/anypb",
         "@org_golang_google_protobuf//types/known/fieldmaskpb",
+        "@org_golang_google_protobuf//types/known/structpb",
     ],
 )
 
@@ -81,6 +83,7 @@ go_test(
         "jobset_queries_test.go",
         "jobset_test.go",
         "namespace_test.go",
+        "trial_params_test.go",
         "volume_test.go",
     ],
     embed = [":k8s_client"],
@@ -97,7 +100,9 @@ go_test(
         "@io_k8s_api//batch/v1:batch",
         "@io_k8s_api//core/v1:core",
         "@io_k8s_apimachinery//pkg/api/resource",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
         "@io_k8s_apimachinery//pkg/apis/meta/v1/unstructured",
+        "@io_k8s_apimachinery//pkg/runtime",
         "@io_k8s_client_go//dynamic/fake",
         "@io_k8s_client_go//kubernetes/fake",
         "@io_k8s_client_go//testing",
@@ -105,6 +110,7 @@ go_test(
         "@io_k8s_sigs_jobset//api/jobset/v1alpha2",
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//testing/protocmp",
+        "@org_golang_google_protobuf//types/known/structpb",
         "@org_golang_google_protobuf//types/known/timestamppb",
     ],
 )

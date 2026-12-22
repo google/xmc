@@ -17,6 +17,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	kubernetesfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+	constants "xmanager_cloud/internal/kubernetes/common/constants"
 )
 
 func TestCheckNamespaceExists(t *testing.T) {
@@ -68,23 +70,39 @@ func TestCreateNamespace(t *testing.T) {
 	if ns.Name != "new-ns" {
 		t.Errorf("Namespace name = %q, want %q", ns.Name, "new-ns")
 	}
-	if ns.Labels["managed-by"] != "xmc-actuator" {
-		t.Errorf("Namespace label 'managed-by' = %q, want %q", ns.Labels["managed-by"], "xmc-actuator")
+	wantLabels := map[string]string{
+		"managed-by":                          "xmc-actuator",
+		constants.MetricsClientNamespaceLabel: constants.MetricsClientLabelValue,
+	}
+	if diff := cmp.Diff(wantLabels, ns.Labels); diff != "" {
+		t.Errorf("Namespace labels mismatch (-want +got):\n%s", diff)
 	}
 }
 
 func TestEnsureNamespaceExists_Exists(t *testing.T) {
 	ctx := context.Background()
-	clientset := kubernetesfake.NewSimpleClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "existing-ns"}})
+	clientset := kubernetesfake.NewSimpleClientset(&corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "existing-ns",
+			Labels: map[string]string{"team": "byo"},
+		},
+	})
 	client := &Client{
 		clientset:     clientset,
 		RuntimeConfig: ActuatorRuntimeConfig{CreateNewNamespaces: true},
 	}
 
-	// Namespace already exists
+	// Namespace already exists and must not be mutated at runtime.
 	err := client.ensureNamespaceExists(ctx, "existing-ns")
 	if err != nil {
 		t.Fatalf("ensureNamespaceExists(%q) returned unexpected error when namespace exists: %v", "existing-ns", err)
+	}
+	ns, err := clientset.CoreV1().Namespaces().Get(ctx, "existing-ns", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Failed to get namespace %q: %v", "existing-ns", err)
+	}
+	if diff := cmp.Diff(map[string]string{"team": "byo"}, ns.Labels); diff != "" {
+		t.Errorf("Pre-existing namespace labels were mutated (-want +got):\n%s", diff)
 	}
 }
 
@@ -101,9 +119,16 @@ func TestEnsureNamespaceExists_Creates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ensureNamespaceExists(%q) returned unexpected error when namespace does not exist: %v", "new-ns", err)
 	}
-	_, err = clientset.CoreV1().Namespaces().Get(ctx, "new-ns", metav1.GetOptions{})
+	ns, err := clientset.CoreV1().Namespaces().Get(ctx, "new-ns", metav1.GetOptions{})
 	if err != nil {
-		t.Errorf("ensureNamespaceExists(%q) failed to create namespace: %v", "new-ns", err)
+		t.Fatalf("ensureNamespaceExists(%q) failed to create namespace: %v", "new-ns", err)
+	}
+	wantLabels := map[string]string{
+		"managed-by":                          "xmc-actuator",
+		constants.MetricsClientNamespaceLabel: constants.MetricsClientLabelValue,
+	}
+	if diff := cmp.Diff(wantLabels, ns.Labels); diff != "" {
+		t.Errorf("Created namespace labels mismatch (-want +got):\n%s", diff)
 	}
 }
 

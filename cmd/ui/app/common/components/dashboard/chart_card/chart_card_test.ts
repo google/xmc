@@ -11,13 +11,13 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 import { TestbedHarnessEnvironment } from '@angular/cdk/testing/testbed';
 import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { provideRouter } from '@angular/router';
 import { of, Subject, throwError } from 'rxjs';
+import type { MockedObject } from 'vitest';
 
 import { Chart, ChartData, LayoutType, PlotData, PlotType } from 'app/service/dashboard_models';
 import { DashboardService } from 'app/service/dashboard_service';
@@ -58,7 +58,7 @@ describe('ChartCardComponent', () => {
   let fixture: ComponentFixture<TestHostComponent>;
   let host: TestHostComponent;
   let harness: ChartCardHarness;
-  let dashboardServiceSpy: jasmine.SpyObj<DashboardService>;
+  let dashboardServiceSpy: Pick<MockedObject<DashboardService>, 'getChartData'>;
 
   const mockChartData: ChartData = {
     name: 'experiments/9001/workUnits/1/charts/mixed_overview',
@@ -89,8 +89,10 @@ describe('ChartCardComponent', () => {
   };
 
   beforeEach(async () => {
-    dashboardServiceSpy = jasmine.createSpyObj('DashboardService', ['getChartData']);
-    dashboardServiceSpy.getChartData.and.returnValue(of(mockChartData));
+    dashboardServiceSpy = {
+      getChartData: vi.fn().mockName('DashboardService.getChartData'),
+    };
+    dashboardServiceSpy.getChartData.mockReturnValue(of(mockChartData));
 
     await TestBed.configureTestingModule({
       imports: [TestHostComponent, NoopAnimationsModule],
@@ -123,41 +125,51 @@ describe('ChartCardComponent', () => {
   it('should unsubscribe from previous request on consecutive fetchChartData calls', () => {
     const firstRequest = new Subject<ChartData>();
     const secondRequest = new Subject<ChartData>();
-    dashboardServiceSpy.getChartData.and.returnValues(firstRequest, secondRequest);
+    dashboardServiceSpy.getChartData
+      .mockReturnValueOnce(firstRequest)
+      .mockReturnValueOnce(secondRequest);
 
     const chartCard = fixture.debugElement.children[0].componentInstance as ChartCardComponent;
     chartCard.fetchChartData();
-    expect(firstRequest.observed).toBeTrue();
+    expect(firstRequest.observed).toBe(true);
 
     chartCard.fetchChartData();
-    expect(firstRequest.observed).toBeFalse();
-    expect(secondRequest.observed).toBeTrue();
+    expect(firstRequest.observed).toBe(false);
+    expect(secondRequest.observed).toBe(true);
   });
 
   it('should unsubscribe on component destruction', () => {
     const subject = new Subject<ChartData>();
-    dashboardServiceSpy.getChartData.and.returnValue(subject);
+    dashboardServiceSpy.getChartData.mockReturnValue(subject);
 
     const chartCard = fixture.debugElement.children[0].componentInstance as ChartCardComponent;
     chartCard.fetchChartData();
-    expect(subject.observed).toBeTrue();
+    expect(subject.observed).toBe(true);
 
     fixture.destroy();
-    expect(subject.observed).toBeFalse();
+    expect(subject.observed).toBe(false);
   });
 
   it('should set error message when getChartData fails', () => {
-    dashboardServiceSpy.getChartData.and.returnValue(
+    dashboardServiceSpy.getChartData.mockReturnValue(
       throwError(() => new Error('Failed to load chart metrics')),
     );
 
     const chartCard = fixture.debugElement.children[0].componentInstance as ChartCardComponent;
     chartCard.fetchChartData();
 
-    const errorSignal = (chartCard as unknown as { error: () => string | null }).error;
-    const isLoadingSignal = (chartCard as unknown as { isLoading: () => boolean }).isLoading;
+    const errorSignal = (
+      chartCard as unknown as {
+        error: () => string | null;
+      }
+    ).error;
+    const isLoadingSignal = (
+      chartCard as unknown as {
+        isLoading: () => boolean;
+      }
+    ).isLoading;
     expect(errorSignal()).toBe('Failed to load chart metrics');
-    expect(isLoadingSignal()).toBeFalse();
+    expect(isLoadingSignal()).toBe(false);
   });
 
   it('should compute getChartKey using name or composite xid_wid_title fallback', () => {
@@ -171,7 +183,9 @@ describe('ChartCardComponent', () => {
     const pipe = new PlotDataPipe();
     const chartCard = fixture.debugElement.children[0].componentInstance as ChartCardComponent;
     const map = (
-      chartCard as unknown as { plotDataMap: () => Map<string, PlotData> }
+      chartCard as unknown as {
+        plotDataMap: () => Map<string, PlotData>;
+      }
     ).plotDataMap();
 
     const lossKpi = pipe.transform('loss_kpi', map);
@@ -182,17 +196,17 @@ describe('ChartCardComponent', () => {
 
   it('should emit unique getChartKey when onRemove is called', () => {
     const chartCard = fixture.debugElement.children[0].componentInstance as ChartCardComponent;
-    const emitSpy = spyOn(chartCard.remove, 'emit');
+    const emitSpy = vi.spyOn(chartCard.remove, 'emit').mockReturnValue(undefined);
     chartCard.onRemove();
     expect(emitSpy).toHaveBeenCalledWith('experiments/9001/workUnits/1/charts/mixed_overview');
   });
 
   it('should correctly identify whether a chart has a work unit via hasWorkUnit', () => {
-    expect(hasWorkUnit({ xid: 123, wid: 1, title: 'run 1' })).toBeTrue();
-    expect(hasWorkUnit({ xid: 123, wid: '2', title: 'run 2' })).toBeTrue();
-    expect(hasWorkUnit({ xid: 123, wid: 0, title: 'experiment level' })).toBeFalse();
-    expect(hasWorkUnit({ xid: 123, wid: '0', title: 'experiment level' })).toBeFalse();
-    expect(hasWorkUnit({ xid: 123, title: 'no wid' })).toBeFalse();
+    expect(hasWorkUnit({ xid: 123, wid: 1, title: 'run 1' })).toBe(true);
+    expect(hasWorkUnit({ xid: 123, wid: '2', title: 'run 2' })).toBe(true);
+    expect(hasWorkUnit({ xid: 123, wid: 0, title: 'experiment level' })).toBe(false);
+    expect(hasWorkUnit({ xid: 123, wid: '0', title: 'experiment level' })).toBe(false);
+    expect(hasWorkUnit({ xid: 123, title: 'no wid' })).toBe(false);
   });
 
   it('should omit WorkUnitID from title and link to experiment root when wid is 0 or unset', async () => {

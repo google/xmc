@@ -39,6 +39,7 @@ import (
 	spb "xmanager_cloud/api/protos/rod"
 	"xmanager_cloud/cmd/rod_data_provider/cache"
 	"xmanager_cloud/cmd/rod_data_provider/reconciler"
+	commonhealth "xmanager_cloud/internal/common/health"
 	"xmanager_cloud/internal/logging"
 	"xmanager_cloud/internal/storage"
 	"xmanager_cloud/internal/storage/dbconfig"
@@ -46,9 +47,17 @@ import (
 	"xmanager_cloud/pkg/auth/oauth2"
 )
 
+// readinessTimeout bounds one /readyz evaluation.
+//
+// The kubelet probe allows slightly longer (see deploy/helm/templates/rod/deployment.yaml), so a
+// slow database or Kueue cache check is reported by the handler with the reason logged rather
+// than cut short as an unexplained probe timeout.
+const readinessTimeout = 5 * time.Second
+
 var (
-	_ WorkUnitFetcher      = (storage.Storage)(nil)
-	_ QueueVelocityFetcher = (storage.Storage)(nil)
+	_ WorkUnitFetcher               = (storage.Storage)(nil)
+	_ QueueVelocityFetcher          = (storage.Storage)(nil)
+	_ commonhealth.ReadinessChecker = (*dbfactory.Storage)(nil)
 )
 
 func main() {
@@ -86,7 +95,7 @@ func run(ctx context.Context, cfg *Config) error {
 	}
 	lis, grpcServer := grpcComp.Listener, grpcComp.Server
 
-	httpServer, err := buildHTTPServer(ctx, cfg, kueueCache, mgr)
+	httpServer, err := buildHTTPServer(ctx, cfg, kueueCache, mgr, dbStorage)
 	if err != nil {
 		return fmt.Errorf("failed to build HTTP server: %w", err)
 	}
@@ -156,7 +165,7 @@ func buildGRPCServer(cfg *Config, kueueCache *cache.KueueCache, workUnitStore Wo
 	}, nil
 }
 
-func buildHTTPServer(ctx context.Context, cfg *Config, kueueCache *cache.KueueCache, mgr ctrl.Manager) (*http.Server, error) {
+func buildHTTPServer(ctx context.Context, cfg *Config, kueueCache *cache.KueueCache, mgr ctrl.Manager, dbHealth commonhealth.ReadinessChecker) (*http.Server, error) {
 	oauthCfg, err := oauth2.LoadConfig()
 	if err != nil {
 		return nil, fmt.Errorf("failed to load OAuth config: %w", err)
@@ -181,17 +190,7 @@ func buildHTTPServer(ctx context.Context, cfg *Config, kueueCache *cache.KueueCa
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("OK"))
 	})
-	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		if mgr != nil && mgr.GetCache() != nil {
-			if !mgr.GetCache().WaitForCacheSync(r.Context()) {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				w.Write([]byte("Kueue cache sync pending"))
-				return
-			}
-		}
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("OK"))
-	})
+	mux.HandleFunc("/readyz", newReadinessHandler(mgr, dbHealth))
 
 	authenticatedGwmux := authenticator.Authenticate(gwmux)
 
@@ -212,6 +211,32 @@ func buildHTTPServer(ctx context.Context, cfg *Config, kueueCache *cache.KueueCa
 		Handler:           handler,
 		ReadHeaderTimeout: 3 * time.Second,
 	}, nil
+}
+
+func newReadinessHandler(mgr ctrl.Manager, dbHealth commonhealth.ReadinessChecker) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		checkCtx, cancel := context.WithTimeout(r.Context(), readinessTimeout)
+		defer cancel()
+
+		if mgr != nil && mgr.GetCache() != nil {
+			if !mgr.GetCache().WaitForCacheSync(checkCtx) {
+				logging.Warn(r.Context(), "ROD data provider readiness check failed: Kueue cache sync pending")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				w.Write([]byte("Kueue cache sync pending"))
+				return
+			}
+		}
+		if dbHealth != nil {
+			if err := dbHealth.CheckReady(checkCtx); err != nil {
+				logging.Warn(r.Context(), "ROD data provider readiness check failed: database not ready", "error", err)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				w.Write([]byte("Database not ready"))
+				return
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("OK"))
+	}
 }
 
 func performShutdown(ctx context.Context, httpServer *http.Server, grpcServer *grpc.Server) {

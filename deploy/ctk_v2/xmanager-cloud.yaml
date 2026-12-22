@@ -63,9 +63,14 @@ vars:
   postgres_port: 5432
   postgres_user: ""
   postgres_password: ""
+  postgres_existing_secret: ""
+  postgres_existing_secret_password_key: "postgres-password"
   postgres_ess_database: ""
   postgres_xid_database: ""
   postgres_ssl_mode: ""
+  postgres_ca_cert_configmap: ""
+  postgres_ca_cert_key: "ca.crt"
+  postgres_max_conns: 0
   run_postgres_migrations: true
   # Enable Google Cloud Managed ML Diagnostics (Hypercompute Cluster ML Runs & GKE Connection Operator)
   # Requires GKE cluster version 1.35.0-gke.3065000 or later.
@@ -87,7 +92,7 @@ vars:
   health_scheduling_resume_batch_size: 100
   health_scheduling_resume_max_backlog: 500
   pause_scheduling_enabled: true
-  rod_resource_availability_screen: false
+  rod_resource_availability_screen: true
   # SHA-256 of the deploy/helm chart contents, recorded in the umbrella Helm release description.
   # Terraform does not detect template-only chart changes; a changed hash forces a real Helm upgrade
   # so removed templates are pruned. Set automatically by tools/dev_env; optional elsewhere.
@@ -403,6 +408,8 @@ deployment_groups:
       chart_version: 0.18.2
       namespace: kueue-system
       create_namespace: true
+      values_yaml:
+      - $(ghpc_stage("./kueue-values.yaml"))
       dependencies: [$(install_cert_manager.release_completion_id)]
 
   - id: install_jobset
@@ -592,12 +599,27 @@ deployment_groups:
       - name: database.postgres.password
         value: $(vars.postgres_password)
         type: string
+      - name: database.postgres.existingSecret
+        value: $(vars.postgres_existing_secret)
+        type: string
+      - name: database.postgres.existingSecretPasswordKey
+        value: $(vars.postgres_existing_secret_password_key)
+        type: string
       - name: database.postgres.essDatabase
         value: $(vars.postgres_ess_database)
       - name: database.postgres.xidDatabase
         value: $(vars.postgres_xid_database)
       - name: database.postgres.sslMode
         value: $(vars.postgres_ssl_mode)
+      - name: database.postgres.caCertConfigMap
+        value: $(vars.postgres_ca_cert_configmap)
+        type: string
+      - name: database.postgres.caCertKey
+        value: $(vars.postgres_ca_cert_key)
+        type: string
+      - name: database.postgres.maxConns
+        value: $(vars.postgres_max_conns)
+        type: auto
       - name: database.postgres.runMigrations
         value: $(vars.run_postgres_migrations)
         type: auto

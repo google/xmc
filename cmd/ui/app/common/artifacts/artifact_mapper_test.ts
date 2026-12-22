@@ -243,8 +243,8 @@ describe('artifact_mapper', () => {
       );
       const unknownArtifact = toTypedArtifact(createArtifact({}));
 
-      expect(hasPayloadContent(textArtifact)).toBeTrue();
-      expect(hasPayloadContent(unknownArtifact)).toBeFalse();
+      expect(hasPayloadContent(textArtifact)).toBe(true);
+      expect(hasPayloadContent(unknownArtifact)).toBe(false);
     });
   });
 

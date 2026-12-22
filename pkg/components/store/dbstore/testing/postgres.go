@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/proto"
 
+	componentspb "xmanager_cloud/api/protos/components/v1alpha1"
 	essmsgpb "xmanager_cloud/api/protos/experiment"
 	"xmanager_cloud/internal/storage"
 	"xmanager_cloud/internal/storage/postgres"
@@ -72,6 +73,22 @@ func (r postgresRows) OwnerByID(ctx context.Context, componentID int64) (*store.
 		return nil, fmt.Errorf("component %d has no recorded owner", componentID)
 	}
 	return &store.SourceOwner{UID: uid.String, Generation: generation.Int64, Namespace: namespace.String, ClusterUID: cluster.String, Epoch: epoch.Int64}, nil
+}
+
+// StatusByID implements Rows.
+func (r postgresRows) StatusByID(ctx context.Context, componentID int64) (*componentspb.ComponentAccessStatus, error) {
+	var raw []byte
+	if err := r.pool.QueryRow(ctx, `SELECT AccessPayload FROM Components WHERE ComponentId = $1`, componentID).Scan(&raw); err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	st := &componentspb.ComponentAccessStatus{}
+	if err := proto.Unmarshal(raw, st); err != nil {
+		return nil, fmt.Errorf("unmarshal AccessPayload for component %d: %w", componentID, err)
+	}
+	return st, nil
 }
 
 // SetSourceLastSeenTime implements Rows.

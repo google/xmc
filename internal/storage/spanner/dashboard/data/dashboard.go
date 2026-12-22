@@ -51,6 +51,11 @@ func buildDashboardChartMutations(dashID string, dashboard *dpb.Dashboard) ([]*s
 }
 
 // DashboardProtoToInsertMutations creates Spanner mutations to insert a Dashboard and its child DashboardCharts.
+//
+// The Dashboards row uses a strict Insert, so applying the mutations for an existing dashboard ID
+// fails with codes.AlreadyExists and, because all mutations commit together, writes no
+// DashboardCharts rows. Child DashboardCharts reuse buildDashboardChartMutations, which
+// DashboardProtoToUpdateMutations also shares after deleting existing DashboardCharts rows.
 func DashboardProtoToInsertMutations(dashboard *dpb.Dashboard) ([]*spanner.Mutation, error) {
 	if dashboard == nil {
 		return nil, fmt.Errorf("dashboard proto must not be nil: %w", grpcerr.ErrInvalidArgument)
@@ -69,7 +74,7 @@ func DashboardProtoToInsertMutations(dashboard *dpb.Dashboard) ([]*spanner.Mutat
 		}
 	}
 
-	m := spanner.InsertOrUpdate(dashboardschema.DashboardsTableName, []string{
+	m := spanner.Insert(dashboardschema.DashboardsTableName, []string{
 		"DashboardId", "Title", "Description", "Owner", "ChartLayout", "CreatedAt", "UpdatedAt",
 	}, []interface{}{
 		dashID, dashboard.Title, dashboard.Description, dashboard.Owner, layoutBytes, spanner.CommitTimestamp, spanner.CommitTimestamp,
@@ -176,13 +181,6 @@ type chartRow struct {
 // (wid 0).
 func widToNullInt64(wid int64) spanner.NullInt64 {
 	return spanner.NullInt64{Int64: wid, Valid: wid != 0}
-}
-
-type artifactChartRow struct {
-	BitReversedXid  int64             `spanner:"BitReversedXid"`
-	WorkUnitId      spanner.NullInt64 `spanner:"WorkUnitId"`
-	ArtifactId      int64             `spanner:"ArtifactId"`
-	ArtifactChartId string            `spanner:"ArtifactChartId"`
 }
 
 type dashboardChartRow struct {
@@ -435,23 +433,6 @@ func ChartProtoToUpdateMutations(chart *dpb.Chart) ([]*spanner.Mutation, error) 
 		return nil, err
 	}
 	return append([]*spanner.Mutation{updateMut, deleteMut}, insertMuts...), nil
-}
-
-// ArtifactChartRowToDeleteMutation converts an ArtifactCharts Spanner row into a delete mutation.
-func ArtifactChartRowToDeleteMutation(row *spanner.Row) (*spanner.Mutation, error) {
-	if row == nil {
-		return nil, fmt.Errorf("spanner row must not be nil")
-	}
-	var data artifactChartRow
-	if err := row.ToStructLenient(&data); err != nil {
-		return nil, fmt.Errorf("failed to decode artifact chart row: %w", err)
-	}
-	if data.ArtifactChartId == "" {
-		return nil, fmt.Errorf("artifact chart row missing ArtifactChartId")
-	}
-
-	pk := spanner.Key{data.BitReversedXid, data.WorkUnitId, data.ArtifactId, data.ArtifactChartId}
-	return spanner.Delete(dashboardschema.ArtifactChartsTableName, pk), nil
 }
 
 // DashboardChartRowToDeleteMutation converts a DashboardCharts Spanner row into a delete mutation.

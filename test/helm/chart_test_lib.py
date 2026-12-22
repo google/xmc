@@ -27,6 +27,37 @@ import unittest
 from typing import NoReturn
 
 BLUEPRINT_PATH = os.path.join("deploy", "ctk_v2", "xmanager-cloud.yaml")
+
+# Shared PostgreSQL Helm test fixtures and custom CA assertions used across chart suites.
+POSTGRES_REQUIRED_VALUES: dict[str, str] = {
+    "database.backend": "postgres",
+    "database.experimentalPostgres": "true",
+    "database.postgres.host": "pg.internal",
+    "database.postgres.user": "xmc_user",
+    "database.postgres.essDatabase": "ess_db",
+    "database.postgres.xidDatabase": "xid_db",
+}
+POSTGRES_CA_VALUES: dict[str, str] = {
+    **POSTGRES_REQUIRED_VALUES,
+    "database.postgres.caCertConfigMap": "postgres-ca",
+}
+PGSSLROOTCERT_LINE = 'PGSSLROOTCERT: "/etc/postgres-ca/ca.crt"'
+CA_KEY_REQUIRED_ERROR = "caCertKey must be non-empty"
+CA_SSL_MODE_ERROR = '"verify-full" or "verify-ca"'
+REJECTED_CA_SSL_MODES: tuple[str, ...] = (
+    "disable",
+    "DISABLE",
+    " disable ",
+    "allow",
+    "prefer",
+    "require",
+    "invalid-mode",
+)
+POSTGRES_CA_MOUNT_RE = re.compile(
+    r"(?m)^(?P<indent>[ \t]+)- name: postgres-ca\n"
+    r"(?P=indent)  mountPath: /etc/postgres-ca\n"
+    r"(?P=indent)  readOnly: true$",
+)
 _MODULE_HEADER = re.compile(r"^\s*-\s+id:\s*([^\s#]+)", re.MULTILINE)
 _GROUP_HEADER = re.compile(r"^-\s+group:\s*([^\s#]+)", re.MULTILINE)
 _SET_VALUE_PAIR = re.compile(
@@ -104,6 +135,32 @@ def parse_set_values(module_block: str) -> dict[str, str]:
     return res
 
 
+def probe_settings(manifest: str, probe_name: str) -> dict[str, str]:
+    """Returns the settings under one probe block of a rendered deployment.
+
+    Nested keys are flattened, so httpGet.path arrives as "path". The manifests are small and
+    uniformly indented, which makes reading the block line by line cheaper than teaching the CI
+    runner about a YAML parser it needs for nothing else.
+    """
+    lines = manifest.splitlines()
+    starts = [i for i, line in enumerate(lines) if line.strip() == f"{probe_name}:"]
+    if not starts:
+        raise AssertionError(f"{probe_name} is missing from the rendered deployment")
+
+    settings: dict[str, str] = {}
+    indent = len(lines[starts[0]]) - len(lines[starts[0]].lstrip())
+    for line in lines[starts[0] + 1 :]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if len(line) - len(line.lstrip()) <= indent:
+            break
+        key, _, value = stripped.partition(": ")
+        if value:
+            settings[key] = value
+    return settings
+
+
 def render_template(show_only: str, values: dict[str, str], *, namespace: str | None = None) -> str:
     """Renders a single chart template and returns the raw manifest text."""
     extra = ("--namespace", namespace) if namespace else ()
@@ -115,6 +172,7 @@ def render_chart(
     *,
     chart_dir: str | None = None,
     release_name: str = "xmc",
+    namespace: str | None = None,
 ) -> str:
     """Renders every enabled template and returns the concatenated manifest text.
 
@@ -126,8 +184,10 @@ def render_chart(
         chart_dir: Optional chart directory (absolute path or repo-relative path containing
             `Chart.yaml`). Defaults to `deploy/helm`.
         release_name: Helm release name passed to `helm template`. Defaults to `"xmc"`.
+        namespace: Optional Helm `--namespace` release namespace override.
     """
-    return _render(values, chart_dir=chart_dir, release_name=release_name)
+    extra = ("--namespace", namespace) if namespace else ()
+    return _render(values, *extra, chart_dir=chart_dir, release_name=release_name)
 
 
 def _resolve_chart_dir(chart_dir: str | None) -> str:

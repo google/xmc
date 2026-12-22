@@ -29,7 +29,9 @@ function setup() {
         return of(adminPanelAccessibleValue);
       },
     };
-    const routerSpy = jasmine.createSpyObj('Router', ['navigate']);
+    const routerSpy = {
+      navigate: vi.fn().mockName('Router.navigate'),
+    };
 
     setupModule({
       providers: [
@@ -60,7 +62,7 @@ describe('adminPanelGuard', () => {
         ? await firstValueFrom(resultOrObservable)
         : resultOrObservable;
 
-    expect(result).toBeTrue();
+    expect(result).toBe(true);
     expect(state.routerSpy.navigate).not.toHaveBeenCalled();
   });
 
@@ -75,7 +77,7 @@ describe('adminPanelGuard', () => {
         ? await firstValueFrom(resultOrObservable)
         : resultOrObservable;
 
-    expect(result).toBeFalse();
+    expect(result).toBe(false);
     expect(state.routerSpy.navigate).toHaveBeenCalledWith(['/']);
   });
 });

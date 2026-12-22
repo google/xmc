@@ -67,9 +67,9 @@ describe('PlotCardComponent', () => {
   });
 
   it('should render ECharts canvas for SCATTER plot', async () => {
-    expect(await harness.isSummaryBox()).toBeFalse();
+    expect(await harness.isSummaryBox()).toBe(false);
     expect(await harness.getTitle()).toBe('Validation loss vs steps');
-    expect(await harness.hasCanvas()).toBeTrue();
+    expect(await harness.hasCanvas()).toBe(true);
   });
 
   it('should render SummaryBoxComponent when PlotType is SUMMARY_BOX', async () => {
@@ -89,15 +89,15 @@ describe('PlotCardComponent', () => {
     });
     fixture.detectChanges();
 
-    expect(await harness.isSummaryBox()).toBeTrue();
+    expect(await harness.isSummaryBox()).toBe(true);
     const summaryHarness = await harness.getSummaryBoxHarness();
     expect(summaryHarness).not.toBeNull();
     expect(await summaryHarness!.getValue()).toBe('0.65');
   });
 
   it('should reactively switch between SCATTER canvas and SUMMARY_BOX without errors', async () => {
-    expect(await harness.isSummaryBox()).toBeFalse();
-    expect(await harness.hasCanvas()).toBeTrue();
+    expect(await harness.isSummaryBox()).toBe(false);
+    expect(await harness.hasCanvas()).toBe(true);
 
     host.spec.set({
       plotId: 'kpi_loss',
@@ -114,8 +114,8 @@ describe('PlotCardComponent', () => {
       },
     });
     fixture.detectChanges();
-    expect(await harness.isSummaryBox()).toBeTrue();
-    expect(await harness.hasCanvas()).toBeFalse();
+    expect(await harness.isSummaryBox()).toBe(true);
+    expect(await harness.hasCanvas()).toBe(false);
 
     host.spec.set({
       plotId: 'loss_curve',
@@ -132,13 +132,13 @@ describe('PlotCardComponent', () => {
       },
     });
     fixture.detectChanges();
-    expect(await harness.isSummaryBox()).toBeFalse();
-    expect(await harness.hasCanvas()).toBeTrue();
+    expect(await harness.isSummaryBox()).toBe(false);
+    expect(await harness.hasCanvas()).toBe(true);
   });
 
   it('should initialize ECharts instance only once across multiple data updates', async () => {
-    expect(await harness.isSummaryBox()).toBeFalse();
-    expect(await harness.hasCanvas()).toBeTrue();
+    expect(await harness.isSummaryBox()).toBe(false);
+    expect(await harness.hasCanvas()).toBe(true);
 
     const canvasEl = fixture.nativeElement.querySelector('.plot-canvas') as HTMLDivElement;
     expect(canvasEl).not.toBeNull();

@@ -17,11 +17,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -608,4 +615,133 @@ func TestPingWithRetry(t *testing.T) {
 			t.Fatalf("pingWithRetry(canceled) = %v (calls=%d), want %v (calls=1)", err, calls, boom)
 		}
 	})
+}
+
+func startPostgresTLSStub(t *testing.T, cert tls.Certificate) (string, int, *atomic.Int32) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	var handshakes atomic.Int32
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			wg.Add(1)
+			go func(c net.Conn) {
+				defer wg.Done()
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+				var sslReq [8]byte
+				if _, err := io.ReadFull(c, sslReq[:]); err != nil {
+					return
+				}
+				if _, err := c.Write([]byte{'S'}); err != nil {
+					return
+				}
+				tlsConn := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{cert}})
+				if err := tlsConn.Handshake(); err == nil {
+					handshakes.Add(1)
+				}
+				_ = tlsConn.Close()
+			}(conn)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		wg.Wait()
+	})
+	host, portStr, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatalf("net.SplitHostPort: %v", err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatalf("strconv.Atoi: %v", err)
+	}
+	return host, port, &handshakes
+}
+
+// connectWithRootCert sets POSTGRES_* (sslmode=verify-full) and PGSSLROOTCERT=caPath,
+// then opens a runner through the same resolveDSN -> dbconfig.Load -> sql.Open -> pingWithRetry
+// path used by the migrations Job (connectTimeout 0 -> single ping).
+func connectWithRootCert(t *testing.T, host string, port int, caPath string) error {
+	t.Helper()
+	setPostgresDBConfigEnv(t)
+	t.Setenv("POSTGRES_HOST", host)
+	t.Setenv("POSTGRES_PORT", strconv.Itoa(port))
+	t.Setenv("POSTGRES_SSLMODE", "verify-full")
+	t.Setenv("PGSSLROOTCERT", caPath)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	r, err := newRunner(ctx, &config{migrationsDir: schemaESS})
+	if r != nil {
+		r.Close()
+	}
+	return err
+}
+
+func TestLibPQ_PGSSLROOTCERT(t *testing.T) {
+	bundle := postgrestest.WriteTLSBundle(t, "test-pg-ca", "127.0.0.1")
+	untrusted := postgrestest.WriteTLSBundle(t, "untrusted-pg-ca", "127.0.0.1")
+	host, port, handshakes := startPostgresTLSStub(t, bundle.ServerCert)
+
+	tests := []struct {
+		name   string
+		caPath string
+		check  func(t *testing.T, err error)
+	}{
+		{
+			name:   "matching CA verifies server certificate",
+			caPath: bundle.CAPath,
+			check: func(t *testing.T, err error) {
+				var unknownAuth x509.UnknownAuthorityError
+				if errors.As(err, &unknownAuth) {
+					t.Fatalf("newRunner failed TLS verification despite matching PGSSLROOTCERT: %v", err)
+				}
+				if handshakes.Load() == 0 {
+					t.Fatalf("expected completed TLS handshake against stub server, got 0 (err=%v)", err)
+				}
+			},
+		},
+		{
+			name:   "untrusted CA rejects server certificate",
+			caPath: untrusted.CAPath,
+			check: func(t *testing.T, err error) {
+				var unknownAuth x509.UnknownAuthorityError
+				if !errors.As(err, &unknownAuth) {
+					t.Fatalf("newRunner error = %v, want x509.UnknownAuthorityError", err)
+				}
+				if got := handshakes.Load(); got != 0 {
+					t.Fatalf("expected 0 completed TLS handshakes with untrusted CA, got %d", got)
+				}
+			},
+		},
+		{
+			name:   "missing CA file fails",
+			caPath: filepath.Join(t.TempDir(), "missing.crt"),
+			check: func(t *testing.T, err error) {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("newRunner error = %v, want os.ErrNotExist", err)
+				}
+				if got := handshakes.Load(); got != 0 {
+					t.Fatalf("expected 0 completed TLS handshakes with missing CA file, got %d", got)
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handshakes.Store(0)
+			tt.check(t, connectWithRootCert(t, host, port, tt.caPath))
+		})
+	}
 }

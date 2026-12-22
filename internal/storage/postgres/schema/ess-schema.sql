@@ -214,21 +214,6 @@ CREATE TABLE ChartPlots (
   FOREIGN KEY (ChartId) REFERENCES Charts (ChartId) ON DELETE CASCADE
 );
 
--- WorkUnitId is nullable (mirrors Artifacts), so it is kept outside the primary key.
-CREATE TABLE ArtifactCharts (
-  Xid BIGINT NOT NULL,
-  WorkUnitId BIGINT,
-  ArtifactId BIGINT NOT NULL,
-  ArtifactChartId TEXT NOT NULL,
-  ChartId TEXT NOT NULL,
-  CreatedAt TIMESTAMPTZ NOT NULL,
-  PRIMARY KEY (Xid, ArtifactId, ArtifactChartId),
-  FOREIGN KEY (Xid, ArtifactId) REFERENCES Artifacts (Xid, ArtifactId) ON DELETE CASCADE,
-  CONSTRAINT FK_ArtifactChart_ChartId FOREIGN KEY (ChartId) REFERENCES Charts (ChartId)
-);
-
-CREATE INDEX ArtifactChartsByChartId ON ArtifactCharts (ChartId);
-
 CREATE TABLE Components (
   ComponentId BIGINT NOT NULL,
   Name TEXT NOT NULL,

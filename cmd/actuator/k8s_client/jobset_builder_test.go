@@ -16,19 +16,27 @@ package k8sclient
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/protobuf/proto"
+	structpb "google.golang.org/protobuf/types/known/structpb"
+	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
 	esspb "xmanager_cloud/api/protos/experiment"
+	actuatortaskpb "xmanager_cloud/api/protos/task_queue"
 	constants "xmanager_cloud/internal/kubernetes/common/constants"
 	"xmanager_cloud/internal/prototest"
+	spanner_lib "xmanager_cloud/internal/storage/spanner"
+	"xmanager_cloud/internal/storage/spanner/emulator"
+	"xmanager_cloud/internal/validator"
 )
 
 func envFieldRef(name, fieldPath string) corev1.EnvVar {
@@ -53,11 +61,12 @@ func TestConstructJobSet(t *testing.T) {
 	namespace := "test-namespace"
 
 	jobLabels := map[string]string{
-		constants.ExperimentIDLabel: "123",
-		constants.WorkUnitIDLabel:   "456",
-		constants.ExecutionIDLabel:  "1",
-		constants.ManagedByLabel:    constants.XmcLabelValue,
-		kueueQueueLabel:             "test-namespace",
+		constants.ExperimentIDLabel:  "123",
+		constants.WorkUnitIDLabel:    "456",
+		constants.ExecutionIDLabel:   "1",
+		constants.ManagedByLabel:     constants.XmcLabelValue,
+		constants.MetricsClientLabel: constants.MetricsClientLabelValue,
+		kueueQueueLabel:              "test-namespace",
 	}
 	jobAnnotations := map[string]string{
 		"anno1":                    "val1",
@@ -74,13 +83,14 @@ func TestConstructJobSet(t *testing.T) {
 			Name:      "xmc-operation-123-456",
 			Namespace: "test-namespace",
 			Labels: map[string]string{
-				constants.ExperimentIDLabel: "123",
-				constants.WorkUnitIDLabel:   "456",
-				constants.ExecutionIDLabel:  "1",
-				constants.ManagedByLabel:    constants.XmcLabelValue,
-				kueueQueueLabel:             "test-namespace",
-				constants.LastEditLabel:     strconv.FormatInt(testTime.Unix(), 10),
-				kueuePriorityClassLabel:     "exp-low-wu-low",
+				constants.ExperimentIDLabel:  "123",
+				constants.WorkUnitIDLabel:    "456",
+				constants.ExecutionIDLabel:   "1",
+				constants.ManagedByLabel:     constants.XmcLabelValue,
+				constants.MetricsClientLabel: constants.MetricsClientLabelValue,
+				kueueQueueLabel:              "test-namespace",
+				constants.LastEditLabel:      strconv.FormatInt(testTime.Unix(), 10),
+				kueuePriorityClassLabel:      "exp-low-wu-low",
 			},
 			Annotations: map[string]string{
 				constants.AuthorAnnotation:                "test-author",
@@ -250,12 +260,13 @@ func TestConstructJobSet_PerJobCustomLabels(t *testing.T) {
 	ctx, client, _ := setupTestClient(true /* createNewNamespaces */, &alwaysPassingPreconditionsValidator{})
 	workUnit := prototest.Modify(baseCPUWorkUnit, func(wu *esspb.WorkUnit) {
 		wu.Executable.GetJobset().Jobs[0].Labels = map[string]string{
-			"kueue.x-k8s.io/podset":     "pathways-head",
-			"custom.label/key":          "value",
-			constants.ExperimentIDLabel: "hacked-xid",
-			constants.WorkUnitIDLabel:   "hacked-wid",
-			constants.ExecutionIDLabel:  "hacked-eid",
-			"kueue.x-k8s.io/queue-name": "hacked-queue",
+			"kueue.x-k8s.io/podset":      "pathways-head",
+			"custom.label/key":           "value",
+			constants.ExperimentIDLabel:  "hacked-xid",
+			constants.WorkUnitIDLabel:    "hacked-wid",
+			constants.ExecutionIDLabel:   "hacked-eid",
+			constants.MetricsClientLabel: "false",
+			"kueue.x-k8s.io/queue-name":  "hacked-queue",
 		}
 	})
 	jobSet, err := client.constructJobSet(ctx, workUnit, testTarget, "test-author", testNamespace, testTime, Priorities{})
@@ -269,12 +280,13 @@ func TestConstructJobSet_PerJobCustomLabels(t *testing.T) {
 	podLabels := rj.Template.Spec.Template.ObjectMeta.Labels
 
 	expectedLabels := map[string]string{
-		"kueue.x-k8s.io/podset":     "pathways-head",
-		"custom.label/key":          "value",
-		constants.ExperimentIDLabel: "123",
-		constants.WorkUnitIDLabel:   "456",
-		constants.ExecutionIDLabel:  "1",
-		"kueue.x-k8s.io/queue-name": testNamespace,
+		"kueue.x-k8s.io/podset":      "pathways-head",
+		"custom.label/key":           "value",
+		constants.ExperimentIDLabel:  "123",
+		constants.WorkUnitIDLabel:    "456",
+		constants.ExecutionIDLabel:   "1",
+		constants.MetricsClientLabel: constants.MetricsClientLabelValue,
+		"kueue.x-k8s.io/queue-name":  testNamespace,
 	}
 	for labelKey, wantValue := range expectedLabels {
 		if got := rj.Template.ObjectMeta.Labels[labelKey]; got != wantValue {
@@ -467,4 +479,201 @@ func TestConstructJobSet_NoExecutable(t *testing.T) {
 	if _, err := client.constructJobSet(ctx, workUnit, testTarget, "test-author", constants.XmcLabelValue, testTime, Priorities{}); err == nil {
 		t.Errorf("constructJobSet() with no executable succeeded, want error")
 	}
+}
+
+func TestConstructJobSet_TrialParametersPlaceholderMultiJob(t *testing.T) {
+	ctx, client, _ := setupTestClient(true /* createNewNamespaces */, &alwaysPassingPreconditionsValidator{})
+	baseResources := baseCPUWorkUnit.Executable.GetJobset().Jobs[0].Spec.GetResources()
+	workUnit := prototest.Modify(baseCPUWorkUnit, func(wu *esspb.WorkUnit) {
+		wu.TrialId = "trial-1"
+		wu.Parameters = &structpb.Struct{
+			Fields: map[string]*structpb.Value{
+				"lr":  structpb.NewNumberValue(0.005),
+				"opt": structpb.NewStringValue("sgd"),
+			},
+		}
+		wu.Executable.GetJobset().Jobs = []*esspb.KubernetesJob{
+			{
+				Name: "trainer",
+				Spec: &esspb.ExecutableSpec{
+					DockerImage: "trainer/img",
+					Resources:   baseResources,
+					ArgsList:    []string{"--lr=${trial.lr}", "--opt=${trial.opt}"},
+				},
+				InitContainers: []*esspb.ExecutableSpec{
+					{DockerImage: "init/img", Resources: baseResources, ArgsList: []string{"--warmup-opt=${trial.opt}"}},
+				},
+				Sidecars: []*esspb.ExecutableSpec{
+					{DockerImage: "sidecar/img", Resources: baseResources, ArgsList: []string{"--track-lr=${trial.lr}"}},
+				},
+				Replicas: 1,
+			},
+			{
+				Name: "evaluator",
+				Spec: &esspb.ExecutableSpec{
+					DockerImage: "eval/img",
+					Resources:   baseResources,
+					ArgsList:    []string{"--eval-lr=${trial.lr}"},
+				},
+				Replicas: 1,
+			},
+		}
+	})
+
+	got, err := client.constructJobSet(ctx, workUnit, testTarget, "test-author", testNamespace, testTime, Priorities{})
+	if err != nil {
+		t.Fatalf("constructJobSet() returned unexpected error: %v", err)
+	}
+	if len(got.Spec.ReplicatedJobs) != 2 {
+		t.Fatalf("len(ReplicatedJobs) = %d, want 2", len(got.Spec.ReplicatedJobs))
+	}
+
+	trainerPod := got.Spec.ReplicatedJobs[0].Template.Spec.Template.Spec
+	if diff := cmp.Diff([]string{"--lr=0.005", "--opt=sgd"}, trainerPod.Containers[0].Args); diff != "" {
+		t.Errorf("trainer primary Args mismatch (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]string{"--warmup-opt=sgd"}, trainerPod.InitContainers[0].Args); diff != "" {
+		t.Errorf("trainer init Args mismatch (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]string{"--track-lr=0.005"}, trainerPod.InitContainers[1].Args); diff != "" {
+		t.Errorf("trainer sidecar Args mismatch (-want +got):\n%s", diff)
+	}
+
+	evalPod := got.Spec.ReplicatedJobs[1].Template.Spec.Template.Spec
+	if diff := cmp.Diff([]string{"--eval-lr=0.005"}, evalPod.Containers[0].Args); diff != "" {
+		t.Errorf("evaluator primary Args mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestConstructJobSet_TrialParametersErrors(t *testing.T) {
+	ctx, client, _ := setupTestClient(true /* createNewNamespaces */, &alwaysPassingPreconditionsValidator{})
+	tests := []struct {
+		name   string
+		mutate func(*esspb.WorkUnit)
+	}{
+		{
+			name: "multi_job_without_placeholders",
+			mutate: func(wu *esspb.WorkUnit) {
+				wu.Parameters = &structpb.Struct{Fields: map[string]*structpb.Value{"lr": structpb.NewNumberValue(0.01)}}
+				wu.Executable.GetJobset().Jobs = append(wu.Executable.GetJobset().Jobs, proto.Clone(wu.Executable.GetJobset().Jobs[0]).(*esspb.KubernetesJob))
+				wu.Executable.GetJobset().Jobs[1].Name = "job2"
+			},
+		},
+		{
+			name: "unknown_placeholder",
+			mutate: func(wu *esspb.WorkUnit) {
+				wu.Parameters = &structpb.Struct{Fields: map[string]*structpb.Value{"lr": structpb.NewNumberValue(0.01)}}
+				wu.Executable.GetJobset().Jobs[0].Spec.ArgsList = []string{"--x=${trial.missing}"}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			workUnit := prototest.Modify(baseCPUWorkUnit, tt.mutate)
+			if _, err := client.constructJobSet(ctx, workUnit, testTarget, "test-author", testNamespace, testTime, Priorities{}); err == nil {
+				t.Errorf("constructJobSet() succeeded, want error")
+			}
+		})
+	}
+}
+
+func TestCreateWorkUnit_TrialParameters_Integration(t *testing.T) {
+	t.Run("valid_trial_parameters_create_jobset_and_succeed_operation", func(t *testing.T) {
+		ctx, actuatorClient, dynamicClient := setupTestClient(true /* createNewNamespaces */, &alwaysPassingPreconditionsValidator{})
+		_, spannerClient := emulator.Setup(ctx, t)
+		storageClient, err := spanner_lib.NewStorage(spannerClient)
+		if err != nil {
+			t.Fatalf("spanner_lib.NewStorage failed: %v", err)
+		}
+		actuatorClient.storage = storageClient
+		opName := addTestResourcesToStorage(ctx, t, storageClient)
+
+		wu := prototest.Modify(testWorkUnitWithJob, func(wu *esspb.WorkUnit) {
+			wu.TrialId = "trial-1"
+			wu.Parameters = &structpb.Struct{
+				Fields: map[string]*structpb.Value{
+					"batch_size": structpb.NewNumberValue(64.0),
+					"lr":         structpb.NewNumberValue(0.001),
+				},
+			}
+			wu.Executable.GetJobset().Jobs[0].Spec.ArgsList = []string{"--train"}
+		})
+		payload := &actuatortaskpb.ActuatorPayload{
+			WorkUnit:   wu,
+			Target:     proto.String(testTarget),
+			CreateTime: timestamppb.New(testTime),
+			Metadata:   &actuatortaskpb.Metadata{OperationName: proto.String(opName)},
+			Action:     &actuatortaskpb.Action{Action: &actuatortaskpb.Action_Create{Create: &actuatortaskpb.CreateAction{Author: proto.String("test-author")}}},
+		}
+		if err := actuatorClient.CreateWorkUnit(ctx, payload); err != nil {
+			t.Fatalf("CreateWorkUnit() unexpected error: %v", err)
+		}
+
+		gotUnstructured, err := dynamicClient.Resource(JobSetGVR).Namespace(testNamespace).Get(ctx, testJobSetName, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("Get(JobSet) failed: %v", err)
+		}
+		var gotJobSet jobsetv1alpha2.JobSet
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(gotUnstructured.Object, &gotJobSet); err != nil {
+			t.Fatalf("FromUnstructured() failed: %v", err)
+		}
+		wantArgs := []string{"--train", "--batch_size=64", "--lr=0.001"}
+		if diff := cmp.Diff(wantArgs, gotJobSet.Spec.ReplicatedJobs[0].Template.Spec.Template.Spec.Containers[0].Args); diff != "" {
+			t.Errorf("JobSet primary container Args mismatch (-want +got):\n%s", diff)
+		}
+
+		xid, wid, oid, err := validator.ValidateOperationName(opName)
+		if err != nil {
+			t.Fatalf("ValidateOperationName(%q) failed: %v", opName, err)
+		}
+		op, err := storageClient.FetchWorkUnitOperation(ctx, xid, wid, oid)
+		if err != nil {
+			t.Fatalf("FetchWorkUnitOperation() failed: %v", err)
+		}
+		if !op.Done || op.GetError() != nil {
+			t.Errorf("Operation Done=%v Error=%v, want Done=true Error=nil", op.Done, op.GetError())
+		}
+	})
+
+	t.Run("invalid_trial_placeholder_records_failed_operation", func(t *testing.T) {
+		ctx, actuatorClient, dynamicClient := setupTestClient(true /* createNewNamespaces */, &alwaysPassingPreconditionsValidator{})
+		_, spannerClient := emulator.Setup(ctx, t)
+		storageClient, err := spanner_lib.NewStorage(spannerClient)
+		if err != nil {
+			t.Fatalf("spanner_lib.NewStorage failed: %v", err)
+		}
+		actuatorClient.storage = storageClient
+		opName := addTestResourcesToStorage(ctx, t, storageClient)
+
+		wu := prototest.Modify(testWorkUnitWithJob, func(wu *esspb.WorkUnit) {
+			wu.Parameters = &structpb.Struct{Fields: map[string]*structpb.Value{"lr": structpb.NewNumberValue(0.001)}}
+			wu.Executable.GetJobset().Jobs[0].Spec.ArgsList = []string{"--missing=${trial.unknown}"}
+		})
+		payload := &actuatortaskpb.ActuatorPayload{
+			WorkUnit:   wu,
+			Target:     proto.String(testTarget),
+			CreateTime: timestamppb.New(testTime),
+			Metadata:   &actuatortaskpb.Metadata{OperationName: proto.String(opName)},
+			Action:     &actuatortaskpb.Action{Action: &actuatortaskpb.Action_Create{Create: &actuatortaskpb.CreateAction{Author: proto.String("test-author")}}},
+		}
+		if err := actuatorClient.CreateWorkUnit(ctx, payload); err == nil {
+			t.Fatalf("CreateWorkUnit() succeeded, want error")
+		}
+		if _, err := dynamicClient.Resource(JobSetGVR).Namespace(testNamespace).Get(ctx, testJobSetName, metav1.GetOptions{}); err == nil {
+			t.Errorf("expected no JobSet created on invalid trial placeholder")
+		}
+
+		xid, wid, oid, err := validator.ValidateOperationName(opName)
+		if err != nil {
+			t.Fatalf("ValidateOperationName(%q) failed: %v", opName, err)
+		}
+		op, err := storageClient.FetchWorkUnitOperation(ctx, xid, wid, oid)
+		if err != nil {
+			t.Fatalf("FetchWorkUnitOperation() failed: %v", err)
+		}
+		if !op.Done || op.GetError() == nil || !strings.Contains(op.GetError().GetMessage(), `unknown trial parameter "unknown"`) {
+			t.Errorf("Operation Done=%v Error=%v, want Done=true with unknown trial parameter error", op.Done, op.GetError())
+		}
+	})
 }

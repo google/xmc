@@ -288,17 +288,127 @@ environment.
 {{- end -}}
 
 {{/*
+Trimmed database.postgres.existingSecret value (empty string when unset or whitespace).
+*/}}
+{{- define "xmanager-cloud.postgresExistingSecret" -}}
+{{- $pg := default (dict) (default (dict) .Values.database).postgres -}}
+{{- if and (hasKey $pg "existingSecret") (not (kindIs "invalid" $pg.existingSecret)) -}}
+{{- toString $pg.existingSecret | trim -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Kubernetes Secret name holding the PostgreSQL password: database.postgres.existingSecret when
+non-empty, otherwise the chart-managed "postgres-secret".
+*/}}
+{{- define "xmanager-cloud.postgresSecretName" -}}
+{{- include "xmanager-cloud.postgresExistingSecret" . | default "postgres-secret" -}}
+{{- end -}}
+
+{{/*
+Key within the PostgreSQL password Secret: "postgres-password" for the chart-managed Secret, or
+the trimmed database.postgres.existingSecretPasswordKey when existingSecret is set.
+*/}}
+{{- define "xmanager-cloud.postgresSecretPasswordKey" -}}
+{{- if eq (include "xmanager-cloud.postgresExistingSecret" .) "" -}}
+postgres-password
+{{- else -}}
+{{- $pg := default (dict) (default (dict) .Values.database).postgres -}}
+{{- if and (hasKey $pg "existingSecretPasswordKey") (not (kindIs "invalid" $pg.existingSecretPasswordKey)) -}}
+{{- toString $pg.existingSecretPasswordKey | trim -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Validates PostgreSQL secret configuration when database.backend is "postgres":
+- Rejects setting both database.postgres.existingSecret and a non-empty database.postgres.password.
+- Rejects an empty database.postgres.existingSecretPasswordKey when existingSecret is set.
+*/}}
+{{- define "xmanager-cloud.validatePostgresSecret" -}}
+{{- if eq (include "xmanager-cloud.dbBackend" .) "postgres" -}}
+{{- $existing := include "xmanager-cloud.postgresExistingSecret" . -}}
+{{- if ne $existing "" -}}
+{{- $pg := default (dict) (default (dict) .Values.database).postgres -}}
+{{- $password := "" -}}
+{{- if and (hasKey $pg "password") (not (kindIs "invalid" $pg.password)) -}}
+{{- $password = toString $pg.password -}}
+{{- end -}}
+{{- if ne $password "" -}}
+{{- fail "database.postgres.existingSecret and database.postgres.password are mutually exclusive; unset one of them" -}}
+{{- end -}}
+{{- if eq (include "xmanager-cloud.postgresSecretPasswordKey" .) "" -}}
+{{- fail "database.postgres.existingSecretPasswordKey must be non-empty when database.postgres.existingSecret is set" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Validates database.postgres.maxConns and returns its decimal string when > 0, or "" when unset/0.
+Accepts exact whole integers in [0, 2147483647] (int32 max) as numbers or numeric strings.
+*/}}
+{{- define "xmanager-cloud.postgresMaxConns" -}}
+{{- $pg := default (dict) (default (dict) .Values.database).postgres -}}
+{{- if and (hasKey $pg "maxConns") (not (kindIs "invalid" $pg.maxConns)) -}}
+{{- $raw := $pg.maxConns -}}
+{{- if kindIs "string" $raw -}}
+{{- $s := trim $raw -}}
+{{- if ne $s "" -}}
+{{- if not (regexMatch "^[0-9]+$" $s) -}}
+{{- fail (printf "database.postgres.maxConns must be a non-negative integer (0..2147483647), got %q" $raw) -}}
+{{- end -}}
+{{- $digits := regexReplaceAll "^0+" $s "" -}}
+{{- if ne $digits "" -}}
+{{- if gt (len $digits) 10 -}}
+{{- fail (printf "database.postgres.maxConns must be a non-negative integer (0..2147483647), got %q" $raw) -}}
+{{- end -}}
+{{- $n := int64 $digits -}}
+{{- if gt $n 2147483647 -}}
+{{- fail (printf "database.postgres.maxConns must be a non-negative integer (0..2147483647), got %q" $raw) -}}
+{{- end -}}
+{{- printf "%d" $n -}}
+{{- end -}}
+{{- end -}}
+{{- else if or (kindIs "int" $raw) (kindIs "int64" $raw) (kindIs "uint64" $raw) (kindIs "float64" $raw) -}}
+{{- $f := float64 $raw -}}
+{{- $n := int64 $raw -}}
+{{- if or (ne $f (float64 $n)) (lt $n 0) (gt $n 2147483647) -}}
+{{- fail (printf "database.postgres.maxConns must be a non-negative integer (0..2147483647), got %v" $raw) -}}
+{{- end -}}
+{{- if gt $n 0 -}}
+{{- printf "%d" $n -}}
+{{- end -}}
+{{- else -}}
+{{- fail (printf "database.postgres.maxConns must be a non-negative integer (0..2147483647), got %v" $raw) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 PostgreSQL password environment variable for XMC services when database.backend is "postgres".
-Consumed by internal/storage/dbconfig.Load from the postgres-secret Secret rendered by
-templates/postgres-secret.yaml out of a Helm value.
+Consumed by internal/storage/dbconfig.Load from database.postgres.existingSecret when set, or
+from the chart-managed postgres-secret Secret rendered by templates/postgres-secret.yaml.
 */}}
 {{- define "xmanager-cloud.postgresEnv" -}}
 {{- if eq (include "xmanager-cloud.dbBackend" .) "postgres" -}}
+{{- include "xmanager-cloud.validatePostgresSecret" . -}}
 - name: POSTGRES_PASSWORD
   valueFrom:
     secretKeyRef:
-      name: postgres-secret
-      key: postgres-password
+      name: {{ include "xmanager-cloud.postgresSecretName" . | quote }}
+      key: {{ include "xmanager-cloud.postgresSecretPasswordKey" . | quote }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Pod template checksum annotation for the chart-managed PostgreSQL password Secret.
+Emitted only when database.backend is "postgres" and database.postgres.existingSecret is empty, so
+Spanner and externally managed Secret deployments do not carry an unused annotation.
+*/}}
+{{- define "xmanager-cloud.postgresSecretChecksumAnnotation" -}}
+{{- if and (eq (include "xmanager-cloud.dbBackend" .) "postgres") (eq (include "xmanager-cloud.postgresExistingSecret" .) "") -}}
+checksum/postgres-secret: {{ include (print $.Template.BasePath "/postgres-secret.yaml") . | sha256sum }}
 {{- end -}}
 {{- end -}}
 
@@ -342,4 +452,93 @@ Reports whether the PostgreSQL schema migration Job should be rendered (database
 {{- $raw = $pg.runMigrations -}}
 {{- end -}}
 {{- if and (eq (include "xmanager-cloud.dbBackend" .) "postgres") (include "xmanager-cloud.authFlagEnabled" $raw) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Trimmed database.postgres.caCertConfigMap value (empty string when unset or whitespace).
+*/}}
+{{- define "xmanager-cloud.postgresCaCertConfigMap" -}}
+{{- $pg := default (dict) (default (dict) .Values.database).postgres -}}
+{{- if and (hasKey $pg "caCertConfigMap") (not (kindIs "invalid" $pg.caCertConfigMap)) -}}
+{{- toString $pg.caCertConfigMap | trim -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Trimmed database.postgres.caCertKey value (empty string when unset or whitespace).
+*/}}
+{{- define "xmanager-cloud.postgresCaCertKey" -}}
+{{- $pg := default (dict) (default (dict) .Values.database).postgres -}}
+{{- if and (hasKey $pg "caCertKey") (not (kindIs "invalid" $pg.caCertKey)) -}}
+{{- toString $pg.caCertKey | trim -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Reports whether a custom PostgreSQL CA certificate ConfigMap is enabled (database.backend is
+"postgres" and database.postgres.caCertConfigMap is non-empty).
+*/}}
+{{- define "xmanager-cloud.postgresCaCertEnabled" -}}
+{{- if and (eq (include "xmanager-cloud.dbBackend" .) "postgres") (ne (include "xmanager-cloud.postgresCaCertConfigMap" .) "") -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Normalized database.postgres.sslMode (trimmed and lowercased), defaulting to "verify-full" when
+unset, null, or whitespace so Helm validation matches the case-sensitive pgx/v5 and lib/pq drivers.
+*/}}
+{{- define "xmanager-cloud.postgresSslMode" -}}
+{{- $pg := default (dict) (default (dict) .Values.database).postgres -}}
+{{- $sslMode := "verify-full" -}}
+{{- if and (hasKey $pg "sslMode") (not (kindIs "invalid" $pg.sslMode)) -}}
+{{- $trimmed := toString $pg.sslMode | trim -}}
+{{- if ne $trimmed "" -}}
+{{- $sslMode = lower $trimmed -}}
+{{- end -}}
+{{- end -}}
+{{- $sslMode -}}
+{{- end -}}
+
+{{/*
+Validates PostgreSQL custom CA certificate configuration when enabled:
+- Rejects an empty database.postgres.caCertKey.
+- Requires database.postgres.sslMode to be "verify-full" or "verify-ca" because pgx/v5 and lib/pq
+  handle PGSSLROOTCERT inconsistently under disable, allow, prefer, and require.
+*/}}
+{{- define "xmanager-cloud.validatePostgresCaCert" -}}
+{{- if include "xmanager-cloud.postgresCaCertEnabled" . -}}
+{{- if eq (include "xmanager-cloud.postgresCaCertKey" .) "" -}}
+{{- fail "database.postgres.caCertKey must be non-empty when database.postgres.caCertConfigMap is set" -}}
+{{- end -}}
+{{- $sslMode := include "xmanager-cloud.postgresSslMode" . -}}
+{{- if not (has $sslMode (list "verify-full" "verify-ca")) -}}
+{{- fail (printf `database.postgres.caCertConfigMap requires database.postgres.sslMode to be "verify-full" or "verify-ca" (got %q); set sslMode accordingly or unset caCertConfigMap` $sslMode) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+ConfigMap volume projecting database.postgres.caCertKey to ca.crt when a custom PostgreSQL CA
+bundle is configured.
+*/}}
+{{- define "xmanager-cloud.postgresCaVolume" -}}
+{{- if include "xmanager-cloud.postgresCaCertEnabled" . -}}
+{{- include "xmanager-cloud.validatePostgresCaCert" . -}}
+- name: postgres-ca
+  configMap:
+    name: {{ include "xmanager-cloud.postgresCaCertConfigMap" . | quote }}
+    items:
+    - key: {{ include "xmanager-cloud.postgresCaCertKey" . | quote }}
+      path: ca.crt
+{{- end -}}
+{{- end -}}
+
+{{/*
+Read-only volumeMount exposing the projected custom PostgreSQL CA bundle at /etc/postgres-ca.
+*/}}
+{{- define "xmanager-cloud.postgresCaVolumeMount" -}}
+{{- if include "xmanager-cloud.postgresCaCertEnabled" . -}}
+- name: postgres-ca
+  mountPath: /etc/postgres-ca
+  readOnly: true
+{{- end -}}
 {{- end -}}

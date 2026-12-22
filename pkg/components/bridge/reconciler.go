@@ -218,6 +218,8 @@ type ReconcileComponentInput struct {
 	Enabled bool
 	// ExistingObservedGeneration is the status.observedGeneration previously reported on the custom resource.
 	ExistingObservedGeneration int64
+	// ExistingState is the status.state previously reported on the custom resource.
+	ExistingState componentspb.ComponentState
 	// ExistingConditions contains conditions previously reported on the custom resource.
 	ExistingConditions []Condition
 	// ExistingAccess contains status.access previously reported on the custom resource.
@@ -435,6 +437,9 @@ func (r *Reconciler) actuateAndEvaluate(ctx context.Context, in ReconcileCompone
 	}
 	held, err := r.ensure1PComponent(ctx, in, res, holdUpgrade)
 	if err != nil {
+		if cmsErr := r.syncReadyToCMS(ctx, in, canonicalName, res, ConditionStatusFalse); cmsErr != nil {
+			return res, fmt.Errorf("%w (CMS update failed: %w)", err, cmsErr)
+		}
 		return res, err
 	}
 	if held {
@@ -959,6 +964,7 @@ func (r *Reconciler) ReconcileWithDependencies(ctx context.Context, obj *unstruc
 		IsDeleting:                 obj.GetDeletionTimestamp() != nil,
 		Enabled:                    enabled,
 		ExistingObservedGeneration: ParseObservedGenerationFromUnstructured(obj.Object["status"]),
+		ExistingState:              ParseStateFromUnstructured(obj.Object["status"]),
 		ExistingConditions:         ParseConditionsFromUnstructured(obj.Object["status"]),
 		ExistingAccess:             ParseAccessFromUnstructured(obj.Object["status"]),
 		HelmOpts:                   opts,

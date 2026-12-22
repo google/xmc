@@ -351,7 +351,7 @@ func (s *Server) UpdateObservedGeneration(ctx context.Context, req *componentspb
 		return nil, err
 	}
 
-	rec, err := s.store.UpdateObservedGeneration(ctx, canonicalName, req.GetObservedGeneration(), nil, req.GetState(), req.GetStatusMessage(), srcs...)
+	rec, err := s.store.UpdateObservedGeneration(ctx, canonicalName, req.GetObservedGeneration(), nil, req.GetState(), req.GetStatusMessage(), req.Ready, srcs...)
 	if err != nil {
 		return nil, err
 	}

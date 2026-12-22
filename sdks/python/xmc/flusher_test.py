@@ -14,13 +14,16 @@
 
 """Unit tests for background flusher thread (sdks/python/xmc/flusher.py)."""
 
+import json
 import os
 import threading
 import time
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
+import xmc
 from xmc.buffer import MetricTuple
+from xmc.client import Client
 from xmc.flusher import MetricsFlusher
 from xmc.network import HTTPClient
 
@@ -347,6 +350,66 @@ class TestMetricsFlusherFlushing(unittest.TestCase):
 
         flusher.log_metric("silenced_metric", 1.0, 1)
         self.assertFalse(mock_client.send_payload.called)
+
+    @patch("urllib.request.urlopen")
+    def test_flusher_step_none_with_real_client_and_buffer(self, mock_urlopen: MagicMock) -> None:
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = b"{}"
+        mock_resp.__enter__.return_value = mock_resp
+        mock_urlopen.return_value = mock_resp
+
+        env = {
+            "XMC_GATEWAY_URL": "https://gateway.example.com/v1/metrics",
+            "XMC_XID": "1001",
+            "XMC_WORK_UNIT_ID": "2002",
+            "XMC_EXECUTION_ID": "3003",
+        }
+        client = Client(env=env)
+        flusher = MetricsFlusher(client=client, env=env, flush_interval=60.0, batch_size=10)
+        self.assertFalse(flusher.is_silenced)
+
+        flusher.log_metric("loss", 0.5, step=None, timestamp=100.0)
+        flusher.log_metric("eval_loss", 0.4, timestamp=101.0)
+        flusher.log_metrics([("m1", 1.25, None, 102.0), ("m2", 2.5, 3, 103.0)])
+        flusher.shutdown()
+
+        mock_urlopen.assert_called_once()
+        payload = json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
+        self.assertEqual(
+            [item["metric_name"] for item in payload], ["loss", "eval_loss", "m1", "m2"]
+        )
+        self.assertEqual([item["step"] for item in payload], [0, 0, 0, 3])
+
+    @patch("urllib.request.urlopen")
+    def test_global_log_metric_and_log_step_none_end_to_end(self, mock_urlopen: MagicMock) -> None:
+        xmc.shutdown()
+        self.addCleanup(xmc.shutdown)
+
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = b"{}"
+        mock_resp.__enter__.return_value = mock_resp
+        mock_urlopen.return_value = mock_resp
+
+        pod_env = {
+            "XMC_GATEWAY_URL": "https://gateway.example.com/v1/metrics",
+            "XMC_XID": "1001",
+            "XMC_WORK_UNIT_ID": "2002",
+            "XMC_EXECUTION_ID": "3003",
+        }
+        with patch.dict(os.environ, pod_env, clear=True):
+            xmc.log_metric("train/loss", 0.5)
+            xmc.log("train/accuracy", 0.9)
+            xmc.log("train/lr", 0.01, step=None)
+            assert xmc._global_flusher is not None
+            self.assertFalse(xmc._global_flusher.is_silenced)
+            xmc.shutdown()
+
+        mock_urlopen.assert_called_once()
+        payload = json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
+        self.assertEqual(
+            [(item["metric_name"], item["metric_value"], item["step"]) for item in payload],
+            [("train/loss", 0.5, 0), ("train/accuracy", 0.9, 0), ("train/lr", 0.01, 0)],
+        )
 
 
 if __name__ == "__main__":

@@ -27,6 +27,9 @@ spec:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/actuator/configmap.yaml") . | sha256sum }}
         checksum/db-config: {{ include (print $.Template.BasePath "/db-config.yaml") . | sha256sum }}
+        {{- with (include "xmanager-cloud.postgresSecretChecksumAnnotation" .) }}
+        {{ . }}
+        {{- end }}
       labels:
         app: actuator
     spec:
@@ -115,6 +118,7 @@ spec:
           mountPath: /etc/remote-k8s
           readOnly: true
         {{- end }}
+        {{- include "xmanager-cloud.postgresCaVolumeMount" . | nindent 8 }}
       volumes:
       - name: validation-public-key-volume
         secret:
@@ -138,3 +142,4 @@ spec:
           - key: kubeconfig
             path: kubeconfig
       {{- end }}
+      {{- include "xmanager-cloud.postgresCaVolume" . | nindent 6 }}

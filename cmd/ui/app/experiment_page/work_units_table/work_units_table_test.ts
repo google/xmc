@@ -80,21 +80,20 @@ const EMPTY_WORK_UNITS_RESPONSE: ListWorkUnitsResponse = {
 
 describe('WorkUnitsTable Component', () => {
   const state = cleanState(() => {
-    const workUnitsService = jasmine.createSpyObj<WorkUnitsService>('WorkUnitsService', [
-      'searchWorkUnits',
-    ]);
-    const snackbarService = jasmine.createSpyObj<SnackbarService>('SnackbarService', ['open']);
-    const filterService = jasmine.createSpyObj<StatusMessageFilterService>(
-      'StatusMessageFilterService',
-      ['isMessageVisible'],
-      {
-        severities$: new BehaviorSubject(new Set<StructuredMessage.Severity>()),
-        sources$: new BehaviorSubject(new Set<StructuredMessage.Source>()),
-      },
-    );
+    const workUnitsService = {
+      searchWorkUnits: vi.fn().mockName('WorkUnitsService.searchWorkUnits'),
+    };
+    const snackbarService = {
+      open: vi.fn().mockName('SnackbarService.open'),
+    };
+    const filterService = {
+      isMessageVisible: vi.fn().mockName('StatusMessageFilterService.isMessageVisible'),
+      severities$: new BehaviorSubject(new Set<StructuredMessage.Severity>()),
+      sources$: new BehaviorSubject(new Set<StructuredMessage.Source>()),
+    };
 
-    workUnitsService.searchWorkUnits.and.returnValue(of(MOCK_WORK_UNITS_RESPONSE));
-    filterService.isMessageVisible.and.returnValue(true);
+    workUnitsService.searchWorkUnits.mockReturnValue(of(MOCK_WORK_UNITS_RESPONSE));
+    filterService.isMessageVisible.mockReturnValue(true);
 
     setupModule({
       imports: [
@@ -125,7 +124,7 @@ describe('WorkUnitsTable Component', () => {
   });
 
   it('should display scheduling paused status', async () => {
-    state.workUnitsService.searchWorkUnits.and.returnValue(
+    state.workUnitsService.searchWorkUnits.mockReturnValue(
       of({
         workUnits: [
           {
@@ -147,7 +146,7 @@ describe('WorkUnitsTable Component', () => {
   it('should handle pagination', async () => {
     bootstrap(WorkUnitsTable, { xid: '1' });
 
-    state.workUnitsService.searchWorkUnits.and.returnValue(
+    state.workUnitsService.searchWorkUnits.mockReturnValue(
       of({ workUnits: [], nextPageToken: undefined }),
     );
     const nextButton = await getHarness(MatButtonHarness.with({ text: 'chevron_right' }));
@@ -161,7 +160,7 @@ describe('WorkUnitsTable Component', () => {
   });
 
   it('should reload from the first page when the experiment id changes', () => {
-    const lastRequest = () => state.workUnitsService.searchWorkUnits.calls.mostRecent().args[0];
+    const lastRequest = () => vi.mocked(state.workUnitsService.searchWorkUnits).mock.lastCall[0];
     const fixture = TestBed.createComponent(WorkUnitsTable);
     fixture.componentRef.setInput('xid', '1');
     fixture.detectChanges();
@@ -177,7 +176,7 @@ describe('WorkUnitsTable Component', () => {
   });
 
   it('should reset the sort when the experiment id changes', () => {
-    const lastRequest = () => state.workUnitsService.searchWorkUnits.calls.mostRecent().args[0];
+    const lastRequest = () => vi.mocked(state.workUnitsService.searchWorkUnits).mock.lastCall[0];
     const fixture = TestBed.createComponent(WorkUnitsTable);
     fixture.componentRef.setInput('xid', '1');
     fixture.detectChanges();
@@ -194,7 +193,9 @@ describe('WorkUnitsTable Component', () => {
   });
 
   it('should show the loading state, not the previous rows, when the experiment id changes', async () => {
-    state.workUnitsService.searchWorkUnits.and.returnValues(of(MOCK_WORK_UNITS_RESPONSE), NEVER);
+    state.workUnitsService.searchWorkUnits
+      .mockReturnValueOnce(of(MOCK_WORK_UNITS_RESPONSE))
+      .mockReturnValueOnce(NEVER);
     const fixture = TestBed.createComponent(WorkUnitsTable);
     fixture.componentRef.setInput('xid', '1');
     fixture.detectChanges();
@@ -206,44 +207,48 @@ describe('WorkUnitsTable Component', () => {
       fixture,
       WorkUnitsTableHarness,
     );
-    expect(await harness.isLoading()).toBeTrue();
-    expect(await harness.hasTable()).toBeFalse();
+    expect(await harness.isLoading()).toBe(true);
+    expect(await harness.hasTable()).toBe(false);
     fixture.destroy();
   });
 
   describe('Loading states', () => {
     it('should show loading bar', async () => {
-      state.workUnitsService.searchWorkUnits.and.returnValue(NEVER);
+      state.workUnitsService.searchWorkUnits.mockReturnValue(NEVER);
       bootstrap(WorkUnitsTable, { xid: '1' });
       const harness = await getHarness(WorkUnitsTableHarness);
-      expect(await harness.isLoading()).toBeTrue();
-      expect(await harness.hasTable()).toBeFalse();
+      expect(await harness.isLoading()).toBe(true);
+      expect(await harness.hasTable()).toBe(false);
     });
 
     it('should show refreshing when has no work units', async () => {
-      state.workUnitsService.searchWorkUnits.and.returnValues(of(EMPTY_WORK_UNITS_RESPONSE), NEVER);
+      state.workUnitsService.searchWorkUnits
+        .mockReturnValueOnce(of(EMPTY_WORK_UNITS_RESPONSE))
+        .mockReturnValueOnce(NEVER);
       const comp = bootstrap(WorkUnitsTable, { xid: '1' });
       comp.refresh();
       const harness = await getHarness(WorkUnitsTableHarness);
-      expect(await harness.isRefreshing()).toBeTrue();
-      expect(await harness.hasTable()).toBeTrue();
+      expect(await harness.isRefreshing()).toBe(true);
+      expect(await harness.hasTable()).toBe(true);
     });
 
     it('should show refreshing when has work units', async () => {
-      state.workUnitsService.searchWorkUnits.and.returnValues(of(MOCK_WORK_UNITS_RESPONSE), NEVER);
+      state.workUnitsService.searchWorkUnits
+        .mockReturnValueOnce(of(MOCK_WORK_UNITS_RESPONSE))
+        .mockReturnValueOnce(NEVER);
       const comp = bootstrap(WorkUnitsTable, { xid: '1' });
       comp.refresh();
       const harness = await getHarness(WorkUnitsTableHarness);
-      expect(await harness.isRefreshing()).toBeTrue();
-      expect(await harness.hasTable()).toBeTrue();
+      expect(await harness.isRefreshing()).toBe(true);
+      expect(await harness.hasTable()).toBe(true);
     });
 
     it('should hide loading bar when not fetching', async () => {
-      state.workUnitsService.searchWorkUnits.and.returnValue(of(MOCK_WORK_UNITS_RESPONSE));
+      state.workUnitsService.searchWorkUnits.mockReturnValue(of(MOCK_WORK_UNITS_RESPONSE));
       bootstrap(WorkUnitsTable, { xid: '1' });
       const harness = await getHarness(WorkUnitsTableHarness);
-      expect(await harness.hasLoadingBar()).toBeFalse();
-      expect(await harness.hasTable()).toBeTrue();
+      expect(await harness.hasLoadingBar()).toBe(false);
+      expect(await harness.hasTable()).toBe(true);
     });
   });
 
@@ -257,7 +262,7 @@ describe('WorkUnitsTable Component', () => {
         MatButtonHarness.with({ text: 'link' }),
       );
 
-      expect(await button.isDisabled()).toBeFalse();
+      expect(await button.isDisabled()).toBe(false);
       const tooltip = await cells[cells.length - 1].getHarness(MatTooltipHarness);
       await tooltip.show();
       expect(await tooltip.getTooltipText()).toBe('GKE Dashboard');
@@ -272,7 +277,7 @@ describe('WorkUnitsTable Component', () => {
         MatButtonHarness.with({ text: 'link' }),
       );
 
-      expect(await button.isDisabled()).toBeTrue();
+      expect(await button.isDisabled()).toBe(true);
       const tooltip = await cells[cells.length - 1].getHarness(MatTooltipHarness);
       await tooltip.show();
       expect(await tooltip.getTooltipText()).toBe(
@@ -281,7 +286,7 @@ describe('WorkUnitsTable Component', () => {
     });
 
     it('should show executing cluster assignment tooltip when cluster placeholders are unresolved', async () => {
-      state.workUnitsService.searchWorkUnits.and.returnValue(
+      state.workUnitsService.searchWorkUnits.mockReturnValue(
         of({
           workUnits: [
             {
@@ -312,7 +317,7 @@ describe('WorkUnitsTable Component', () => {
       const cell = (await harness.getUrlsCell(0))!;
       const button = await cell.getHarness(MatButtonHarness.with({ text: 'pending' }));
 
-      expect(await button.isDisabled()).toBeTrue();
+      expect(await button.isDisabled()).toBe(true);
       const tooltip = await cell.getHarness(MatTooltipHarness);
       await tooltip.show();
       expect(await tooltip.getTooltipText()).toBe('Unavailable: no executing cluster assigned');
@@ -365,7 +370,7 @@ describe('WorkUnitsTable Component', () => {
     const DEFAULT_REQUEST = { parent: 'experiments/1', pageSize: 10, pageToken: '' };
 
     function lastRequest() {
-      return state.workUnitsService.searchWorkUnits.calls.mostRecent().args[0];
+      return vi.mocked(state.workUnitsService.searchWorkUnits).mock.lastCall[0];
     }
 
     async function getStatusSortHeader(harness: WorkUnitsTableHarness) {
@@ -463,11 +468,13 @@ describe('WorkUnitsTable Component', () => {
     it('should send a single request when the menu closes', async () => {
       bootstrap(WorkUnitsTable, { xid: '1' });
       const harness = await getHarness(WorkUnitsTableHarness);
-      const callsBefore = state.workUnitsService.searchWorkUnits.calls.count();
+      const callsBefore = vi.mocked(state.workUnitsService.searchWorkUnits).mock.calls.length;
 
       await harness.toggleStates('Running', 'Stopped', 'Failed');
 
-      expect(state.workUnitsService.searchWorkUnits.calls.count()).toBe(callsBefore + 1);
+      expect(vi.mocked(state.workUnitsService.searchWorkUnits).mock.calls.length).toBe(
+        callsBefore + 1,
+      );
       expect(lastRequest()).toEqual({
         ...DEFAULT_REQUEST,
         filter: '(state = "RUNNING" OR state = "STOPPED" OR state = "FAILED")',
@@ -477,14 +484,14 @@ describe('WorkUnitsTable Component', () => {
     it('should not send a request when the selection is unchanged on close', async () => {
       bootstrap(WorkUnitsTable, { xid: '1' });
       const harness = await getHarness(WorkUnitsTableHarness);
-      const callsBefore = state.workUnitsService.searchWorkUnits.calls.count();
+      const callsBefore = vi.mocked(state.workUnitsService.searchWorkUnits).mock.calls.length;
 
       const menu = await harness.getFilterMenu();
       await menu.open();
       await menu.close();
       await harness.toggleStates('Failed', 'Failed');
 
-      expect(state.workUnitsService.searchWorkUnits.calls.count()).toBe(callsBefore);
+      expect(vi.mocked(state.workUnitsService.searchWorkUnits).mock.calls.length).toBe(callsBefore);
     });
 
     it('should filter by PARTIALLY_FAILED', async () => {
@@ -548,11 +555,11 @@ describe('WorkUnitsTable Component', () => {
       const comp = bootstrap(WorkUnitsTable, { xid: '1' });
       const harness = await getHarness(WorkUnitsTableHarness);
 
-      state.workUnitsService.searchWorkUnits.and.returnValue(throwError(() => new Error('boom')));
+      state.workUnitsService.searchWorkUnits.mockReturnValue(throwError(() => new Error('boom')));
       await (await getStatusSortHeader(harness)).click();
-      expect(await harness.hasErrorMessage()).toBeTrue();
+      expect(await harness.hasErrorMessage()).toBe(true);
 
-      state.workUnitsService.searchWorkUnits.and.returnValue(of(MOCK_WORK_UNITS_RESPONSE));
+      state.workUnitsService.searchWorkUnits.mockReturnValue(of(MOCK_WORK_UNITS_RESPONSE));
       comp.refresh();
 
       const activeHeader = await (await harness.getSort()).getActiveHeader();
@@ -565,16 +572,16 @@ describe('WorkUnitsTable Component', () => {
       bootstrap(WorkUnitsTable, { xid: '1' });
       const harness = await getHarness(WorkUnitsTableHarness);
 
-      state.workUnitsService.searchWorkUnits.and.returnValue(throwError(() => new Error('boom')));
+      state.workUnitsService.searchWorkUnits.mockReturnValue(throwError(() => new Error('boom')));
       await harness.toggleStates('Failed');
-      expect(await harness.hasErrorMessage()).toBeTrue();
+      expect(await harness.hasErrorMessage()).toBe(true);
       expect((await (await harness.getSort()).getSortHeaders()).length).toBe(4);
 
-      state.workUnitsService.searchWorkUnits.and.returnValue(of(MOCK_WORK_UNITS_RESPONSE));
+      state.workUnitsService.searchWorkUnits.mockReturnValue(of(MOCK_WORK_UNITS_RESPONSE));
       await harness.toggleStates('Failed');
 
       expect(lastRequest()).toEqual(DEFAULT_REQUEST);
-      expect(await harness.hasErrorMessage()).toBeFalse();
+      expect(await harness.hasErrorMessage()).toBe(false);
       expect((await harness.getDataRows()).length).toBe(3);
     });
 
@@ -582,16 +589,16 @@ describe('WorkUnitsTable Component', () => {
       bootstrap(WorkUnitsTable, { xid: '1' });
       const harness = await getHarness(WorkUnitsTableHarness);
 
-      state.workUnitsService.searchWorkUnits.and.returnValue(throwError(() => new Error('boom')));
+      state.workUnitsService.searchWorkUnits.mockReturnValue(throwError(() => new Error('boom')));
       await (await getStatusSortHeader(harness)).click();
-      expect(await harness.hasErrorMessage()).toBeTrue();
+      expect(await harness.hasErrorMessage()).toBe(true);
       expect((await (await harness.getSort()).getSortHeaders()).length).toBe(4);
 
-      state.workUnitsService.searchWorkUnits.and.returnValue(of(MOCK_WORK_UNITS_RESPONSE));
+      state.workUnitsService.searchWorkUnits.mockReturnValue(of(MOCK_WORK_UNITS_RESPONSE));
       await (await getStatusSortHeader(harness)).click();
 
       expect(lastRequest()).toEqual({ ...DEFAULT_REQUEST, orderBy: 'state desc' });
-      expect(await harness.hasErrorMessage()).toBeFalse();
+      expect(await harness.hasErrorMessage()).toBe(false);
       expect((await harness.getDataRows()).length).toBe(3);
     });
 
@@ -612,7 +619,7 @@ describe('WorkUnitsTable Component', () => {
     it('should show a filter-specific message when no work units match', async () => {
       bootstrap(WorkUnitsTable, { xid: '1' });
       const harness = await getHarness(WorkUnitsTableHarness);
-      state.workUnitsService.searchWorkUnits.and.returnValue(of(EMPTY_WORK_UNITS_RESPONSE));
+      state.workUnitsService.searchWorkUnits.mockReturnValue(of(EMPTY_WORK_UNITS_RESPONSE));
 
       await harness.toggleStates('Failed');
 
@@ -634,22 +641,22 @@ describe('WorkUnitsTable Component', () => {
     });
 
     it('should show only the empty message when the response has no work units', async () => {
-      state.workUnitsService.searchWorkUnits.and.returnValue(of(EMPTY_WORK_UNITS_RESPONSE));
+      state.workUnitsService.searchWorkUnits.mockReturnValue(of(EMPTY_WORK_UNITS_RESPONSE));
       bootstrap(WorkUnitsTable, { xid: '1' });
       const harness = await getHarness(WorkUnitsTableHarness);
 
-      expect(await harness.hasNoWorkUnitsMessage()).toBeTrue();
+      expect(await harness.hasNoWorkUnitsMessage()).toBe(true);
       expect(await harness.getNoWorkUnitsMessageText()).toBe('This experiment has no work units.');
-      expect(await harness.hasErrorMessage()).toBeFalse();
+      expect(await harness.hasErrorMessage()).toBe(false);
     });
 
     it('should show only the error message when the fetch fails', async () => {
-      state.workUnitsService.searchWorkUnits.and.returnValue(throwError(() => new Error('boom')));
+      state.workUnitsService.searchWorkUnits.mockReturnValue(throwError(() => new Error('boom')));
       bootstrap(WorkUnitsTable, { xid: '1' });
       const harness = await getHarness(WorkUnitsTableHarness);
 
-      expect(await harness.hasErrorMessage()).toBeTrue();
-      expect(await harness.hasNoWorkUnitsMessage()).toBeFalse();
+      expect(await harness.hasErrorMessage()).toBe(true);
+      expect(await harness.hasNoWorkUnitsMessage()).toBe(false);
     });
   });
 });

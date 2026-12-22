@@ -524,15 +524,23 @@ func assertCondition(t *testing.T, u *unstructured.Unstructured, condType, wantS
 }
 
 // assertCMSComponent verifies that the CMS record of the Component u is in wantState at the CR
-// generation. Repeated bridge passes must not bump the CMS generation past the CR generation.
+// generation and that Status.Ready matches the expected readiness for wantState. Repeated bridge
+// passes must not bump the CMS generation past the CR generation.
 func assertCMSComponent(ctx context.Context, t *testing.T, h *kindClusterHarness, u *unstructured.Unstructured, wantState componentspb.ComponentState) {
 	t.Helper()
 	rec, err := h.cmsServer.Store().GetComponent(ctx, u.GetName())
 	if err != nil {
 		t.Fatalf("CMS GetComponent(%s) failed: %v", u.GetName(), err)
 	}
+	if rec == nil {
+		t.Fatalf("CMS GetComponent(%s) returned a nil record", u.GetName())
+	}
 	if rec.State != wantState || rec.Generation != u.GetGeneration() {
 		t.Errorf("%s CMS state = %v, generation = %d; want %v, CR generation %d", u.GetName(), rec.State, rec.Generation, wantState, u.GetGeneration())
+	}
+	wantReady := wantState == componentspb.ComponentState_COMPONENT_STATE_ENABLED
+	if gotReady := rec.Status.GetReady(); gotReady != wantReady {
+		t.Errorf("%s CMS Status.Ready = %v, want %v (state = %v)", u.GetName(), gotReady, wantReady, rec.State)
 	}
 }
 

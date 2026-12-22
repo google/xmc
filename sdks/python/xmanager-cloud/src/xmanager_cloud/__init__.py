@@ -21,5 +21,8 @@ precedes every `cloud.xmanager.v1` descriptor registration.
 """
 
 from xmanager_cloud import _version_guard
+from xmanager_cloud._version import __version__
 
 _version_guard.check_xmanager_compatibility()
+
+__all__ = ["__version__"]

@@ -2,7 +2,7 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "outDir": "./out-tsc/spec",
-    "types": ["jasmine"],
+    "types": ["vitest/globals"],
     "paths": {
       "app/*": ["./app/*"],
       "@angular/cdk/testing/catalyst/async": ["./app/testing/catalyst_async.ts"]

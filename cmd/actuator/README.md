@@ -41,7 +41,7 @@ graph TD
 1. **Redis Task Ingestion**: The actuator continuously polls and dequeues WorkUnit execution payloads (`actuatortaskpb.ActuatorPayload`) from Redis.
 2. **Pause Scheduling Interception (`pausescheduling/`)**: When `XMC_PAUSE_SCHEDULING_ENABLED` is enabled and the local pause cache reports that global scheduling is paused, `Create`, `Restart`, and `Update` actions are intercepted before reaching Kubernetes, persisted into the Spanner `PausedTasks` table, and (`Create`/`Restart`) transitioned to `SCHEDULING_PAUSED`. `Delete` actions bypass the pause so users can always stop work. The local pause cache is seeded from Spanner (`PauseSchedulingState`) on startup, updated via `xmc-pause-stream` Redis broadcasts, and fast-forwarded if a replayed task arrives with a newer `resumption_time` in its metadata.
 3. **Preconditions Validation**: Verifies that required quotas, namespaces, and node preconditions are satisfied before job scheduling.
-4. **JobSet Synthesis**: Compiles WorkUnit specifications into Kubernetes `JobSet` resources (`sigs.k8s.io/jobset/api/jobset/v1alpha2`).
+4. **JobSet Synthesis**: Compiles WorkUnit specifications into Kubernetes `JobSet` resources (`sigs.k8s.io/jobset/api/jobset/v1alpha2`). When `WorkUnit.parameters` is populated for a study trial, Actuator injects formatted parameter values into container CLI arguments (`args_list` only, never environment variables) via `${trial.<parameter_id>}` placeholder substitution or single-job sorted `--<parameter_id>=<value>` append mode.
 5. **Contract Invariant Enforcement**:
    - **Non-Restarting JobSets Contract**: Primary container restart policy is strictly enforced (`Never` or `OnFailure` with `MaxRestarts: 0`) to guarantee deterministic execution tracking and prevent runaway restart loops.
 6. **Execution Tracking**: Subscribes to JobSet status updates and reports state transitions back to the Experiment State Server (ESS).
@@ -65,7 +65,7 @@ If the annotation is absent or empty, component evaluation is bypassed and stand
 ### 2. Controller-Runtime Component Lookup
 To avoid querying Cloud Spanner directly during JobSet construction, Actuator queries `Component` custom resources (`xmc.dev/v1alpha1`) using `controller-runtime`'s `runtimeclient.Reader` (initialized as a direct client by default, with support for an injected cached reader via `SetManagerClient`):
 - **Namespace Resolution**: Actuator checks the WorkUnit's target queue namespace first.
-- **Cluster Fallback**: If not found in the target namespace, it falls back to the default cluster-wide `"xmc"` namespace.
+- **Cluster Fallback**: If not found in the target namespace, it falls back to the configured `components_namespace` (populated from the Helm release namespace via `actuator-config`, or `-components_namespace` / `COMPONENTS_NAMESPACE`, defaulting to `"xmc"`).
 - **Dynamic Client Fallback**: In test environments or when `ManagerClient` is uninitialized, falls back to `dynamicClient`.
 
 ### 3. Conditional Placement Gate

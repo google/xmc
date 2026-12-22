@@ -46,7 +46,9 @@ const (
 var (
 	_ storage.DashboardStore = (*Repository)(nil)
 
-	insertDashboardSQL             = safesql.New("INSERT INTO Dashboards (DashboardId, Title, Description, Owner, ChartLayout, CreatedAt, UpdatedAt) VALUES (@dashboardid, @title, @description, @owner, @chartlayout, @createdat, @updatedat) ON CONFLICT (DashboardId) DO UPDATE SET Title = EXCLUDED.Title, Description = EXCLUDED.Description, Owner = EXCLUDED.Owner, ChartLayout = EXCLUDED.ChartLayout, CreatedAt = EXCLUDED.CreatedAt, UpdatedAt = EXCLUDED.UpdatedAt")
+	// insertDashboardSQL is a strict insert: a duplicate DashboardId fails with a unique violation,
+	// which TranslateError maps to ErrAlreadyExists, instead of overwriting the existing dashboard.
+	insertDashboardSQL             = safesql.New("INSERT INTO Dashboards (DashboardId, Title, Description, Owner, ChartLayout, CreatedAt, UpdatedAt) VALUES (@dashboardid, @title, @description, @owner, @chartlayout, @createdat, @updatedat)")
 	insertDashboardChartSQL        = safesql.New("INSERT INTO DashboardCharts (DashboardId, DashboardChartId, ChartId, GridPosition, CreatedAt) VALUES (@dashboardid, @dashboardchartid, @chartid, @gridposition, @createdat) ON CONFLICT (DashboardId, DashboardChartId) DO UPDATE SET ChartId = EXCLUDED.ChartId, GridPosition = EXCLUDED.GridPosition, CreatedAt = EXCLUDED.CreatedAt")
 	selectDashboardSQL             = safesql.New("SELECT d.DashboardId, d.Title, d.Description, d.Owner, d.ChartLayout, d.CreatedAt, d.UpdatedAt, ARRAY(SELECT dc.ChartId FROM DashboardCharts dc WHERE dc.DashboardId = d.DashboardId ORDER BY dc.DashboardChartId ASC) AS chartids FROM Dashboards d WHERE d.DashboardId = $1")
 	lockDashboardSQL               = safesql.New("SELECT d.DashboardId, d.Title, d.Description, d.Owner, d.ChartLayout, d.CreatedAt, d.UpdatedAt FROM Dashboards d WHERE d.DashboardId = $1 FOR NO KEY UPDATE")
@@ -65,7 +67,6 @@ var (
 	updateChartSQL                  = safesql.New("UPDATE Charts SET Title = @title, Description = @description, Wid = @wid, PlotLayout = @plotlayout, UpdatedAt = @updatedat WHERE ChartId = @chartid")
 	deleteChartPlotsSQL             = safesql.New("DELETE FROM ChartPlots WHERE ChartId = $1")
 	lockChartForUpdateSQL           = safesql.New("SELECT ChartId FROM Charts WHERE ChartId = $1 FOR UPDATE")
-	deleteArtifactChartsByChartSQL  = safesql.New("DELETE FROM ArtifactCharts WHERE ChartId = $1")
 	deleteDashboardChartsByChartSQL = safesql.New("DELETE FROM DashboardCharts WHERE ChartId = $1")
 	deleteChartSQL                  = safesql.New("DELETE FROM Charts WHERE ChartId = $1")
 )
@@ -91,7 +92,9 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 	return &Repository{pool: pool, db: pgdb.FromPool(pool), dashboardsQueryGen: dashGen, chartsQueryGen: chartGen}
 }
 
-// CreateDashboard creates a new dashboard and its associated charts in a single transaction.
+// CreateDashboard creates a new dashboard and its associated charts in a single transaction. It
+// never overwrites an existing dashboard or chart: a duplicate dashboard or inline chart ID returns
+// ErrAlreadyExists and rolls back the transaction so nothing is written.
 func (r *Repository) CreateDashboard(ctx context.Context, dashboard *dpb.Dashboard, charts []*dpb.Chart) error {
 	if _, _, err := postgresdata.DashboardProtoToRow(dashboard, time.Time{}); err != nil {
 		return err
@@ -261,7 +264,7 @@ func (r *Repository) UpdateChart(ctx context.Context, chart *dpb.Chart, updateMa
 	return updatedChart, err
 }
 
-// DeleteChart deletes a chart and its referencing ArtifactCharts and DashboardCharts rows.
+// DeleteChart deletes a chart and its referencing DashboardCharts rows.
 func (r *Repository) DeleteChart(ctx context.Context, chartID string) error {
 	if chartID == "" {
 		return fmt.Errorf("chartId must not be empty: %w", grpcerr.ErrInvalidArgument)
@@ -270,7 +273,7 @@ func (r *Repository) DeleteChart(ctx context.Context, chartID string) error {
 		if _, err := pgdb.QueryRow[postgresdata.ChartRow](ctx, tx, lockChartForUpdateSQL.String(), chartEntityName, chartID); err != nil {
 			return err
 		}
-		for _, sql := range []safesql.TrustedSQLString{deleteArtifactChartsByChartSQL, deleteDashboardChartsByChartSQL, deleteChartSQL} {
+		for _, sql := range []safesql.TrustedSQLString{deleteDashboardChartsByChartSQL, deleteChartSQL} {
 			if _, err := tx.Exec(ctx, sql.String(), chartID); err != nil {
 				return pgdb.TranslateError(err, chartEntityName)
 			}

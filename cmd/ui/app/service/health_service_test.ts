@@ -120,7 +120,7 @@ describe('HealthService', () => {
 
       const result = await firstValueFrom(state.service.isAdminPanelAccessible());
 
-      expect(result).toBeFalse();
+      expect(result).toBe(false);
     });
 
     it('should return true if feature flag is enabled and user has privilege', async () => {
@@ -134,7 +134,7 @@ describe('HealthService', () => {
       req.flush(mockUserInfo);
       const result = await responsePromise;
 
-      expect(result).toBeTrue();
+      expect(result).toBe(true);
     });
 
     it('should return false if feature flag is enabled but user lacks privilege', async () => {
@@ -148,7 +148,7 @@ describe('HealthService', () => {
       req.flush(mockUserInfo);
       const result = await responsePromise;
 
-      expect(result).toBeFalse();
+      expect(result).toBe(false);
     });
   });
 
@@ -162,7 +162,7 @@ describe('HealthService', () => {
       const req = state.httpMock.expectOne(`${XMC_API_DOMAIN}/health/scheduling`);
 
       expect(req.request.method).toBe('GET');
-      expect(req.request.withCredentials).toBeTrue();
+      expect(req.request.withCredentials).toBe(true);
       req.flush(mockResponse);
       const response = await responsePromise;
 
@@ -176,7 +176,7 @@ describe('HealthService', () => {
       const req = state.httpMock.expectOne(`${XMC_API_DOMAIN}/health/scheduling:pause`);
 
       expect(req.request.method).toBe('POST');
-      expect(req.request.withCredentials).toBeTrue();
+      expect(req.request.withCredentials).toBe(true);
       req.flush({});
       const response = await responsePromise;
 
@@ -190,7 +190,7 @@ describe('HealthService', () => {
       const req = state.httpMock.expectOne(`${XMC_API_DOMAIN}/health/scheduling:resume`);
 
       expect(req.request.method).toBe('POST');
-      expect(req.request.withCredentials).toBeTrue();
+      expect(req.request.withCredentials).toBe(true);
       req.flush({});
       const response = await responsePromise;
 

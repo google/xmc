@@ -45,18 +45,12 @@ func (r *Repository) DeleteChart(ctx context.Context, chartId string) error {
 			return err
 		}
 
-		artMuts, err := r.deleteArtifactChartReferences(ctx, tx, chartId)
-		if err != nil {
-			return err
-		}
-
 		dashMuts, err := r.deleteDashboardChartReferences(ctx, tx, chartId)
 		if err != nil {
 			return err
 		}
 
-		muts := append(artMuts, dashMuts...)
-		muts = append(muts, spanner.Delete(dashboardschema.ChartsTableName, spanner.Key{chartId}))
+		muts := append(dashMuts, spanner.Delete(dashboardschema.ChartsTableName, spanner.Key{chartId}))
 
 		return tx.BufferWrite(muts)
 	})
@@ -67,51 +61,6 @@ func (r *Repository) DeleteChart(ctx context.Context, chartId string) error {
 
 	logging.Info(ctx, "Deleted chart from storage", "chartId", chartId)
 	return nil
-}
-
-func (r *Repository) deleteArtifactChartReferences(ctx context.Context, tx *spanner.ReadWriteTransaction, chartId string) ([]*spanner.Mutation, error) {
-	filterExp, err := aipfilter.ParseExpressionWithOptions(fepb.ExpressionParserOptions_builder{
-		RejectLegacyOperatorPrecedence: true,
-		EnableSimpleQuotedStrings:      true,
-		EnforceValidStrings:            true,
-	}.Build(), fmt.Sprintf("chart_id = %q", chartId))
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse filter for artifact charts: %w", err)
-	}
-
-	stmt := spannerdialect.NewStatement(nil)
-	if _, _, err := r.artifactChartsQueryGen.GenerateQuery(
-		stmt,
-		[]querytools.TableField{
-			dashboardschema.BitReversedXidTableField,
-			dashboardschema.WorkUnitIDTableField,
-			dashboardschema.ArtifactIDTableField,
-			dashboardschema.ArtifactChartIDTableField,
-		},
-		nil, nil, filterExp, nil, 0, 0, nil, nil,
-	); err != nil {
-		return nil, fmt.Errorf("failed to generate artifact charts query: %w", err)
-	}
-
-	iter := tx.Query(ctx, *stmt.Spanner())
-	defer iter.Stop()
-
-	var muts []*spanner.Mutation
-	for {
-		row, err := iter.Next()
-		if err == iterator.Done {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("failed to read artifact chart rows: %w", err)
-		}
-		mut, err := data.ArtifactChartRowToDeleteMutation(row)
-		if err != nil {
-			return nil, err
-		}
-		muts = append(muts, mut)
-	}
-	return muts, nil
 }
 
 func (r *Repository) deleteDashboardChartReferences(ctx context.Context, tx *spanner.ReadWriteTransaction, chartId string) ([]*spanner.Mutation, error) {

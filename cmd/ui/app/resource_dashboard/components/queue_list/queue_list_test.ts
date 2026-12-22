@@ -91,14 +91,14 @@ describe('QueueListComponent', () => {
     const card0 = await harness.getQueueCard(0);
     const card1 = await harness.getQueueCard(1);
 
-    expect(await card0.isSelected()).toBeTrue();
-    expect(await card1.isSelected()).toBeFalse();
+    expect(await card0.isSelected()).toBe(true);
+    expect(await card1.isSelected()).toBe(false);
 
     await card1.click();
     await flush();
 
     expect(host.selectedQueue()).toBe('cpu-cluster-queue');
-    expect(await card0.isSelected()).toBeFalse();
-    expect(await card1.isSelected()).toBeTrue();
+    expect(await card0.isSelected()).toBe(false);
+    expect(await card1.isSelected()).toBe(true);
   });
 });

@@ -79,7 +79,7 @@ describe('ExperimentsTable Component', () => {
   it('should show no experiments message for empty experiments array', async () => {
     await setup({ pageResult: EMPTY_EXPERIMENTS, isFetching: false });
     const harness = await getHarness(ExperimentsTableHarness);
-    expect(await harness.hasNoExperimentsMessage()).toBeTrue();
+    expect(await harness.hasNoExperimentsMessage()).toBe(true);
   });
 
   it('should render the table with correct number of rows when not fetching', async () => {
@@ -89,8 +89,8 @@ describe('ExperimentsTable Component', () => {
     const rows = await table!.getRows({ selector: ':not(.detail-row)' });
     expect(rows.length).toBe(MOCK_EXPERIMENTS.experiments!.length);
 
-    expect(await harness.hasLoadingBar()).toBeFalse();
-    expect(await harness.hasNoExperimentsMessage()).toBeFalse();
+    expect(await harness.hasLoadingBar()).toBe(false);
+    expect(await harness.hasNoExperimentsMessage()).toBe(false);
   });
 
   describe('Status message layout', () => {
@@ -154,8 +154,8 @@ describe('ExperimentsTable Component', () => {
     it('should show loading bar', async () => {
       await setup({ pageResult: undefined, isFetching: true });
       const harness = await getHarness(ExperimentsTableHarness);
-      expect(await harness.isLoading()).toBeTrue();
-      expect(await harness.isTablePresent()).toBeFalse();
+      expect(await harness.isLoading()).toBe(true);
+      expect(await harness.isTablePresent()).toBe(false);
     });
 
     it('should show refreshing when has no experiments', async () => {
@@ -164,8 +164,8 @@ describe('ExperimentsTable Component', () => {
         isFetching: true,
       });
       const harness = await getHarness(ExperimentsTableHarness);
-      expect(await harness.isRefreshing()).toBeTrue();
-      expect(await harness.isTablePresent()).toBeTrue();
+      expect(await harness.isRefreshing()).toBe(true);
+      expect(await harness.isTablePresent()).toBe(true);
     });
 
     it('should show refreshing when has experiments', async () => {
@@ -174,8 +174,8 @@ describe('ExperimentsTable Component', () => {
         isFetching: true,
       });
       const harness = await getHarness(ExperimentsTableHarness);
-      expect(await harness.isRefreshing()).toBeTrue();
-      expect(await harness.isTablePresent()).toBeTrue();
+      expect(await harness.isRefreshing()).toBe(true);
+      expect(await harness.isTablePresent()).toBe(true);
     });
 
     it('should hide loading bar when not fetching', async () => {
@@ -184,8 +184,8 @@ describe('ExperimentsTable Component', () => {
         isFetching: false,
       });
       const harness = await getHarness(ExperimentsTableHarness);
-      expect(await harness.hasLoadingBar()).toBeFalse();
-      expect(await harness.isTablePresent()).toBeTrue();
+      expect(await harness.hasLoadingBar()).toBe(false);
+      expect(await harness.isTablePresent()).toBe(true);
     });
   });
 });

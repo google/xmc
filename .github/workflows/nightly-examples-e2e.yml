@@ -41,7 +41,7 @@ on:
         type: boolean
         default: false
       xmanager_version:
-        description: 'Optional xmanager PyPI version override (e.g. 0.8.5.post1; defaults to requirements.txt)'
+        description: 'Optional xmanager PyPI version override (e.g. 0.9.0rc1; defaults to install_xmanager.py)'
         required: false
         default: ''
         type: string
@@ -88,7 +88,7 @@ on:
         type: boolean
         default: false
       xmanager_version:
-        description: 'Optional xmanager PyPI version override (e.g. 0.8.5.post1; defaults to requirements.txt)'
+        description: 'Optional xmanager PyPI version override (e.g. 0.9.0rc1; defaults to install_xmanager.py)'
         required: false
         default: ''
         type: string
@@ -293,6 +293,7 @@ jobs:
             verify_module: 'tools.nightly_tests.examples_verification.metrics_dashboard_job_test'
             expected_queue: "${{ inputs.queue_name || 'cpu-queue' }}"
             requires_clickhouse: true
+            requires_dashboard_grpc: true
             verify_ui: true
           - id: 'per_job_node_selector'
             name: 'Per-Job Node Selector Job'
@@ -315,7 +316,7 @@ jobs:
             args: '--endpoint="localhost:50051" --create-experiments'
             verify_module: 'tools.nightly_tests.examples_verification.xdash_dashboard_test'
             expected_queue: ''
-            requires_clickhouse: true
+            requires_dashboard_grpc: true
           - id: 'resource_dashboard_ui'
             name: 'Resource Observability Dashboard (Playwright UI)'
             example_path: 'examples/simple_job'
@@ -436,31 +437,20 @@ jobs:
           fi
 
       - name: 'Start Service Port-Forwards'
-        if: steps.filter-check.outputs.should_run == 'true' && matrix.example.requires_clickhouse == true
+        if: steps.filter-check.outputs.should_run == 'true' && (matrix.example.requires_clickhouse == true || matrix.example.requires_dashboard_grpc == true)
+        env:
+          REQUIRES_CLICKHOUSE: '${{ matrix.example.requires_clickhouse }}'
+          REQUIRES_DASHBOARD_GRPC: '${{ matrix.example.requires_dashboard_grpc }}'
         run: |
           set -euo pipefail
-          # Bridge the external GitHub Actions runner to internal GKE ClusterIP services
-          # (Dashboard Service gRPC on 50051 and ClickHouse HTTP on 8123) via health-checked
-          # background port-forwards without exposing those services publicly.
-          start_port_forward() {
-            local name="$1" ns="$2" svc="$3" port="$4" log="/tmp/pf-$4.log"
-            if ! python3 -c "import socket; socket.create_connection(('127.0.0.1', ${port}), timeout=1).close()" >/dev/null 2>&1; then
-              echo "Starting ${name} port-forward on localhost:${port}..."
-              RUNNER_TRACKING_ID="" setsid kubectl port-forward "svc/${svc}" "${port}:${port}" -n "${ns}" >"${log}" 2>&1 </dev/null &
-              for _ in $(seq 1 15); do
-                if python3 -c "import socket; socket.create_connection(('127.0.0.1', ${port}), timeout=1).close()" >/dev/null 2>&1; then
-                  echo "${name} port-forward ready on localhost:${port}"
-                  return 0
-                fi
-                sleep 1
-              done
-              echo "::error::${name} port-forward failed to become ready on localhost:${port}"
-              cat "${log}" || true
-              exit 1
-            fi
-          }
-          start_port_forward "Dashboard Service gRPC" "xmc" "dashboard-service" 50051
-          start_port_forward "ClickHouse HTTP" "xmc-metrics" "clickhouse" 8123
+          pf_args=()
+          if [ "${REQUIRES_DASHBOARD_GRPC:-}" = "true" ]; then
+            pf_args+=("--target" "Dashboard Service gRPC=xmc/dashboard-service:50051")
+          fi
+          if [ "${REQUIRES_CLICKHOUSE:-}" = "true" ]; then
+            pf_args+=("--target" "ClickHouse HTTP=xmc-metrics/clickhouse:8123")
+          fi
+          python3 tools/nightly_tests/start_port_forwards.py "${pf_args[@]}"
 
       - name: 'Launch Example Workload'
         id: launch-example

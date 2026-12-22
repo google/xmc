@@ -61,9 +61,9 @@ describe('ErrorBannerComponent', () => {
   });
 
   it('should render message text and retry button by default', async () => {
-    expect(await harness.isVisible()).toBeTrue();
+    expect(await harness.isVisible()).toBe(true);
     expect(await harness.getMessage()).toContain('An unexpected error occurred.');
-    expect(await harness.hasRetryButton()).toBeTrue();
+    expect(await harness.hasRetryButton()).toBe(true);
     expect(await harness.getRetryButtonText()).toContain('Retry');
   });
 
@@ -76,8 +76,8 @@ describe('ErrorBannerComponent', () => {
   it('should hide retry button when showRetry is false', async () => {
     hostInstance.showRetry.set(false);
     fixture.detectChanges();
-    expect(await harness.isVisible()).toBeTrue();
-    expect(await harness.hasRetryButton()).toBeFalse();
+    expect(await harness.isVisible()).toBe(true);
+    expect(await harness.hasRetryButton()).toBe(false);
   });
 
   it('should render custom retry button text', async () => {

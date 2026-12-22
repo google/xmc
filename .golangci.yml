@@ -115,6 +115,42 @@ linters-settings:
         deny:
           - pkg: "github.com/blang/semver"
             desc: "Use github.com/Masterminds/semver/v3 (already declared in go.mod) instead of blang/semver"
+      reconciler-no-redis:
+        files:
+          - "**/cmd/reconciler/**"
+        deny:
+          - pkg: "xmanager_cloud/internal/task_queue_redis"
+            desc: "Reconciler must stay fast and Redis-free (.agents/rules/architectural_contracts.md §5)"
+          - pkg: "xmanager_cloud/internal/redislock"
+            desc: "Reconciler must stay fast and Redis-free (.agents/rules/architectural_contracts.md §5)"
+          - pkg: "github.com/redis/go-redis"
+            desc: "Reconciler must stay fast and Redis-free (.agents/rules/architectural_contracts.md §5)"
+          - pkg: "github.com/go-redis/redis"
+            desc: "Reconciler must stay fast and Redis-free (.agents/rules/architectural_contracts.md §5)"
+      workunit-no-redis:
+        files:
+          - "**/internal/workunit/**"
+        deny:
+          - pkg: "xmanager_cloud/internal/task_queue_redis"
+            desc: "Shared internal/workunit updater must stay transport-agnostic and free of Redis (.agents/rules/architectural_contracts.md §5)"
+          - pkg: "xmanager_cloud/internal/redislock"
+            desc: "Shared internal/workunit updater must stay transport-agnostic and free of Redis (.agents/rules/architectural_contracts.md §5)"
+          - pkg: "github.com/redis/go-redis"
+            desc: "Shared internal/workunit updater must stay transport-agnostic and free of Redis (.agents/rules/architectural_contracts.md §5)"
+          - pkg: "github.com/go-redis/redis"
+            desc: "Shared internal/workunit updater must stay transport-agnostic and free of Redis (.agents/rules/architectural_contracts.md §5)"
+      actuator-k8s-client-no-redis:
+        files:
+          - "**/cmd/actuator/k8s_client/**"
+        deny:
+          - pkg: "xmanager_cloud/internal/task_queue_redis"
+            desc: "Actuator k8s_client owns K8s workload actuation, not Redis stream consumers (.agents/rules/architectural_contracts.md §5)"
+          - pkg: "xmanager_cloud/internal/redislock"
+            desc: "Actuator k8s_client owns K8s workload actuation, not Redis stream consumers (.agents/rules/architectural_contracts.md §5)"
+          - pkg: "github.com/redis/go-redis"
+            desc: "Actuator k8s_client owns K8s workload actuation, not Redis stream consumers (.agents/rules/architectural_contracts.md §5)"
+          - pkg: "github.com/go-redis/redis"
+            desc: "Actuator k8s_client owns K8s workload actuation, not Redis stream consumers (.agents/rules/architectural_contracts.md §5)"
   nestif:
     min-complexity: 4
   gocyclo:

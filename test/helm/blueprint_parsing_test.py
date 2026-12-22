@@ -14,6 +14,7 @@
 
 """Hermetic unit tests for blueprint module extraction and set_values parsing."""
 
+import re
 import unittest
 
 from chart_test_lib import (
@@ -21,6 +22,36 @@ from chart_test_lib import (
     extract_module_block,
     find_repo_file,
     parse_set_values,
+)
+
+DEPLOYMENT_TEMPLATE_PATH = "deploy/ctk_v2/xmc-deployment-template.yaml"
+
+POSTGRES_CTK_WIRING: tuple[tuple[str, str, str], ...] = (
+    (
+        r'^  postgres_existing_secret:\s*""',
+        "database.postgres.existingSecret",
+        "$(vars.postgres_existing_secret)",
+    ),
+    (
+        r'^  postgres_existing_secret_password_key:\s*"postgres-password"',
+        "database.postgres.existingSecretPasswordKey",
+        "$(vars.postgres_existing_secret_password_key)",
+    ),
+    (
+        r"^  postgres_max_conns:\s*0\b",
+        "database.postgres.maxConns",
+        "$(vars.postgres_max_conns)",
+    ),
+    (
+        r'^  postgres_ca_cert_configmap:\s*""',
+        "database.postgres.caCertConfigMap",
+        "$(vars.postgres_ca_cert_configmap)",
+    ),
+    (
+        r'^  postgres_ca_cert_key:\s*"ca\.crt"',
+        "database.postgres.caCertKey",
+        "$(vars.postgres_ca_cert_key)",
+    ),
 )
 
 
@@ -67,6 +98,20 @@ class BlueprintParsingTest(unittest.TestCase):
             block = extract_module_block(blueprint_file.read(), "xmc_app_helm")
         set_values = parse_set_values(block)
         self.assertEqual("true", set_values.get("essDeployment.enabled"))
+
+    def test_blueprint_and_template_wire_postgres_settings(self) -> None:
+        """Verifies CTK v2 blueprint and deployment template expose and forward PostgreSQL settings."""
+        with open(find_repo_file(BLUEPRINT_PATH), encoding="utf-8") as blueprint_file:
+            blueprint = blueprint_file.read()
+        with open(find_repo_file(DEPLOYMENT_TEMPLATE_PATH), encoding="utf-8") as template_file:
+            template = template_file.read()
+
+        set_values = parse_set_values(extract_module_block(blueprint, "xmc_app_helm"))
+        for var_pattern, helm_key, var_ref in POSTGRES_CTK_WIRING:
+            with self.subTest(helm_key=helm_key):
+                self.assertRegex(blueprint, re.compile(var_pattern, re.MULTILINE))
+                self.assertRegex(template, re.compile(var_pattern, re.MULTILINE))
+                self.assertEqual(var_ref, set_values.get(helm_key))
 
 
 if __name__ == "__main__":

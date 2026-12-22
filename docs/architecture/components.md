@@ -249,9 +249,11 @@ Records are keyed `xid:work_unit_id` on both backends, which is what guarantees 
 within a work unit while letting different work units proceed in parallel — Redpanda partitions by
 the key, Pub/Sub orders by it.
 
-It is a `ClusterIP` service fronted by a `NetworkPolicy` that only admits in-cluster pods — it is
-not published through the GKE Gateway. Training jobs reach it directly by service DNS; developers
-reach it with `kubectl port-forward` (see [`deploy/local`](../../deploy/local)).
+It is a `ClusterIP` service fronted by a `NetworkPolicy` (`ingestion-gateway-network-policy`) that
+admits only pods labeled `xmc.google.com/metrics-client: "true"` in queue namespaces labeled
+`xmc.google.com/metrics-client-namespace: "true"` (or in the gateway's own namespace) — it is not
+published through the GKE Gateway. Training jobs reach it directly by service DNS; developers reach
+it with `kubectl port-forward` (see [`deploy/local`](../../deploy/local)).
 
 **Depends on:** Redpanda/Kafka or Cloud Pub/Sub, depending on `-message_bus`.
 
@@ -344,7 +346,7 @@ declarations fail the build rather than a deployment.
 | XManager CLI | installed from PyPI via `pip install "xmanager>=0.8.5.post1,<0.9.0"` and overlaid with local [`api/protos`](../../api/protos) via [`deploy/cli`](../../deploy/cli) | The user-facing CLI from [google-deepmind/xmanager](https://github.com/google-deepmind/xmanager). Launches and manages experiments over gRPC. |
 | `xmc` Python SDK | [`sdks/python/xmc`](../../sdks/python/xmc) | Metrics client embedded in training jobs. Separates the training hot path from a background flusher thread so logging never stalls the training loop, and posts batches to the Ingestion Gateway with bounded buffering and exponential backoff. |
 | `xdash` Python SDK & CLI | [`sdks/python/xdash`](../../sdks/python/xdash) | Fluent builders and a gRPC client for creating and inspecting dashboards and charts against the Dashboard Service. |
-| `xmanager-cloud` Python package (preview, unpublished) | [`sdks/python/xmanager-cloud`](../../sdks/python/xmanager-cloud) | Installable wheel and sdist that compile the `experiment`, `xid`, and `dashboard` protos into the `xmanager_cloud.*.proto` modules, provide the `experiment_state_server` gRPC client & auth layer, and bundle `xdash`, `xm_cloud.dashboard`, `xm_cloud.snapshot_code`, and the `xm_cloud` (`xmc`) CLI with their console scripts. |
+| `xmanager-cloud` Python package | [`sdks/python/xmanager-cloud`](../../sdks/python/xmanager-cloud) | Installable wheel and sdist that compile the `experiment`, `xid`, and `dashboard` protos into the `xmanager_cloud.*.proto` modules, provide the `experiment_state_server` gRPC client & auth layer and the full `xm_cloud` experiment launcher (`create_experiment`, `KubernetesJobExecutor`, `xm_cloud.artifact`, `xm_cloud.dashboard`, `xm_cloud.packaging`, `xm_cloud.snapshot_code`, `xm_cloud.study`), and bundle `xdash` and the `xmc` CLI with their console scripts. |
 
 ---
 
