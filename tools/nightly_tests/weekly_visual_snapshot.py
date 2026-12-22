@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime
 import json
@@ -172,6 +173,12 @@ def discover_wid_from_page(page: Any) -> str:
 
 def discover_dashboard_id_from_page(page: Any) -> str:
     """Discovers the first dashboard ID from the rendered /dashboards list DOM."""
+    with contextlib.suppress(Exception):
+        page.wait_for_selector(
+            f"{sel.DASHBOARD_LINK_SEL}, {sel.DASHBOARD_EMPTY_STATE_SEL}",
+            state="attached",
+            timeout=5000,
+        )
     try:
         links = page.locator(sel.DASHBOARD_LINK_SEL)
         if links.count() == 0:
@@ -246,13 +253,15 @@ def capture_all_routes(
                 dashboard_id=resolved_dashboard_id,
             )
         )
+        session.assert_no_runtime_errors(f"weekly_visual_snapshot_{route.id}")
         if route.route == "/experiments" and not resolved_xid:
             resolved_xid = discover_xid_from_page(session.page)
         elif "{xid}" in route.route and "{wid}" not in route.route and not resolved_wid:
             resolved_wid = discover_wid_from_page(session.page)
         elif route.route == "/dashboards" and not resolved_dashboard_id:
             resolved_dashboard_id = discover_dashboard_id_from_page(session.page)
-    session.assert_no_runtime_errors("weekly_visual_snapshot")
+    if not captures:
+        session.assert_no_runtime_errors("weekly_visual_snapshot")
     return captures
 
 

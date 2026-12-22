@@ -174,8 +174,15 @@ class WeeklyVisualSnapshotTest(unittest.TestCase):
         )
 
         page_empty = mock.MagicMock()
+        page_empty.wait_for_selector.side_effect = RuntimeError("timeout")
         page_empty.locator.return_value = empty_loc
         self.assertEqual(weekly_visual_snapshot.discover_dashboard_id_from_page(page_empty), "")
+        page_scoped.wait_for_selector.assert_called_once_with(
+            f"{weekly_visual_snapshot.sel.DASHBOARD_LINK_SEL}, "
+            f"{weekly_visual_snapshot.sel.DASHBOARD_EMPTY_STATE_SEL}",
+            state="attached",
+            timeout=5000,
+        )
 
     def test_capture_all_routes_saves_screenshots(self) -> None:
         session = self._mock_session()
@@ -199,7 +206,10 @@ class WeeklyVisualSnapshotTest(unittest.TestCase):
         self.assertEqual(caps[4]["route"], "/experiments/42/workUnits/7")
         self.assertEqual(caps[9]["route"], "/dashboards/exp_42_overview")
         self.assertEqual(caps[10]["route"], "/admin")
-        session.assert_no_runtime_errors.assert_called_once_with("weekly_visual_snapshot")
+        self.assertEqual(
+            [c[0][0] for c in session.assert_no_runtime_errors.call_args_list],
+            [f"weekly_visual_snapshot_{r.id}" for r in weekly_visual_snapshot.GOLDEN_ROUTES],
+        )
         self.assertEqual(
             [c[0][0] for c in session.switch_tab.call_args_list],
             ["Work Units", "Artifacts", "Status History", "Artifacts", "Status History"],
@@ -298,6 +308,15 @@ class WeeklyVisualSnapshotTest(unittest.TestCase):
             ),
         ):
             weekly_visual_snapshot.capture_all_routes(session, output_dir=self.out_dir, xid="")
+
+        empty_session = self._mock_session()
+        self.assertEqual(
+            weekly_visual_snapshot.capture_all_routes(
+                empty_session, output_dir=self.out_dir, routes=()
+            ),
+            [],
+        )
+        empty_session.assert_no_runtime_errors.assert_called_once_with("weekly_visual_snapshot")
 
     def test_build_manifest_and_write_gallery_artifacts(self) -> None:
         captures = [
