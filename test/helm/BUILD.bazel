@@ -129,6 +129,21 @@ py_test(
 )
 
 py_test(
+    name = "metrics_addon_values_test",
+    srcs = ["metrics_addon_values_test.py"],
+    data = [
+        "//deploy/addons/metrics:clickhouse/values.yaml",
+        "//deploy/addons/metrics:redpanda/values.yaml",
+    ],
+    imports = [
+        ".",
+        "../..",
+    ],
+    main = "metrics_addon_values_test.py",
+    deps = [":chart_test_lib"],
+)
+
+py_test(
     name = "workload_identity_binding_test",
     srcs = ["workload_identity_binding_test.py"],
     data = [
@@ -359,6 +374,38 @@ py_test(
         "../..",
     ],
     main = "release_namespace_test.py",
+    tags = [
+        "local",
+        "manual",
+    ],
+    deps = [":chart_test_lib"],
+)
+
+py_test(
+    name = "gke_crd_gating_test",
+    srcs = ["gke_crd_gating_test.py"],
+    data = ["//deploy/helm:chart"],
+    imports = [
+        ".",
+        "../..",
+    ],
+    main = "gke_crd_gating_test.py",
+    tags = [
+        "local",
+        "manual",
+    ],
+    deps = [":chart_test_lib"],
+)
+
+py_test(
+    name = "certs_config_test",
+    srcs = ["certs_config_test.py"],
+    data = ["//deploy/helm:chart"],
+    imports = [
+        ".",
+        "../..",
+    ],
+    main = "certs_config_test.py",
     tags = [
         "local",
         "manual",

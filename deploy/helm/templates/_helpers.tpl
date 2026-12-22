@@ -221,12 +221,57 @@ Returns "true" when dashboardServiceDeployment.enabled is truthy, safely handlin
 {{- end -}}
 
 {{/*
-Kubernetes Secret name holding the ClickHouse password when ClickHouse CSI mode is inactive.
+Trimmed metrics.clickhouse.existingSecret string (empty when unset, null, whitespace, or when
+metrics / metrics.clickhouse is null or non-map). Fails if metrics.clickhouse.existingSecret is a
+non-string, non-null YAML value (e.g. false, 0, {}, []).
+*/}}
+{{- define "xmanager-cloud.clickhouseExistingSecret" -}}
+{{- $metrics := ternary .Values.metrics (dict) (kindIs "map" .Values.metrics) -}}
+{{- $clickhouse := ternary $metrics.clickhouse (dict) (kindIs "map" $metrics.clickhouse) -}}
+{{- if and (hasKey $clickhouse "existingSecret") (not (kindIs "invalid" $clickhouse.existingSecret)) -}}
+{{- if not (kindIs "string" $clickhouse.existingSecret) -}}
+{{- fail (printf "metrics.clickhouse.existingSecret must be a string, got %T (%v)" $clickhouse.existingSecret $clickhouse.existingSecret) -}}
+{{- end -}}
+{{- trim $clickhouse.existingSecret -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Kubernetes Secret name holding the ClickHouse password when ClickHouse CSI mode is inactive:
+metrics.clickhouse.existingSecret when non-empty, otherwise metrics.clickhouse.secretName
+(defaulting to "clickhouse-secret").
 */}}
 {{- define "xmanager-cloud.clickhouseSecretName" -}}
+{{- $existing := include "xmanager-cloud.clickhouseExistingSecret" . -}}
+{{- if ne $existing "" -}}
+{{- $existing -}}
+{{- else -}}
 {{- $metrics := ternary .Values.metrics (dict) (kindIs "map" .Values.metrics) -}}
 {{- $clickhouse := ternary $metrics.clickhouse (dict) (kindIs "map" $metrics.clickhouse) -}}
 {{- (($clickhouse.secretName | default "") | toString | trim) | default "clickhouse-secret" -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Validates ClickHouse secret configuration when ClickHouse CSI mode is inactive:
+- Rejects setting both metrics.clickhouse.existingSecret and a non-empty metrics.clickhouse.password
+  (checked without trimming or Sprig default, so whitespace-only or "0" passwords also fail).
+*/}}
+{{- define "xmanager-cloud.validateClickhouseSecret" -}}
+{{- if ne (include "xmanager-cloud.clickhouseUsesCsi" .) "true" -}}
+{{- $existing := include "xmanager-cloud.clickhouseExistingSecret" . -}}
+{{- if ne $existing "" -}}
+{{- $metrics := ternary .Values.metrics (dict) (kindIs "map" .Values.metrics) -}}
+{{- $clickhouse := ternary $metrics.clickhouse (dict) (kindIs "map" $metrics.clickhouse) -}}
+{{- $password := "" -}}
+{{- if and (hasKey $clickhouse "password") (not (kindIs "invalid" $clickhouse.password)) -}}
+{{- $password = toString $clickhouse.password -}}
+{{- end -}}
+{{- if ne $password "" -}}
+{{- fail "metrics.clickhouse.existingSecret and metrics.clickhouse.password are mutually exclusive; unset one of them" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -540,5 +585,121 @@ Read-only volumeMount exposing the projected custom PostgreSQL CA bundle at /etc
 - name: postgres-ca
   mountPath: /etc/postgres-ca
   readOnly: true
+{{- end -}}
+{{- end -}}
+
+{{/*
+Returns "true" when VerticalPodAutoscaler resources should be rendered (vpa.enabled is true or
+unset/null/non-map), and "false" when explicitly disabled.
+*/}}
+{{- define "xmanager-cloud.vpaEnabled" -}}
+{{- $vpa := ternary .Values.vpa (dict) (kindIs "map" .Values.vpa) -}}
+{{- $raw := true -}}
+{{- if and (hasKey $vpa "enabled") (not (kindIs "invalid" $vpa.enabled)) -}}
+{{- $raw = $vpa.enabled -}}
+{{- end -}}
+{{- if eq (include "xmanager-cloud.authFlagEnabled" $raw) "true" -}}true{{- else -}}false{{- end -}}
+{{- end -}}
+
+{{/*
+Returns "true" when gateway.enabled is true or unset/null/non-map, and "false" when explicitly
+disabled. Safely handles nil or scalar overrides of gateway.
+*/}}
+{{- define "xmanager-cloud.gatewayEnabled" -}}
+{{- $gw := ternary .Values.gateway (dict) (kindIs "map" .Values.gateway) -}}
+{{- $raw := true -}}
+{{- if and (hasKey $gw "enabled") (not (kindIs "invalid" $gw.enabled)) -}}
+{{- $raw = $gw.enabled -}}
+{{- end -}}
+{{- if eq (include "xmanager-cloud.authFlagEnabled" $raw) "true" -}}true{{- else -}}false{{- end -}}
+{{- end -}}
+
+{{/*
+Returns "true" when GKE-specific Gateway resources (such as HealthCheckPolicy) should be rendered
+(gateway.gke.enabled is true or unset/null/non-map), and "false" when explicitly disabled.
+*/}}
+{{- define "xmanager-cloud.gatewayGkeEnabled" -}}
+{{- $gw := ternary .Values.gateway (dict) (kindIs "map" .Values.gateway) -}}
+{{- $gke := ternary $gw.gke (dict) (kindIs "map" $gw.gke) -}}
+{{- $raw := true -}}
+{{- if and (hasKey $gke "enabled") (not (kindIs "invalid" $gke.enabled)) -}}
+{{- $raw = $gke.enabled -}}
+{{- end -}}
+{{- if eq (include "xmanager-cloud.authFlagEnabled" $raw) "true" -}}true{{- else -}}false{{- end -}}
+{{- end -}}
+
+{{/*
+Trimmed certs.type value (empty string when certs or certs.type is unset, null, or non-map).
+*/}}
+{{- define "xmanager-cloud.certsType" -}}
+{{- $certs := ternary .Values.certs (dict) (kindIs "map" .Values.certs) -}}
+{{- if and (hasKey $certs "type") (not (kindIs "invalid" $certs.type)) -}}
+{{- toString $certs.type | trim -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Trimmed certs.validator.existingSecret value (empty string when unset, null, whitespace, or non-map).
+*/}}
+{{- define "xmanager-cloud.validatorExistingSecret" -}}
+{{- $certs := ternary .Values.certs (dict) (kindIs "map" .Values.certs) -}}
+{{- $validator := ternary $certs.validator (dict) (and (hasKey $certs "validator") (kindIs "map" $certs.validator)) -}}
+{{- if and (hasKey $validator "existingSecret") (not (kindIs "invalid" $validator.existingSecret)) -}}
+{{- toString $validator.existingSecret | trim -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Kubernetes Secret name holding the ESS/actuator task signing and verification key pair:
+certs.validator.existingSecret when non-empty, otherwise the chart-managed "validation-secret".
+*/}}
+{{- define "xmanager-cloud.validatorSecretName" -}}
+{{- include "xmanager-cloud.validatorExistingSecret" . | default "validation-secret" -}}
+{{- end -}}
+
+{{/*
+Trimmed gateway.certMap value (empty string when gateway or gateway.certMap is unset, null,
+whitespace-only, or non-map).
+*/}}
+{{- define "xmanager-cloud.gatewayCertMap" -}}
+{{- $gw := ternary .Values.gateway (dict) (kindIs "map" .Values.gateway) -}}
+{{- if and (hasKey $gw "certMap") (not (kindIs "invalid" $gw.certMap)) -}}
+{{- toString $gw.certMap | trim -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Trimmed gateway.sslCertificateName value, defaulting to "xmc-grpc-tls" when unset, null,
+whitespace-only, or when gateway is not a map.
+*/}}
+{{- define "xmanager-cloud.gatewaySslCertificateName" -}}
+{{- $gw := ternary .Values.gateway (dict) (kindIs "map" .Values.gateway) -}}
+{{- $name := "" -}}
+{{- if and (hasKey $gw "sslCertificateName") (not (kindIs "invalid" $gw.sslCertificateName)) -}}
+{{- $name = toString $gw.sslCertificateName | trim -}}
+{{- end -}}
+{{- default "xmc-grpc-tls" $name -}}
+{{- end -}}
+
+{{/*
+Reports whether Gateway-managed TLS certificate templates are active: gateway.enabled is true and
+gateway.certMap is empty. Nil-safe and avoids `default true` so explicit false stays false.
+*/}}
+{{- define "xmanager-cloud.gatewayCertsEnabled" -}}
+{{- if and (eq (include "xmanager-cloud.gatewayEnabled" .) "true") (eq (include "xmanager-cloud.gatewayCertMap" .) "") -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Validates certs.type when Gateway-managed TLS certificates are active (gateway.enabled is true and
+gateway.certMap is empty). Fails closed unless certs.type is one of "gts", "letsencrypt",
+"self-signed", or "existing". Scoped to gatewayCertsEnabled so clearing certs.type when the Gateway
+is disabled or using Certificate Manager (gateway.certMap) is permitted.
+*/}}
+{{- define "xmanager-cloud.validateCertsConfig" -}}
+{{- if include "xmanager-cloud.gatewayCertsEnabled" . -}}
+{{- $certsType := include "xmanager-cloud.certsType" . -}}
+{{- if not (has $certsType (list "gts" "letsencrypt" "self-signed" "existing")) -}}
+{{- fail (printf `invalid certs.type %q: must be one of "gts", "letsencrypt", "self-signed", or "existing" when gateway.enabled is true and gateway.certMap is empty` $certsType) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
