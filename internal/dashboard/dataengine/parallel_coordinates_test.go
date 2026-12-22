@@ -176,21 +176,26 @@ func testTrajectoryWithValues(wid int64, state dpb.ParallelCoordinatesData_RunTr
 	return t
 }
 
-func objectiveQueryConn(rows [][]any, err error) (*mockClickHouseConn, *int, *string, *[]any) {
-	var calls int
-	var gotQuery string
-	var gotArgs []any
-	conn := &mockClickHouseConn{
+type objectiveQueryRecorder struct {
+	conn  *mockClickHouseConn
+	calls int
+	query string
+	args  []any
+}
+
+func newObjectiveQueryRecorder(rows [][]any, err error) *objectiveQueryRecorder {
+	rec := &objectiveQueryRecorder{}
+	rec.conn = &mockClickHouseConn{
 		queryFn: func(_ context.Context, query string, args ...any) (driver.Rows, error) {
-			calls++
-			gotQuery, gotArgs = query, args
+			rec.calls++
+			rec.query, rec.args = query, args
 			if err != nil {
 				return nil, err
 			}
 			return &mockRows{Data: rows}, nil
 		},
 	}
-	return conn, &calls, &gotQuery, &gotArgs
+	return rec
 }
 
 func newTestStudyEngine(t *testing.T, reader StudyReader, conn ClickHouseConn) *DataEngine {
@@ -212,11 +217,11 @@ func TestFetchParallelCoordinatesData(t *testing.T) {
 			testWorkUnitWithParams(2, essmsgpb.WorkUnitStatus_RUNNING, nil, map[string]*structpb.Value{"learning_rate": structpb.NewNumberValue(0.001)}),
 		},
 	}
-	conn, calls, gotQuery, gotArgs := objectiveQueryConn([][]any{
+	rec := newObjectiveQueryRecorder([][]any{
 		{int64(1), 0.92, int64(50), testCompleteTime.AsTime()},
 		{int64(2), 0.75, int64(10), testCreateTime.AsTime()},
 	}, nil)
-	engine := newTestStudyEngine(t, reader, conn)
+	engine := newTestStudyEngine(t, reader, rec.conn)
 	ctx := context.WithValue(context.Background(), ctxMarkerKey{}, "req-1")
 
 	got, err := engine.fetchParallelCoordinatesData(ctx, 1001, parallelCoordinatesPlot)
@@ -230,10 +235,10 @@ func TestFetchParallelCoordinatesData(t *testing.T) {
 	if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
 		t.Errorf("fetchParallelCoordinatesData() mismatch (-want +got):\n%s", diff)
 	}
-	if *calls != 1 || !strings.Contains(*gotQuery, "step_value DESC") {
-		t.Errorf("objective query calls=%d query=%q, want 1 DESC query", *calls, *gotQuery)
+	if rec.calls != 1 || !strings.Contains(rec.query, "step_value DESC") {
+		t.Errorf("objective query calls=%d query=%q, want 1 DESC query", rec.calls, rec.query)
 	}
-	if diff := cmp.Diff([]any{int64(1001), "accuracy"}, *gotArgs); diff != "" {
+	if diff := cmp.Diff([]any{int64(1001), "accuracy"}, rec.args); diff != "" {
 		t.Errorf("objective query args mismatch (-want +got):\n%s", diff)
 	}
 	if reader.listedParent != "experiments/1001" || reader.listedOrder != "work_unit_id" {
@@ -245,8 +250,8 @@ func TestFetchParallelCoordinatesData(t *testing.T) {
 }
 
 func TestFetchParallelCoordinatesDataNoWorkUnitsSkipsMetricsQuery(t *testing.T) {
-	conn, calls, _, _ := objectiveQueryConn(nil, errors.New("must not query metrics"))
-	engine := newTestStudyEngine(t, &fakeStudyReader{experiment: baseStudyExperiment()}, conn)
+	rec := newObjectiveQueryRecorder(nil, errors.New("must not query metrics"))
+	engine := newTestStudyEngine(t, &fakeStudyReader{experiment: baseStudyExperiment()}, rec.conn)
 
 	got, err := engine.fetchParallelCoordinatesData(context.Background(), 1001, parallelCoordinatesPlot)
 	if err != nil {
@@ -255,8 +260,8 @@ func TestFetchParallelCoordinatesDataNoWorkUnitsSkipsMetricsQuery(t *testing.T) 
 	if diff := cmp.Diff([]*dpb.ChartData_PlotData{wantStudyPlotData(0, 1)}, got, protocmp.Transform()); diff != "" {
 		t.Errorf("fetchParallelCoordinatesData() mismatch (-want +got):\n%s", diff)
 	}
-	if *calls != 0 {
-		t.Errorf("metrics query calls = %d, want 0", *calls)
+	if rec.calls != 0 {
+		t.Errorf("metrics query calls = %d, want 0", rec.calls)
 	}
 }
 
@@ -330,8 +335,8 @@ func TestFetchParallelCoordinatesDataParametersObjectivesAndBounds(t *testing.T)
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			conn, calls, gotQuery, _ := objectiveQueryConn(tt.metricRows, nil)
-			engine := newTestStudyEngine(t, &fakeStudyReader{experiment: tt.experiment, workUnits: tt.workUnits}, conn)
+			rec := newObjectiveQueryRecorder(tt.metricRows, nil)
+			engine := newTestStudyEngine(t, &fakeStudyReader{experiment: tt.experiment, workUnits: tt.workUnits}, rec.conn)
 			got, err := engine.fetchParallelCoordinatesData(context.Background(), 1001, parallelCoordinatesPlot)
 			if err != nil {
 				t.Fatalf("fetchParallelCoordinatesData() error = %v", err)
@@ -341,13 +346,13 @@ func TestFetchParallelCoordinatesDataParametersObjectivesAndBounds(t *testing.T)
 				t.Errorf("trajectories mismatch (-want +got):\n%s", diff)
 			}
 			if tt.wantNoQuery {
-				if *calls != 0 || pc.GetObjective() != nil {
-					t.Errorf("want no query and nil objective, got calls=%d objective=%v", *calls, pc.GetObjective())
+				if rec.calls != 0 || pc.GetObjective() != nil {
+					t.Errorf("want no query and nil objective, got calls=%d objective=%v", rec.calls, pc.GetObjective())
 				}
 				return
 			}
-			if *calls != 1 || !strings.Contains(*gotQuery, tt.wantDir) {
-				t.Errorf("calls=%d query=%q, want 1 query containing %q", *calls, *gotQuery, tt.wantDir)
+			if rec.calls != 1 || !strings.Contains(rec.query, tt.wantDir) {
+				t.Errorf("calls=%d query=%q, want 1 query containing %q", rec.calls, rec.query, tt.wantDir)
 			}
 			if pc.GetObjective().GetMinValue() != tt.wantMin || pc.GetObjective().GetMaxValue() != tt.wantMax {
 				t.Errorf("bounds = [%v, %v], want [%v, %v]", pc.GetObjective().GetMinValue(), pc.GetObjective().GetMaxValue(), tt.wantMin, tt.wantMax)
@@ -392,17 +397,17 @@ func TestFetchParallelCoordinatesDataMultiPageSingleObjectiveQuery(t *testing.T)
 			"learning_rate": structpb.NewNumberValue(float64(wid) * 1e-4),
 		}))
 	}
-	conn, calls, _, _ := objectiveQueryConn([][]any{
+	rec := newObjectiveQueryRecorder([][]any{
 		{int64(1), 0.25, int64(1), testCreateTime.AsTime()},
 		{int64(total), 0.95, int64(10), testCreateTime.AsTime()},
 	}, nil)
-	got, err := newTestStudyEngine(t, reader, conn).fetchParallelCoordinatesData(context.Background(), 1001, parallelCoordinatesPlot)
+	got, err := newTestStudyEngine(t, reader, rec.conn).fetchParallelCoordinatesData(context.Background(), 1001, parallelCoordinatesPlot)
 	if err != nil {
 		t.Fatalf("fetchParallelCoordinatesData() error = %v", err)
 	}
 	pc := got[0].GetParallelCoordinatesData()
-	if len(pc.GetTrajectories()) != total || reader.listCalls != 2 || *calls != 1 {
-		t.Fatalf("trajectories=%d listCalls=%d queryCalls=%d, want %d, 2, 1", len(pc.GetTrajectories()), reader.listCalls, *calls, total)
+	if len(pc.GetTrajectories()) != total || reader.listCalls != 2 || rec.calls != 1 {
+		t.Fatalf("trajectories=%d listCalls=%d queryCalls=%d, want %d, 2, 1", len(pc.GetTrajectories()), reader.listCalls, rec.calls, total)
 	}
 	if pc.GetObjective().GetMinValue() != 0.25 || pc.GetObjective().GetMaxValue() != 0.95 ||
 		pc.GetTrajectories()[total-1].GetObjectiveValue() != 0.95 || pc.GetTrajectories()[1].ObjectiveValue != nil {
@@ -446,8 +451,8 @@ func TestFetchParallelCoordinatesDataErrors(t *testing.T) {
 	unspecifiedGoal := prototest.Modify(baseStudyExperiment(), func(e *essmsgpb.Experiment) {
 		e.GetStudyConfig().Metrics[0].Goal = essmsgpb.MetricSpec_GOAL_TYPE_UNSPECIFIED
 	})
-	emptyConn, _, _, _ := objectiveQueryConn(nil, nil)
-	failingConn, _, _, _ := objectiveQueryConn(nil, errors.New("clickhouse timeout"))
+	emptyConn := newObjectiveQueryRecorder(nil, nil).conn
+	failingConn := newObjectiveQueryRecorder(nil, errors.New("clickhouse timeout")).conn
 	runningWU := []*essmsgpb.WorkUnit{testWorkUnit(1, essmsgpb.WorkUnitStatus_RUNNING, nil)}
 
 	tests := []struct {
@@ -498,8 +503,7 @@ func TestProviderFetchChartDataServesParallelCoordinates(t *testing.T) {
 	}
 	fp := "fp-v1"
 	connectWithMetrics := func() (ClickHouseConn, error) {
-		conn, _, _, _ := objectiveQueryConn([][]any{{int64(1), 0.88, int64(5), testCreateTime.AsTime()}}, nil)
-		return conn, nil
+		return newObjectiveQueryRecorder([][]any{{int64(1), 0.88, int64(5), testCreateTime.AsTime()}}, nil).conn, nil
 	}
 	connector := &countingConnector{results: []func() (ClickHouseConn, error){connectWithMetrics, connectWithMetrics}}
 	provider := NewDynamicProvider(func(context.Context) (string, Connector, error) {
