@@ -47,7 +47,12 @@ if not (callable(getattr(xm_cloud, "study", None)) and callable(getattr(xm_cloud
 raw = importlib.metadata.distribution("xmanager-cloud").read_text("direct_url.json")
 if not raw:
     raise SystemExit("xmanager-cloud lacks PEP 610 direct_url.json provenance")
-info = json.loads(raw)
+try:
+    info = json.loads(raw)
+except json.JSONDecodeError as exc:
+    raise SystemExit(f"xmanager-cloud direct_url.json is not valid JSON: {exc}") from exc
+if not isinstance(info, dict):
+    raise SystemExit("xmanager-cloud direct_url.json payload is not a JSON object")
 url = urllib.parse.urlparse(info.get("url", ""))
 if url.scheme != "file" or not isinstance(info.get("dir_info"), dict):
     raise SystemExit("xmanager-cloud was not installed from a local directory")
@@ -56,6 +61,35 @@ expected = pathlib.Path(sys.argv[1]).resolve()
 if src != expected:
     raise SystemExit(f"xmanager-cloud source {src} != {expected}")
 """
+
+
+def _verify_direct_url_provenance(expected_sdk_dir: Path) -> None:
+    """Verifies PEP 610 direct_url.json of installed xmanager-cloud matches expected_sdk_dir."""
+    try:
+        raw_direct_url = importlib_metadata.distribution("xmanager-cloud").read_text(
+            "direct_url.json"
+        )
+    except importlib_metadata.PackageNotFoundError as exc:
+        raise ImportError("xmanager-cloud distribution is not installed") from exc
+    if not raw_direct_url:
+        raise ImportError("xmanager-cloud lacks PEP 610 direct_url.json provenance")
+
+    try:
+        info = json.loads(raw_direct_url)
+    except json.JSONDecodeError as exc:
+        raise ImportError("xmanager-cloud direct_url.json is not valid JSON") from exc
+    if not isinstance(info, dict):
+        raise ImportError("xmanager-cloud direct_url.json payload is not a JSON object")
+
+    parsed = urllib.parse.urlparse(info.get("url", ""))
+    if parsed.scheme != "file" or not isinstance(info.get("dir_info"), dict):
+        raise ImportError("xmanager-cloud was not installed from a local directory")
+
+    installed_source = Path(urllib.request.url2pathname(parsed.path)).resolve()
+    if installed_source != expected_sdk_dir.resolve():
+        raise ImportError(
+            f"xmanager-cloud source {installed_source} != {expected_sdk_dir.resolve()}"
+        )
 
 
 def verify_local_xmanager_sdk(expected_sdk_dir: Path) -> None:
@@ -79,25 +113,7 @@ def verify_local_xmanager_sdk(expected_sdk_dir: Path) -> None:
     ):
         raise ImportError("xm_cloud is missing callable study or param exports")
 
-    try:
-        raw_direct_url = importlib_metadata.distribution("xmanager-cloud").read_text(
-            "direct_url.json"
-        )
-    except importlib_metadata.PackageNotFoundError as exc:
-        raise ImportError("xmanager-cloud distribution is not installed") from exc
-    if not raw_direct_url:
-        raise ImportError("xmanager-cloud lacks PEP 610 direct_url.json provenance")
-
-    info = json.loads(raw_direct_url)
-    parsed = urllib.parse.urlparse(info.get("url", ""))
-    if parsed.scheme != "file" or not isinstance(info.get("dir_info"), dict):
-        raise ImportError("xmanager-cloud was not installed from a local directory")
-
-    installed_source = Path(urllib.request.url2pathname(parsed.path)).resolve()
-    if installed_source != expected_sdk_dir.resolve():
-        raise ImportError(
-            f"xmanager-cloud source {installed_source} != {expected_sdk_dir.resolve()}"
-        )
+    _verify_direct_url_provenance(expected_sdk_dir)
 
 
 class PlaywrightTestExecutor:
@@ -122,7 +138,10 @@ class PlaywrightTestExecutor:
             return
         expected_sdk_dir = str(self._expected_xmanager_cloud_dir())
         try:
-            run_cmd([target_python, "-I", "-c", _LOCAL_XMANAGER_PROBE, expected_sdk_dir])
+            run_cmd(
+                [target_python, "-I", "-c", _LOCAL_XMANAGER_PROBE, expected_sdk_dir],
+                capture_output=True,
+            )
         except (subprocess.CalledProcessError, FileNotFoundError):
             logger.info("Setting up local xmanager-cloud SDK in %s...", self.venv_dir)
             run_cmd([sys.executable, install_script, "--venv", self.venv_dir])

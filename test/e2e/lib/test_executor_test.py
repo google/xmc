@@ -241,6 +241,7 @@ class TestPlaywrightTestExecutor(unittest.TestCase):
             probe_cmd[4],
             os.path.join("/workspace", "sdks", "python", "xmanager-cloud"),
         )
+        self.assertEqual(mock_run.call_args_list[0].kwargs, {"capture_output": True})
         install_cmd = mock_run.call_args_list[1].args[0]
         self.assertEqual(
             install_cmd,
@@ -488,6 +489,8 @@ class TestLocalXmanagerSdkVerification(unittest.TestCase):
 
         for label, direct_url_raw, pattern in (
             ("pypi_no_direct_url", None, "lacks PEP 610 direct_url.json"),
+            ("invalid_json", "{not-valid-json", "direct_url.json is not valid JSON"),
+            ("non_object_json", "[]", "payload is not a JSON object"),
             (
                 "wheel_archive_not_dir",
                 json.dumps({"url": self.sdk_dir.resolve().as_uri(), "archive_info": {}}),
