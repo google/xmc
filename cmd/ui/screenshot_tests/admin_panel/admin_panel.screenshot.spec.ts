@@ -27,6 +27,7 @@ const REFRESH_BUTTON_SELECTOR = '.refresh-button';
 const OVERALL_HEALTH_BADGE_SELECTOR = '[data-testid="health-overall-badge"]';
 const ERROR_BANNER_SELECTOR = 'xmc-error-banner';
 const CONFIG_CARD_ERROR_BANNER_SELECTOR = 'xmc-config-entries-card xmc-error-banner';
+const HEALTH_STATUS_FORCE_REFRESH_PATTERN = /\/health\/status\?(?:.*&)?force_refresh=true(?:&.*)?$/;
 
 const FIXED_ADMIN_PANEL_STYLES = `
   xmc-admin-panel {
@@ -137,7 +138,7 @@ test.describe('Admin Panel Page - Interactive and Error States', () => {
   });
 
   test('should reload health status when clicking refresh button', async ({ page }) => {
-    await page.route(/\/health\/status\?force_refresh=true$/, async (route) => {
+    await page.route(HEALTH_STATUS_FORCE_REFRESH_PATTERN, async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -152,7 +153,7 @@ test.describe('Admin Panel Page - Interactive and Error States', () => {
     await expect(page.locator(CONFIG_ROW_SELECTOR).first()).toBeVisible();
 
     const refreshResponsePromise = page.waitForResponse(
-      (resp) => /\/health\/status\?force_refresh=true$/.test(resp.url()) && resp.status() === 200,
+      (resp) => HEALTH_STATUS_FORCE_REFRESH_PATTERN.test(resp.url()) && resp.status() === 200,
     );
     await page.locator(REFRESH_BUTTON_SELECTOR).click();
     await refreshResponsePromise;
