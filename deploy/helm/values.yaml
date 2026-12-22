@@ -157,10 +157,11 @@ certs:
     # Name of a pre-existing Secret in the release namespace holding the RSA signing/verification key pair
     # for ess (tls.key) and actuator (tls.crt). When non-empty, skips rendering cert-manager validator-ca
     # (and self-signed-issuer unless certs.type is "self-signed" with Gateway certs active).
-    # Contract: tls.key MUST be an RSA private key in PKCS#8 PEM format (-----BEGIN PRIVATE KEY-----;
-    # internal/security/keyreloader parses strictly with x509.ParsePKCS8PrivateKey, NOT PKCS#1) and
-    # tls.crt MUST be a valid, currently active X.509 certificate PEM for the matching RSA public key.
-    # Both ess and actuator hot-reload rotated keys natively on file change (no checksum annotation needed).
+    # Contract: tls.key MUST be a >=2048-bit RSA private key in PKCS#8 PEM format
+    # (-----BEGIN PRIVATE KEY-----; internal/security/keyreloader parses strictly with
+    # x509.ParsePKCS8PrivateKey, NOT PKCS#1, and Tink RS256 enforces a 2048-bit RSA floor)
+    # and tls.crt MUST be a valid, currently active X.509 certificate PEM for the matching RSA public key.
+    # Both ess and actuator load keys eagerly at startup and hot-reload rotated Secret files natively.
     existingSecret: ""
 
 experimentStateServer:

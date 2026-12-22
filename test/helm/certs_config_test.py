@@ -163,20 +163,104 @@ class CertsConfigTest(unittest.TestCase):
 
     def test_zero_cert_manager_mode_b_byo_existing_gateway_tls(self) -> None:
         """Mode (b): certs.type=existing + external validator emits zero cert-manager CRDs."""
-        values = {
-            "gateway.enabled": "true",
-            "gateway.sslCertificateName": "byo-gateway-tls",
-            "certs.type": "existing",
-            "certs.validator.existingSecret": "my-val",
-        }
-        manifests = render_chart(values)
-        self.assertNotIn(CERT_MANAGER_API, manifests)
-        self.assertNotIn("name: gts-eab-secret", manifests)
-        self.assertNotIn("name: xmc-bootstrap-tls", manifests)
+        for label, extra, expected_cert_ref in (
+            (
+                "custom-secret-name",
+                {"gateway.sslCertificateName": "byo-gateway-tls"},
+                "byo-gateway-tls",
+            ),
+            ("default-secret-name", {}, "xmc-grpc-tls"),
+        ):
+            with self.subTest(case=label):
+                values = {
+                    "gateway.enabled": "true",
+                    "certs.type": "existing",
+                    "certs.validator.existingSecret": "my-val",
+                    **extra,
+                }
+                manifests = render_chart(values)
+                self.assertNotIn(CERT_MANAGER_API, manifests)
+                self.assertNotIn("name: gts-eab-secret", manifests)
+                self.assertNotIn("name: xmc-bootstrap-tls", manifests)
 
-        gateway = render_template(GATEWAY_TEMPLATE, values)
-        self.assertEqual(_extract_gateway_cert_refs(gateway), ["byo-gateway-tls"])
-        self._assert_validator_secret_mounted(values, "my-val")
+                gateway = render_template(GATEWAY_TEMPLATE, values)
+                self.assertEqual(_extract_gateway_cert_refs(gateway), [expected_cert_ref])
+                self._assert_validator_secret_mounted(values, "my-val")
+
+    def test_validator_cert_template_show_only_gating(self) -> None:
+        """validator-cert.yaml renders only when certs.validator.existingSecret is empty."""
+        default_manifest = render_template(VALIDATOR_CERT_TEMPLATE, {})
+        self.assertIn(CERT_MANAGER_API, default_manifest)
+        self.assertIn("kind: Certificate", default_manifest)
+        self.assertIn("name: validator-ca", default_manifest)
+        self.assertIn("secretName: validation-secret", default_manifest)
+
+        for secret_name in ("my-val", "validation-secret"):
+            with self.subTest(existing_secret=secret_name):
+                gated_manifest = render_template(
+                    VALIDATOR_CERT_TEMPLATE,
+                    {"certs.validator.existingSecret": secret_name},
+                )
+                self.assertNotIn(CERT_MANAGER_API, gated_manifest)
+                self.assertNotIn("kind: Certificate", gated_manifest)
+                self.assertNotIn("name: validator-ca", gated_manifest)
+
+    def test_gateway_normalization_string_bool_and_whitespace(self) -> None:
+        """Gateway, HTTPRoutes, and cert templates share normalized enabled/certMap/certName."""
+        disabled_manifests = render_chart(
+            {
+                "certs.type": "invalid",
+                "certs.validator.existingSecret": "my-val",
+                "rodDeployment.enabled": "true",
+                "dashboardServiceDeployment.enabled": "true",
+                "healthServiceDeployment.enabled": "true",
+            },
+            string_values={"gateway.enabled": "false"},
+        )
+        self.assertNotIn("kind: Gateway", disabled_manifests)
+        self.assertNotIn("kind: HTTPRoute", disabled_manifests)
+        self.assertNotIn(CERT_MANAGER_API, disabled_manifests)
+        self.assertNotIn("name: xmc-bootstrap-tls", disabled_manifests)
+
+        ws_certmap_manifests = render_chart({}, string_values={"gateway.certMap": "   "})
+        self.assertNotIn("networking.gke.io/certmap:", ws_certmap_manifests)
+        self.assertIn("name: gts-prod-issuer", ws_certmap_manifests)
+        self.assertIn("name: experiment-state-server-cert", ws_certmap_manifests)
+        self.assertIn("name: xmc-bootstrap-tls", ws_certmap_manifests)
+        ws_certmap_gw = render_template(
+            GATEWAY_TEMPLATE, {}, string_values={"gateway.certMap": "   "}
+        )
+        self.assertNotIn("networking.gke.io/certmap:", ws_certmap_gw)
+        self.assertEqual(
+            _extract_gateway_cert_refs(ws_certmap_gw),
+            ["xmc-grpc-tls", "xmc-bootstrap-tls"],
+        )
+
+        padded_certmap_gw = render_template(
+            GATEWAY_TEMPLATE,
+            {"certs.type": ""},
+            string_values={"gateway.certMap": " my-gke-cert-map "},
+        )
+        self.assertIn('networking.gke.io/certmap: "my-gke-cert-map"', padded_certmap_gw)
+        self.assertEqual(_extract_gateway_cert_refs(padded_certmap_gw), [])
+
+        for label, raw_name, expected in (
+            ("whitespace-defaults", "   ", "xmc-grpc-tls"),
+            ("padded-trims", " byo-trimmed ", "byo-trimmed"),
+        ):
+            with self.subTest(ssl_cert_case=label):
+                gw = render_template(
+                    GATEWAY_TEMPLATE,
+                    {"certs.type": "existing"},
+                    string_values={"gateway.sslCertificateName": raw_name},
+                )
+                self.assertEqual(_extract_gateway_cert_refs(gw), [expected])
+                cert = render_template(
+                    ESS_GRPC_CERT_TEMPLATE,
+                    {"certs.type": "gts"},
+                    string_values={"gateway.sslCertificateName": raw_name},
+                )
+                self.assertIn(f'secretName: "{expected}"', cert)
 
     def test_external_validator_named_validation_secret_skips_cert_manager(self) -> None:
         """Setting certs.validator.existingSecret=validation-secret omits validator-ca and issuer."""

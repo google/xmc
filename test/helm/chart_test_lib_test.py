@@ -156,6 +156,16 @@ class RenderTemplateTest(unittest.TestCase):
 
         self.assertIn("templates/does-not-exist.yaml", str(raised.exception))
 
+    def test_render_passes_set_string_overrides(self) -> None:
+        """string_values forwards literal string overrides via --set-string."""
+        manifest = render_template(
+            "templates/ess/gateway.yaml",
+            {},
+            string_values={"gateway.enabled": "false"},
+        )
+
+        self.assertNotIn("kind: Gateway", manifest)
+
 
 class ProbeSettingsTest(unittest.TestCase):
     """Covers the probe block parser shared by deployment probe suites."""

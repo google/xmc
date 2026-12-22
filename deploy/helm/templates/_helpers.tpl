@@ -573,20 +573,46 @@ certs.validator.existingSecret when non-empty, otherwise the chart-managed "vali
 {{- end -}}
 
 {{/*
+Reports whether the Gateway is enabled (gateway.enabled is truthy per authFlagEnabled).
+Nil-safe and avoids `default true` so explicit false or string "false" stays false.
+*/}}
+{{- define "xmanager-cloud.gatewayEnabled" -}}
+{{- $gw := ternary .Values.gateway (dict) (kindIs "map" .Values.gateway) -}}
+{{- if and (hasKey $gw "enabled") (not (kindIs "invalid" $gw.enabled)) -}}
+{{- include "xmanager-cloud.authFlagEnabled" $gw.enabled -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Trimmed gateway.certMap value (empty string when gateway or gateway.certMap is unset, null,
+whitespace-only, or non-map).
+*/}}
+{{- define "xmanager-cloud.gatewayCertMap" -}}
+{{- $gw := ternary .Values.gateway (dict) (kindIs "map" .Values.gateway) -}}
+{{- if and (hasKey $gw "certMap") (not (kindIs "invalid" $gw.certMap)) -}}
+{{- toString $gw.certMap | trim -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Trimmed gateway.sslCertificateName value, defaulting to "xmc-grpc-tls" when unset, null,
+whitespace-only, or when gateway is not a map.
+*/}}
+{{- define "xmanager-cloud.gatewaySslCertificateName" -}}
+{{- $gw := ternary .Values.gateway (dict) (kindIs "map" .Values.gateway) -}}
+{{- $name := "" -}}
+{{- if and (hasKey $gw "sslCertificateName") (not (kindIs "invalid" $gw.sslCertificateName)) -}}
+{{- $name = toString $gw.sslCertificateName | trim -}}
+{{- end -}}
+{{- default "xmc-grpc-tls" $name -}}
+{{- end -}}
+
+{{/*
 Reports whether Gateway-managed TLS certificate templates are active: gateway.enabled is true and
 gateway.certMap is empty. Nil-safe and avoids `default true` so explicit false stays false.
 */}}
 {{- define "xmanager-cloud.gatewayCertsEnabled" -}}
-{{- $gw := ternary .Values.gateway (dict) (kindIs "map" .Values.gateway) -}}
-{{- $enabled := false -}}
-{{- if and (hasKey $gw "enabled") (not (kindIs "invalid" $gw.enabled)) -}}
-{{- $enabled = eq (include "xmanager-cloud.authFlagEnabled" $gw.enabled) "true" -}}
-{{- end -}}
-{{- $certMap := "" -}}
-{{- if and (hasKey $gw "certMap") (not (kindIs "invalid" $gw.certMap)) -}}
-{{- $certMap = toString $gw.certMap | trim -}}
-{{- end -}}
-{{- if and $enabled (eq $certMap "") -}}true{{- end -}}
+{{- if and (include "xmanager-cloud.gatewayEnabled" .) (eq (include "xmanager-cloud.gatewayCertMap" .) "") -}}true{{- end -}}
 {{- end -}}
 
 {{/*

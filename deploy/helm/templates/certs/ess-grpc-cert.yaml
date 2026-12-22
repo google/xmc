@@ -20,7 +20,7 @@ metadata:
   name: experiment-state-server-cert
   namespace: {{ .Release.Namespace }}
 spec:
-  secretName: {{ .Values.gateway.sslCertificateName | default "xmc-grpc-tls" | quote }}
+  secretName: {{ include "xmanager-cloud.gatewaySslCertificateName" . | quote }}
   duration: 2160h
   renewBefore: 360h
   commonName: {{ if or (eq $certsType "letsencrypt") (eq $certsType "gts") }}{{ include "xmanager-cloud.uiHostname" . | quote }}{{ else }}"experiment-state-server"{{ end }}

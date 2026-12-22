@@ -356,5 +356,5 @@ declarations fail the build rather than a deployment.
 | :--- | :--- |
 | [JobSet](https://jobset.sigs.k8s.io/) | Expands a `JobSet` into Jobs and Pods and reports aggregate status. XMC always sets `MaxRestarts: 0`. |
 | [Kueue](https://kueue.sigs.k8s.io/) | Gang-admits workloads against `ClusterQueue` quota; provides `WorkloadPriorityClass` ordering and preemption. |
-| [cert-manager](https://cert-manager.io/) | Issues TLS certificates through Google Trust Services for the Gateway and in-cluster gRPC. |
+| [cert-manager](https://cert-manager.io/) | Issues TLS certificates through Google Trust Services for the Gateway and the internal task-signing Secret (`validation-secret`). Optional when using BYO TLS (`certs.type: "existing"` or `gateway.enabled: false`) together with `certs.validator.existingSecret`. |
 | GKE Gateway API controller | Implements the external load balancer for `Gateway`, `HTTPRoute`, and `GRPCRoute`. |

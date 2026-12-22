@@ -161,10 +161,16 @@ def probe_settings(manifest: str, probe_name: str) -> dict[str, str]:
     return settings
 
 
-def render_template(show_only: str, values: dict[str, str], *, namespace: str | None = None) -> str:
+def render_template(
+    show_only: str,
+    values: dict[str, str],
+    *,
+    namespace: str | None = None,
+    string_values: dict[str, str] | None = None,
+) -> str:
     """Renders a single chart template and returns the raw manifest text."""
     extra = ("--namespace", namespace) if namespace else ()
-    return _render(values, "--show-only", show_only, *extra)
+    return _render(values, "--show-only", show_only, *extra, string_values=string_values)
 
 
 def render_chart(
@@ -173,6 +179,7 @@ def render_chart(
     chart_dir: str | None = None,
     release_name: str = "xmc",
     namespace: str | None = None,
+    string_values: dict[str, str] | None = None,
 ) -> str:
     """Renders every enabled template and returns the concatenated manifest text.
 
@@ -185,9 +192,16 @@ def render_chart(
             `Chart.yaml`). Defaults to `deploy/helm`.
         release_name: Helm release name passed to `helm template`. Defaults to `"xmc"`.
         namespace: Optional Helm `--namespace` release namespace override.
+        string_values: Optional Helm `--set-string` overrides keyed by dotted value path.
     """
     extra = ("--namespace", namespace) if namespace else ()
-    return _render(values, *extra, chart_dir=chart_dir, release_name=release_name)
+    return _render(
+        values,
+        *extra,
+        chart_dir=chart_dir,
+        release_name=release_name,
+        string_values=string_values,
+    )
 
 
 def _resolve_chart_dir(chart_dir: str | None) -> str:
@@ -204,9 +218,16 @@ def _render(
     *args: str,
     chart_dir: str | None = None,
     release_name: str = "xmc",
+    string_values: dict[str, str] | None = None,
 ) -> str:
     """Shells out to helm and returns what it rendered."""
     overrides = [arg for key, value in values.items() for arg in ("--set", f"{key}={value}")]
+    if string_values:
+        overrides.extend(
+            arg
+            for key, value in string_values.items()
+            for arg in ("--set-string", f"{key}={value}")
+        )
     command = [
         "helm",
         "template",
