@@ -546,4 +546,12 @@ func TestIsUserAuthorized_NilIDService(t *testing.T) {
 	if !gotDirect {
 		t.Error("IsUserAuthorized() = false for direct user ACL when IDService is nil, want true")
 	}
+
+	isMember, err := a.isUserInGroup(t.Context(), "other@example.com", "group@example.com")
+	if err != nil {
+		t.Fatalf("isUserInGroup() error = %v, want nil", err)
+	}
+	if isMember {
+		t.Error("isUserInGroup() = true when IDService is nil, want false")
+	}
 }
