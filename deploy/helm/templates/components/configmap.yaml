@@ -54,3 +54,6 @@ data:
   RECONCILE_TIMEOUT: {{ $comp.reconcileTimeout | default "60s" | quote }}
   {{- /* Only an unset value defaults to 1; an explicit 0 reaches xmc-bridge, which rejects it at startup. */}}
   MAX_CONCURRENT_RECONCILES: {{ ternary 1 $comp.maxConcurrentReconciles (kindIs "invalid" $comp.maxConcurrentReconciles) | quote }}
+  {{- if and .Values.isDevEnvironment (eq (include "xmanager-cloud.authFlagEnabled" (.Values.auth | default dict).isNonProdAuth) "true") }}
+  IS_NON_PROD_AUTH: "true"
+  {{- end }}

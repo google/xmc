@@ -314,6 +314,65 @@ func TestHPOChart_BridgeReleaseRequiresBridgeConfig(t *testing.T) {
 	}
 }
 
+// TestHPOChart_NonProdOIDCEnv checks that non-prod OIDC environment variables are rendered only
+// when hpoDeployment.isNonProdAuth is true, without mounting jwt-secret, and fail fast if required
+// OIDC values are missing.
+func TestHPOChart_NonProdOIDCEnv(t *testing.T) {
+	t.Parallel()
+
+	rendered, err := renderChartWithValues(hpoChartDir(t), "xmc-cmp-hpo", withBridgeValues(map[string]any{
+		"hpoDeployment": map[string]any{
+			"enabled":       true,
+			"isNonProdAuth": true,
+			"oidcTokenUrl":  "http://dex.dex.svc.cluster.local:5556/dex/token",
+			"oidcClientId":  "xmc-client",
+		},
+	}))
+	if err != nil {
+		t.Fatalf("renderChartWithValues(xmc-cmp-hpo) failed: %v", err)
+	}
+	wantEnv := map[string]string{
+		"REDIS_PASSWORD":   "secretKeyRef:redis-secret/redis-password",
+		"IS_NON_PROD_AUTH": "true",
+		"TOKEN_URL":        "http://dex.dex.svc.cluster.local:5556/dex/token",
+		"CLIENT_ID":        "xmc-client",
+		"CLIENT_SECRET":    "secretKeyRef:backend-oauth-secrets/client-secret",
+		"OIDC_USERNAME":    "secretKeyRef:study-controller-oidc/username",
+		"OIDC_PASSWORD":    "secretKeyRef:study-controller-oidc/password",
+	}
+	if diff := cmp.Diff(wantEnv, summarizeStudyController(t, rendered[hpoDeploymentFile]).Env); diff != "" {
+		t.Errorf("xmc-study-controller Env mismatch (-want +got):\n%s", diff)
+	}
+	if strings.Contains(rendered[hpoDeploymentFile], "jwt-secret") {
+		t.Errorf("xmc-study-controller Deployment must not mount jwt-secret, got:\n%s", rendered[hpoDeploymentFile])
+	}
+	assertWellFormedManifests(t, rendered[hpoDeploymentFile])
+
+	for _, tc := range []struct {
+		name    string
+		values  map[string]any
+		wantErr string
+	}{
+		{
+			name:    "missing oidcTokenUrl",
+			values:  withBridgeValues(map[string]any{"hpoDeployment": map[string]any{"enabled": true, "isNonProdAuth": true, "oidcClientId": "xmc-client"}}),
+			wantErr: "hpoDeployment.oidcTokenUrl is required",
+		},
+		{
+			name:    "missing oidcClientId",
+			values:  withBridgeValues(map[string]any{"hpoDeployment": map[string]any{"enabled": true, "isNonProdAuth": true, "oidcTokenUrl": "http://dex/token"}}),
+			wantErr: "hpoDeployment.oidcClientId is required",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := renderChartWithValues(hpoChartDir(t), "xmc-cmp-hpo", tc.values); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("renderChartWithValues() error = %v, want one containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 // TestHPOChart_ProfileReleaseRendersOnlyComponent renders the hpo chart outside an xmc-cmp-*
 // release: only the Component CR is rendered, with spec.imageTag from imageTag. It needs no
 // hpoDeployment.redisAddr.

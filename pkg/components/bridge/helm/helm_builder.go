@@ -133,6 +133,7 @@ func buildComponentDeploymentValues(opts HelmComponentOptions, effectiveTag, def
 	}
 	setBridgeRedisAddr(compValues)
 	setBridgeESSConfig(compValues)
+	setBridgeNonProdOIDCConfig(compValues)
 	return compValues
 }
 
@@ -157,6 +158,26 @@ func setBridgeESSConfig(compValues map[string]any) {
 	}
 	if aud := resolveBridgeESSAudience(); aud != "" {
 		compValues["essAudience"] = aud
+	}
+}
+
+// setBridgeNonProdOIDCConfig makes the bridge environment the only source of non-prod OIDC settings:
+// it strips any Component parameter or raw value for isNonProdAuth, oidcTokenUrl, and oidcClientId
+// so a CR override cannot redirect controller credentials or tokens to an arbitrary host, and
+// injects them strictly when IS_NON_PROD_AUTH=true.
+func setBridgeNonProdOIDCConfig(compValues map[string]any) {
+	delete(compValues, "isNonProdAuth")
+	delete(compValues, "oidcTokenUrl")
+	delete(compValues, "oidcClientId")
+	if !strings.EqualFold(strings.TrimSpace(os.Getenv("IS_NON_PROD_AUTH")), "true") {
+		return
+	}
+	compValues["isNonProdAuth"] = true
+	if tokenURL := strings.TrimSpace(os.Getenv("TOKEN_URL")); tokenURL != "" {
+		compValues["oidcTokenUrl"] = tokenURL
+	}
+	if clientID := firstNonEmptyEnv("CLIENT_ID", "OIDC_CLIENT_ID"); clientID != "" {
+		compValues["oidcClientId"] = clientID
 	}
 }
 
