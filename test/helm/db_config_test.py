@@ -172,14 +172,17 @@ class DbConfigChartTest(unittest.TestCase):
 
                 self.assertIn(f"database.postgres.{key} is required", str(raised.exception))
 
-    def test_postgres_backend_without_opt_in_fails_rendering(self) -> None:
-        """database.backend: postgres needs database.experimentalPostgres: true."""
-        values = dict(POSTGRES_REQUIRED_VALUES)
-        del values["database.experimentalPostgres"]
-        with self.assertRaises(RuntimeError) as raised:
-            render_template(DB_CONFIG_TEMPLATE, values)
-
-        self.assertIn("set database.experimentalPostgres=true", str(raised.exception))
+    def test_postgres_backend_accepts_legacy_experimental_flag(self) -> None:
+        """database.backend: postgres renders identically with or without legacy experimentalPostgres."""
+        baseline = render_template(DB_CONFIG_TEMPLATE, POSTGRES_REQUIRED_VALUES)
+        self.assertIn('DB_BACKEND: "postgres"', baseline)
+        for legacy_value in ("true", "false"):
+            with self.subTest(experimentalPostgres=legacy_value):
+                values = {
+                    **POSTGRES_REQUIRED_VALUES,
+                    "database.experimentalPostgres": legacy_value,
+                }
+                self.assertEqual(baseline, render_template(DB_CONFIG_TEMPLATE, values))
 
     def test_unknown_backend_fails_rendering(self) -> None:
         """An unsupported database.backend fails the render instead of defaulting to Spanner."""

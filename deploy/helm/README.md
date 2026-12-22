@@ -287,7 +287,7 @@ gateway:
 
 ### PostgreSQL Credentials, Rollouts & Pool Sizing
 
-When `database.backend: "postgres"` and `database.experimentalPostgres: true` are set:
+When `database.backend: "postgres"` is set:
 
 - **Secret management (`existingSecret` & `existingSecretPasswordKey`)**:
   - By default (`database.postgres.existingSecret: ""`), the chart renders `Secret/postgres-secret` from `database.postgres.password` (`key: postgres-password`) and wires `POSTGRES_PASSWORD` into all 8 DB-backed Deployments and the migration Job (`postgres-migrations-r<revision>`).
@@ -310,7 +310,7 @@ When `database.backend: "postgres"` and `database.experimentalPostgres: true` ar
 
 ### PostgreSQL Schema Migrations (`database.postgres.runMigrations`)
 
-When `database.backend: "postgres"` and `database.experimentalPostgres: true` are set, the chart renders a `batch/v1` `Job` (`templates/postgres/migrations-job.yaml`, named `postgres-migrations-r<revision>`) by default (`database.postgres.runMigrations: true`). The Job sequentially runs `--command=up --connect_timeout=90s` for `xid` (via `initContainers`) and `ess` (via `containers`) using the `db-config` ConfigMap and the configured PostgreSQL password Secret (`database.postgres.existingSecret` or `postgres-secret`). When running `helm upgrade --install` manually against PostgreSQL, pass `--wait --wait-for-jobs --timeout 10m` so Helm blocks until the migration Job completes (matching Cluster Toolkit's `wait: true`, `wait_for_jobs: true`, and `timeout: 600`). Set `database.postgres.runMigrations: false` to skip the Job when managing PostgreSQL DDL out-of-band.
+When `database.backend: "postgres"` is set, the chart renders a `batch/v1` `Job` (`templates/postgres/migrations-job.yaml`, named `postgres-migrations-r<revision>`) by default (`database.postgres.runMigrations: true`). The Job sequentially runs `--command=up --connect_timeout=90s` for `xid` (via `initContainers`) and `ess` (via `containers`) using the `db-config` ConfigMap and the configured PostgreSQL password Secret (`database.postgres.existingSecret` or `postgres-secret`). When running `helm upgrade --install` manually against PostgreSQL, pass `--wait --wait-for-jobs --timeout 10m` so Helm blocks until the migration Job completes (matching Cluster Toolkit's `wait: true`, `wait_for_jobs: true`, and `timeout: 600`). Set `database.postgres.runMigrations: false` to skip the Job when managing PostgreSQL DDL out-of-band.
 
 ### ClickHouse Credentials (`metrics.clickhouse.existingSecret`)
 

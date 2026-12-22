@@ -110,7 +110,6 @@ class HelmDeployer:
             return f"""
 database:
   backend: "postgres"
-  experimentalPostgres: true
   postgres:
     host: "{pg.host}"
     port: {pg.port}
