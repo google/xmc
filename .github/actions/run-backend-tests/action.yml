@@ -78,7 +78,7 @@ runs:
           bazel-disk-v4-${{ runner.os }}-
 
     - name: 'Check Protobuf Breaking-Change Coverage'
-      if: steps.classify.outputs.run_backend == 'true'
+      if: steps.classify.outputs.run_backend == 'true' && steps.classify.outputs.run_proto_breaking == 'true'
       shell: bash
       # Every .proto of an //api proto_library must be checked by //api:protos_breaking_test.
       run: |
@@ -186,14 +186,14 @@ runs:
 
     - name: 'Save Bazel Repository Cache'
       uses: 'actions/cache/save@d4323d4df104b026a6aa633fdb11d772146be0bf' # v4.2.2
-      # Save repository cache on main/merge_group or when no baseline cache exists yet.
-      if: (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || steps.cache-bazel-repo-restore.outputs.cache-matched-key == '') && steps.classify.outputs.run_backend == 'true' && steps.cache-bazel-repo-restore.outputs.cache-hit != 'true'
+      # Save repository cache on main or when no baseline cache exists yet.
+      if: (github.ref == 'refs/heads/main' || steps.cache-bazel-repo-restore.outputs.cache-matched-key == '') && steps.classify.outputs.run_backend == 'true' && steps.cache-bazel-repo-restore.outputs.cache-hit != 'true'
       with:
         path: ~/.cache/bazel-repo
         key: bazel-repo-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', 'go.mod', 'go.sum') }}
 
     - name: 'Prune Bazel Disk Cache'
-      if: (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || steps.cache-bazel-disk-restore.outputs.cache-matched-key == '') && steps.classify.outputs.run_backend == 'true' && steps.cache-bazel-disk-restore.outputs.cache-hit != 'true'
+      if: (github.ref == 'refs/heads/main' || steps.cache-bazel-disk-restore.outputs.cache-matched-key == '') && steps.classify.outputs.run_backend == 'true' && steps.cache-bazel-disk-restore.outputs.cache-hit != 'true'
       shell: bash
       # Shut down the Bazel server before archiving, drop blobs not accessed in >2 days, and
       # cap uncompressed disk size at 12 GiB (above the ~9.2 GiB single-build working set,
@@ -219,7 +219,7 @@ runs:
 
     - name: 'Save Bazel Disk Cache'
       uses: 'actions/cache/save@d4323d4df104b026a6aa633fdb11d772146be0bf' # v4.2.2
-      if: (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || steps.cache-bazel-disk-restore.outputs.cache-matched-key == '') && steps.classify.outputs.run_backend == 'true' && steps.cache-bazel-disk-restore.outputs.cache-hit != 'true'
+      if: (github.ref == 'refs/heads/main' || steps.cache-bazel-disk-restore.outputs.cache-matched-key == '') && steps.classify.outputs.run_backend == 'true' && steps.cache-bazel-disk-restore.outputs.cache-hit != 'true'
       with:
         path: ~/.cache/bazel-disk
         key: bazel-disk-v4-${{ runner.os }}-${{ github.sha }}
