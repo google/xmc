@@ -261,6 +261,9 @@ func TestLogStudyLimitClamps(t *testing.T) {
 		wantParallel bool
 	}{
 		{
+			name: "nil study configs",
+		},
+		{
 			name:      "no clamps",
 			requested: &essmsgpb.StudyConfig{MaxTrialBudget: 10, MaxParallelTrials: 5},
 			created:   &essmsgpb.StudyConfig{MaxTrialBudget: 10, MaxParallelTrials: 5},

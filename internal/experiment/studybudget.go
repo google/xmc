@@ -79,6 +79,9 @@ func clampStudyLimit(ctx context.Context, exp *essmsgpb.Experiment, rec *store.C
 // or max_parallel_trials than the requested one. It runs once after the transaction commits,
 // rather than once per transaction attempt.
 func logStudyLimitClamps(ctx context.Context, requested, created *essmsgpb.StudyConfig) {
+	if requested == nil || created == nil {
+		return
+	}
 	if created.GetMaxTrialBudget() < requested.GetMaxTrialBudget() {
 		logging.Warn(ctx, "Clamped study trial budget to the hpo component limit",
 			"requested", requested.GetMaxTrialBudget(), "limit", created.GetMaxTrialBudget())
