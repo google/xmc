@@ -146,21 +146,26 @@ func reportTerminalTrials(ctx context.Context, engine study.StudyEngine, studyNa
 	if err != nil {
 		return err
 	}
+	if terminalInVizier == nil {
+		terminalInVizier = make(map[string]bool)
+	}
 	metricID := primaryMetricID(cfg)
+	var errs []error
 	for _, wu := range workUnits {
 		params, ok := terminalTrialCompletion(studyName, metricID, wu, terminalInVizier)
 		if !ok {
 			continue
 		}
 		if err := engine.CompleteTrial(ctx, params); err != nil {
-			return err
-		}
-		if terminalInVizier == nil {
-			terminalInVizier = make(map[string]bool)
+			errs = append(errs, fmt.Errorf("complete trial %s: %w", params.TrialID, err))
+			if ctx.Err() != nil {
+				break
+			}
+			continue
 		}
 		terminalInVizier[params.TrialID] = true
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func terminalTrialCompletion(

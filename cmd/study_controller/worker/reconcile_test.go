@@ -844,24 +844,35 @@ func TestESSReconciler_TrialDispatch(t *testing.T) {
 
 	t.Run("ListWorkUnits, ListTerminalTrialIDs, CompleteTrial, and SuggestTrials errors are retryable", func(t *testing.T) {
 		t.Parallel()
-		terminalWU := makeWorkUnitsWithStates(spb.WorkUnitStatus_COMPLETED)
+		terminalWUs := makeWorkUnitsWithStates(spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_FAILED)
 		for _, tc := range []struct {
 			name            string
 			workUnits       []*spb.WorkUnit
 			listErr         error
 			listTerminalErr error
-			completeErr     error
+			completeFn      func(context.Context, study.CompleteTrialParams) error
 			suggestErr      error
+			wantCompletes   int
 		}{
 			{name: "ListWorkUnits error", listErr: status.Error(codes.Unavailable, "ess down")},
-			{name: "ListTerminalTrialIDs error", workUnits: terminalWU, listTerminalErr: status.Error(codes.Unavailable, "vizier list down")},
-			{name: "CompleteTrial error", workUnits: terminalWU, completeErr: status.Error(codes.DeadlineExceeded, "vizier complete timeout")},
+			{name: "ListTerminalTrialIDs error", workUnits: terminalWUs, listTerminalErr: status.Error(codes.Unavailable, "vizier list down")},
+			{
+				name:          "CompleteTrial partial error still completes remaining terminal trials",
+				workUnits:     terminalWUs,
+				wantCompletes: 2,
+				completeFn: func(_ context.Context, p study.CompleteTrialParams) error {
+					if p.TrialID == "existing-1" {
+						return status.Error(codes.DeadlineExceeded, "vizier complete timeout")
+					}
+					return nil
+				},
+			},
 			{name: "SuggestTrials error", suggestErr: status.Error(codes.DeadlineExceeded, "vizier timeout")},
 		} {
 			reader := &fakeExperimentReader{exp: makeActiveStudy(2, 10), workUnits: tc.workUnits, listErr: tc.listErr}
 			engine := &fakeStudyEngine{
 				listTerminalErr: tc.listTerminalErr,
-				completeErr:     tc.completeErr,
+				completeFn:      tc.completeFn,
 				suggestErr:      tc.suggestErr,
 			}
 			reconcile, _ := NewESSReconciler(reader, engine, redisclient.NewFakeClient())
@@ -869,7 +880,10 @@ func TestESSReconciler_TrialDispatch(t *testing.T) {
 			if err == nil || delay != defaultReconcileTickDelay || errors.Is(err, study.ErrInvalidStudyConfig) {
 				t.Fatalf("%s: reconcile() = (%v, %v), want retryable non-ErrInvalidStudyConfig", tc.name, delay, err)
 			}
-			if (tc.listTerminalErr != nil || tc.completeErr != nil) && len(engine.suggestCalls) != 0 {
+			if len(engine.completeCalls) != tc.wantCompletes {
+				t.Fatalf("%s: completeCalls = %d, want %d", tc.name, len(engine.completeCalls), tc.wantCompletes)
+			}
+			if (tc.listTerminalErr != nil || tc.completeFn != nil) && len(engine.suggestCalls) != 0 {
 				t.Fatalf("%s: suggestCalls = %d, want 0 when terminal reporting fails", tc.name, len(engine.suggestCalls))
 			}
 		}
