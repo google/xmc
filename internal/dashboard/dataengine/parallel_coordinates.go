@@ -46,7 +46,7 @@ type StudyReader interface {
 
 // fetchParallelCoordinatesData builds a PARALLEL_COORDINATES plot of a study: one axis per
 // parameter of its study configuration, its objective metric with observed bounds, and one
-// trajectory per work unit with populated parameters and goal-best objective value.
+// trajectory per work unit with its trial ID, populated parameters, and goal-best objective value.
 func (e *DataEngine) fetchParallelCoordinatesData(ctx context.Context, xid int64, plot *dpb.PlotSpec) ([]*dpb.ChartData_PlotData, error) {
 	if e.studies == nil {
 		return nil, fmt.Errorf("the study reader is not configured: %w", grpcerr.ErrFailedPrecondition)
@@ -125,8 +125,9 @@ func appendRunTrajectories(trajectories []*dpb.ParallelCoordinatesData_RunTrajec
 	return trajectories, nil
 }
 
-// runTrajectory describes one work unit: its ID, the state of its current execution, its creation
-// and completion times, and its declared numeric and categorical parameter values.
+// runTrajectory describes one work unit: its ID, its opaque optimizer trial ID, the state of its
+// current execution, its creation and completion times, and its declared numeric and categorical
+// parameter values.
 func runTrajectory(workUnit *essmsgpb.WorkUnit, params []*essmsgpb.ParameterSpec) (*dpb.ParallelCoordinatesData_RunTrajectory, error) {
 	_, wid, err := validator.ValidateWorkUnitName(workUnit.GetName())
 	if err != nil {
@@ -142,6 +143,7 @@ func runTrajectory(workUnit *essmsgpb.WorkUnit, params []*essmsgpb.ParameterSpec
 		CompleteTime:      execution.GetCompleteTime(),
 		NumericValues:     numeric,
 		CategoricalValues: categorical,
+		TrialId:           workUnit.GetTrialId(),
 	}, nil
 }
 

@@ -391,6 +391,8 @@ message ParallelCoordinatesData {
     map<string, string> categorical_values = 6;
     // Best observed value of the study's objective metric for this work unit. Unset until reported.
     optional double objective_value = 7;
+    // Opaque optimizer trial identifier copied from WorkUnit.trial_id. Empty when absent.
+    string trial_id = 8;
   }
 
   // One axis per study parameter, in the order of the study configuration.
