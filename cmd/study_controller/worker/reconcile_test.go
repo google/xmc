@@ -20,23 +20,34 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
+	"net"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"cloud.google.com/go/longrunning/autogen/longrunningpb"
 	"github.com/google/go-cmp/cmp"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 	"google.golang.org/protobuf/types/known/structpb"
 	spb "xmanager_cloud/api/protos/experiment"
 	taskpb "xmanager_cloud/api/protos/task_queue"
+	"xmanager_cloud/cmd/study_controller/essclient"
 	"xmanager_cloud/internal/experiment/experimenttest"
 	"xmanager_cloud/internal/logging"
 	"xmanager_cloud/internal/redislock"
 	"xmanager_cloud/internal/task_queue_redis/redisclient"
 	"xmanager_cloud/pkg/study"
+	"xmanager_cloud/pkg/study/vizier"
+	"xmanager_cloud/pkg/study/vizierpb"
 )
 
 type hookLease struct{ onRelease func() }
@@ -63,15 +74,24 @@ func (s *recordingScheduler) CancelDelayedMessage(ctx context.Context, dedupKey 
 }
 
 type fakeExperimentReader struct {
-	exp       *spb.Experiment
-	err       error
-	gotName   string
-	workUnits []*spb.WorkUnit
-	listErr   error
-	listCalls int
-	batchReqs []*spb.BatchCreateWorkUnitsRequest
-	batchErr  error
-	batchFn   func(context.Context, *spb.BatchCreateWorkUnitsRequest) (*spb.BatchCreateWorkUnitsResponse, error)
+	exp                *spb.Experiment
+	err                error
+	gotName            string
+	workUnits          []*spb.WorkUnit
+	listErr            error
+	listCalls          int
+	listFn             func(context.Context, string) ([]*spb.WorkUnit, error)
+	batchReqs          []*spb.BatchCreateWorkUnitsRequest
+	batchErr           error
+	batchFn            func(context.Context, *spb.BatchCreateWorkUnitsRequest) (*spb.BatchCreateWorkUnitsResponse, error)
+	updateLaunchCalls  []spb.ExperimentStatus_LaunchState
+	updateLaunchResp   *spb.Experiment
+	updateLaunchErr    error
+	updateLaunchFn     func(context.Context, string, spb.ExperimentStatus_LaunchState) (*spb.Experiment, error)
+	completeFinalCalls []string
+	completeFinalResp  *spb.Experiment
+	completeFinalErr   error
+	completeFinalFn    func(context.Context, string) (*spb.Experiment, error)
 }
 
 func (f *fakeExperimentReader) GetExperiment(_ context.Context, name string) (*spb.Experiment, error) {
@@ -82,8 +102,11 @@ func (f *fakeExperimentReader) GetExperiment(_ context.Context, name string) (*s
 	return f.exp, nil
 }
 
-func (f *fakeExperimentReader) ListWorkUnits(_ context.Context, _ string) ([]*spb.WorkUnit, error) {
+func (f *fakeExperimentReader) ListWorkUnits(ctx context.Context, name string) ([]*spb.WorkUnit, error) {
 	f.listCalls++
+	if f.listFn != nil {
+		return f.listFn(ctx, name)
+	}
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
@@ -99,6 +122,50 @@ func (f *fakeExperimentReader) BatchCreateWorkUnits(ctx context.Context, req *sp
 		return nil, f.batchErr
 	}
 	return &spb.BatchCreateWorkUnitsResponse{}, nil
+}
+
+func (f *fakeExperimentReader) UpdateExperimentLaunchState(ctx context.Context, name string, launchState spb.ExperimentStatus_LaunchState) (*spb.Experiment, error) {
+	f.updateLaunchCalls = append(f.updateLaunchCalls, launchState)
+	if f.updateLaunchFn != nil {
+		return f.updateLaunchFn(ctx, name, launchState)
+	}
+	if f.updateLaunchErr != nil {
+		return nil, f.updateLaunchErr
+	}
+	if f.updateLaunchResp != nil {
+		return f.updateLaunchResp, nil
+	}
+	return &spb.Experiment{
+		Name:           name,
+		ExperimentType: spb.Experiment_STUDY,
+		Status: &spb.ExperimentStatus{
+			ActiveState:              spb.ExperimentStatus_ACTIVE,
+			LaunchState:              launchState,
+			StudyFinalizationPending: launchState == spb.ExperimentStatus_COMPLETED,
+		},
+	}, nil
+}
+
+func (f *fakeExperimentReader) CompleteStudyFinalization(ctx context.Context, name string) (*spb.Experiment, error) {
+	f.completeFinalCalls = append(f.completeFinalCalls, name)
+	if f.completeFinalFn != nil {
+		return f.completeFinalFn(ctx, name)
+	}
+	if f.completeFinalErr != nil {
+		return nil, f.completeFinalErr
+	}
+	if f.completeFinalResp != nil {
+		return f.completeFinalResp, nil
+	}
+	return &spb.Experiment{
+		Name:           name,
+		ExperimentType: spb.Experiment_STUDY,
+		Status: &spb.ExperimentStatus{
+			ActiveState:              spb.ExperimentStatus_INACTIVE,
+			LaunchState:              spb.ExperimentStatus_COMPLETED,
+			StudyFinalizationPending: false,
+		},
+	}, nil
 }
 
 type fakeStudyEngine struct {
@@ -723,32 +790,38 @@ func TestESSReconciler_TrialDispatch(t *testing.T) {
 		return &spb.Experiment{
 			Name:           "experiments/42",
 			ExperimentType: spb.Experiment_STUDY,
-			Status:         &spb.ExperimentStatus{ActiveState: spb.ExperimentStatus_ACTIVE},
-			TypeConfig:     &spb.Experiment_StudyConfig{StudyConfig: cfg},
+			Status: &spb.ExperimentStatus{
+				ActiveState: spb.ExperimentStatus_ACTIVE,
+				LaunchState: spb.ExperimentStatus_LAUNCHING,
+			},
+			TypeConfig: &spb.Experiment_StudyConfig{StudyConfig: cfg},
 		}
 	}
 
 	t.Run("slot math, terminal states, and 500 batch cap", func(t *testing.T) {
 		t.Parallel()
 		tests := []struct {
-			name       string
-			exp        *spb.Experiment
-			workUnits  []*spb.WorkUnit
-			wantCount  int32
-			wantClient string
+			name            string
+			exp             *spb.Experiment
+			workUnits       []*spb.WorkUnit
+			wantCount       int32
+			wantClient      string
+			wantCloseLaunch bool
 		}{
 			{name: "parallelism cap minus active excludes terminal states", exp: makeActiveStudy(3, 10), workUnits: append(makeWorkUnitsWithStates(spb.WorkUnitStatus_RUNNING, spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_FAILED, spb.WorkUnitStatus_STOPPED), nil), wantCount: 2, wantClient: "study-42-trial-4"},
 			{name: "budget cap smaller than parallelism cap", exp: makeActiveStudy(5, 6), workUnits: makeWorkUnitsWithStates(spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_RUNNING), wantCount: 2, wantClient: "study-42-trial-4"},
 			{name: "500 batch cap clamps large budget and parallelism", exp: makeActiveStudy(1000, 1000), wantCount: 500, wantClient: "study-42-trial-0"},
 			{name: "no-op when active equals max parallel", exp: makeActiveStudy(2, 10), workUnits: makeWorkUnitsWithStates(spb.WorkUnitStatus_SCHEDULING, spb.WorkUnitStatus_RUNNING)},
-			{name: "no-op when total equals max trial budget", exp: makeActiveStudy(5, 3), workUnits: makeWorkUnitsWithStates(spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_FAILED, spb.WorkUnitStatus_STOPPED)},
+			{name: "closes launching without SuggestTrials when total equals max trial budget", exp: makeActiveStudy(5, 3), workUnits: makeWorkUnitsWithStates(spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_FAILED, spb.WorkUnitStatus_STOPPED), wantCloseLaunch: true},
 		}
 
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				reader := &fakeExperimentReader{exp: tc.exp, workUnits: tc.workUnits}
-				engine := &fakeStudyEngine{}
+				engine := &fakeStudyEngine{
+					suggestions: []study.TrialSuggestion{{TrialID: "suggested-1"}},
+				}
 				reconcile, err := NewESSReconciler(reader, engine, redisclient.NewFakeClient())
 				if err != nil {
 					t.Fatalf("NewESSReconciler() = %v", err)
@@ -756,6 +829,18 @@ func TestESSReconciler_TrialDispatch(t *testing.T) {
 				delay, err := reconcile(context.Background(), 42)
 				if err != nil || delay != defaultReconcileTickDelay {
 					t.Fatalf("reconcile() = (%v, %v), want (%v, nil)", delay, err, defaultReconcileTickDelay)
+				}
+				if tc.wantCloseLaunch {
+					if len(engine.suggestCalls) != 0 || len(reader.batchReqs) != 0 {
+						t.Fatalf("expected no SuggestTrials/BatchCreate at budget cap, got suggest=%v batch=%v", engine.suggestCalls, reader.batchReqs)
+					}
+					if diff := cmp.Diff([]spb.ExperimentStatus_LaunchState{spb.ExperimentStatus_COMPLETED}, reader.updateLaunchCalls); diff != "" {
+						t.Fatalf("updateLaunchCalls mismatch (-want +got):\n%s", diff)
+					}
+					return
+				}
+				if len(reader.updateLaunchCalls) != 0 {
+					t.Fatalf("updateLaunchCalls = %v, want none", reader.updateLaunchCalls)
 				}
 				if tc.wantCount == 0 {
 					if len(engine.suggestCalls) != 0 || len(reader.batchReqs) != 0 {
@@ -960,6 +1045,481 @@ func TestESSReconciler_TrialDispatch(t *testing.T) {
 		}
 		if engine.completeCalls[0].MetricID != "" {
 			t.Fatalf("MetricID with empty cfg.Metrics = %q, want empty", engine.completeCalls[0].MetricID)
+		}
+	})
+}
+
+func studyExperiment(active spb.ExperimentStatus_ActiveState, launch spb.ExperimentStatus_LaunchState, pending bool, cfg *spb.StudyConfig) *spb.Experiment {
+	if cfg == nil {
+		cfg = experimenttest.StudyConfig()
+	}
+	return &spb.Experiment{
+		Name: "experiments/42", ExperimentType: spb.Experiment_STUDY,
+		Status:     &spb.ExperimentStatus{ActiveState: active, LaunchState: launch, StudyFinalizationPending: pending},
+		TypeConfig: &spb.Experiment_StudyConfig{StudyConfig: cfg},
+	}
+}
+
+func makeTrialWU(trialID string, st spb.WorkUnitStatus_WorkUnitState) *spb.WorkUnit {
+	return &spb.WorkUnit{TrialId: trialID, CurrentWorkUnitExecution: &spb.WorkUnitExecution{Status: &spb.WorkUnitStatus{State: st}}}
+}
+
+func mustReconcileHandler(t *testing.T, reader ExperimentReader, engine study.StudyEngine, sched StudyReconcileScheduler, lease Lease) *Handler {
+	t.Helper()
+	reconcile, err := NewESSReconciler(reader, engine, sched)
+	if err != nil {
+		t.Fatalf("NewESSReconciler() = %v", err)
+	}
+	if lease == nil {
+		lease = &fakeLease{}
+	}
+	h, err := NewHandler(HandlerParams{Locker: &fakeLocker{lease: lease}, Reconcile: reconcile, Scheduler: sched})
+	if err != nil {
+		t.Fatalf("NewHandler() = %v", err)
+	}
+	return h
+}
+
+func startGRPCServer(t *testing.T, register func(*grpc.Server)) string {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen() = %v", err)
+	}
+	srv := grpc.NewServer()
+	register(srv)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	return lis.Addr().String()
+}
+
+type flakyVizierServer struct {
+	vizierpb.UnimplementedVizierServiceServer
+	mu            sync.Mutex
+	ambiguousOnce bool
+	trials        map[string]vizierpb.Trial_State
+	getTrialCalls []string
+	suggestCalls  int
+}
+
+func (s *flakyVizierServer) CreateStudy(_ context.Context, req *vizierpb.CreateStudyRequest) (*vizierpb.Study, error) {
+	return &vizierpb.Study{Name: req.GetParent() + "/studies/" + req.GetStudy().GetDisplayName()}, nil
+}
+
+func (s *flakyVizierServer) ListTrials(context.Context, *vizierpb.ListTrialsRequest) (*vizierpb.ListTrialsResponse, error) {
+	return &vizierpb.ListTrialsResponse{}, nil
+}
+
+func (s *flakyVizierServer) CompleteTrial(_ context.Context, req *vizierpb.CompleteTrialRequest) (*vizierpb.Trial, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := req.GetName()[strings.LastIndex(req.GetName(), "/")+1:]
+	if _, already := s.trials[id]; already {
+		return nil, status.Error(codes.FailedPrecondition, "trial already terminal")
+	}
+	st := vizierpb.Trial_SUCCEEDED
+	if req.GetTrialInfeasible() {
+		st = vizierpb.Trial_INFEASIBLE
+	}
+	s.trials[id] = st
+	if s.ambiguousOnce {
+		return nil, status.Error(codes.DeadlineExceeded, "ambiguous ack timeout")
+	}
+	return &vizierpb.Trial{Name: req.GetName(), Id: id, State: st}, nil
+}
+
+func (s *flakyVizierServer) GetTrial(_ context.Context, req *vizierpb.GetTrialRequest) (*vizierpb.Trial, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.getTrialCalls = append(s.getTrialCalls, req.GetName())
+	id := req.GetName()[strings.LastIndex(req.GetName(), "/")+1:]
+	st, ok := s.trials[id]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "trial not found")
+	}
+	return &vizierpb.Trial{Name: req.GetName(), Id: id, State: st}, nil
+}
+
+func (s *flakyVizierServer) SuggestTrials(context.Context, *vizierpb.SuggestTrialsRequest) (*longrunningpb.Operation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.suggestCalls++
+	return nil, status.Error(codes.FailedPrecondition, "unexpected SuggestTrials")
+}
+
+type paginatedESSServer struct {
+	spb.UnimplementedExperimentStateServiceServer
+	exp              *spb.Experiment
+	workUnits        []*spb.WorkUnit
+	listPageCalls    int
+	batchCreateReqs  []*spb.BatchCreateWorkUnitsRequest
+	updateLaunchReqs []*spb.UpdateExperimentLaunchStateRequest
+}
+
+func (s *paginatedESSServer) GetExperiment(context.Context, *spb.GetExperimentRequest) (*spb.Experiment, error) {
+	return s.exp, nil
+}
+
+func (s *paginatedESSServer) ListWorkUnits(_ context.Context, req *spb.ListWorkUnitsRequest) (*spb.ListWorkUnitsResponse, error) {
+	s.listPageCalls++
+	start, _ := strconv.Atoi(req.GetPageToken())
+	end := min(start+int(req.GetPageSize()), len(s.workUnits))
+	next := ""
+	if end < len(s.workUnits) {
+		next = strconv.Itoa(end)
+	}
+	return &spb.ListWorkUnitsResponse{WorkUnits: s.workUnits[start:end], NextPageToken: next}, nil
+}
+
+func (s *paginatedESSServer) BatchCreateWorkUnits(_ context.Context, req *spb.BatchCreateWorkUnitsRequest) (*spb.BatchCreateWorkUnitsResponse, error) {
+	s.batchCreateReqs = append(s.batchCreateReqs, req)
+	return &spb.BatchCreateWorkUnitsResponse{}, nil
+}
+
+func (s *paginatedESSServer) UpdateExperimentLaunchState(_ context.Context, req *spb.UpdateExperimentLaunchStateRequest) (*spb.Experiment, error) {
+	s.updateLaunchReqs = append(s.updateLaunchReqs, req)
+	updated := proto.Clone(s.exp).(*spb.Experiment)
+	updated.Status.LaunchState = req.GetLaunchState()
+	updated.Status.StudyFinalizationPending = true
+	return updated, nil
+}
+
+func TestESSReconciler_LastTrialDelivery(t *testing.T) {
+	t.Parallel()
+
+	t.Run("scenario (a): last WU finishes between drain ticks, finalizes once, and stops ticks", func(t *testing.T) {
+		t.Parallel()
+		sched := redisclient.NewFakeClient()
+		reader := &fakeExperimentReader{
+			exp:       studyExperiment(spb.ExperimentStatus_ACTIVE, spb.ExperimentStatus_COMPLETED, true, nil),
+			workUnits: []*spb.WorkUnit{makeTrialWU("t-1", spb.WorkUnitStatus_COMPLETED), makeTrialWU("t-2", spb.WorkUnitStatus_RUNNING)},
+		}
+		engine := &fakeStudyEngine{}
+		h := mustReconcileHandler(t, reader, engine, sched, nil)
+
+		// Tick 1: drain phase (ACTIVE + COMPLETED) reports t-1, skips dispatch, schedules 10s tick.
+		if res := h.HandleTask(context.Background(), "worker-1", `{"experiment":"experiments/42"}`); !res.WasRunSuccessful || res.ShouldBeRetried {
+			t.Fatalf("drain tick HandleTask() = %+v, want success", res)
+		}
+		if len(engine.suggestCalls) != 0 || len(reader.batchReqs) != 0 || len(reader.updateLaunchCalls) != 0 || len(reader.completeFinalCalls) != 0 {
+			t.Fatalf("drain tick unexpected mutations: suggest=%d batch=%d updateLaunch=%d finalize=%d",
+				len(engine.suggestCalls), len(reader.batchReqs), len(reader.updateLaunchCalls), len(reader.completeFinalCalls))
+		}
+		if stored, ok := sched.DelayedMessages["42"]; !ok || stored.Delay != defaultReconcileTickDelay {
+			t.Fatalf("drain tick DelayedMessages[42] = (%+v, ok=%v), want 10s", stored, ok)
+		}
+
+		// Tick 2: INACTIVE + StudyFinalizationPending=true -> reports final trial, calls CompleteStudyFinalization, cancels tick.
+		reader.exp = studyExperiment(spb.ExperimentStatus_INACTIVE, spb.ExperimentStatus_COMPLETED, true, nil)
+		reader.workUnits = []*spb.WorkUnit{makeTrialWU("t-1", spb.WorkUnitStatus_COMPLETED), makeTrialWU("t-2", spb.WorkUnitStatus_COMPLETED)}
+		engine.terminalTrialIDs = map[string]bool{"t-1": true}
+		engine.completeCalls = nil
+		if res := h.HandleTask(context.Background(), "worker-1", `{"experiment":"experiments/42"}`); !res.WasRunSuccessful || res.ShouldBeRetried {
+			t.Fatalf("finalization tick HandleTask() = %+v, want success", res)
+		}
+		wantCompletes := []study.CompleteTrialParams{{StudyName: "owners/xmc/studies/study-42", TrialID: "t-2", MetricID: "accuracy"}}
+		if diff := cmp.Diff(wantCompletes, engine.completeCalls); diff != "" {
+			t.Fatalf("finalization completeCalls mismatch (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"experiments/42"}, reader.completeFinalCalls); diff != "" {
+			t.Fatalf("completeFinalCalls mismatch (-want +got):\n%s", diff)
+		}
+		if _, exists := sched.DelayedMessages["42"]; exists || len(engine.suggestCalls) != 0 || len(reader.batchReqs) != 0 {
+			t.Fatalf("post-finalization state invalid: pendingTick=%v suggest=%d batch=%d", sched.DelayedMessages["42"], len(engine.suggestCalls), len(reader.batchReqs))
+		}
+
+		// Tick 3: INACTIVE + StudyFinalizationPending=false exits immediately without listing WUs.
+		reader.exp = studyExperiment(spb.ExperimentStatus_INACTIVE, spb.ExperimentStatus_COMPLETED, false, nil)
+		listBefore, createBefore := reader.listCalls, engine.calls
+		if res := h.HandleTask(context.Background(), "worker-1", `{"experiment":"experiments/42"}`); !res.WasRunSuccessful || res.ShouldBeRetried {
+			t.Fatalf("post-finalization tick HandleTask() = %+v, want success", res)
+		}
+		if reader.listCalls != listBefore || engine.calls != createBefore || len(sched.DelayedMessages) != 0 {
+			t.Fatalf("post-finalization tick should skip: list=%d->%d create=%d->%d delayed=%v", listBefore, reader.listCalls, createBefore, engine.calls, sched.DelayedMessages)
+		}
+	})
+
+	t.Run("scenario (b): last WU finishes between ListWorkUnits and UpdateExperimentLaunchState(COMPLETED)", func(t *testing.T) {
+		t.Parallel()
+		cfg := experimenttest.StudyConfig()
+		cfg.MaxTrialBudget, cfg.MaxParallelTrials = 2, 2
+		sched := redisclient.NewFakeClient()
+		var listCalls int
+		reader := &fakeExperimentReader{
+			exp: studyExperiment(spb.ExperimentStatus_ACTIVE, spb.ExperimentStatus_LAUNCHING, false, cfg),
+			listFn: func(context.Context, string) ([]*spb.WorkUnit, error) {
+				listCalls++
+				t2State := spb.WorkUnitStatus_RUNNING
+				if listCalls > 1 {
+					t2State = spb.WorkUnitStatus_COMPLETED
+				}
+				return []*spb.WorkUnit{makeTrialWU("t-1", spb.WorkUnitStatus_COMPLETED), makeTrialWU("t-2", t2State)}, nil
+			},
+			updateLaunchResp: studyExperiment(spb.ExperimentStatus_INACTIVE, spb.ExperimentStatus_COMPLETED, true, cfg),
+		}
+		engine := &fakeStudyEngine{terminalTrialIDs: map[string]bool{}}
+		engine.completeFn = func(_ context.Context, p study.CompleteTrialParams) error {
+			engine.terminalTrialIDs[p.TrialID] = true
+			return nil
+		}
+		h := mustReconcileHandler(t, reader, engine, sched, nil)
+
+		if res := h.HandleTask(context.Background(), "worker-1", `{"experiment":"experiments/42"}`); !res.WasRunSuccessful || res.ShouldBeRetried {
+			t.Fatalf("HandleTask() = %+v, want success", res)
+		}
+		wantCompletes := []study.CompleteTrialParams{
+			{StudyName: "owners/xmc/studies/study-42", TrialID: "t-1", MetricID: "accuracy"},
+			{StudyName: "owners/xmc/studies/study-42", TrialID: "t-2", MetricID: "accuracy"},
+		}
+		if listCalls != 2 || len(sched.DelayedMessages) != 0 {
+			t.Fatalf("listCalls=%d delayed=%v, want 2 and empty", listCalls, sched.DelayedMessages)
+		}
+		if diff := cmp.Diff(wantCompletes, engine.completeCalls); diff != "" {
+			t.Fatalf("completeCalls mismatch (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"experiments/42"}, reader.completeFinalCalls); diff != "" {
+			t.Fatalf("completeFinalCalls mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("scenario (c): crash/restart with ambiguous Vizier delivery converges via FailedPrecondition -> GetTrial and preserves HPO-18", func(t *testing.T) {
+		t.Parallel()
+		flakyViz := &flakyVizierServer{ambiguousOnce: true, trials: map[string]vizierpb.Trial_State{}}
+		addr := startGRPCServer(t, func(s *grpc.Server) { vizierpb.RegisterVizierServiceServer(s, flakyViz) })
+		vc, err := vizier.Dial(addr)
+		if err != nil {
+			t.Fatalf("vizier.Dial() = %v", err)
+		}
+		t.Cleanup(func() { _ = vc.Close() })
+		engine, err := vizier.NewEngine(vc)
+		if err != nil {
+			t.Fatalf("vizier.NewEngine() = %v", err)
+		}
+
+		cfg := experimenttest.StudyConfig()
+		cfg.MaxTrialBudget = 2
+		sched := redisclient.NewFakeClient()
+		reader := &fakeExperimentReader{
+			exp:       studyExperiment(spb.ExperimentStatus_INACTIVE, spb.ExperimentStatus_COMPLETED, true, cfg),
+			workUnits: []*spb.WorkUnit{makeTrialWU("1", spb.WorkUnitStatus_COMPLETED), makeTrialWU("2", spb.WorkUnitStatus_FAILED)},
+		}
+		reader.completeFinalFn = func(context.Context, string) (*spb.Experiment, error) {
+			reader.exp = studyExperiment(spb.ExperimentStatus_INACTIVE, spb.ExperimentStatus_COMPLETED, false, cfg)
+			return reader.exp, nil
+		}
+
+		// Tick 1: ambiguous Vizier commit + lease release error -> retries with 75s HPO-18 postpone, does not finalize.
+		h1 := mustReconcileHandler(t, reader, engine, sched, &fakeLease{releaseFn: func(context.Context) error { return errors.New("redis release reset") }})
+		if res := h1.HandleTask(context.Background(), "worker-1", `{"experiment":"experiments/42"}`); !res.ShouldBeRetried || res.WasRunSuccessful {
+			t.Fatalf("tick 1 HandleTask() = %+v, want retry", res)
+		}
+		if len(reader.completeFinalCalls) != 0 || sched.DelayedMessages["42"].Delay != defaultLeaseTTL+5*time.Second {
+			t.Fatalf("tick 1 completeFinal=%v delay=%v, want none and %v", reader.completeFinalCalls, sched.DelayedMessages["42"].Delay, defaultLeaseTTL+5*time.Second)
+		}
+
+		// Tick 2: retry hits FailedPrecondition -> GetTrial confirms SUCCEEDED/INFEASIBLE -> CompleteStudyFinalization + cancel tick.
+		flakyViz.ambiguousOnce = false
+		h2 := mustReconcileHandler(t, reader, engine, sched, nil)
+		if res := h2.HandleTask(context.Background(), "worker-2", `{"experiment":"experiments/42"}`); !res.WasRunSuccessful || res.ShouldBeRetried {
+			t.Fatalf("tick 2 HandleTask() = %+v, want success", res)
+		}
+		if diff := cmp.Diff([]string{"experiments/42"}, reader.completeFinalCalls); diff != "" {
+			t.Fatalf("tick 2 completeFinalCalls mismatch (-want +got):\n%s", diff)
+		}
+		if len(flakyViz.getTrialCalls) != 2 || flakyViz.suggestCalls != 0 || len(reader.batchReqs) != 0 || len(sched.DelayedMessages) != 0 {
+			t.Fatalf("tick 2 getTrials=%v suggest=%d batch=%d delayed=%v", flakyViz.getTrialCalls, flakyViz.suggestCalls, len(reader.batchReqs), sched.DelayedMessages)
+		}
+
+		// Tick 3: stray tick sees StudyFinalizationPending=false -> immediate skip, zero periodic inactive ticks.
+		listBefore := reader.listCalls
+		if res := h2.HandleTask(context.Background(), "worker-2", `{"experiment":"experiments/42"}`); !res.WasRunSuccessful || res.ShouldBeRetried || reader.listCalls != listBefore || len(sched.DelayedMessages) != 0 {
+			t.Fatalf("tick 3 HandleTask() = %+v list=%d->%d delayed=%v, want immediate skip", res, listBefore, reader.listCalls, sched.DelayedMessages)
+		}
+	})
+
+	t.Run("retryable errors during closeLaunch and finalize preserve delayed tick", func(t *testing.T) {
+		t.Parallel()
+		cfg := experimenttest.StudyConfig()
+		cfg.MaxTrialBudget = 1
+		wu := []*spb.WorkUnit{makeTrialWU("t-1", spb.WorkUnitStatus_COMPLETED)}
+		tests := []struct {
+			name   string
+			reader *fakeExperimentReader
+		}{
+			{name: "UpdateExperimentLaunchState error", reader: &fakeExperimentReader{exp: studyExperiment(spb.ExperimentStatus_ACTIVE, spb.ExperimentStatus_LAUNCHING, false, cfg), workUnits: wu, updateLaunchErr: status.Error(codes.Unavailable, "ess down")}},
+			{name: "UpdateExperimentLaunchState nil resp", reader: &fakeExperimentReader{exp: studyExperiment(spb.ExperimentStatus_ACTIVE, spb.ExperimentStatus_LAUNCHING, false, cfg), workUnits: wu, updateLaunchFn: func(context.Context, string, spb.ExperimentStatus_LaunchState) (*spb.Experiment, error) {
+				return nil, nil
+			}}},
+			{name: "CompleteStudyFinalization error", reader: &fakeExperimentReader{exp: studyExperiment(spb.ExperimentStatus_INACTIVE, spb.ExperimentStatus_COMPLETED, true, cfg), workUnits: wu, completeFinalErr: status.Error(codes.Unavailable, "ess down")}},
+			{name: "ListWorkUnits error during finalize", reader: &fakeExperimentReader{exp: studyExperiment(spb.ExperimentStatus_INACTIVE, spb.ExperimentStatus_COMPLETED, true, cfg), listErr: status.Error(codes.Unavailable, "ess down")}},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				sched := redisclient.NewFakeClient()
+				reconcile, _ := NewESSReconciler(tc.reader, &fakeStudyEngine{}, sched)
+				if delay, err := reconcile(context.Background(), 42); err == nil || delay != defaultReconcileTickDelay || sched.CancelDelayedMessageCalls != 0 {
+					t.Fatalf("reconcile() = (%v, %v) cancels=%d, want (10s, err, 0)", delay, err, sched.CancelDelayedMessageCalls)
+				}
+			})
+		}
+	})
+}
+
+func TestESSReconciler_ExhaustionMatrix(t *testing.T) {
+	t.Parallel()
+
+	t.Run("raw zero closes launching; no capacity, RPC error, and all-duplicate suggestions do not", func(t *testing.T) {
+		t.Parallel()
+		makeCfg := func(maxParallel, maxBudget int32) *spb.StudyConfig {
+			cfg := experimenttest.StudyConfig()
+			cfg.MaxParallelTrials, cfg.MaxTrialBudget = maxParallel, maxBudget
+			return cfg
+		}
+		tests := []struct {
+			name            string
+			cfg             *spb.StudyConfig
+			workUnits       []*spb.WorkUnit
+			suggestions     []study.TrialSuggestion
+			suggestErr      error
+			wantErr         bool
+			wantSuggests    int
+			wantBatch       int
+			wantCloseLaunch bool
+		}{
+			{name: "clean raw zero closes launching", cfg: makeCfg(3, 10), workUnits: []*spb.WorkUnit{makeTrialWU("t-1", spb.WorkUnitStatus_RUNNING)}, wantSuggests: 1, wantCloseLaunch: true},
+			{name: "no parallel capacity does not close launching", cfg: makeCfg(2, 10), workUnits: makeWorkUnitsWithStates(spb.WorkUnitStatus_RUNNING, spb.WorkUnitStatus_SCHEDULING)},
+			{name: "SuggestTrials Unavailable retries without closing", cfg: makeCfg(3, 10), suggestErr: status.Error(codes.Unavailable, "down"), wantErr: true, wantSuggests: 1},
+			{name: "SuggestTrials Internal retries without closing", cfg: makeCfg(3, 10), suggestErr: status.Error(codes.Internal, "err"), wantErr: true, wantSuggests: 1},
+			{name: "all-duplicate suggestions skip batch without closing", cfg: makeCfg(3, 10), workUnits: []*spb.WorkUnit{makeTrialWU("t-1", spb.WorkUnitStatus_RUNNING)}, suggestions: []study.TrialSuggestion{{TrialID: "t-1"}, {TrialID: ""}}, wantSuggests: 1},
+			{name: "batch reaching budget closes launching immediately", cfg: makeCfg(3, 3), workUnits: []*spb.WorkUnit{makeTrialWU("t-1", spb.WorkUnitStatus_COMPLETED)}, suggestions: []study.TrialSuggestion{{TrialID: "t-2"}, {TrialID: "t-3"}}, wantSuggests: 1, wantBatch: 1, wantCloseLaunch: true},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				reader := &fakeExperimentReader{exp: studyExperiment(spb.ExperimentStatus_ACTIVE, spb.ExperimentStatus_LAUNCHING, false, tc.cfg), workUnits: tc.workUnits}
+				engine := &fakeStudyEngine{suggestions: tc.suggestions, suggestErr: tc.suggestErr}
+				reconcile, _ := NewESSReconciler(reader, engine, redisclient.NewFakeClient())
+				delay, err := reconcile(context.Background(), 42)
+				if (err != nil) != tc.wantErr || delay != defaultReconcileTickDelay {
+					t.Fatalf("reconcile() = (%v, %v), wantErr=%v delay=%v", delay, err, tc.wantErr, defaultReconcileTickDelay)
+				}
+				wantClosed := 0
+				if tc.wantCloseLaunch {
+					wantClosed = 1
+				}
+				if len(engine.suggestCalls) != tc.wantSuggests || len(reader.batchReqs) != tc.wantBatch || len(reader.updateLaunchCalls) != wantClosed {
+					t.Fatalf("suggest=%d batch=%d close=%d, want %d/%d/%d", len(engine.suggestCalls), len(reader.batchReqs), len(reader.updateLaunchCalls), tc.wantSuggests, tc.wantBatch, wantClosed)
+				}
+			})
+		}
+	})
+
+	t.Run("paginated counts (>100 WUs through essclient.Client) sum accurately against persisted clamped max_trial_budget", func(t *testing.T) {
+		t.Parallel()
+		const existingCount = 125
+		wus := make([]*spb.WorkUnit, existingCount)
+		terminal := make(map[string]bool, existingCount)
+		for i := range existingCount {
+			st := spb.WorkUnitStatus_COMPLETED
+			if i == existingCount-1 {
+				st = spb.WorkUnitStatus_RUNNING
+			} else {
+				terminal[fmt.Sprintf("t-%d", i+1)] = true
+			}
+			wus[i] = makeTrialWU(fmt.Sprintf("t-%d", i+1), st)
+		}
+		cfg := experimenttest.StudyConfig()
+		cfg.MaxParallelTrials, cfg.MaxTrialBudget = 10, 127
+
+		essSrv := &paginatedESSServer{exp: studyExperiment(spb.ExperimentStatus_ACTIVE, spb.ExperimentStatus_LAUNCHING, false, cfg), workUnits: wus}
+		addr := startGRPCServer(t, func(s *grpc.Server) { spb.RegisterExperimentStateServiceServer(s, essSrv) })
+		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			t.Fatalf("grpc.NewClient() = %v", err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		client, err := essclient.NewWithClient(spb.NewExperimentStateServiceClient(conn))
+		if err != nil {
+			t.Fatalf("essclient.NewWithClient() = %v", err)
+		}
+
+		engine := &fakeStudyEngine{terminalTrialIDs: terminal, suggestions: []study.TrialSuggestion{{TrialID: "t-126"}, {TrialID: "t-127"}}}
+		reconcile, _ := NewESSReconciler(client, engine, redisclient.NewFakeClient())
+		if delay, err := reconcile(context.Background(), 42); err != nil || delay != defaultReconcileTickDelay {
+			t.Fatalf("reconcile() = (%v, %v), want (10s, nil)", delay, err)
+		}
+		if essSrv.listPageCalls != 2 || len(engine.suggestCalls) != 1 || engine.suggestCalls[0].count != 2 || engine.suggestCalls[0].clientID != "study-42-trial-125" {
+			t.Fatalf("pages=%d suggestCalls=%+v, want 2 pages and count=2 clientID=study-42-trial-125", essSrv.listPageCalls, engine.suggestCalls)
+		}
+		if len(essSrv.batchCreateReqs) != 1 || len(essSrv.batchCreateReqs[0].GetRequests()) != 2 || len(essSrv.updateLaunchReqs) != 1 || essSrv.updateLaunchReqs[0].GetLaunchState() != spb.ExperimentStatus_COMPLETED {
+			t.Fatalf("batch=%d updateLaunch=%+v, want 1 batch of 2 and single COMPLETED", len(essSrv.batchCreateReqs), essSrv.updateLaunchReqs)
+		}
+	})
+
+	t.Run("decision B1a: effectiveTrialBudget caps finite discrete GRID_SEARCH safely and leaves DOUBLE/large ranges at budget", func(t *testing.T) {
+		t.Parallel()
+		cat := func(vals ...string) *spb.ParameterSpec {
+			return &spb.ParameterSpec{ParameterId: "cat", ParameterValueSpec: &spb.ParameterSpec_CategoricalValueSpec{CategoricalValueSpec: &spb.CategoricalValueSpec{Values: vals}}}
+		}
+		disc := func(vals ...float64) *spb.ParameterSpec {
+			return &spb.ParameterSpec{ParameterId: "disc", ParameterValueSpec: &spb.ParameterSpec_DiscreteValueSpec{DiscreteValueSpec: &spb.DiscreteValueSpec{Values: vals}}}
+		}
+		intRange := func(minVal, maxVal int64) *spb.ParameterSpec {
+			return &spb.ParameterSpec{ParameterId: "intp", ParameterValueSpec: &spb.ParameterSpec_IntegerValueSpec{IntegerValueSpec: &spb.IntegerValueSpec{MinValue: minVal, MaxValue: maxVal}}}
+		}
+		dblRange := func(minVal, maxVal float64) *spb.ParameterSpec {
+			return &spb.ParameterSpec{ParameterId: "dblp", ParameterValueSpec: &spb.ParameterSpec_DoubleValueSpec{DoubleValueSpec: &spb.DoubleValueSpec{MinValue: minVal, MaxValue: maxVal}}}
+		}
+
+		tests := []struct {
+			name   string
+			alg    string
+			budget int32
+			params []*spb.ParameterSpec
+			want   int
+		}{
+			{name: "discrete finite grid smaller than budget", alg: "GRID_SEARCH", budget: 50, params: []*spb.ParameterSpec{cat("a", "b"), disc(0.1, 0.5), intRange(-1, 0)}, want: 8},
+			{name: "discrete finite grid equal to budget", alg: "GRID_SEARCH", budget: 6, params: []*spb.ParameterSpec{cat("a", "b"), intRange(1, 3)}, want: 6},
+			{name: "discrete finite grid larger than budget", alg: "GRID_SEARCH", budget: 5, params: []*spb.ParameterSpec{cat("a", "b", "c"), intRange(1, 3)}, want: 5},
+			{name: "fixed integer parameter has cardinality 1", alg: "GRID_SEARCH", budget: 10, params: []*spb.ParameterSpec{cat("a", "b", "c"), intRange(5, 5)}, want: 3},
+			{name: "GRID_SEARCH with DOUBLE uses max_trial_budget", alg: "GRID_SEARCH", budget: 50, params: []*spb.ParameterSpec{cat("a", "b"), dblRange(0, 1)}, want: 50},
+			{name: "overflow-safe full int64 range clamps to budget", alg: "GRID_SEARCH", budget: 100, params: []*spb.ParameterSpec{intRange(math.MinInt64, math.MaxInt64)}, want: 100},
+			{name: "overflow-safe multi-param product clamps to budget", alg: "GRID_SEARCH", budget: 1_000_000, params: []*spb.ParameterSpec{intRange(0, 1<<30), intRange(0, 1<<30)}, want: 1_000_000},
+			{name: "RANDOM_SEARCH ignores discrete grid size", alg: "RANDOM_SEARCH", budget: 50, params: []*spb.ParameterSpec{cat("a", "b"), intRange(0, 1)}, want: 50},
+			{name: "non-positive budget returns 0", alg: "GRID_SEARCH", budget: 0, params: []*spb.ParameterSpec{cat("a")}, want: 0},
+			{name: "nil parameter falls back to budget", alg: "GRID_SEARCH", budget: 20, params: []*spb.ParameterSpec{nil}, want: 20},
+			{name: "inverted integer range falls back to budget", alg: "GRID_SEARCH", budget: 20, params: []*spb.ParameterSpec{intRange(5, 1)}, want: 20},
+			{name: "empty parameters falls back to budget", alg: "GRID_SEARCH", budget: 20, want: 20},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if got := effectiveTrialBudget(&spb.StudyConfig{Algorithm: tc.alg, MaxTrialBudget: tc.budget, Parameters: tc.params}); got != tc.want {
+					t.Errorf("effectiveTrialBudget() = %d, want %d", got, tc.want)
+				}
+			})
+		}
+
+		// End-to-end reconciler check: 8-point finite discrete GRID_SEARCH with budget=50 and 5 existing WUs
+		// requests exact partial final batch of 3 and closes launching immediately upon creating 3 WUs.
+		gridCfg := experimenttest.StudyConfig()
+		gridCfg.Algorithm, gridCfg.MaxTrialBudget, gridCfg.MaxParallelTrials = "GRID_SEARCH", 50, 5
+		gridCfg.Parameters = []*spb.ParameterSpec{cat("a", "b"), disc(0.1, 0.5), intRange(0, 1)}
+		reader := &fakeExperimentReader{
+			exp:       studyExperiment(spb.ExperimentStatus_ACTIVE, spb.ExperimentStatus_LAUNCHING, false, gridCfg),
+			workUnits: makeWorkUnitsWithStates(spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_RUNNING),
+		}
+		engine := &fakeStudyEngine{
+			terminalTrialIDs: map[string]bool{"existing-1": true, "existing-2": true, "existing-3": true, "existing-4": true},
+			suggestions:      []study.TrialSuggestion{{TrialID: "t-6"}, {TrialID: "t-7"}, {TrialID: "t-8"}},
+		}
+		reconcile, _ := NewESSReconciler(reader, engine, redisclient.NewFakeClient())
+		if delay, err := reconcile(context.Background(), 42); err != nil || delay != defaultReconcileTickDelay {
+			t.Fatalf("reconcile(finite grid) = (%v, %v), want (10s, nil)", delay, err)
+		}
+		if len(engine.suggestCalls) != 1 || engine.suggestCalls[0].count != 3 || len(reader.updateLaunchCalls) != 1 || reader.updateLaunchCalls[0] != spb.ExperimentStatus_COMPLETED {
+			t.Fatalf("suggest=%+v updateLaunch=%+v, want count=3 and single COMPLETED", engine.suggestCalls, reader.updateLaunchCalls)
 		}
 	})
 }

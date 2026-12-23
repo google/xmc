@@ -42,11 +42,14 @@ const (
 	maxBatchCreateWorkUnits    = 500
 )
 
-// ExperimentReader fetches experiments and lists or creates work units in the Experiment State Server.
+// ExperimentReader fetches experiments, lists or creates work units, and updates study lifecycle
+// state in the Experiment State Server.
 type ExperimentReader interface {
 	GetExperiment(ctx context.Context, name string) (*spb.Experiment, error)
 	ListWorkUnits(ctx context.Context, experimentName string) ([]*spb.WorkUnit, error)
 	BatchCreateWorkUnits(ctx context.Context, req *spb.BatchCreateWorkUnitsRequest) (*spb.BatchCreateWorkUnitsResponse, error)
+	UpdateExperimentLaunchState(ctx context.Context, name string, launchState spb.ExperimentStatus_LaunchState) (*spb.Experiment, error)
+	CompleteStudyFinalization(ctx context.Context, name string) (*spb.Experiment, error)
 }
 
 // StudyReconcileScheduler schedules, postpones, and cancels delayed study reconcile ticks.
@@ -56,10 +59,17 @@ type StudyReconcileScheduler interface {
 	CancelDelayedMessage(ctx context.Context, dedupKey string) (cancelled bool, err error)
 }
 
+type studyReconciler struct {
+	reader    ExperimentReader
+	engine    study.StudyEngine
+	scheduler StudyReconcileScheduler
+}
+
 // NewESSReconciler returns a ReconcileFunc that re-reads each ticked experiment from ESS using
-// reader, gates reconciliation on experiment_type == STUDY and status.active_state == ACTIVE,
-// schedules the next periodic reconcile tick, registers active studies in engine, reports newly
-// terminal trial work units, and dispatches suggested trials.
+// reader, gates reconciliation on experiment_type == STUDY and active or pending-finalization
+// state, schedules the next periodic reconcile tick, registers studies in engine, reports newly
+// terminal trial work units, dispatches suggested trials up to effective budget, closes launching
+// on budget or search-space exhaustion, and durably finalizes inactive studies.
 func NewESSReconciler(reader ExperimentReader, engine study.StudyEngine, scheduler StudyReconcileScheduler) (ReconcileFunc, error) {
 	if reader == nil {
 		return nil, errors.New("experiment reader must not be nil")
@@ -70,75 +80,204 @@ func NewESSReconciler(reader ExperimentReader, engine study.StudyEngine, schedul
 	if scheduler == nil {
 		return nil, errors.New("study reconcile scheduler must not be nil")
 	}
-	return func(ctx context.Context, xid int64) (time.Duration, error) {
-		name := validator.ConstructExperimentName(xid)
-		exp, err := reader.GetExperiment(ctx, name)
-		if s, ok := status.FromError(err); ok && s.Code() == codes.NotFound {
-			logging.Info(ctx, "Skipping study reconcile tick: experiment not found")
-			return 0, nil
-		}
-		if err != nil {
-			return fallbackReconcileTickDelay, fmt.Errorf("get experiment %s: %w", name, err)
-		}
-		if exp == nil {
-			return fallbackReconcileTickDelay, fmt.Errorf("get experiment %s: received nil experiment", name)
-		}
-		if exp.GetExperimentType() != spb.Experiment_STUDY {
-			logging.Info(ctx, "Skipping study reconcile tick: experiment is not a STUDY",
-				"experiment_type", exp.GetExperimentType().String())
-			return 0, nil
-		}
-		if exp.GetStatus().GetActiveState() != spb.ExperimentStatus_ACTIVE {
-			logging.Info(ctx, "Skipping study reconcile tick: study is not active",
-				"active_state", exp.GetStatus().GetActiveState().String(),
-				"launch_state", exp.GetStatus().GetLaunchState().String())
-			return 0, nil
-		}
-		if err := scheduleReconcileTick(ctx, scheduler, name, xid, defaultReconcileTickDelay); err != nil {
-			return defaultReconcileTickDelay, err
-		}
-		studyName, err := engine.CreateStudy(ctx, xid, exp.GetStudyConfig())
-		if err != nil {
-			return defaultReconcileTickDelay, err
-		}
-		logging.Info(ctx, "Registered active study in Vizier",
-			"vizier_study", studyName,
-			"launch_state", exp.GetStatus().GetLaunchState().String(),
-			"max_trial_budget", exp.GetStudyConfig().GetMaxTrialBudget())
-		if err := dispatchTrials(ctx, reader, engine, name, studyName, xid, exp.GetStudyConfig()); err != nil {
-			return defaultReconcileTickDelay, err
-		}
-		return defaultReconcileTickDelay, nil
-	}, nil
+	r := &studyReconciler{reader: reader, engine: engine, scheduler: scheduler}
+	return r.reconcile, nil
 }
 
-func dispatchTrials(ctx context.Context, ess ExperimentReader, engine study.StudyEngine, name, studyName string, xid int64, cfg *spb.StudyConfig) error {
-	workUnits, err := ess.ListWorkUnits(ctx, name)
+func (r *studyReconciler) reconcile(ctx context.Context, xid int64) (time.Duration, error) {
+	name := validator.ConstructExperimentName(xid)
+	exp, err := r.reader.GetExperiment(ctx, name)
+	if s, ok := status.FromError(err); ok && s.Code() == codes.NotFound {
+		logging.Info(ctx, "Skipping study reconcile tick: experiment not found")
+		return 0, nil
+	}
 	if err != nil {
-		return err
+		return fallbackReconcileTickDelay, fmt.Errorf("get experiment %s: %w", name, err)
 	}
-	if err := reportTerminalTrials(ctx, engine, studyName, cfg, workUnits); err != nil {
-		return err
+	if exp == nil {
+		return fallbackReconcileTickDelay, fmt.Errorf("get experiment %s: received nil experiment", name)
 	}
+	if exp.GetExperimentType() != spb.Experiment_STUDY {
+		logging.Info(ctx, "Skipping study reconcile tick: experiment is not a STUDY",
+			"experiment_type", exp.GetExperimentType().String())
+		return 0, nil
+	}
+	st := exp.GetStatus()
+	isActive := st.GetActiveState() == spb.ExperimentStatus_ACTIVE
+	if !isActive && !st.GetStudyFinalizationPending() {
+		logging.Info(ctx, "Skipping study reconcile tick: study is not active",
+			"active_state", st.GetActiveState().String(),
+			"launch_state", st.GetLaunchState().String())
+		return 0, nil
+	}
+	if err := scheduleReconcileTick(ctx, r.scheduler, name, xid, defaultReconcileTickDelay); err != nil {
+		return defaultReconcileTickDelay, err
+	}
+	studyName, err := r.engine.CreateStudy(ctx, xid, exp.GetStudyConfig())
+	if err != nil {
+		return defaultReconcileTickDelay, err
+	}
+	if !isActive {
+		logging.Info(ctx, "Finalizing inactive study in Vizier",
+			"vizier_study", studyName,
+			"active_state", st.GetActiveState().String(),
+			"launch_state", st.GetLaunchState().String())
+		return r.finalize(ctx, name, studyName, xid, exp.GetStudyConfig())
+	}
+	logging.Info(ctx, "Registered active study in Vizier",
+		"vizier_study", studyName,
+		"launch_state", st.GetLaunchState().String(),
+		"max_trial_budget", exp.GetStudyConfig().GetMaxTrialBudget())
+	return r.reconcileActive(ctx, name, studyName, xid, st.GetLaunchState(), exp.GetStudyConfig())
+}
+
+func (r *studyReconciler) reconcileActive(
+	ctx context.Context,
+	name, studyName string,
+	xid int64,
+	launchState spb.ExperimentStatus_LaunchState,
+	cfg *spb.StudyConfig,
+) (time.Duration, error) {
+	workUnits, err := r.reader.ListWorkUnits(ctx, name)
+	if err != nil {
+		return defaultReconcileTickDelay, err
+	}
+	if err := reportTerminalTrials(ctx, r.engine, studyName, cfg, workUnits); err != nil {
+		return defaultReconcileTickDelay, err
+	}
+	if launchState != spb.ExperimentStatus_LAUNCHING {
+		return defaultReconcileTickDelay, nil
+	}
+	return r.dispatchTrials(ctx, name, studyName, xid, cfg, workUnits)
+}
+
+func (r *studyReconciler) dispatchTrials(
+	ctx context.Context,
+	name, studyName string,
+	xid int64,
+	cfg *spb.StudyConfig,
+	workUnits []*spb.WorkUnit,
+) (time.Duration, error) {
 	totalTrials, activeTrials, existingTrialIDs := summarizeWorkUnits(workUnits)
-	count := min(int(cfg.GetMaxParallelTrials())-activeTrials, int(cfg.GetMaxTrialBudget())-totalTrials, maxBatchCreateWorkUnits)
+	effectiveBudget := effectiveTrialBudget(cfg)
+	if totalTrials >= effectiveBudget {
+		return r.closeLaunch(ctx, name, studyName, xid, cfg)
+	}
+	count := min(int(cfg.GetMaxParallelTrials())-activeTrials, effectiveBudget-totalTrials, maxBatchCreateWorkUnits)
 	if count <= 0 {
-		return nil
+		return defaultReconcileTickDelay, nil
 	}
 	clientID := fmt.Sprintf("study-%d-trial-%d", xid, totalTrials)
-	suggestions, err := engine.SuggestTrials(ctx, studyName, int32(count), clientID)
+	suggestions, err := r.engine.SuggestTrials(ctx, studyName, int32(count), clientID)
 	if err != nil {
-		return err
+		return defaultReconcileTickDelay, err
+	}
+	if len(suggestions) == 0 {
+		return r.closeLaunch(ctx, name, studyName, xid, cfg)
 	}
 	reqs := buildBatchWorkUnitRequests(name, cfg.GetTrialTemplate(), suggestions, existingTrialIDs)
 	if len(reqs) == 0 {
-		return nil
+		return defaultReconcileTickDelay, nil
 	}
-	_, err = ess.BatchCreateWorkUnits(ctx, &spb.BatchCreateWorkUnitsRequest{
+	if _, err := r.reader.BatchCreateWorkUnits(ctx, &spb.BatchCreateWorkUnitsRequest{
 		Parent:   name,
 		Requests: reqs,
-	})
-	return err
+	}); err != nil {
+		return defaultReconcileTickDelay, err
+	}
+	if totalTrials+len(reqs) >= effectiveBudget {
+		return r.closeLaunch(ctx, name, studyName, xid, cfg)
+	}
+	return defaultReconcileTickDelay, nil
+}
+
+func (r *studyReconciler) closeLaunch(
+	ctx context.Context,
+	name, studyName string,
+	xid int64,
+	cfg *spb.StudyConfig,
+) (time.Duration, error) {
+	updatedExp, err := r.reader.UpdateExperimentLaunchState(ctx, name, spb.ExperimentStatus_COMPLETED)
+	if err != nil {
+		return defaultReconcileTickDelay, fmt.Errorf("update experiment launch state %s: %w", name, err)
+	}
+	if updatedExp == nil {
+		return defaultReconcileTickDelay, fmt.Errorf("update experiment launch state %s: received nil experiment", name)
+	}
+	if updatedExp.GetStatus().GetActiveState() != spb.ExperimentStatus_ACTIVE {
+		return r.finalize(ctx, name, studyName, xid, cfg)
+	}
+	return defaultReconcileTickDelay, nil
+}
+
+func (r *studyReconciler) finalize(
+	ctx context.Context,
+	name, studyName string,
+	xid int64,
+	cfg *spb.StudyConfig,
+) (time.Duration, error) {
+	workUnits, err := r.reader.ListWorkUnits(ctx, name)
+	if err != nil {
+		return defaultReconcileTickDelay, err
+	}
+	if err := reportTerminalTrials(ctx, r.engine, studyName, cfg, workUnits); err != nil {
+		return defaultReconcileTickDelay, err
+	}
+	if _, err := r.reader.CompleteStudyFinalization(ctx, name); err != nil {
+		return defaultReconcileTickDelay, fmt.Errorf("complete study finalization %s: %w", name, err)
+	}
+	cancelReconcileTick(ctx, r.scheduler, xid)
+	return 0, nil
+}
+
+func effectiveTrialBudget(cfg *spb.StudyConfig) int {
+	budget := int(cfg.GetMaxTrialBudget())
+	if budget <= 0 || cfg.GetAlgorithm() != "GRID_SEARCH" {
+		return max(budget, 0)
+	}
+	params := cfg.GetParameters()
+	if len(params) == 0 {
+		return budget
+	}
+	limit := uint64(budget)
+	gridSize := uint64(1)
+	for _, p := range params {
+		card, finite := finiteParamCardinality(p, limit)
+		if !finite || card >= limit || gridSize > limit/card {
+			return budget
+		}
+		gridSize *= card
+		if gridSize >= limit {
+			return budget
+		}
+	}
+	return int(gridSize)
+}
+
+func finiteParamCardinality(p *spb.ParameterSpec, limit uint64) (uint64, bool) {
+	if p == nil {
+		return 0, false
+	}
+	switch v := p.GetParameterValueSpec().(type) {
+	case *spb.ParameterSpec_CategoricalValueSpec:
+		n := uint64(len(v.CategoricalValueSpec.GetValues()))
+		return n, n > 0
+	case *spb.ParameterSpec_DiscreteValueSpec:
+		n := uint64(len(v.DiscreteValueSpec.GetValues()))
+		return n, n > 0
+	case *spb.ParameterSpec_IntegerValueSpec:
+		spec := v.IntegerValueSpec
+		if spec == nil || spec.GetMinValue() > spec.GetMaxValue() {
+			return 0, false
+		}
+		diff := uint64(spec.GetMaxValue()) - uint64(spec.GetMinValue())
+		if diff >= limit {
+			return limit, true
+		}
+		return diff + 1, true
+	default:
+		return 0, false
+	}
 }
 
 func reportTerminalTrials(ctx context.Context, engine study.StudyEngine, studyName string, cfg *spb.StudyConfig, workUnits []*spb.WorkUnit) error {

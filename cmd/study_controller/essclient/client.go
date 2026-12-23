@@ -48,6 +48,14 @@ func New(ctx context.Context, addr, audience string) (*Client, error) {
 	return newWithFactory(ctx, addr, audience, idtoken.NewTokenSource)
 }
 
+// NewWithClient constructs a Client backed by an existing ExperimentStateServiceClient.
+func NewWithClient(ess spb.ExperimentStateServiceClient) (*Client, error) {
+	if ess == nil {
+		return nil, errors.New("ess service client must not be nil")
+	}
+	return &Client{ess: ess}, nil
+}
+
 func newWithFactory(ctx context.Context, addr, audience string, factory tokenSourceFactory) (*Client, error) {
 	addr = strings.TrimSpace(addr)
 	if addr == "" {
@@ -142,6 +150,25 @@ func (c *Client) BatchCreateWorkUnits(ctx context.Context, req *spb.BatchCreateW
 		return nil, errors.New("batch create work units request must not be nil")
 	}
 	return c.ess.BatchCreateWorkUnits(ctx, req)
+}
+
+// UpdateExperimentLaunchState updates the launch state of experiment name ("experiments/{xid}") in ESS.
+func (c *Client) UpdateExperimentLaunchState(ctx context.Context, name string, launchState spb.ExperimentStatus_LaunchState) (*spb.Experiment, error) {
+	if c == nil || c.ess == nil {
+		return nil, errors.New("ess client is not initialized")
+	}
+	return c.ess.UpdateExperimentLaunchState(ctx, &spb.UpdateExperimentLaunchStateRequest{
+		Name:        name,
+		LaunchState: launchState,
+	})
+}
+
+// CompleteStudyFinalization clears study_finalization_pending for a finalized STUDY experiment in ESS.
+func (c *Client) CompleteStudyFinalization(ctx context.Context, name string) (*spb.Experiment, error) {
+	if c == nil || c.ess == nil {
+		return nil, errors.New("ess client is not initialized")
+	}
+	return c.ess.CompleteStudyFinalization(ctx, &spb.CompleteStudyFinalizationRequest{Name: name})
 }
 
 // Close closes the underlying gRPC connection.
