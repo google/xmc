@@ -140,22 +140,24 @@ func TestOSSVizier0124Integration(t *testing.T) {
 		t.Skip("skipping OSS Vizier 0.1.24 Docker integration test in short mode")
 	}
 	engine := startRealOSSVizier(t)
+	baseXID := time.Now().UnixNano()
 
 	t.Run("lifecycle CreateStudy, SuggestTrials, ListTerminalTrialIDs, CompleteTrial, and duplicate idempotency", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 
+		xid := baseXID + 1
 		cfg := experimenttest.StudyConfig()
-		studyName, err := engine.CreateStudy(ctx, 101, cfg)
+		studyName, err := engine.CreateStudy(ctx, xid, cfg)
 		if err != nil {
-			t.Fatalf("CreateStudy(101) error = %v", err)
+			t.Fatalf("CreateStudy(%d) error = %v", xid, err)
 		}
-		dupStudyName, err := engine.CreateStudy(ctx, 101, cfg)
+		dupStudyName, err := engine.CreateStudy(ctx, xid, cfg)
 		if err != nil || dupStudyName != studyName {
-			t.Fatalf("duplicate CreateStudy(101) = (%q, %v), want (%q, nil)", dupStudyName, err, studyName)
+			t.Fatalf("duplicate CreateStudy(%d) = (%q, %v), want (%q, nil)", xid, dupStudyName, err, studyName)
 		}
 
-		suggestions, err := engine.SuggestTrials(ctx, studyName, 3, "study-101-trial-0")
+		suggestions, err := engine.SuggestTrials(ctx, studyName, 3, fmt.Sprintf("study-%d-trial-0", xid))
 		if err != nil || len(suggestions) != 3 {
 			t.Fatalf("SuggestTrials() = (%d suggestions, %v), want 3", len(suggestions), err)
 		}
@@ -243,14 +245,15 @@ func TestOSSVizier0124Integration(t *testing.T) {
 		const gridCardinality = 4
 
 		// Bounded to grid cardinality (Decision B1a): batch of 3 + partial final batch of 1 -> exact 4 unique points.
-		boundedStudy, err := engine.CreateStudy(ctx, 201, gridCfg)
+		boundedXID, uncappedXID := baseXID+2, baseXID+3
+		boundedStudy, err := engine.CreateStudy(ctx, boundedXID, gridCfg)
 		if err != nil {
-			t.Fatalf("CreateStudy(201) error = %v", err)
+			t.Fatalf("CreateStudy(%d) error = %v", boundedXID, err)
 		}
 		seenPoints := make(map[string]bool, gridCardinality)
 		for dispatched := 0; dispatched < gridCardinality; {
 			batchSize := min(int(gridCfg.GetMaxParallelTrials()), gridCardinality-dispatched)
-			batch, suggestErr := engine.SuggestTrials(ctx, boundedStudy, int32(batchSize), fmt.Sprintf("study-201-trial-%d", dispatched))
+			batch, suggestErr := engine.SuggestTrials(ctx, boundedStudy, int32(batchSize), fmt.Sprintf("study-%d-trial-%d", boundedXID, dispatched))
 			if suggestErr != nil || len(batch) != batchSize {
 				t.Fatalf("SuggestTrials(count=%d) = (%d, %v), want %d", batchSize, len(batch), suggestErr, batchSize)
 			}
@@ -273,11 +276,11 @@ func TestOSSVizier0124Integration(t *testing.T) {
 		}
 
 		// Uncapped request exceeding grid cardinality confirms real google-vizier==0.1.24 wrap-around.
-		uncappedStudy, err := engine.CreateStudy(ctx, 202, gridCfg)
+		uncappedStudy, err := engine.CreateStudy(ctx, uncappedXID, gridCfg)
 		if err != nil {
-			t.Fatalf("CreateStudy(202) error = %v", err)
+			t.Fatalf("CreateStudy(%d) error = %v", uncappedXID, err)
 		}
-		uncapped, err := engine.SuggestTrials(ctx, uncappedStudy, 6, "study-202-trial-0")
+		uncapped, err := engine.SuggestTrials(ctx, uncappedStudy, 6, fmt.Sprintf("study-%d-trial-0", uncappedXID))
 		if err != nil || len(uncapped) != 6 {
 			t.Fatalf("uncapped SuggestTrials(6) = (%d, %v), want 6", len(uncapped), err)
 		}

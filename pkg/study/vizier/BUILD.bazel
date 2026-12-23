@@ -84,7 +84,10 @@ go_test(
     srcs = ["integration_test.go"],
     data = ["//test/e2e/testdata/vizier:fixture_files"],
     embed = [":vizier"],
-    tags = ["local"],
+    tags = [
+        "integration",
+        "local",
+    ],
     deps = [
         "//api/protos/experiment",
         "//internal/experiment/experimenttest",
