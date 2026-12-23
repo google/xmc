@@ -960,7 +960,7 @@ func TestStable2026bExperimentalBlueprints(t *testing.T) {
 			want: linter.ComponentManifest{APIVersion: "xmc.dev/v1alpha1", Kind: "Component", Metadata: metadata("hpo", map[string]string{"xmc.dev/component-type": "custom-1p-component"}),
 				Spec: linter.ComponentManifestSpec{Enabled: boolPtr(false), ComponentType: "COMPONENT_TYPE_CUSTOM_1P_COMPONENT", ComponentClass: "hyperparameter-optimization",
 					Version: "0.1.0", ChartVersion: "0.1.0", Stability: "EXPERIMENTAL", DeletionProtection: true, DeletionPolicy: "Delete",
-					Parameters:   map[string]string{"maxTrialBudget": "1000"},
+					Parameters:   map[string]string{"maxTrialBudget": "1000", "maxParallelTrials": "100"},
 					Dependencies: []linter.ComponentDependencyRef{{Name: "vizier"}, {Name: "clickhouse"}}}},
 		},
 	}

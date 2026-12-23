@@ -197,10 +197,11 @@ func TestCreateExperiment_SaveStatusMessageHistoryError(t *testing.T) {
 	}
 }
 
-// studyRequest returns a study whose max_trial_budget is budget.
-func studyRequest(budget int32) *essmsgpb.Experiment {
+// studyRequest returns a study whose max_trial_budget is budget and max_parallel_trials is parallel.
+func studyRequest(budget, parallel int32) *essmsgpb.Experiment {
 	cfg := experimenttest.StudyConfig()
 	cfg.MaxTrialBudget = budget
+	cfg.MaxParallelTrials = parallel
 	return &essmsgpb.Experiment{
 		Name:           "experiments/321",
 		ExperimentType: essmsgpb.Experiment_STUDY,
@@ -209,31 +210,134 @@ func studyRequest(budget int32) *essmsgpb.Experiment {
 	}
 }
 
-// catalogWithTrialBudget returns a ready hpo catalog whose hpo maxTrialBudget parameter is limit.
-func catalogWithTrialBudget(limit string) *storage.MockComponentRepository {
-	return &storage.MockComponentRepository{Records: experimenttest.HPOCatalog(map[string]string{"maxTrialBudget": limit})}
+// catalogWithStudyLimits returns a ready hpo catalog with the given hpo parameters.
+func catalogWithStudyLimits(params map[string]string) *storage.MockComponentRepository {
+	return &storage.MockComponentRepository{Records: experimenttest.HPOCatalog(params)}
 }
 
-func TestCreateExperiment_ClampsStudyTrialBudget(t *testing.T) {
+func TestCreateExperiment_ClampsStudyLimits(t *testing.T) {
 	tests := []struct {
-		name        string
-		limit       string
-		budget      int32
-		wantBudget  int32
-		wantWarning string
+		name         string
+		params       map[string]string
+		budget       int32
+		parallel     int32
+		wantBudget   int32
+		wantParallel int32
+		wantWarning  string
 	}{
-		{name: "above limit", limit: "5", budget: 10, wantBudget: 5, wantWarning: "max_trial_budget 10 exceeds the hpo component limit; clamped to 5"},
-		{name: "at limit", limit: "10", budget: 10, wantBudget: 10},
-		{name: "malformed limit falls back to the default", limit: "lots", budget: 2000, wantBudget: 1000,
-			wantWarning: "max_trial_budget 2000 exceeds the hpo component limit; clamped to 1000"},
+		{
+			name:         "budget above limit",
+			params:       map[string]string{"maxTrialBudget": "5", "maxParallelTrials": "10"},
+			budget:       10,
+			parallel:     2,
+			wantBudget:   5,
+			wantParallel: 2,
+			wantWarning:  "max_trial_budget 10 exceeds the hpo component limit; clamped to 5",
+		},
+		{
+			name:         "parallel trials above limit",
+			params:       map[string]string{"maxTrialBudget": "100", "maxParallelTrials": "4"},
+			budget:       10,
+			parallel:     8,
+			wantBudget:   10,
+			wantParallel: 4,
+			wantWarning:  "max_parallel_trials 8 exceeds the hpo component limit; clamped to 4",
+		},
+		{
+			name:         "at limits",
+			params:       map[string]string{"maxTrialBudget": "10", "maxParallelTrials": "4"},
+			budget:       10,
+			parallel:     4,
+			wantBudget:   10,
+			wantParallel: 4,
+		},
+		{
+			name:         "below limits",
+			params:       map[string]string{"maxTrialBudget": "10", "maxParallelTrials": "4"},
+			budget:       5,
+			parallel:     2,
+			wantBudget:   5,
+			wantParallel: 2,
+		},
+		{
+			name:         "simultaneous budget and parallel clamps",
+			params:       map[string]string{"maxTrialBudget": "5", "maxParallelTrials": "3"},
+			budget:       10,
+			parallel:     8,
+			wantBudget:   5,
+			wantParallel: 3,
+			wantWarning:  "max_trial_budget 10 exceeds the hpo component limit; clamped to 5; max_parallel_trials 8 exceeds the hpo component limit; clamped to 3",
+		},
+		{
+			name:         "max_parallel_trials greater than max_trial_budget remains accepted",
+			params:       map[string]string{"maxTrialBudget": "10", "maxParallelTrials": "50"},
+			budget:       4,
+			parallel:     12,
+			wantBudget:   4,
+			wantParallel: 12,
+		},
+		{
+			name:         "malformed budget limit falls back to 1000",
+			params:       map[string]string{"maxTrialBudget": "lots", "maxParallelTrials": "100"},
+			budget:       2000,
+			parallel:     50,
+			wantBudget:   1000,
+			wantParallel: 50,
+			wantWarning:  "max_trial_budget 2000 exceeds the hpo component limit; clamped to 1000",
+		},
+		{
+			name:         "absent parallel limit falls back to 100",
+			params:       map[string]string{"maxTrialBudget": "1000"},
+			budget:       200,
+			parallel:     150,
+			wantBudget:   200,
+			wantParallel: 100,
+			wantWarning:  "max_parallel_trials 150 exceeds the hpo component limit; clamped to 100",
+		},
+		{
+			name:         "empty parallel limit falls back to 100",
+			params:       map[string]string{"maxTrialBudget": "1000", "maxParallelTrials": ""},
+			budget:       200,
+			parallel:     150,
+			wantBudget:   200,
+			wantParallel: 100,
+			wantWarning:  "max_parallel_trials 150 exceeds the hpo component limit; clamped to 100",
+		},
+		{
+			name:         "zero parallel limit falls back to 100",
+			params:       map[string]string{"maxTrialBudget": "1000", "maxParallelTrials": "0"},
+			budget:       200,
+			parallel:     150,
+			wantBudget:   200,
+			wantParallel: 100,
+			wantWarning:  "max_parallel_trials 150 exceeds the hpo component limit; clamped to 100",
+		},
+		{
+			name:         "negative parallel limit falls back to 100",
+			params:       map[string]string{"maxTrialBudget": "1000", "maxParallelTrials": "-5"},
+			budget:       200,
+			parallel:     150,
+			wantBudget:   200,
+			wantParallel: 100,
+			wantWarning:  "max_parallel_trials 150 exceeds the hpo component limit; clamped to 100",
+		},
+		{
+			name:         "malformed parallel limit falls back to 100",
+			params:       map[string]string{"maxTrialBudget": "1000", "maxParallelTrials": "abc"},
+			budget:       200,
+			parallel:     150,
+			wantBudget:   200,
+			wantParallel: 100,
+			wantWarning:  "max_parallel_trials 150 exceeds the hpo component limit; clamped to 100",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			history := &storage.MockStatusMessageTxRepository{}
-			catalog := catalogWithTrialBudget(tc.limit)
+			catalog := catalogWithStudyLimits(tc.params)
 			st := &storage.MockStorage{ComponentRepository: catalog, StatusMessageTxRepository: history}
 
-			got, err := experiment.CreateExperiment(context.Background(), st, studyRequest(tc.budget))
+			got, err := experiment.CreateExperiment(context.Background(), st, studyRequest(tc.budget, tc.parallel))
 			if err != nil {
 				t.Fatalf("CreateExperiment() failed: %v", err)
 			}
@@ -241,6 +345,9 @@ func TestCreateExperiment_ClampsStudyTrialBudget(t *testing.T) {
 			for desc, exp := range map[string]*essmsgpb.Experiment{"returned": got, "inserted": st.Experiment} {
 				if budget := exp.GetStudyConfig().GetMaxTrialBudget(); budget != tc.wantBudget {
 					t.Errorf("%s max_trial_budget = %d, want %d", desc, budget, tc.wantBudget)
+				}
+				if parallel := exp.GetStudyConfig().GetMaxParallelTrials(); parallel != tc.wantParallel {
+					t.Errorf("%s max_parallel_trials = %d, want %d", desc, parallel, tc.wantParallel)
 				}
 				if text := exp.GetStatus().GetStructuredStatusMessage().GetUserFacingText(); text != tc.wantWarning {
 					t.Errorf("%s status message = %q, want %q", desc, text, tc.wantWarning)
@@ -286,9 +393,12 @@ func (r *retryingRunner) RunInSerializableTransaction(ctx context.Context, fn fu
 func TestCreateExperiment_RetriedTransactionClampsFromTheRequest(t *testing.T) {
 	runner := &retryingRunner{
 		MockStorage: &storage.MockStorage{},
-		catalogs:    []*storage.MockComponentRepository{catalogWithTrialBudget("5"), catalogWithTrialBudget("8")},
+		catalogs: []*storage.MockComponentRepository{
+			catalogWithStudyLimits(map[string]string{"maxTrialBudget": "5", "maxParallelTrials": "3"}),
+			catalogWithStudyLimits(map[string]string{"maxTrialBudget": "8", "maxParallelTrials": "4"}),
+		},
 	}
-	req := studyRequest(10)
+	req := studyRequest(10, 6)
 	req.Status.StructuredStatusMessage = &essmsgpb.StructuredMessage{Severity: essmsgpb.StructuredMessage_INFO, UserFacingText: "launched"}
 
 	got, err := experiment.CreateExperiment(context.Background(), runner, req)
@@ -299,16 +409,22 @@ func TestCreateExperiment_RetriedTransactionClampsFromTheRequest(t *testing.T) {
 	if budget := got.GetStudyConfig().GetMaxTrialBudget(); budget != 8 {
 		t.Errorf("max_trial_budget = %d, want 8 from the last attempt", budget)
 	}
+	if parallel := got.GetStudyConfig().GetMaxParallelTrials(); parallel != 4 {
+		t.Errorf("max_parallel_trials = %d, want 4 from the last attempt", parallel)
+	}
 	msg := got.GetStatus().GetStructuredStatusMessage()
-	want := "launched; max_trial_budget 10 exceeds the hpo component limit; clamped to 8"
+	want := "launched; max_trial_budget 10 exceeds the hpo component limit; clamped to 8; max_parallel_trials 6 exceeds the hpo component limit; clamped to 4"
 	if msg.GetUserFacingText() != want || msg.GetSeverity() != essmsgpb.StructuredMessage_WARNING {
 		t.Errorf("status message = %v, want WARNING %q", msg, want)
 	}
 }
 
 func TestCreateExperiment_FailedTransactionRestoresStatusAndStudyConfig(t *testing.T) {
-	st := &storage.MockStorage{ComponentRepository: catalogWithTrialBudget("5"), InsertExperimentErr: grpcerr.ErrAborted}
-	req := studyRequest(10)
+	st := &storage.MockStorage{
+		ComponentRepository: catalogWithStudyLimits(map[string]string{"maxTrialBudget": "5", "maxParallelTrials": "3"}),
+		InsertExperimentErr: grpcerr.ErrAborted,
+	}
+	req := studyRequest(10, 6)
 	wantStatus, wantStudyConfig := proto.Clone(req.GetStatus()), proto.Clone(req.GetStudyConfig())
 
 	if _, err := experiment.CreateExperiment(context.Background(), st, req); !errors.Is(err, grpcerr.ErrAborted) {

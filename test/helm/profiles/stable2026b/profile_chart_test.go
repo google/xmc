@@ -96,6 +96,8 @@ func TestStable2026b_OverridesMatchStandalone(t *testing.T) {
 			"deletionProtection": false, "deletionPolicy": "Orphan", "acknowledgeExperimental": true, "dependencies": []any{"vizier"}}},
 		{name: "hpo maxTrialBudget override", component: "hpo", overrides: map[string]any{"enabled": true, "acknowledgeExperimental": true,
 			"parameters": map[string]any{"maxTrialBudget": "250"}}},
+		{name: "hpo maxParallelTrials override", component: "hpo", overrides: map[string]any{"enabled": true, "acknowledgeExperimental": true,
+			"parameters": map[string]any{"maxParallelTrials": "25"}}},
 		{name: "hpo studyControllerServiceAccount override", component: "hpo", overrides: map[string]any{"enabled": true, "acknowledgeExperimental": true,
 			"parameters": map[string]any{"studyControllerServiceAccount": "xmc-study-controller@my-project.iam.gserviceaccount.com"}}},
 	}
@@ -123,7 +125,7 @@ func TestStable2026b_ExperimentalComponentDefaults(t *testing.T) {
 		{name: "vizier omits acknowledgeExperimental", component: "vizier", field: "acknowledgeExperimental", want: nil},
 		{name: "hpo renders catalog EXPERIMENTAL stability", component: "hpo", field: "stability", want: "EXPERIMENTAL"},
 		{name: "hpo omits acknowledgeExperimental", component: "hpo", field: "acknowledgeExperimental", want: nil},
-		{name: "hpo renders default maxTrialBudget", component: "hpo", field: "parameters", want: map[string]any{"maxTrialBudget": "1000"}},
+		{name: "hpo renders default limit parameters", component: "hpo", field: "parameters", want: map[string]any{"maxTrialBudget": "1000", "maxParallelTrials": "100"}},
 		{name: "global imageTag reaches hpo", component: "hpo", field: "imageTag", want: "v2"},
 	}
 	for _, tt := range tests {
@@ -169,8 +171,8 @@ func vizierParameters(params map[string]any) map[string]any {
 	return profilecontract.ComponentOverrides("vizier", map[string]any{"enabled": true, "acknowledgeExperimental": true, "parameters": params})
 }
 
-func hpoMaxTrialBudget(value any) map[string]any {
-	return profilecontract.ComponentOverrides("hpo", map[string]any{"parameters": map[string]any{"maxTrialBudget": value}})
+func hpoParam(name string, value any) map[string]any {
+	return profilecontract.ComponentOverrides("hpo", map[string]any{"parameters": map[string]any{name: value}})
 }
 
 func TestStable2026b_RejectsInvalidValues(t *testing.T) {
@@ -189,12 +191,18 @@ func TestStable2026b_RejectsInvalidValues(t *testing.T) {
 		{name: "unknown parameter on hpo", overrides: profilecontract.ComponentOverrides("hpo", map[string]any{"parameters": map[string]any{"unknownParam": "foo"}}), wantErr: "unknownParam"},
 		{name: "stability override on vizier", overrides: profilecontract.ComponentOverrides("vizier", map[string]any{"stability": "STABLE"}), wantErr: "stability"},
 		{name: "stability override on hpo", overrides: profilecontract.ComponentOverrides("hpo", map[string]any{"stability": "STABLE"}), wantErr: "stability"},
-		{name: "boolean maxTrialBudget on hpo", overrides: hpoMaxTrialBudget(true), wantErr: "maxTrialBudget"},
-		{name: "zero maxTrialBudget on hpo", overrides: hpoMaxTrialBudget(0), wantErr: "maxTrialBudget"},
-		{name: "negative maxTrialBudget on hpo", overrides: hpoMaxTrialBudget(-1), wantErr: "maxTrialBudget"},
-		{name: "exponent maxTrialBudget on hpo", overrides: hpoMaxTrialBudget("1e6"), wantErr: "maxTrialBudget"},
-		{name: "ten-digit string maxTrialBudget on hpo", overrides: hpoMaxTrialBudget("2147483648"), wantErr: "maxTrialBudget"},
-		{name: "int32 overflow maxTrialBudget on hpo", overrides: hpoMaxTrialBudget(2147483648), wantErr: "maxTrialBudget"},
+		{name: "boolean maxTrialBudget on hpo", overrides: hpoParam("maxTrialBudget", true), wantErr: "maxTrialBudget"},
+		{name: "zero maxTrialBudget on hpo", overrides: hpoParam("maxTrialBudget", 0), wantErr: "maxTrialBudget"},
+		{name: "negative maxTrialBudget on hpo", overrides: hpoParam("maxTrialBudget", -1), wantErr: "maxTrialBudget"},
+		{name: "exponent maxTrialBudget on hpo", overrides: hpoParam("maxTrialBudget", "1e6"), wantErr: "maxTrialBudget"},
+		{name: "ten-digit string maxTrialBudget on hpo", overrides: hpoParam("maxTrialBudget", "2147483648"), wantErr: "maxTrialBudget"},
+		{name: "int32 overflow maxTrialBudget on hpo", overrides: hpoParam("maxTrialBudget", 2147483648), wantErr: "maxTrialBudget"},
+		{name: "boolean maxParallelTrials on hpo", overrides: hpoParam("maxParallelTrials", true), wantErr: "maxParallelTrials"},
+		{name: "zero maxParallelTrials on hpo", overrides: hpoParam("maxParallelTrials", 0), wantErr: "maxParallelTrials"},
+		{name: "negative maxParallelTrials on hpo", overrides: hpoParam("maxParallelTrials", -1), wantErr: "maxParallelTrials"},
+		{name: "exponent maxParallelTrials on hpo", overrides: hpoParam("maxParallelTrials", "1e6"), wantErr: "maxParallelTrials"},
+		{name: "ten-digit string maxParallelTrials on hpo", overrides: hpoParam("maxParallelTrials", "2147483648"), wantErr: "maxParallelTrials"},
+		{name: "int32 overflow maxParallelTrials on hpo", overrides: hpoParam("maxParallelTrials", 2147483648), wantErr: "maxParallelTrials"},
 		{name: "non-email studyControllerServiceAccount on hpo", overrides: profilecontract.ComponentOverrides("hpo", map[string]any{"parameters": map[string]any{"studyControllerServiceAccount": "xmc-study-controller"}}), wantErr: "studyControllerServiceAccount"},
 		{name: "display-name studyControllerServiceAccount on hpo", overrides: profilecontract.ComponentOverrides("hpo", map[string]any{"parameters": map[string]any{"studyControllerServiceAccount": "SC <sc@p.iam.gserviceaccount.com>"}}), wantErr: "studyControllerServiceAccount"},
 	}

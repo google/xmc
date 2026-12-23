@@ -464,25 +464,88 @@ func TestCreateExperiment_RejectsStudyConfigOnNonStudy(t *testing.T) {
 	}
 }
 
-func TestCreateExperiment_StudyTrialBudgetLimit(t *testing.T) {
+func TestCreateExperiment_StudyLimits(t *testing.T) {
 	ctx := context.Background()
 	const launchText = "Experiment is being launched."
 	tests := []struct {
 		name         string
 		parameters   map[string]string // hpo component parameters.
 		budget       int32
+		parallel     int32
 		wantBudget   int32
+		wantParallel int32
 		wantText     string
 		wantSeverity msgpb.StructuredMessage_Severity
 	}{
-		{name: "above limit is clamped", parameters: map[string]string{"maxTrialBudget": "5"}, budget: 10, wantBudget: 5,
-			wantText: launchText + "; max_trial_budget 10 exceeds the hpo component limit; clamped to 5", wantSeverity: msgpb.StructuredMessage_WARNING},
-		{name: "within limit is kept", parameters: map[string]string{"maxTrialBudget": "10"}, budget: 10, wantBudget: 10,
-			wantText: launchText, wantSeverity: msgpb.StructuredMessage_DEBUG},
-		{name: "missing limit falls back to the default", budget: 1000, wantBudget: 1000,
-			wantText: launchText, wantSeverity: msgpb.StructuredMessage_DEBUG},
-		{name: "malformed limit falls back to the default", parameters: map[string]string{"maxTrialBudget": "many"}, budget: 2000, wantBudget: 1000,
-			wantText: launchText + "; max_trial_budget 2000 exceeds the hpo component limit; clamped to 1000", wantSeverity: msgpb.StructuredMessage_WARNING},
+		{
+			name:         "budget above limit is clamped",
+			parameters:   map[string]string{"maxTrialBudget": "5", "maxParallelTrials": "10"},
+			budget:       10,
+			parallel:     2,
+			wantBudget:   5,
+			wantParallel: 2,
+			wantText:     launchText + "; max_trial_budget 10 exceeds the hpo component limit; clamped to 5",
+			wantSeverity: msgpb.StructuredMessage_WARNING,
+		},
+		{
+			name:         "parallel trials above limit is clamped",
+			parameters:   map[string]string{"maxTrialBudget": "100", "maxParallelTrials": "4"},
+			budget:       10,
+			parallel:     8,
+			wantBudget:   10,
+			wantParallel: 4,
+			wantText:     launchText + "; max_parallel_trials 8 exceeds the hpo component limit; clamped to 4",
+			wantSeverity: msgpb.StructuredMessage_WARNING,
+		},
+		{
+			name:         "both above limit are clamped",
+			parameters:   map[string]string{"maxTrialBudget": "5", "maxParallelTrials": "3"},
+			budget:       10,
+			parallel:     6,
+			wantBudget:   5,
+			wantParallel: 3,
+			wantText:     launchText + "; max_trial_budget 10 exceeds the hpo component limit; clamped to 5; max_parallel_trials 6 exceeds the hpo component limit; clamped to 3",
+			wantSeverity: msgpb.StructuredMessage_WARNING,
+		},
+		{
+			name:         "within limits is kept",
+			parameters:   map[string]string{"maxTrialBudget": "10", "maxParallelTrials": "4"},
+			budget:       10,
+			parallel:     4,
+			wantBudget:   10,
+			wantParallel: 4,
+			wantText:     launchText,
+			wantSeverity: msgpb.StructuredMessage_DEBUG,
+		},
+		{
+			name:         "max_parallel_trials exceeding max_trial_budget is accepted",
+			parameters:   map[string]string{"maxTrialBudget": "10", "maxParallelTrials": "50"},
+			budget:       4,
+			parallel:     12,
+			wantBudget:   4,
+			wantParallel: 12,
+			wantText:     launchText,
+			wantSeverity: msgpb.StructuredMessage_DEBUG,
+		},
+		{
+			name:         "missing limits fall back to defaults",
+			budget:       1000,
+			parallel:     100,
+			wantBudget:   1000,
+			wantParallel: 100,
+			wantText:     launchText,
+			wantSeverity: msgpb.StructuredMessage_DEBUG,
+		},
+		{
+			name:         "malformed limits fall back to defaults",
+			parameters:   map[string]string{"maxTrialBudget": "many", "maxParallelTrials": "abc"},
+			budget:       2000,
+			parallel:     150,
+			wantBudget:   1000,
+			wantParallel: 100,
+			wantText:     launchText + "; max_trial_budget 2000 exceeds the hpo component limit; clamped to 1000; max_parallel_trials 150 exceeds the hpo component limit; clamped to 100",
+			wantSeverity: msgpb.StructuredMessage_WARNING,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -492,7 +555,10 @@ func TestCreateExperiment_StudyTrialBudgetLimit(t *testing.T) {
 				withXidClient(&mockXidClient{createXidEntryResp: &xidmsgpb.XidEntry{Name: proto.String("xids/123")}}),
 				withStorage(st),
 			)
-			cfg := prototest.Modify(experimenttest.StudyConfig(), func(cfg *msgpb.StudyConfig) { cfg.MaxTrialBudget = tc.budget })
+			cfg := prototest.Modify(experimenttest.StudyConfig(), func(cfg *msgpb.StudyConfig) {
+				cfg.MaxTrialBudget = tc.budget
+				cfg.MaxParallelTrials = tc.parallel
+			})
 			req := &msgpb.CreateExperimentRequest{Experiment: &msgpb.Experiment{
 				Title: "study", ExperimentType: msgpb.Experiment_STUDY, TypeConfig: &msgpb.Experiment_StudyConfig{StudyConfig: cfg},
 			}}
@@ -505,6 +571,9 @@ func TestCreateExperiment_StudyTrialBudgetLimit(t *testing.T) {
 			for desc, exp := range map[string]*msgpb.Experiment{"returned": got, "persisted": st.Experiment} {
 				if budget := exp.GetStudyConfig().GetMaxTrialBudget(); budget != tc.wantBudget {
 					t.Errorf("%s max_trial_budget = %d, want %d", desc, budget, tc.wantBudget)
+				}
+				if parallel := exp.GetStudyConfig().GetMaxParallelTrials(); parallel != tc.wantParallel {
+					t.Errorf("%s max_parallel_trials = %d, want %d", desc, parallel, tc.wantParallel)
 				}
 				// A clamp warning is merged into the initial launch message, which it raises to WARNING.
 				msg := exp.GetStatus().GetStructuredStatusMessage()
