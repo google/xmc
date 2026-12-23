@@ -26,7 +26,10 @@ import (
 
 func TestDelayedPublisher_ValidationAndClientGuards(t *testing.T) {
 	ctx := context.Background()
-	scripterClient := NewClient(Config{Addr: "127.0.0.1:0"})
+	scripterClient, err := NewClient(Config{Addr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatalf("NewClient() error = %v", err)
+	}
 	defer scripterClient.Close()
 	pub := NewDelayedPublisherWithClient(scripterClient, "test-stream")
 

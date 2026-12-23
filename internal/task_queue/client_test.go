@@ -99,6 +99,9 @@ func TestNewClient(t *testing.T) {
 	if c2.actuatorAudience != actuatorURL {
 		t.Errorf("New().actuatorAudience got %q, want %q", c2.actuatorAudience, actuatorURL)
 	}
+	if _, err := New(t.Context(), projectID, invokerSA, actuatorURL, audience, keyFunc, DefaultSignatureTTLSeconds, "rediss://u:p@redis:6380"); err == nil {
+		t.Error("New() with URL redisAddr = nil error, want error")
+	}
 }
 
 func TestEnqueueWorkUnitTask(t *testing.T) {

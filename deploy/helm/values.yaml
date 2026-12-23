@@ -158,6 +158,33 @@ reconciler:
     interval: 60s
 redisAddr: "YOUR_REDIS_IP:6379"
 redisPassword: "YOUR_REDIS_PASSWORD"
+# Redis Secret and TLS settings for core umbrella workloads (ess, actuator, health-service).
+redis:
+  # Name of a pre-existing Kubernetes Secret in the release namespace holding Redis credentials.
+  # When non-empty, the chart skips rendering ess/redis.yaml (Secret/redis-secret) and references
+  # this Secret instead. Mutually exclusive with a non-empty, non-placeholder redisPassword.
+  existingSecret: ""
+  # Key inside existingSecret holding the Redis password (must be non-empty when existingSecret is set).
+  existingSecretPasswordKey: "redis-password"
+  # Optional key inside existingSecret holding the Redis 6+ ACL username (REDIS_USERNAME).
+  # Requires existingSecret and is mutually exclusive with redis.username.
+  existingSecretUsernameKey: ""
+  # Optional Redis 6+ ACL username (REDIS_USERNAME) set directly when not sourced from existingSecret.
+  # Mutually exclusive with redis.existingSecretUsernameKey.
+  username: ""
+  tls:
+    # Enable TLS 1.2+ for Redis connections (REDIS_TLS_ENABLED="true").
+    enabled: false
+    # Name of an existing ConfigMap in the release namespace containing a PEM CA certificate
+    # bundle for Redis TLS verification (mounted read-only at /etc/redis-ca/ca.crt and exposed
+    # via REDIS_TLS_CA_CERT_FILE). Empty (default) uses the image's system root CAs.
+    # Requires redis.tls.enabled: true and must exist before helm upgrade.
+    caCertConfigMap: ""
+    # Key inside caCertConfigMap holding the PEM CA certificate bundle.
+    caCertKey: "ca.crt"
+    # Optional TLS ServerName (SNI / certificate hostname) override (REDIS_TLS_SERVER_NAME),
+    # useful for IP-addressed TLS endpoints such as Memorystore. Requires redis.tls.enabled: true.
+    serverName: ""
 gcpServiceAccount: "YOUR_GCP_SERVICE_ACCOUNT_EMAIL"
 managedXprofGcsBucket: ""
 

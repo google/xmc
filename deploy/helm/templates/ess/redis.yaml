@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+{{- include "xmanager-cloud.validateRedisConfig" . }}
+{{- if eq (include "xmanager-cloud.redisExistingSecret" .) "" }}
 apiVersion: v1
 kind: Secret
 metadata:
@@ -20,3 +22,4 @@ metadata:
 type: Opaque
 stringData:
   redis-password: {{ .Values.redisPassword | default "default-redis-password-12345" | quote }}
+{{- end }}

@@ -95,7 +95,11 @@ func listenAndServe(ctx context.Context, cfg config.Config) error {
 			logging.Warn(ctx, "Failed to close ESS client", "error", closeErr)
 		}
 	}()
-	consumerClient := worker.NewRedisConsumer(cfg.RedisAddr)
+	consumerClient, err := worker.NewRedisConsumer(cfg.RedisAddr)
+	if err != nil {
+		_ = lis.Close()
+		return fmt.Errorf("failed to create Redis consumer: %w", err)
+	}
 	scheduler := redisclient.NewDelayedPublisherWithClient(consumerClient.Client, constants.RedisStudyReconcileStream)
 	newReconciler := func(vc *vizier.Client) (worker.ReconcileFunc, error) {
 		engine, err := vizier.NewEngine(vc)

@@ -60,19 +60,30 @@ type testCase struct {
 	expectedDlqLen    int64
 }
 
+func initValidatorClients(redisConfig redisclient.Config) (*redisclient.ConsumerClient, *redisclient.PublisherClient, error) {
+	consumer, err := redisclient.NewConsumer(redisConfig, streamName, groupName, dlqStreamName, maxFailedAttempts, processTimeout, abandonedMessageTimeout, readBatchSize)
+	if err != nil {
+		return nil, nil, fmt.Errorf("create Redis consumer: %w", err)
+	}
+	consumer.SetTaskHandler(func(ctx context.Context, workerID string, data string) redisclient.TaskResult {
+		return redisclient.TaskResult{WasRunSuccessful: true, ShouldBeRetried: false, Error: nil}
+	})
+	publisher, err := redisclient.NewPublisher(redisConfig, streamName)
+	if err != nil {
+		return nil, nil, fmt.Errorf("create Redis publisher: %w", err)
+	}
+	return consumer, publisher, nil
+}
+
 func main() {
 	flag.Parse()
 	ctx := context.Background()
 	os.Setenv("REDIS_PASSWORD", redisPassword)
-	redisConfig := redisclient.Config{
-		Addr: redisAddr,
+	consumer, publisher, err := initValidatorClients(redisclient.Config{Addr: redisAddr})
+	if err != nil {
+		logging.Error(ctx, fmt.Sprintf("ERROR: Could not initialize Redis clients: %v", err))
+		os.Exit(1)
 	}
-	consumer := redisclient.NewConsumer(redisConfig, streamName, groupName, dlqStreamName, maxFailedAttempts, processTimeout, abandonedMessageTimeout, readBatchSize)
-	consumer.SetTaskHandler(func(ctx context.Context, workerID string, data string) redisclient.TaskResult {
-		return redisclient.TaskResult{WasRunSuccessful: true, ShouldBeRetried: false, Error: nil}
-	})
-
-	publisher := redisclient.NewPublisher(redisConfig, streamName)
 
 	if err := consumer.Client.Ping(ctx).Err(); err != nil {
 		logging.Error(ctx, fmt.Sprintf("ERROR: Could not connect to Redis at %s: %v", redisAddr, err))

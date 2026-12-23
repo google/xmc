@@ -745,3 +745,149 @@ XMC_CLUSTER_LOCATION: {{ $clusterLocation | default "local" | quote }}
 {{- join "\n" $lines -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Returns trimmed string value of key .k in map .m, or "" when unset, null, or whitespace.
+*/}}
+{{- define "xmanager-cloud.redisField" -}}
+{{- $v := get .m .k -}}
+{{- if and (hasKey .m .k) (not (kindIs "invalid" $v)) -}}{{- toString $v | trim -}}{{- end -}}
+{{- end -}}
+
+{{/*
+Trimmed redis.existingSecret (empty when unset, null, whitespace, or non-map).
+*/}}
+{{- define "xmanager-cloud.redisExistingSecret" -}}
+{{- $redis := ternary .Values.redis (dict) (kindIs "map" .Values.redis) -}}
+{{- include "xmanager-cloud.redisField" (dict "m" $redis "k" "existingSecret") -}}
+{{- end -}}
+
+{{/*
+Reports whether Redis TLS is enabled ("true") or disabled (""). Fails closed on non-boolean values.
+*/}}
+{{- define "xmanager-cloud.redisTlsEnabled" -}}
+{{- $redis := ternary .Values.redis (dict) (kindIs "map" .Values.redis) -}}
+{{- $tls := ternary $redis.tls (dict) (kindIs "map" $redis.tls) -}}
+{{- if and (hasKey $tls "enabled") (not (kindIs "invalid" $tls.enabled)) -}}
+{{- $raw := $tls.enabled -}}
+{{- if kindIs "bool" $raw -}}{{- if $raw -}}true{{- end -}}
+{{- else if kindIs "string" $raw -}}
+{{- $s := lower (trim $raw) -}}
+{{- if eq $s "true" -}}true{{- else if not (or (eq $s "false") (eq $s "")) -}}{{- fail (printf "invalid redis.tls.enabled value %q: must be true or false" $raw) -}}{{- end -}}
+{{- else -}}{{- fail (printf "invalid redis.tls.enabled value %v: must be true or false" $raw) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Validates Redis Secret and TLS configuration fail-closed.
+*/}}
+{{- define "xmanager-cloud.validateRedisConfig" -}}
+{{- $redis := ternary .Values.redis (dict) (kindIs "map" .Values.redis) -}}
+{{- $tls := ternary $redis.tls (dict) (kindIs "map" $redis.tls) -}}
+{{- $tlsEnabled := include "xmanager-cloud.redisTlsEnabled" . -}}
+{{- $existing := include "xmanager-cloud.redisField" (dict "m" $redis "k" "existingSecret") -}}
+{{- $pwKey := include "xmanager-cloud.redisField" (dict "m" $redis "k" "existingSecretPasswordKey") -}}
+{{- $userKey := include "xmanager-cloud.redisField" (dict "m" $redis "k" "existingSecretUsernameKey") -}}
+{{- $username := include "xmanager-cloud.redisField" (dict "m" $redis "k" "username") -}}
+{{- if ne $existing "" -}}
+{{- $pw := "" -}}
+{{- if and (hasKey .Values "redisPassword") (not (kindIs "invalid" .Values.redisPassword)) -}}{{- $pw = toString .Values.redisPassword -}}{{- end -}}
+{{- if and (ne $pw "") (ne $pw "YOUR_REDIS_PASSWORD") -}}{{- fail "redis.existingSecret and redisPassword are mutually exclusive; unset redisPassword or leave it at its default placeholder" -}}{{- end -}}
+{{- if eq $pwKey "" -}}{{- fail "redis.existingSecretPasswordKey must be non-empty when redis.existingSecret is set" -}}{{- end -}}
+{{- end -}}
+{{- if ne $userKey "" -}}
+{{- if eq $existing "" -}}{{- fail "redis.existingSecretUsernameKey requires redis.existingSecret to be set" -}}{{- end -}}
+{{- if ne $username "" -}}{{- fail "redis.existingSecretUsernameKey and redis.username are mutually exclusive; unset one of them" -}}{{- end -}}
+{{- end -}}
+{{- $caCm := include "xmanager-cloud.redisField" (dict "m" $tls "k" "caCertConfigMap") -}}
+{{- $caKey := include "xmanager-cloud.redisField" (dict "m" $tls "k" "caCertKey") -}}
+{{- $sni := include "xmanager-cloud.redisField" (dict "m" $tls "k" "serverName") -}}
+{{- if ne $tlsEnabled "true" -}}
+{{- if ne $caCm "" -}}{{- fail "redis.tls.caCertConfigMap requires redis.tls.enabled to be true" -}}{{- end -}}
+{{- if ne $sni "" -}}{{- fail "redis.tls.serverName requires redis.tls.enabled to be true" -}}{{- end -}}
+{{- else if and (ne $caCm "") (eq $caKey "") -}}{{- fail "redis.tls.caCertKey must be non-empty when redis.tls.caCertConfigMap is set" -}}{{- end -}}
+{{- end -}}
+
+{{/*
+Redis credential and TLS environment variables for core umbrella workloads (ess, actuator,
+health-service). Consumed by internal/task_queue_redis/redisclient.LoadOptions.
+*/}}
+{{- define "xmanager-cloud.redisEnv" -}}
+{{- include "xmanager-cloud.validateRedisConfig" . -}}
+{{- $redis := ternary .Values.redis (dict) (kindIs "map" .Values.redis) -}}
+{{- $tls := ternary $redis.tls (dict) (kindIs "map" $redis.tls) -}}
+{{- $existing := include "xmanager-cloud.redisField" (dict "m" $redis "k" "existingSecret") -}}
+{{- $secretName := default "redis-secret" $existing -}}
+{{- $pwKey := ternary "redis-password" (include "xmanager-cloud.redisField" (dict "m" $redis "k" "existingSecretPasswordKey")) (eq $existing "") -}}
+{{- $userKey := include "xmanager-cloud.redisField" (dict "m" $redis "k" "existingSecretUsernameKey") -}}
+{{- $username := include "xmanager-cloud.redisField" (dict "m" $redis "k" "username") -}}
+- name: REDIS_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName | quote }}
+      key: {{ $pwKey | quote }}
+{{- if ne $userKey "" }}
+- name: REDIS_USERNAME
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName | quote }}
+      key: {{ $userKey | quote }}
+{{- else if ne $username "" }}
+- name: REDIS_USERNAME
+  value: {{ $username | quote }}
+{{- end -}}
+{{- if eq (include "xmanager-cloud.redisTlsEnabled" .) "true" }}
+- name: REDIS_TLS_ENABLED
+  value: "true"
+{{- if ne (include "xmanager-cloud.redisField" (dict "m" $tls "k" "caCertConfigMap")) "" }}
+- name: REDIS_TLS_CA_CERT_FILE
+  value: "/etc/redis-ca/ca.crt"
+{{- end -}}
+{{- with (include "xmanager-cloud.redisField" (dict "m" $tls "k" "serverName")) }}
+- name: REDIS_TLS_SERVER_NAME
+  value: {{ . | quote }}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Pod template checksum annotation for the chart-managed Redis password Secret (omitted when
+redis.existingSecret is set).
+*/}}
+{{- define "xmanager-cloud.redisSecretChecksumAnnotation" -}}
+{{- if eq (include "xmanager-cloud.redisExistingSecret" .) "" -}}
+checksum/redis-secret: {{ include (print $.Template.BasePath "/ess/redis.yaml") . | sha256sum }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+ConfigMap volume projecting redis.tls.caCertKey to ca.crt when Redis TLS with a custom CA bundle
+is configured.
+*/}}
+{{- define "xmanager-cloud.redisCaVolume" -}}
+{{- $redis := ternary .Values.redis (dict) (kindIs "map" .Values.redis) -}}
+{{- $tls := ternary $redis.tls (dict) (kindIs "map" $redis.tls) -}}
+{{- $caCm := include "xmanager-cloud.redisField" (dict "m" $tls "k" "caCertConfigMap") -}}
+{{- if and (eq (include "xmanager-cloud.redisTlsEnabled" .) "true") (ne $caCm "") -}}
+{{- include "xmanager-cloud.validateRedisConfig" . -}}
+- name: redis-ca
+  configMap:
+    name: {{ $caCm | quote }}
+    items:
+    - key: {{ include "xmanager-cloud.redisField" (dict "m" $tls "k" "caCertKey") | quote }}
+      path: ca.crt
+{{- end -}}
+{{- end -}}
+
+{{/*
+Read-only volumeMount exposing the projected custom Redis CA bundle at /etc/redis-ca.
+*/}}
+{{- define "xmanager-cloud.redisCaVolumeMount" -}}
+{{- $redis := ternary .Values.redis (dict) (kindIs "map" .Values.redis) -}}
+{{- $tls := ternary $redis.tls (dict) (kindIs "map" $redis.tls) -}}
+{{- if and (eq (include "xmanager-cloud.redisTlsEnabled" .) "true") (ne (include "xmanager-cloud.redisField" (dict "m" $tls "k" "caCertConfigMap")) "") -}}
+- name: redis-ca
+  mountPath: /etc/redis-ca
+  readOnly: true
+{{- end -}}
+{{- end -}}

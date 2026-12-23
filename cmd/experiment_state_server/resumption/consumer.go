@@ -60,7 +60,7 @@ func NewRedisConsumer(redisAddr string) (redisclient.Consumer, error) {
 		constants.RedisProcessTimeout,
 		constants.RedisAbandonedMessageTimeout,
 		constants.RedisReadBatchSize,
-	), nil
+	)
 }
 
 // StartConsumer creates and starts the resumption stream consumer and its cleanup worker.

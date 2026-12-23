@@ -66,11 +66,14 @@ func HostConsumerName(prefix string) string {
 }
 
 // NewConsumer creates a new redis client and configures client settings for consumption.
-func NewConsumer(redisConfig Config, streamName, groupName, dlqStreamName string, maxRetries int, processTimeout, abandonedMessageTimeout time.Duration, readBatchSize int64) *ConsumerClient {
+func NewConsumer(redisConfig Config, streamName, groupName, dlqStreamName string, maxRetries int, processTimeout, abandonedMessageTimeout time.Duration, readBatchSize int64) (*ConsumerClient, error) {
 	if readBatchSize <= 0 {
 		readBatchSize = DefaultBatchSize
 	}
-	options := getRedisOptions(redisConfig)
+	options, err := LoadOptions(redisConfig)
+	if err != nil {
+		return nil, err
+	}
 	return &ConsumerClient{
 		baseManager: baseManager{
 			Client:     redis.NewClient(options),
@@ -83,7 +86,7 @@ func NewConsumer(redisConfig Config, streamName, groupName, dlqStreamName string
 		AbandonedMessageTimeout: abandonedMessageTimeout,
 		TaskHandler:             defaultTaskHandler,
 		ReadBatchSize:           readBatchSize,
-	}
+	}, nil
 }
 
 // Close closes the Redis client.

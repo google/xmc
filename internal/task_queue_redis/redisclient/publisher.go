@@ -27,14 +27,17 @@ const (
 )
 
 // NewPublisher creates a new redis client for publishing messages.
-func NewPublisher(redisConfig Config, streamName string) *PublisherClient {
-	options := getRedisOptions(redisConfig)
+func NewPublisher(redisConfig Config, streamName string) (*PublisherClient, error) {
+	options, err := LoadOptions(redisConfig)
+	if err != nil {
+		return nil, err
+	}
 	return &PublisherClient{
 		baseManager: baseManager{
 			Client:     redis.NewClient(options),
 			StreamName: streamName,
 		},
-	}
+	}, nil
 }
 
 // Close closes the Redis client.

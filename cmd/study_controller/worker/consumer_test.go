@@ -217,7 +217,10 @@ type consumerSettings struct {
 }
 
 func TestNewRedisConsumer(t *testing.T) {
-	c := NewRedisConsumer("redis-service:6379")
+	c, err := NewRedisConsumer("redis-service:6379")
+	if err != nil {
+		t.Fatalf("NewRedisConsumer() error = %v", err)
+	}
 	defer c.Close(context.Background())
 	client, ok := c.Client.(*redis.Client)
 	if !ok {
