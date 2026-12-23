@@ -32,6 +32,7 @@
       @if (badgeInfo) {
         <span
           class="status-badge"
+          data-testid="queue-status-badge"
           [class.healthy]="badgeInfo.isHealthy"
           [class.available-badge]="badgeInfo.isHealthy"
           [class.warning]="!badgeInfo.isHealthy"
@@ -44,6 +45,7 @@
     <button
       type="button"
       class="copy-flag-btn"
+      data-testid="copy-flag-button"
       matTooltip="Copy --queue flag to clipboard"
       [attr.aria-label]="
         isCopied() ? 'Copied --queue flag to clipboard' : 'Copy --queue flag to clipboard'
@@ -118,6 +120,7 @@
                 </div>
                 <div
                   class="cell-value bold-metric"
+                  data-testid="max-schedulable-value"
                   [class.green-text]="isCapacityHealthy"
                   [class.amber-text]="!isCapacityHealthy"
                 >
@@ -144,7 +147,7 @@
                     >help_outline</mat-icon
                   >
                 </div>
-                <div class="cell-value bold-metric dark-text">
+                <div class="cell-value bold-metric dark-text" data-testid="nominal-quota-value">
                   {{ cap | freeTotalDisplay }}
                 </div>
               </div>

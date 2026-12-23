@@ -24,6 +24,7 @@
           type="number"
           min="1"
           class="box-input query-amount-input"
+          data-testid="resource-amount-input"
           placeholder="e.g. 1"
           [id]="'amount-input-' + row.id"
           [attr.aria-labelledby]="'amount-label-' + row.id"
@@ -73,6 +74,7 @@
             type="button"
             mat-icon-button
             class="remove-resource-btn"
+            data-testid="remove-resource-button"
             [attr.aria-label]="removeRowAriaLabels()[$index]"
             (click)="removeRow($index)"
           >
@@ -83,7 +85,13 @@
     </div>
   }
 
-  <button type="button" mat-button class="add-resource-btn" (click)="addRow()">
+  <button
+    type="button"
+    mat-button
+    class="add-resource-btn"
+    data-testid="add-resource-button"
+    (click)="addRow()"
+  >
     + Add resource type
   </button>
 </div>

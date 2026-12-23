@@ -310,6 +310,37 @@ class UIEntitiesValidatorTest(unittest.TestCase):
         self.assertNotIn("anchor", output)
         s.close()
 
+    def test_console_error_recording_and_non_error_ignored(self) -> None:
+        mock_pw, _, _, mock_page = self._create_mock_playwright()
+
+        with mock.patch.object(
+            ui_entities_validator,
+            "sync_playwright",
+            return_value=mock.MagicMock(start=mock.MagicMock(return_value=mock_pw)),
+        ):
+            s = ui_entities_validator.XMCUIBrowserSession("https://xmc.example.com")
+            s.start()
+
+        console_listener = None
+        for call in mock_page.on.call_args_list:
+            if call[0][0] == "console":
+                console_listener = call[0][1]
+                break
+        self.assertIsNotNone(console_listener)
+        assert callable(console_listener)
+
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", buf):
+            console_listener(mock.MagicMock(type="log", text="ordinary log"))
+            console_listener(mock.MagicMock(type="warning", text="minor warning"))
+            console_listener(mock.MagicMock(type="error", text="fatal console error"))
+
+        output = buf.getvalue()
+        self.assertIn("[Browser Console] LOG: ordinary log", output)
+        self.assertIn("[Browser Console] ERROR: fatal console error", output)
+        self.assertEqual(s.console_errors, ["fatal console error"])
+        s.close()
+
     def test_settle_and_wait_fonts_error_tolerance(self) -> None:
         session = ui_entities_validator.XMCUIBrowserSession("https://xmc.example.com")
         session._page = mock.MagicMock(
@@ -325,20 +356,23 @@ class UIEntitiesValidatorTest(unittest.TestCase):
         clean._page.wait_for_selector.assert_called_once_with("xmc-queue-card", timeout=5000)
         clean._page.reload.assert_not_called()
 
-        for http_errs, page_errs in (
-            (["500 https://xmc.example.com/v1/clusterqueues"], []),
-            ([], ["TypeError: null"]),
-            (["500 https://xmc.example.com/v1/clusterqueues"], ["TypeError: null"]),
+        for http_errs, page_errs, console_errs in (
+            (["500 https://xmc.example.com/v1/clusterqueues"], [], []),
+            ([], ["TypeError: null"], []),
+            ([], [], ["Failed to load resource"]),
+            (["500 https://xmc.example.com/v1/clusterqueues"], ["TypeError: null"], ["err"]),
         ):
-            with self.subTest(http_errs=http_errs, page_errs=page_errs):
+            with self.subTest(http_errs=http_errs, page_errs=page_errs, console_errs=console_errs):
                 session = ui_entities_validator.XMCUIBrowserSession("https://xmc.example.com")
                 mock_page = mock.MagicMock()
                 session._page = mock_page
                 session.http_errors = list(http_errs)
                 session.page_errors = list(page_errs)
+                session.console_errors = list(console_errs)
                 session.wait_for_selector_with_retry("xmc-queue-card", 5000)
                 self.assertEqual(session.http_errors, [])
                 self.assertEqual(session.page_errors, [])
+                self.assertEqual(session.console_errors, [])
                 mock_page.reload.assert_called_once_with(wait_until="networkidle", timeout=5000)
                 self.assertEqual(mock_page.wait_for_selector.call_count, 2)
 
@@ -650,6 +684,15 @@ class UIEntitiesValidatorTest(unittest.TestCase):
             session.assert_no_runtime_errors("http_err")
         self.assertIn("500 https://xmc.example.com/v1/clusterqueues", str(ctx.exception))
         session.http_errors.clear()
+
+        session.console_errors.append("Uncaught console error")
+        with self.assertRaises(ui_entities_validator.UIVerificationError) as ctx:
+            session.assert_no_runtime_errors("console_err")
+        self.assertIn("Uncaught console error", str(ctx.exception))
+        session.assert_no_runtime_errors(
+            "console_err_ignored", ignored_console_substrings=("Uncaught console error",)
+        )
+        session.console_errors.clear()
 
         def _banner_locator(selector: str) -> Any:
             loc = mock.MagicMock()
