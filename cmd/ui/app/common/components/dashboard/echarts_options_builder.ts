@@ -18,6 +18,7 @@ import { PlotData, PlotSpec, PlotType } from 'app/service/dashboard_models';
 
 import { buildBarOption } from './bar_options_builder';
 import { DEFAULT_XMC_THEME_CONFIG, XmcChartThemeConfig } from './echarts_theme';
+import { buildParallelCoordinatesOption } from './parallel_coordinates_options_builder';
 import { buildScatterOption } from './scatter_options_builder';
 
 // Re-export dedicated builders for clean API access
@@ -27,6 +28,12 @@ export {
   getBarAxes,
   getBarSeriesName,
 } from './bar_options_builder';
+export {
+  buildParallelCoordinatesOption,
+  reverseLogForward,
+  reverseLogInverse,
+  VIRIDIS_COLOR_STOPS,
+} from './parallel_coordinates_options_builder';
 export {
   buildScatterOption,
   extractHlineSeries,
@@ -45,6 +52,12 @@ export function buildEChartsOption(
   themeConfig: XmcChartThemeConfig = DEFAULT_XMC_THEME_CONFIG,
 ): EChartsOption {
   if (!data) return getEmptyChartOption();
+  if (isParallelCoordinatesType(spec, data)) {
+    return buildParallelCoordinatesOption(
+      data.parallelCoordinatesData ?? data.content?.parallelCoordinatesData,
+      themeConfig,
+    );
+  }
   const baseLayout = getBaseChartLayout(themeConfig);
   if (isScatterType(spec, data)) {
     return buildScatterOption(spec, data, themeConfig, baseLayout);
@@ -119,5 +132,15 @@ export function isBarType(spec: PlotSpec, data: PlotData): boolean {
     data.type === 4 ||
     data.type === 'BAR' ||
     data.type === 'HISTOGRAM'
+  );
+}
+
+export function isParallelCoordinatesType(spec: PlotSpec, data: PlotData): boolean {
+  return (
+    spec.type === PlotType.PARALLEL_COORDINATES ||
+    spec.type === 5 ||
+    data.type === PlotType.PARALLEL_COORDINATES ||
+    data.type === 5 ||
+    data.type === 'PARALLEL_COORDINATES'
   );
 }
