@@ -23,12 +23,25 @@ import type {
   ClusterQueueSecondaryMetrics,
   DashboardJob,
   GetRunningAndPendingJobsResponse,
+  GetSubmitQueueResponse,
   ListClusterQueuesResponse,
 } from 'app/protos/rod';
-import type { ListDashboardsResponse } from 'app/service/dashboard_models';
-import { createMockDashboardList } from 'app/testing/mock_dashboards';
-
-import type { UserResponse } from '../app/service/auth.service';
+import type { UserResponse } from 'app/service/auth.service';
+import {
+  type ChartData,
+  type Dashboard,
+  type ListChartsResponse,
+  type ListDashboardsResponse,
+  MetricPolarity,
+  type PlotData,
+  PlotType,
+} from 'app/service/dashboard_models';
+import {
+  createMockComparisonCharts,
+  createMockComparisonDashboard,
+  createMockDashboardList,
+  createMockPlots,
+} from 'app/testing/mock_dashboards';
 
 export const MOCK_USER: UserResponse = {
   email: 'admin@google.com',
@@ -103,6 +116,16 @@ export const MOCK_HEALTH_STATUS: HealthStatusResponse = {
   healthCheckTime: { seconds: 1717804800, nanos: 0 },
 };
 
+export const MOCK_HEALTHY_STATUS: HealthStatusResponse = {
+  ...MOCK_HEALTH_STATUS,
+  healthState: 'HEALTH_STATE_HEALTHY',
+  components: (MOCK_HEALTH_STATUS.components ?? []).map(({ errorMessage: _unused, ...comp }) => ({
+    ...comp,
+    healthState: 'HEALTH_STATE_HEALTHY',
+  })),
+  healthCheckTime: { seconds: 1717805100, nanos: 0 },
+};
+
 export const MOCK_CONFIGS: ListConfigEntriesResponse = {
   configGroups: [
     {
@@ -110,6 +133,19 @@ export const MOCK_CONFIGS: ListConfigEntriesResponse = {
       configs: [
         { key: 'spannerUrl', value: 'spanner.googleapis.com/projects/xmanager-prod' },
         { key: 'maxConcurrentWorkloads', value: '500' },
+      ],
+    },
+  ],
+};
+
+export const MOCK_MULTI_GROUP_CONFIGS: ListConfigEntriesResponse = {
+  configGroups: [
+    ...(MOCK_CONFIGS.configGroups ?? []),
+    {
+      displayName: 'Scheduler & Queue Limits',
+      configs: [
+        { key: 'defaultClusterQueue', value: 'gpu-cluster-queue' },
+        { key: 'maxPendingWorkUnitsPerQueue', value: '200' },
       ],
     },
   ],
@@ -155,15 +191,23 @@ const MOCK_PREDICTABILITY_DATA: Record<string, ClusterQueueSecondaryMetrics> = {
       {
         velocityRange: 'RANGE_PRESET_LAST_HOUR',
         jobVelocity: 12.5,
-        resourceVelocity: {
-          resourceType: 'nvidia.com/gpu',
-          velocity: 100,
-        },
+        resourceVelocity: { resourceType: 'nvidia.com/gpu', velocity: 100 },
         pendingJobs: 3,
-        pendingResourceRequests: {
-          resourceType: 'nvidia.com/gpu',
-          count: 24,
-        },
+        pendingResourceRequests: { resourceType: 'nvidia.com/gpu', count: 24 },
+      },
+      {
+        velocityRange: 'RANGE_PRESET_LAST_DAY',
+        jobVelocity: 8.4,
+        resourceVelocity: { resourceType: 'nvidia.com/gpu', velocity: 67.2 },
+        pendingJobs: 3,
+        pendingResourceRequests: { resourceType: 'nvidia.com/gpu', count: 24 },
+      },
+      {
+        velocityRange: 'RANGE_PRESET_LAST_WEEK',
+        jobVelocity: 6.1,
+        resourceVelocity: { resourceType: 'nvidia.com/gpu', velocity: 48.8 },
+        pendingJobs: 3,
+        pendingResourceRequests: { resourceType: 'nvidia.com/gpu', count: 24 },
       },
     ],
   },
@@ -172,15 +216,23 @@ const MOCK_PREDICTABILITY_DATA: Record<string, ClusterQueueSecondaryMetrics> = {
       {
         velocityRange: 'RANGE_PRESET_LAST_HOUR',
         jobVelocity: 5.0,
-        resourceVelocity: {
-          resourceType: 'cpu',
-          velocity: 40,
-        },
+        resourceVelocity: { resourceType: 'cpu', velocity: 40 },
         pendingJobs: 2,
-        pendingResourceRequests: {
-          resourceType: 'cpu',
-          count: 16,
-        },
+        pendingResourceRequests: { resourceType: 'cpu', count: 16 },
+      },
+      {
+        velocityRange: 'RANGE_PRESET_LAST_DAY',
+        jobVelocity: 4.2,
+        resourceVelocity: { resourceType: 'cpu', velocity: 33.6 },
+        pendingJobs: 2,
+        pendingResourceRequests: { resourceType: 'cpu', count: 16 },
+      },
+      {
+        velocityRange: 'RANGE_PRESET_LAST_WEEK',
+        jobVelocity: 3.5,
+        resourceVelocity: { resourceType: 'cpu', velocity: 28 },
+        pendingJobs: 2,
+        pendingResourceRequests: { resourceType: 'cpu', count: 16 },
       },
     ],
   },
@@ -193,6 +245,18 @@ export const MOCK_SCHEDULING_STATUS: GetSchedulingStatusResponse = {
 export const MOCK_QUEUE_JOBS_RESPONSE: GetRunningAndPendingJobsResponse = {
   jobs: MOCK_JOBS,
   totalQueueSize: MOCK_JOBS.length,
+  userAllocations: [
+    {
+      user: 'jdoe@google.com',
+      resourceType: 'nvidia.com/gpu',
+      runningUnits: 8,
+      pendingUnits: 4,
+    },
+  ],
+};
+
+export const MOCK_SUBMIT_QUEUE_RESPONSE: GetSubmitQueueResponse = {
+  submitQueue: 'gpu-local-queue',
 };
 
 export const MOCK_SECONDARY_DATA_RESPONSE: BatchGetQueueSecondaryDataResponse = {
@@ -202,3 +266,108 @@ export const MOCK_SECONDARY_DATA_RESPONSE: BatchGetQueueSecondaryDataResponse = 
 export const MOCK_DASHBOARDS_LIST: ListDashboardsResponse = {
   dashboards: createMockDashboardList(),
 };
+
+export const MOCK_COMPARISON_DASHBOARD: Dashboard = createMockComparisonDashboard();
+
+export const MOCK_COMPARISON_CHARTS_RESPONSE: ListChartsResponse = {
+  charts: createMockComparisonCharts(),
+};
+
+interface ComparisonRunMetrics {
+  readonly chartId: string;
+  readonly xid: number;
+  readonly label: string;
+  readonly isBaseline: boolean;
+  readonly lossCurve: readonly number[];
+  readonly accCurve: readonly number[];
+  readonly baselineLoss?: number;
+  readonly baselineAcc?: number;
+}
+
+function buildPlotDataFromSpec(plotId: string, metrics: ComparisonRunMetrics): PlotData {
+  const steps = [0, 250, 500, 750, 1000];
+  const latestLoss = metrics.lossCurve[metrics.lossCurve.length - 1];
+  const latestAcc = metrics.accCurve[metrics.accCurve.length - 1];
+
+  if (plotId === 'val_loss_kpi') {
+    return {
+      plotId,
+      type: PlotType.SUMMARY_BOX,
+      summaryData: {
+        metricName: 'val/loss',
+        latestValue: latestLoss,
+        baselineValue: metrics.baselineLoss,
+        deltaVsBaseline:
+          metrics.baselineLoss !== undefined ? latestLoss - metrics.baselineLoss : undefined,
+        polarity: MetricPolarity.LOWER_IS_BETTER,
+      },
+    };
+  }
+  if (plotId === 'train_acc_kpi') {
+    return {
+      plotId,
+      type: PlotType.SUMMARY_BOX,
+      summaryData: {
+        metricName: 'train/accuracy',
+        latestValue: latestAcc,
+        baselineValue: metrics.baselineAcc,
+        deltaVsBaseline:
+          metrics.baselineAcc !== undefined ? latestAcc - metrics.baselineAcc : undefined,
+        polarity: MetricPolarity.HIGHER_IS_BETTER,
+      },
+    };
+  }
+  const isLossCurve = plotId === 'loss_vs_steps';
+  const values = isLossCurve ? metrics.lossCurve : metrics.accCurve;
+  return {
+    plotId,
+    type: PlotType.SCATTER,
+    scatterSeries: {
+      metricName: isLossCurve ? 'val/loss' : 'train/accuracy',
+      xid: metrics.xid,
+      seriesLabel: metrics.label,
+      isBaseline: metrics.isBaseline,
+      points: steps.map((step, idx) => ({ step, avgValue: values[idx] })),
+    },
+  };
+}
+
+function createComparisonChartData(metrics: ComparisonRunMetrics): ChartData {
+  return {
+    name: `experiments/${metrics.xid}/charts/${metrics.chartId}`,
+    xid: metrics.xid,
+    wid: 1,
+    plotsData: createMockPlots().map((plot) => buildPlotDataFromSpec(plot.plotId ?? '', metrics)),
+  };
+}
+
+export const MOCK_BASELINE_CHART_DATA: ChartData = createComparisonChartData({
+  chartId: 'baseline',
+  xid: 234911122,
+  label: 'VCC Baseline',
+  isBaseline: true,
+  lossCurve: [1.42, 0.96, 0.68, 0.51, 0.42],
+  accCurve: [0.52, 0.69, 0.79, 0.85, 0.884],
+});
+
+export const MOCK_TUNED_V1_CHART_DATA: ChartData = createComparisonChartData({
+  chartId: 'tuned_v1',
+  xid: 234911123,
+  label: 'VCC tuned_v1',
+  isBaseline: false,
+  lossCurve: [1.38, 0.84, 0.56, 0.41, 0.34],
+  accCurve: [0.54, 0.74, 0.84, 0.895, 0.921],
+  baselineLoss: 0.42,
+  baselineAcc: 0.884,
+});
+
+export const MOCK_TUNED_V2_CHART_DATA: ChartData = createComparisonChartData({
+  chartId: 'tuned_v2',
+  xid: 234911124,
+  label: 'VCC tuned_v2',
+  isBaseline: false,
+  lossCurve: [1.35, 0.78, 0.49, 0.35, 0.29],
+  accCurve: [0.55, 0.77, 0.875, 0.924, 0.946],
+  baselineLoss: 0.42,
+  baselineAcc: 0.884,
+});

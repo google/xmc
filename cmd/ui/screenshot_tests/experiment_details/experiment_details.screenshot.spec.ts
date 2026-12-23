@@ -14,7 +14,17 @@
 
 import { expect, test } from '@playwright/test';
 
-import { setupMockRoutes, setupScreenshotEnvironment } from '../test_utils';
+import { setupMockRoutes, setupScreenshotEnvironment, waitForScreenshotFonts } from '../test_utils';
+
+const EXPERIMENT_PAGE_SELECTOR = 'xmc-experiment-page';
+const EXPERIMENT_TITLE_SELECTOR = '.experiment-title';
+const EXPERIMENT_METADATA_SELECTOR = '.experiment-summary-metadata';
+const WORK_UNIT_ROW_SELECTOR = 'xmc-work-units-table table tr.mat-mdc-row';
+const WORK_UNIT_MAIN_ROW_SELECTOR = 'xmc-work-units-table table tr.mat-mdc-row:not(.detail-row)';
+const ARTIFACTS_PIPELINE_SELECTOR = 'xmc-artifacts-list .pipeline-container';
+const ARTIFACT_CARD_SELECTOR = 'xmc-artifacts-list xmc-artifact-card';
+const STATUS_MESSAGES_LIST_SELECTOR = 'xmc-status-messages-list';
+const STATUS_TIMELINE_ITEM_SELECTOR = 'xmc-status-messages-list .timeline-item';
 
 test.describe('Experiment Details Page - Screenshot Tests', () => {
   test.beforeEach(async ({ page }) => {
@@ -35,13 +45,13 @@ test.describe('Experiment Details Page - Screenshot Tests', () => {
     );
 
     await page.goto('/experiments/10293841');
-    await page.waitForSelector('xmc-experiment-page');
+    await page.waitForSelector(EXPERIMENT_PAGE_SELECTOR);
     await expResponsePromise;
     await workUnitsResponsePromise;
 
     // Ensure metadata card and work units table rows render
-    await page.locator('.experiment-summary-metadata').waitFor({ state: 'visible' });
-    await page.locator('xmc-work-units-table table tr.mat-mdc-row').first().waitFor({
+    await page.locator(EXPERIMENT_METADATA_SELECTOR).waitFor({ state: 'visible' });
+    await page.locator(WORK_UNIT_ROW_SELECTOR).first().waitFor({
       state: 'visible',
     });
 
@@ -65,32 +75,45 @@ test.describe('Experiment Details Page - Screenshot Tests', () => {
   test('should match baseline screenshot for the Experiment Details page (Work Units tab)', async ({
     page,
   }) => {
-    const expPage = page.locator('xmc-experiment-page');
+    const expPage = page.locator(EXPERIMENT_PAGE_SELECTOR);
     await expect(expPage).toBeVisible();
 
-    const headerTitle = page.locator('.experiment-title');
+    const headerTitle = page.locator(EXPERIMENT_TITLE_SELECTOR);
     await expect(headerTitle).toHaveText('Gemini 1.5 Pro Fine-Tuning - Run 42');
 
-    const workUnitRows = page.locator('xmc-work-units-table table tr.mat-mdc-row:not(.detail-row)');
+    const workUnitRows = page.locator(WORK_UNIT_MAIN_ROW_SELECTOR);
     await expect(workUnitRows).toHaveCount(4);
 
     await expect(expPage).toHaveScreenshot('experiment-details-page.png');
   });
 
   test('should match baseline screenshot for the Artifacts tab', async ({ page }) => {
-    const expPage = page.locator('xmc-experiment-page');
+    const expPage = page.locator(EXPERIMENT_PAGE_SELECTOR);
     await expect(expPage).toBeVisible();
 
     // Switch to Artifacts tab
     const artifactsTab = page.getByRole('tab', { name: 'Artifacts' });
     await artifactsTab.click();
 
-    await page.locator('xmc-artifacts-list .pipeline-container').waitFor({ state: 'visible' });
-    await page
-      .locator('xmc-artifacts-list xmc-artifact-card')
-      .first()
-      .waitFor({ state: 'visible' });
+    await page.locator(ARTIFACTS_PIPELINE_SELECTOR).waitFor({ state: 'visible' });
+    await page.locator(ARTIFACT_CARD_SELECTOR).first().waitFor({ state: 'visible' });
 
     await expect(expPage).toHaveScreenshot('experiment-details-artifacts-tab.png');
+  });
+
+  test('should match baseline screenshot for the Status History tab', async ({ page }) => {
+    const expPage = page.locator(EXPERIMENT_PAGE_SELECTOR);
+    await expect(expPage).toBeVisible();
+
+    const statusHistoryTab = page.getByRole('tab', { name: 'Status History' });
+    await statusHistoryTab.click();
+
+    await page.locator(STATUS_MESSAGES_LIST_SELECTOR).waitFor({ state: 'visible' });
+    const timelineItems = page.locator(STATUS_TIMELINE_ITEM_SELECTOR);
+    await timelineItems.first().waitFor({ state: 'visible' });
+    await expect(timelineItems).toHaveCount(4);
+    await waitForScreenshotFonts(page);
+
+    await expect(expPage).toHaveScreenshot('experiment-details-status-history-tab.png');
   });
 });
