@@ -769,6 +769,29 @@ case-sensitive Kubernetes enum ("Always", "IfNotPresent", "Never").
 {{- end -}}
 
 {{/*
+Effective DEFAULT_IMAGE_PULL_POLICY for xmc-bridge-config.
+Uses componentsDeployment.defaultImagePullPolicy when non-empty (explicit 1P override wins);
+otherwise forwards the validated top-level imagePullPolicy when it is not "Always" ("IfNotPresent"
+or "Never"), or emits "" for the default "Always" so default GKE manifests stay byte-identical and
+actuated 1P charts retain their defaults.
+*/}}
+{{- define "xmanager-cloud.bridgeDefaultImagePullPolicy" -}}
+{{- $comp := ternary .Values.componentsDeployment (dict) (kindIs "map" .Values.componentsDeployment) -}}
+{{- $override := "" -}}
+{{- if and (hasKey $comp "defaultImagePullPolicy") (not (kindIs "invalid" $comp.defaultImagePullPolicy)) -}}
+{{- $override = toString $comp.defaultImagePullPolicy | trim -}}
+{{- end -}}
+{{- if ne $override "" -}}
+{{- $override -}}
+{{- else -}}
+{{- $policy := include "xmanager-cloud.imagePullPolicy" . -}}
+{{- if ne $policy "Always" -}}
+{{- $policy -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Validated PodSpec imagePullSecrets list for XMC control-plane workloads.
 Emits nothing when unset, null, or empty so callers using `{{- with ... }}` omit the field
 entirely. Fails closed if imagePullSecrets is not a list or if any entry is not a map containing

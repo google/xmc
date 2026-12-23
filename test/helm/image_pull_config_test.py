@@ -220,6 +220,62 @@ class ImagePullConfigTest(unittest.TestCase):
                     )
                 self.assertIn("invalid imagePullSecrets", str(raised.exception))
 
+    def test_bridge_default_image_pull_policy_alignment(self) -> None:
+        """DEFAULT_IMAGE_PULL_POLICY forwards non-default imagePullPolicy unless explicitly overridden."""
+        bridge_configmap = "templates/components/configmap.yaml"
+        cases: tuple[tuple[str, dict[str, str], dict[str, str] | None, str], ...] = (
+            ("default-always-emits-empty", {}, None, 'DEFAULT_IMAGE_PULL_POLICY: ""'),
+            (
+                "if-not-present-forwards-when-override-empty",
+                {"imagePullPolicy": "IfNotPresent"},
+                None,
+                'DEFAULT_IMAGE_PULL_POLICY: "IfNotPresent"',
+            ),
+            (
+                "never-forwards-when-override-empty",
+                {"imagePullPolicy": "Never"},
+                None,
+                'DEFAULT_IMAGE_PULL_POLICY: "Never"',
+            ),
+            (
+                "if-not-present-forwards-when-override-null",
+                {"imagePullPolicy": "IfNotPresent"},
+                {"componentsDeployment.defaultImagePullPolicy": "null"},
+                'DEFAULT_IMAGE_PULL_POLICY: "IfNotPresent"',
+            ),
+            (
+                "explicit-always-override-wins-over-top-level-if-not-present",
+                {
+                    "imagePullPolicy": "IfNotPresent",
+                    "componentsDeployment.defaultImagePullPolicy": "Always",
+                },
+                None,
+                'DEFAULT_IMAGE_PULL_POLICY: "Always"',
+            ),
+            (
+                "explicit-never-override-wins-over-top-level-if-not-present",
+                {
+                    "imagePullPolicy": "IfNotPresent",
+                    "componentsDeployment.defaultImagePullPolicy": "Never",
+                },
+                None,
+                'DEFAULT_IMAGE_PULL_POLICY: "Never"',
+            ),
+        )
+        for label, values, json_overrides, expected_line in cases:
+            with self.subTest(case=label):
+                manifest = render_template(bridge_configmap, values, json_values=json_overrides)
+                self.assertIn(expected_line, manifest)
+
+        values_yaml = find_repo_file(os.path.join("deploy", "helm", "values.yaml"))
+        values_local_yaml = find_repo_file(os.path.join("deploy", "helm", "values-local.yaml"))
+        local_manifest = render_template(
+            bridge_configmap,
+            {},
+            values_files=(values_yaml, values_local_yaml),
+        )
+        self.assertIn('DEFAULT_IMAGE_PULL_POLICY: "IfNotPresent"', local_manifest)
+
 
 if __name__ == "__main__":
     unittest.main()
