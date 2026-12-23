@@ -17,6 +17,8 @@ import { MatTabGroupHarness } from '@angular/material/tabs/testing';
 
 import { LoadingBarHarness } from 'app/common/components/loading_bar/testing/loading_bar_harness';
 
+import { StudyBudgetScorecardHarness } from '../study_scorecards/testing/study_budget_scorecard_harness';
+
 /** Harness for interacting with <xmc-experiment-page> in tests. */
 export class ExperimentPageHarness extends ComponentHarness {
   static hostSelector = 'xmc-experiment-page, [data-component-selector="xmc-experiment-page"]';
@@ -33,6 +35,7 @@ export class ExperimentPageHarness extends ComponentHarness {
     MatButtonHarness.with({ text: /Edit Experiment/ }),
   );
   private readonly _tabGroup = this.locatorFor(MatTabGroupHarness);
+  private readonly _studyBudgetScorecard = this.locatorForOptional(StudyBudgetScorecardHarness);
 
   async hasLoadingBar(): Promise<boolean> {
     return !!(await this._loadingBar());
@@ -76,5 +79,17 @@ export class ExperimentPageHarness extends ComponentHarness {
     const tabGroup = await this._tabGroup();
     const tabs = await tabGroup.getTabs({ label: 'Status History' });
     return tabs.length > 0;
+  }
+
+  async hasStudyBudgetScorecard(): Promise<boolean> {
+    return !!(await this._studyBudgetScorecard());
+  }
+
+  async getStudyBudgetScorecard(): Promise<StudyBudgetScorecardHarness> {
+    const card = await this._studyBudgetScorecard();
+    if (!card) {
+      throw new Error('StudyBudgetScorecard not found.');
+    }
+    return card;
   }
 }

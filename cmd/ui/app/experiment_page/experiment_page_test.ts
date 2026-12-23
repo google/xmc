@@ -14,7 +14,7 @@
 import { getHarness } from '@angular/cdk/testing/catalyst/async';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { ActivatedRoute, convertToParamMap, ParamMap, provideRouter } from '@angular/router';
-import { BehaviorSubject, NEVER, of } from 'rxjs';
+import { BehaviorSubject, NEVER, of, throwError } from 'rxjs';
 
 import { AutoReloadService } from 'app/common/components/autoreloader/autoreloader_service';
 import { ConfirmDialogService } from 'app/common/components/confirmation_dialog/confirmation_dialog_service';
@@ -202,5 +202,80 @@ describe('ExperimentPage Component', () => {
     const harness = await getHarness(ExperimentPageHarness);
 
     expect(await harness.hasStatusHistoryTab()).toBe(true);
+  });
+
+  describe('Study scorecards and refresh recovery', () => {
+    it('does not render StudyBudgetScorecard for STANDARD experiments', async () => {
+      state.experimentService.getExperiment.mockReturnValue(
+        of({ ...MOCK_EXPERIMENT, experimentType: 'STANDARD' }),
+      );
+      bootstrap(ExperimentPage);
+      const harness = await getHarness(ExperimentPageHarness);
+
+      expect(await harness.hasStudyBudgetScorecard()).toBe(false);
+    });
+
+    it('renders StudyBudgetScorecard for STUDY experiments', async () => {
+      state.experimentService.getExperiment.mockReturnValue(
+        of({
+          ...MOCK_EXPERIMENT,
+          experimentType: 'STUDY',
+          studyConfig: { maxTrialBudget: 10 },
+          status: {
+            activeState: 'ACTIVE',
+            launchState: 'LAUNCHING',
+            childStateCounts: [{ state: 'COMPLETED', count: '4' }],
+          },
+        }),
+      );
+      bootstrap(ExperimentPage);
+      const harness = await getHarness(ExperimentPageHarness);
+
+      expect(await harness.hasStudyBudgetScorecard()).toBe(true);
+      const scorecard = await harness.getStudyBudgetScorecard();
+      expect(await scorecard.getBudgetValue()).toBe('4 / 10');
+      expect(await scorecard.getLifecycleLabel()).toBe('Launching');
+    });
+
+    it('recovers on subsequent refresh after a failed getExperiment refresh', async () => {
+      const initialStudy: Experiment = {
+        ...MOCK_EXPERIMENT,
+        experimentType: 'STUDY',
+        studyConfig: { maxTrialBudget: 10 },
+        status: {
+          activeState: 'ACTIVE',
+          launchState: 'LAUNCHING',
+          childStateCounts: [{ state: 'COMPLETED', count: '2' }],
+        },
+      };
+      const updatedStudy: Experiment = {
+        ...initialStudy,
+        status: {
+          activeState: 'INACTIVE',
+          launchState: 'COMPLETED',
+          childStateCounts: [{ state: 'COMPLETED', count: '10' }],
+        },
+      };
+
+      state.experimentService.getExperiment
+        .mockReturnValueOnce(of(initialStudy))
+        .mockReturnValueOnce(throwError(() => new Error('transient error')))
+        .mockReturnValueOnce(of(updatedStudy));
+
+      const comp = bootstrap(ExperimentPage);
+      const harness = await getHarness(ExperimentPageHarness);
+      expect(await (await harness.getStudyBudgetScorecard()).getBudgetValue()).toBe('2 / 10');
+
+      comp.refresh();
+      expect(state.snackbarService.open).toHaveBeenCalledWith(
+        'Failed to fetch experiment: transient error',
+      );
+      expect(await (await harness.getStudyBudgetScorecard()).getBudgetValue()).toBe('2 / 10');
+
+      comp.refresh();
+      const scorecard = await harness.getStudyBudgetScorecard();
+      expect(await scorecard.getBudgetValue()).toBe('10 / 10');
+      expect(await scorecard.getLifecycleLabel()).toBe('Completed');
+    });
   });
 });

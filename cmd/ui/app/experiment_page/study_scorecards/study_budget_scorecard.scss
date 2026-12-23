@@ -1,0 +1,66 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+.scorecard-content {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.lifecycle-chip {
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: 500;
+}
+.lifecycle-active {
+  background: #e8f0fe;
+  color: #1967d2;
+}
+.lifecycle-completed {
+  background: #e6f4ea;
+  color: #137333;
+}
+.lifecycle-error {
+  background: #fce8e6;
+  color: #c5221f;
+}
+.lifecycle-neutral {
+  background: #f1f3f4;
+  color: #3c4043;
+}
+.budget-value {
+  font-size: 22px;
+  font-weight: 500;
+}
+.buckets-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.bucket-value {
+  margin: 0;
+  font-weight: 500;
+}
+.muted-text {
+  margin: 0;
+  font-size: 12px;
+  color: var(--mat-sys-on-surface-variant, #5f6368);
+}

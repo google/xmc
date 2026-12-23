@@ -1,0 +1,50 @@
+<!--
+Copyright 2026 Google LLC
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+<mat-card appearance="outlined">
+  <mat-card-content class="scorecard-content">
+    @let percent = progress().progressPercent;
+    <div class="row-between">
+      <mat-card-title class="scorecard-title">Trial Budget &amp; Pruning</mat-card-title>
+      <span data-testid="study-lifecycle-chip" [class]="lifecycleChipClass()">{{
+        progress().lifecycle.label
+      }}</span>
+    </div>
+    <div class="row-between">
+      <span class="budget-value" data-testid="study-budget-value">{{ budgetSummaryText() }}</span>
+      @if (percent !== null) {
+        <span class="muted-text" data-testid="study-budget-percent">{{ percent }}%</span>
+      }
+    </div>
+    @if (percent !== null) {
+      <mat-progress-bar
+        mode="determinate"
+        aria-label="Study trial budget progress"
+        [value]="percent"
+      />
+    }
+    <dl class="buckets-grid">
+      @for (row of bucketRows(); track row.key) {
+        <div [attr.data-testid]="'study-bucket-' + row.key">
+          <dt class="muted-text">{{ row.label }}</dt>
+          <dd class="bucket-value">{{ row.value }}</dd>
+        </div>
+      }
+    </dl>
+    <p class="muted-text" data-testid="study-attribution-note">
+      Early-stop attribution is unavailable; stopped counts reflect all stopped work units.
+    </p>
+  </mat-card-content>
+</mat-card>
