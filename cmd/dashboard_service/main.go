@@ -420,11 +420,15 @@ func initAuthorizer(ctx context.Context, cfg *server.Config, oauthCfg *oauth2.Co
 		return nil, fmt.Errorf("failed to create authorizer: %w", err)
 	}
 	if jwksURL != "" {
-		authorizer.SetJWKSValidator(jwks.NewValidator(jwks.ValidatorConfig{
-			JWKSURL:          jwksURL,
-			AllowedAudiences: audiences,
-			ExpectedIssuer:   issuer,
-		}))
+		if len(audiences) == 0 {
+			logging.Warn(ctx, "JWKS URL configured without allowed audiences; skipping JWKS validator", "jwks_url", jwksURL)
+		} else {
+			authorizer.SetJWKSValidator(jwks.NewValidator(jwks.ValidatorConfig{
+				JWKSURL:          jwksURL,
+				AllowedAudiences: audiences,
+				ExpectedIssuer:   issuer,
+			}))
+		}
 	}
 	return authorizer, nil
 }

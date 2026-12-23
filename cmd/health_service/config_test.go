@@ -148,7 +148,8 @@ func TestLoadConfig_AuthSettings(t *testing.T) {
 		}
 	})
 
-	t.Run("loads custom IAP_EXPECTED_ISSUER from environment", func(t *testing.T) {
+	t.Run("loads custom IAP_EXPECTED_ISSUER from environment without mutating global cfg", func(t *testing.T) {
+		origIssuer := cfg.IAPIssuer
 		t.Setenv("IAP_EXPECTED_ISSUER", "https://dex.example.com/dex")
 		got, err := LoadConfig()
 		if err != nil {
@@ -156,6 +157,9 @@ func TestLoadConfig_AuthSettings(t *testing.T) {
 		}
 		if got.IAPIssuer != "https://dex.example.com/dex" {
 			t.Errorf("LoadConfig().IAPIssuer = %q, want %q", got.IAPIssuer, "https://dex.example.com/dex")
+		}
+		if cfg.IAPIssuer != origIssuer {
+			t.Errorf("global cfg.IAPIssuer mutated from %q to %q", origIssuer, cfg.IAPIssuer)
 		}
 	})
 }

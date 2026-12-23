@@ -123,4 +123,27 @@ func TestInitAuthorizer_SecretlessAndJWKS(t *testing.T) {
 			t.Errorf("AuthenticateUserFromContext() email = %q, want %q", email, "dex-user@example.com")
 		}
 	})
+
+	t.Run("skips JWKS validator when no allowed audiences are configured", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("unexpected JWKS fetch to %s when no audiences are configured", r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		authorizer, err := initAuthorizer(t.Context(), &Config{
+			IAPIssuer: srv.URL,
+			JWKSURL:   srv.URL + "/keys",
+		}, oauth2.Config{
+			MockAuth:      true,
+			OIDCIssuerURL: srv.URL,
+		}, auth.AdmitAll())
+		if err != nil {
+			t.Fatalf("initAuthorizer() unexpected error: %v", err)
+		}
+		ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("authorization", "Bearer not-a-valid-token"))
+		if _, _, err := authorizer.AuthenticateUserFromContext(ctx); err == nil {
+			t.Fatal("AuthenticateUserFromContext() expected error with no JWKS validator, got nil")
+		}
+	})
 }
