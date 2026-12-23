@@ -14,10 +14,25 @@
 
 export type ExperimentType = 'EXPERIMENT_TYPE_UNSPECIFIED' | 'STANDARD' | 'STUDY' | (string & {});
 
+export interface StudyMetricSpec {
+  metricId?: string;
+  goal?: 'GOAL_TYPE_UNSPECIFIED' | 'MAXIMIZE' | 'MINIMIZE' | (string & {});
+  [key: string]: any;
+}
+
+export interface StudyConfig {
+  maxTrialBudget?: number;
+  maxParallelTrials?: number;
+  algorithm?: string;
+  metrics?: StudyMetricSpec[];
+  [key: string]: any;
+}
+
 export interface Experiment {
   id?: string;
   name?: string;
   experimentType?: ExperimentType;
+  studyConfig?: StudyConfig;
   [key: string]: any;
 }
 
@@ -80,12 +95,25 @@ export interface WorkUnitStatus {
 
 export namespace ExperimentStatus {
   export interface StateCount {
+    state?: WorkUnitStatus.WorkUnitState;
+    count?: string | number;
     [key: string]: any;
   }
+  export type ActiveState = 'ACTIVE_STATE_UNSPECIFIED' | 'ACTIVE' | 'INACTIVE' | (string & {});
+  export type LaunchState =
+    | 'LAUNCH_STATE_UNSPECIFIED'
+    | 'LAUNCHING'
+    | 'COMPLETED'
+    | 'FAILED'
+    | (string & {});
   export type ExperimentState = string;
 }
 
 export interface ExperimentStatus {
+  activeState?: ExperimentStatus.ActiveState;
+  launchState?: ExperimentStatus.LaunchState;
+  childStateCounts?: ExperimentStatus.StateCount[];
+  studyFinalizationPending?: boolean;
   [key: string]: any;
 }
 

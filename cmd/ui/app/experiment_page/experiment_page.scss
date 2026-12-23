@@ -132,6 +132,13 @@ mat-card {
   background-color: #ffffff;
 }
 
+.study-scorecards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+  padding: 16px 16px 0;
+}
+
 .experiment-tabs-section,
 .experiment-tabs-card {
   border: 1px solid var(--mat-sys-outline-variant, #dadce0);

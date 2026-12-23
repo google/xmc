@@ -22,8 +22,17 @@ import { MatIconModule } from '@angular/material/icon';
 import { MatTabsModule } from '@angular/material/tabs';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { ActivatedRoute } from '@angular/router';
-import { BehaviorSubject, combineLatest, Observable } from 'rxjs';
-import { filter, finalize, map, shareReplay, switchMap, tap, withLatestFrom } from 'rxjs/operators';
+import { BehaviorSubject, combineLatest, EMPTY, Observable } from 'rxjs';
+import {
+  catchError,
+  filter,
+  finalize,
+  map,
+  shareReplay,
+  switchMap,
+  tap,
+  withLatestFrom,
+} from 'rxjs/operators';
 
 import { ArtifactsList } from 'app/common/components/artifacts_list/artifacts_list';
 import {
@@ -48,6 +57,7 @@ import { WorkUnitsService } from 'app/service/work_units_service';
 import { EditExperimentFormData } from 'app/side_panel/contents/edit_experiment_form/edit_experiment_form';
 import { SidePanelService } from 'app/side_panel/side_panel_service';
 
+import { StudyBudgetScorecard } from './study_scorecards/study_budget_scorecard';
 import { WorkUnitsTable } from './work_units_table/work_units_table';
 
 /**
@@ -76,6 +86,7 @@ import { WorkUnitsTable } from './work_units_table/work_units_table';
     MatTooltipModule,
     UrlsWidget,
     StatusMessagesList,
+    StudyBudgetScorecard,
   ],
   templateUrl: './experiment_page.ng.html',
   styleUrl: './experiment_page.scss',
@@ -186,10 +197,9 @@ export class ExperimentPage {
           finalize(() => {
             this.isExperimentLoading$.next(false);
           }),
-          tap({
-            error: (error) => {
-              this.snackbarService.open(`Failed to fetch experiment: ${error.message || error}`);
-            },
+          catchError((error) => {
+            this.snackbarService.open(`Failed to fetch experiment: ${error?.message || error}`);
+            return EMPTY;
           }),
         ),
       ),

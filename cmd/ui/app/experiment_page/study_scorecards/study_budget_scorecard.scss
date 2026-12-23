@@ -1,0 +1,82 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+@use 'consts' as *;
+
+.scorecard-content {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.scorecard-header,
+.budget-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.scorecard-header {
+  align-items: center;
+  justify-content: space-between;
+}
+.scorecard-title,
+.bucket-value,
+.budget-ratio {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.budget-ratio {
+  font-size: 22px;
+}
+.muted {
+  margin: 0;
+  font-size: 11px;
+  color: var(--mat-sys-on-surface-variant, #5f6368);
+}
+.buckets-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  gap: 8px 12px;
+  margin: 0;
+  padding-top: 6px;
+  border-top: 1px solid #f1f3f4;
+}
+.bucket-value {
+  color: var(--mat-sys-on-surface-variant, #5f6368);
+  @each $k, $c in (completed #166534, active #1a73e8, failed #c5221f) {
+    &.bucket-#{$k} {
+      color: $c;
+    }
+  }
+}
+.lifecycle-chip {
+  @include small-chip;
+  @each $t, $bg,
+    $fg
+      in (
+        (active, var(--xmc-xid-badge-container-color, #e8f0fe), #1a73e8),
+        (completed, var(--xmc-chip-green-container-color, #dcfce7), #166534),
+        (pending, var(--xmc-chip-yellow-container-color, #fef9c3), #854d0e),
+        (failed, #fce8e6, #c5221f),
+        (neutral, var(--xmc-chip-grey-container-color, #f1f3f4), #3c4043)
+      )
+  {
+    &.chip-#{$t} {
+      background: $bg;
+      color: $fg;
+    }
+  }
+}

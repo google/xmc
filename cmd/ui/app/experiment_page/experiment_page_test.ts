@@ -14,7 +14,7 @@
 import { getHarness } from '@angular/cdk/testing/catalyst/async';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { ActivatedRoute, convertToParamMap, ParamMap, provideRouter } from '@angular/router';
-import { BehaviorSubject, NEVER, of } from 'rxjs';
+import { BehaviorSubject, NEVER, of, Subject, throwError } from 'rxjs';
 
 import { AutoReloadService } from 'app/common/components/autoreloader/autoreloader_service';
 import { ConfirmDialogService } from 'app/common/components/confirmation_dialog/confirmation_dialog_service';
@@ -29,6 +29,7 @@ import { SidePanelService } from 'app/side_panel/side_panel_service';
 import { bootstrap, cleanState, setupModule } from 'app/testing/test';
 
 import { ExperimentPage } from './experiment_page';
+import { StudyBudgetScorecardHarness } from './study_scorecards/testing/study_budget_scorecard_harness';
 import { ExperimentPageHarness } from './testing/experiment_page_harness';
 
 const MOCK_EXPERIMENT: Experiment = {
@@ -202,5 +203,103 @@ describe('ExperimentPage Component', () => {
     const harness = await getHarness(ExperimentPageHarness);
 
     expect(await harness.hasStatusHistoryTab()).toBe(true);
+  });
+
+  describe('Study scorecards & refresh recovery', () => {
+    it('renders StudyBudgetScorecard for STUDY experiments and omits it for STANDARD', async () => {
+      state.experimentService.getExperiment.mockReturnValue(
+        of({
+          ...MOCK_EXPERIMENT,
+          experimentType: 'STUDY',
+          studyConfig: { maxTrialBudget: 8 },
+          status: {
+            launchState: 'COMPLETED',
+            activeState: 'ACTIVE',
+            childStateCounts: [{ state: 'COMPLETED', count: '3' }],
+          },
+        }),
+      );
+      bootstrap(ExperimentPage);
+      const scorecard = await getHarness(StudyBudgetScorecardHarness);
+      expect(await scorecard.getTitle()).toBe('Trial Budget & Pruning');
+      expect(await scorecard.getBudgetRatioText()).toBe('3 / 8');
+    });
+
+    it('does not render StudyBudgetScorecard for STANDARD experiments', async () => {
+      state.experimentService.getExperiment.mockReturnValue(
+        of({ ...MOCK_EXPERIMENT, experimentType: 'STANDARD' }),
+      );
+      bootstrap(ExperimentPage);
+      const harness = await getHarness(ExperimentPageHarness);
+      expect(await harness.hasTitle()).toBe(true);
+      await expect(getHarness(StudyBudgetScorecardHarness)).rejects.toThrow();
+    });
+
+    it('recovers after a failed getExperiment refresh and updates scorecard on next refresh', async () => {
+      const initialStudy: Experiment = {
+        ...MOCK_EXPERIMENT,
+        experimentType: 'STUDY',
+        studyConfig: { maxTrialBudget: 10 },
+        status: {
+          launchState: 'LAUNCHING',
+          activeState: 'ACTIVE',
+          childStateCounts: [{ state: 'RUNNING', count: '1' }],
+        },
+      };
+      const updatedStudy: Experiment = {
+        ...initialStudy,
+        status: {
+          launchState: 'COMPLETED',
+          activeState: 'ACTIVE',
+          childStateCounts: [
+            { state: 'COMPLETED', count: '4' },
+            { state: 'RUNNING', count: '1' },
+          ],
+        },
+      };
+
+      state.experimentService.getExperiment
+        .mockReturnValueOnce(of(initialStudy))
+        .mockReturnValueOnce(throwError(() => new Error('transient failure')))
+        .mockReturnValueOnce(of(updatedStudy));
+
+      const comp = bootstrap(ExperimentPage);
+      const scorecard = await getHarness(StudyBudgetScorecardHarness);
+      expect(await scorecard.getBudgetRatioText()).toBe('1 / 10');
+
+      comp.refresh();
+      expect(state.snackbarService.open).toHaveBeenCalledWith(
+        'Failed to fetch experiment: transient failure',
+      );
+      expect(await scorecard.getBudgetRatioText()).toBe('1 / 10');
+
+      comp.refresh();
+      expect(await scorecard.getBudgetRatioText()).toBe('5 / 10');
+    });
+
+    it('cancels stale in-flight requests when xid changes', async () => {
+      const firstRequest$ = new Subject<Experiment>();
+      state.experimentService.getExperiment.mockReturnValueOnce(firstRequest$).mockReturnValueOnce(
+        of({
+          ...MOCK_EXPERIMENT,
+          name: 'experiments/456',
+          experimentType: 'STUDY',
+          studyConfig: { maxTrialBudget: 4 },
+          status: {
+            launchState: 'COMPLETED',
+            activeState: 'INACTIVE',
+            childStateCounts: [{ state: 'COMPLETED', count: '4' }],
+          },
+        }),
+      );
+
+      bootstrap(ExperimentPage);
+      expect(firstRequest$.observed).toBe(true);
+      state.paramMap.next(convertToParamMap({ xid: '456' }));
+      expect(firstRequest$.observed).toBe(false);
+
+      const scorecard = await getHarness(StudyBudgetScorecardHarness);
+      expect(await scorecard.getBudgetRatioText()).toBe('4 / 4');
+    });
   });
 });

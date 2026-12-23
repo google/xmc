@@ -140,6 +140,11 @@ limitations under the License.
   <mat-card class="experiment-tabs-section">
     <mat-tab-group mat-stretch-tabs="false" mat-align-tabs="start">
       <mat-tab label="Work Units">
+        @if (experiment.experimentType === 'STUDY') {
+          <section class="study-scorecards-grid" aria-label="Study scorecards">
+            <xmc-study-budget-scorecard [experiment]="experiment" />
+          </section>
+        }
         <xmc-work-units-table [xid]="xid"> </xmc-work-units-table
       ></mat-tab>
       <mat-tab label="Artifacts">
