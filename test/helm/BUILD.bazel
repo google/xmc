@@ -97,6 +97,22 @@ py_test(
 )
 
 py_test(
+    name = "bridge_image_pull_policy_test",
+    srcs = ["bridge_image_pull_policy_test.py"],
+    data = ["//deploy/helm:chart"],
+    imports = [
+        ".",
+        "../..",
+    ],
+    main = "bridge_image_pull_policy_test.py",
+    tags = [
+        "local",
+        "manual",
+    ],
+    deps = [":chart_test_lib"],
+)
+
+py_test(
     name = "bridge_non_prod_oidc_test",
     srcs = ["bridge_non_prod_oidc_test.py"],
     data = ["//deploy/helm:chart"],
