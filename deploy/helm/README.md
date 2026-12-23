@@ -399,3 +399,38 @@ When `gateway.enabled: false` or `gateway.certMap` is non-empty, all Gateway cer
      validator:
        existingSecret: "my-validation-secret"
    ```
+
+---
+
+## Private Container Registries, `imagePullSecrets` & `imagePullPolicy`
+
+All 11 XMC control-plane Pod-creating workloads (10 Deployments plus the PostgreSQL schema migrations `Job` containing `migrate-xid` and `migrate-ess`) support standard Kubernetes `imagePullSecrets` and a configurable `imagePullPolicy`:
+
+```yaml
+# Pull policy applied across all 11 control-plane workloads (12 container specs).
+# Valid values: "Always" (default), "IfNotPresent", "Never".
+imagePullPolicy: "IfNotPresent"
+
+# Standard Kubernetes LocalObjectReference list of registry credentials in the release namespace.
+# Default is [] (imagePullSecrets is omitted from rendered PodSpecs).
+imagePullSecrets:
+  - name: "my-regcred"
+
+# Override control-plane image references for a private registry (Harbor, Artifactory, GHCR, ECR/ACR):
+xid_custom_image: "registry.example.com/xmc/xid-service:v1.2.3"
+actuator_custom_image: "registry.example.com/xmc/actuator:v1.2.3"
+reconciler_custom_image: "registry.example.com/xmc/reconciler:v1.2.3"
+ess_custom_image: "registry.example.com/xmc/experiment-state-server:v1.2.3"
+health_service_custom_image: "registry.example.com/xmc/health-service:v1.2.3"
+dashboard_service_custom_image: "registry.example.com/xmc/dashboard-service:v1.2.3"
+rod_custom_image: "registry.example.com/xmc/rod:v1.2.3"
+log_monitor_custom_image: "registry.example.com/xmc/log-monitor:v1.2.3"
+xmc_bridge_custom_image: "registry.example.com/xmc/xmc-bridge:v1.2.3"
+postgres_migrator_custom_image: "registry.example.com/xmc/postgres-migrator:v1.2.3"
+ui:
+  image: "registry.example.com/xmc/ui:v1.2.3"
+```
+
+- **Create the pull Secret in the release namespace** before deploying (for example, `kubectl create secret docker-registry my-regcred --docker-server=registry.example.com --docker-username=... --docker-password=... -n xmc`). Each entry in `imagePullSecrets` must be a `{name: "<secret-name>"}` object; malformed inputs (such as `["my-regcred"]`) and invalid `imagePullPolicy` values fail fast during `helm template` / `helm upgrade`.
+- **Local KinD installs**: [`values-local.yaml`](values-local.yaml) sets `imagePullPolicy: IfNotPresent` so direct `helm upgrade -f deploy/helm/values.yaml -f deploy/helm/values-local.yaml` installs use KinD-loaded images without requiring `ChartSanitizer`.
+- **Scope**: `imagePullSecrets` and `imagePullPolicy` apply only to the 11 XMC control-plane workloads rendered by this umbrella chart. They do **not** configure user ML training `JobSet` workloads submitted through the actuator or opt-in 1P `xmc-profile` components actuated by `xmc-bridge`.

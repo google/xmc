@@ -33,6 +33,12 @@ xmcUrl: ""
 taskSignatureTtlSeconds: 86400
 isDevEnvironment: false
 imageTag: latest
+# Container image pull policy applied across all XMC control-plane workloads
+# (10 Deployments + PostgreSQL migrations Job). Valid values: "Always", "IfNotPresent", "Never".
+imagePullPolicy: "Always"
+# Optional list of Kubernetes LocalObjectReference pull secrets in the release namespace
+# (e.g., [{name: "my-regcred"}]), applied to all XMC control-plane PodSpecs.
+imagePullSecrets: []
 xid_custom_image: "us-docker.pkg.dev/YOUR_GCP_PROJECT_ID/xmc/xid-service-dev:latest"
 actuator_custom_image: "us-docker.pkg.dev/YOUR_GCP_PROJECT_ID/xmc/actuator-dev:latest"
 reconciler_custom_image: "us-docker.pkg.dev/YOUR_GCP_PROJECT_ID/xmc/reconciler-dev:latest"

@@ -37,6 +37,10 @@ spec:
         app: experiment-state-server
     spec:
       serviceAccountName: experiment-server
+      {{- with (include "xmanager-cloud.imagePullSecrets" .) }}
+      imagePullSecrets:
+      {{- . | nindent 6 }}
+      {{- end }}
       securityContext:
         seccompProfile:
           type: RuntimeDefault
@@ -52,7 +56,7 @@ spec:
       containers:
       - name: experiment-state-server
         image: {{ .Values.ess_custom_image | quote }}
-        imagePullPolicy: Always
+        imagePullPolicy: {{ include "xmanager-cloud.imagePullPolicy" . }}
         securityContext:
           allowPrivilegeEscalation: false
           privileged: false

@@ -35,6 +35,10 @@ spec:
         app: rod-data-provider
     spec:
       serviceAccountName: {{ .Values.rodDeployment.serviceAccountName }}
+      {{- with (include "xmanager-cloud.imagePullSecrets" .) }}
+      imagePullSecrets:
+      {{- . | nindent 6 }}
+      {{- end }}
       securityContext:
         seccompProfile:
           type: RuntimeDefault
@@ -44,7 +48,7 @@ spec:
       containers:
       - name: rod-data-provider
         image: {{ .Values.rod_custom_image | quote }}
-        imagePullPolicy: Always
+        imagePullPolicy: {{ include "xmanager-cloud.imagePullPolicy" . }}
         securityContext:
           allowPrivilegeEscalation: false
           privileged: false
