@@ -396,6 +396,11 @@ class RaiseForTestFailureTest(unittest.TestCase):
 @mock.patch.object(rat, "ensure_emulator_reachable")
 @mock.patch.object(rat, "resolve_scope", return_value=RDEPS_SCOPE)
 class RunAffectedTestsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        cpu_patch = mock.patch.object(rat.os, "cpu_count", return_value=8)
+        self.mock_cpu_count = cpu_patch.start()
+        self.addCleanup(cpu_patch.stop)
+
     def _run(self, args: argparse.Namespace, env: dict[str, str]) -> tuple[dict[str, Any], str]:
         stderr = io.StringIO()
         with redirect_stderr(stderr):
@@ -470,6 +475,85 @@ class RunAffectedTestsTest(unittest.TestCase):
             "origin/main", 85, {}, lcov_path=Path("/out/_coverage.dat")
         )
         self.assertEqual(result["diff_cover"]["fail_under"], 85)
+
+    def test_low_cpu_local_run_injects_default_jobs_cap(
+        self, mock_scope, mock_emulator, mock_bazel
+    ):
+        self.mock_cpu_count.return_value = 2
+        self._run(parse("--skip-emulator-check", "--repository-cache=/c"), {})
+        mock_bazel.assert_called_once_with(
+            ["//pkg/a:a_test", "//pkg/b:b_test"],
+            ["--repository_cache=/c", "--jobs=2"],
+            {},
+        )
+
+    @mock.patch.object(rat, "resolve_bazel_lcov_path", return_value=Path("/out/_coverage.dat"))
+    @mock.patch.object(
+        rat,
+        "run_diff_cover",
+        return_value={"compare_branch": "origin/main", "fail_under": 80, "report": {}},
+    )
+    def test_low_cpu_local_coverage_run_injects_default_jobs_cap(
+        self, mock_diff_cover, mock_lcov, mock_scope, mock_emulator, mock_bazel
+    ):
+        self.mock_cpu_count.return_value = 2
+        self._run(parse("--coverage", "--skip-emulator-check"), {})
+        mock_bazel.assert_called_once_with(
+            ["//pkg/a:a_test", "//pkg/b:b_test"], ["--jobs=2"], {}, coverage=True
+        )
+        mock_lcov.assert_called_once_with(["--jobs=2"], {})
+
+    def test_low_cpu_ci_run_does_not_cap_jobs(self, mock_scope, mock_emulator, mock_bazel):
+        self.mock_cpu_count.return_value = 2
+        self._run(parse("--ci", "--skip-emulator-check"), {})
+        mock_bazel.assert_called_once_with(["//pkg/a:a_test", "//pkg/b:b_test"], [], {})
+
+
+class ResolveExtraBazelFlagsTest(unittest.TestCase):
+    def test_has_bazel_jobs_flag(self):
+        for flags in (
+            ["--jobs=4"],
+            ["--jobs=auto"],
+            ["--jobs", "4"],
+            ["-j", "2"],
+            ["-j=2"],
+            ["-j4"],
+            ["-jauto"],
+            ["--config=ci", "--jobs=1"],
+        ):
+            with self.subTest(flags=flags):
+                self.assertTrue(rat.has_bazel_jobs_flag(flags))
+        for flags in ([], ["--config=ci"], ["--java_runtime_version=17"], ["-jfoo"]):
+            with self.subTest(flags=flags):
+                self.assertFalse(rat.has_bazel_jobs_flag(flags))
+
+    def test_caps_local_runs_on_low_cpu_or_unknown_cpu_hosts(self):
+        for cpus in (1, 2, None):
+            with (
+                self.subTest(cpus=cpus),
+                mock.patch.object(rat.os, "cpu_count", return_value=cpus),
+            ):
+                flags = rat.resolve_extra_bazel_flags(
+                    parse("--repository-cache=/cache", "--bazel-flag=--nocache_test_results")
+                )
+                self.assertEqual(
+                    flags,
+                    ["--repository_cache=/cache", "--jobs=2", "--nocache_test_results"],
+                )
+
+    def test_omits_jobs_cap_on_higher_cpu_hosts_or_ci_or_explicit_jobs(self):
+        with mock.patch.object(rat.os, "cpu_count", return_value=4):
+            self.assertEqual(rat.resolve_extra_bazel_flags(parse()), [])
+        with mock.patch.object(rat.os, "cpu_count", return_value=2):
+            self.assertEqual(rat.resolve_extra_bazel_flags(parse("--ci")), [])
+            self.assertEqual(
+                rat.resolve_extra_bazel_flags(parse("--bazel-flag=--jobs=1")),
+                ["--jobs=1"],
+            )
+            self.assertEqual(
+                rat.resolve_extra_bazel_flags(parse("--bazel-flag=-j4")),
+                ["-j4"],
+            )
 
 
 class DiffCoverTest(unittest.TestCase):

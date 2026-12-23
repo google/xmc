@@ -143,14 +143,27 @@ BUILD_FILE_NAMES: set[str] = {
 }
 
 
+def _is_non_core_workflow_file(path_str: str) -> bool:
+    """Returns True for GitHub Actions workflow YAML files outside CORE_INFRA_FILES."""
+    p = Path(path_str)
+    return (
+        p.as_posix() not in CORE_INFRA_FILES
+        and p.parent.as_posix() == ".github/workflows"
+        and p.suffix in {".yml", ".yaml"}
+    )
+
+
 def is_non_code_file(path_str: str) -> bool:
     """Returns True if no Bazel test can depend on the file.
 
-    That covers pure documentation, legal, and deployment artifacts, plus code under
+    That covers pure documentation, legal, and deployment artifacts, non-core GitHub
+    Actions workflow YAML files outside CORE_INFRA_FILES, and code under
     NON_BAZEL_CODE_PREFIXES that only its own CI workflow runs.
     """
     p = Path(path_str)
     if p.name in NON_CODE_FILES or p.suffix == ".md":
+        return True
+    if _is_non_core_workflow_file(path_str):
         return True
     if path_str.startswith("deploy/profiles/"):
         return False

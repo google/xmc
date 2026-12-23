@@ -18,7 +18,8 @@
 tools/benchmark/resolve_test_scope.py resolves the scope in-process: --local (default)
 scopes the changes since the merge base of --base-ref and HEAD, uncommitted and untracked
 files included; --ci scopes the GitHub Actions event. After a Spanner emulator check, the
-affected targets run under `bazel test` with the CI test flags and any --bazel-flag. Bazel
+affected targets run under `bazel test` with the CI test flags and any --bazel-flag (local
+runs on <=2-vCPU hosts default to --jobs=2 unless a jobs flag is already supplied). Bazel
 output streams to stderr; stdout carries only the JSON result. Suites that run outside
 Bazel (UI, Helm chart) are listed by CI action under other_suites, not run.
 
@@ -55,6 +56,10 @@ BAZEL_TEST_FLAGS: tuple[str, ...] = (
     "--build_tests_only",
     "--test_timeout=60,300,300,300",
 )
+# Cap local Bazel action concurrency on small hosts (e.g. 2-vCPU sandboxes) so full-suite
+# fallbacks do not exhaust CPU, RAM, or disk.
+LOW_CPU_THRESHOLD = 2
+LOW_CPU_DEFAULT_JOBS_FLAG = "--jobs=2"
 PASSED_STATUSES = frozenset({"PASSED", "FLAKY"})
 # Test statuses of targets that never ran, e.g. because the build failed first.
 NOT_RUN_STATUSES = frozenset({"NO_STATUS", "TOOL_HALTED_BEFORE_TESTING"})
@@ -449,6 +454,33 @@ def raise_for_test_failure(outcome: BazelTestOutcome, report: Mapping[str, Any])
     )
 
 
+def has_bazel_jobs_flag(bazel_flags: Sequence[str]) -> bool:
+    """Returns True if bazel_flags already specifies a Bazel job concurrency flag."""
+    for flag in bazel_flags:
+        if flag == "--jobs" or flag.startswith("--jobs="):
+            return True
+        if flag == "-j" or flag.startswith("-j="):
+            return True
+        if flag.startswith("-j") and (flag[2:].isdigit() or flag[2:] == "auto"):
+            return True
+    return False
+
+
+def resolve_extra_bazel_flags(args: argparse.Namespace) -> list[str]:
+    """Builds extra Bazel flags, defaulting local <=2-vCPU runs to `--jobs=2`."""
+    flags: list[str] = []
+    if args.repository_cache:
+        flags.append(f"--repository_cache={args.repository_cache}")
+    if (
+        not args.ci
+        and (os.cpu_count() or 0) <= LOW_CPU_THRESHOLD
+        and not has_bazel_jobs_flag(args.bazel_flags)
+    ):
+        flags.append(LOW_CPU_DEFAULT_JOBS_FLAG)
+    flags.extend(args.bazel_flags)
+    return flags
+
+
 def run_affected_tests(args: argparse.Namespace, env: Mapping[str, str]) -> dict[str, Any]:
     """Resolves the affected test scope and, unless --dry-run, runs it with Bazel."""
     report = describe_scope(args, resolve_scope(args, env))
@@ -459,8 +491,7 @@ def run_affected_tests(args: argparse.Namespace, env: Mapping[str, str]) -> dict
         return report | {"passed_targets": []}
     if not args.skip_emulator_check:
         ensure_emulator_reachable(env, args.emulator_wait_seconds)
-    cache_flag = [f"--repository_cache={args.repository_cache}"] if args.repository_cache else []
-    flags = [*cache_flag, *args.bazel_flags]
+    flags = resolve_extra_bazel_flags(args)
     if args.coverage:
         outcome = run_bazel_tests(report["bazel_targets"], flags, env, coverage=True)
     else:
@@ -496,7 +527,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         dest="bazel_flags",
         metavar="FLAG",
-        help="Extra `bazel test` flag, written as --bazel-flag=FLAG; repeatable; wins on conflict.",
+        help=(
+            "Extra `bazel test` flag, written as --bazel-flag=FLAG; repeatable; wins on conflict "
+            "(overrides the --jobs=2 local default on <=2-vCPU hosts)."
+        ),
     )
     parser.add_argument(
         "--emulator-wait-seconds",
