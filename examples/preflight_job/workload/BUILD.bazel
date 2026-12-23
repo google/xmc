@@ -1,0 +1,19 @@
+load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
+
+package(default_visibility = ["//visibility:public"])
+
+py_library(
+    name = "train",
+    srcs = [
+        "__init__.py",
+        "train.py",
+    ],
+    imports = [".."],
+)
+
+py_test(
+    name = "train_test",
+    srcs = ["train_test.py"],
+    deps = [":train"],
+)

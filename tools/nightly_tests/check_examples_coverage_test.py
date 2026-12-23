@@ -59,7 +59,7 @@ class CheckExamplesCoverageTest(unittest.TestCase):
         """EXEMPT_EXAMPLES contains only the expected non-GKE example directories."""
         self.assertEqual(
             check_examples_coverage.EXEMPT_EXAMPLES,
-            ("components", "xmc_lite_job"),
+            ("components", "preflight_job", "xmc_lite_job"),
         )
 
     def test_covered_example_passes(self) -> None:
