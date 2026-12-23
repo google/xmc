@@ -27,6 +27,14 @@ from test.e2e.lib.controller_installer import CONTROLLER_RELEASES
 
 logger = logging.getLogger("xmc_e2e_runner")
 
+_HPO_SERVICE_SPEC: tuple[str, str, str] = (
+    "cmd/study_controller",
+    "study_controller_image_tarball",
+    "study_controller_image:latest",
+)
+_VIZIER_IMAGE_TAG = "xmc-vizier:0.1.24"
+_VIZIER_DOCKERFILE_DIR = os.path.join("test", "e2e", "testdata", "vizier")
+
 
 def _get_service_specs() -> list[tuple[str, str, str]]:
     """Generates Bazel package, target, and image tag specifications."""
@@ -64,8 +72,23 @@ class ImageBuilder:
         *(f"//test/e2e/manifests:{release.manifest_target}" for release in CONTROLLER_RELEASES),
     ]
 
-    def __init__(self, config: E2EConfig) -> None:
+    def __init__(self, config: E2EConfig, include_hpo: bool = False) -> None:
         self.cfg = config
+        self.include_hpo = include_hpo
+
+    def _active_services(self) -> list[tuple[str, str, str]]:
+        """Returns the Bazel service image specs enabled for this build."""
+        services = list(self._SERVICES)
+        if self.include_hpo:
+            services.append(_HPO_SERVICE_SPEC)
+        return services
+
+    def _expected_image_tags(self) -> list[str]:
+        """Returns all image tags expected by KinD for this build configuration."""
+        tags = [tag for _, _, tag in self._active_services()]
+        if self.include_hpo:
+            tags.append(_VIZIER_IMAGE_TAG)
+        return tags
 
     def _is_ui_dist_stale(self, ui_dir: str, index_html: str) -> bool:
         """Determines whether the pre-compiled UI bundle is stale compared to source files.
@@ -208,15 +231,16 @@ class ImageBuilder:
         """
         if self.cfg.skip_build:
             logger.info("=== [Bazel] Skipping image builds (--skip-build set) ===")
-            return [tag for _, _, tag in self._SERVICES]
+            return self._expected_image_tags()
 
         # Step 1: Pre-compile Angular UI bundle on the host (if Node.js is present).
         self._maybe_precompile_ui()
 
         # Step 2: Build all backend services, prerequisites, and UI OCI image tarballs in parallel.
+        services = self._active_services()
         logger.info("=== [Bazel] Building OCI images and test prerequisites in parallel ===")
         bazel_targets = [
-            f"//{pkg}:{target}" for pkg, target, _ in self._SERVICES
+            f"//{pkg}:{target}" for pkg, target, _ in services
         ] + self._EXTRA_BUILD_TARGETS
         run_cmd(["bazel", "build", *bazel_targets], cwd=self.cfg.workspace_root)
 
@@ -227,9 +251,15 @@ class ImageBuilder:
 
         # Step 3: Load all produced OCI tarballs into Docker daemon.
         images: list[str] = []
-        for pkg, target, tag in self._SERVICES:
+        for pkg, target, tag in services:
             tar_path = os.path.join(bazel_bin, pkg, f"{target}.tar")
             run_cmd(["docker", "load", "-i", tar_path])
             images.append(tag)
+
+        # Step 4: Build dev-only Vizier fixture via Docker when HPO is enabled.
+        if self.include_hpo:
+            vizier_dir = os.path.join(self.cfg.workspace_root, _VIZIER_DOCKERFILE_DIR)
+            run_cmd(["docker", "build", "-t", _VIZIER_IMAGE_TAG, vizier_dir])
+            images.append(_VIZIER_IMAGE_TAG)
 
         return images

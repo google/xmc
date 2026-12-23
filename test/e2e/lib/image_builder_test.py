@@ -50,6 +50,60 @@ class TestImageBuilder(unittest.TestCase):
         self.assertIn("experiment_state_server_image:latest", images)
         self.assertIn("xmc_bridge_image:latest", images)
         self.assertIn("postgres_migrator_image:latest", images)
+        self.assertNotIn("study_controller_image:latest", images)
+        self.assertNotIn("xmc-vizier:0.1.24", images)
+
+    def test_build_all_with_skip_build_and_include_hpo(self) -> None:
+        cfg = E2EConfig(
+            project_id="test-proj",
+            spanner_instance="test-inst",
+            cluster_name="test-cluster",
+            kind_bin="kind",
+            workspace_root="/workspace",
+            screenshots_dir="/screenshots",
+            skip_build=True,
+        )
+        builder = ImageBuilder(cfg, include_hpo=True)
+        images = builder.build_all()
+        self.assertEqual(len(images), 9)
+        self.assertIn("study_controller_image:latest", images)
+        self.assertIn("xmc-vizier:0.1.24", images)
+
+    @patch.object(ImageBuilder, "_maybe_precompile_ui")
+    @patch("test.e2e.lib.image_builder.run_cmd")
+    def test_build_all_with_include_hpo_builds_study_controller_and_vizier(
+        self, mock_run, mock_precompile
+    ) -> None:
+        mock_run.return_value.stdout = "/workspace/bazel-bin"
+        builder = ImageBuilder(self.cfg, include_hpo=True)
+        images = builder.build_all()
+
+        mock_precompile.assert_called_once()
+        expected_targets = [f"//{pkg}:{target}" for pkg, target, _ in ImageBuilder._SERVICES] + [
+            "//cmd/study_controller:study_controller_image_tarball",
+            *ImageBuilder._EXTRA_BUILD_TARGETS,
+        ]
+        mock_run.assert_any_call(
+            ["bazel", "build", *expected_targets],
+            cwd="/workspace",
+        )
+        mock_run.assert_any_call(
+            [
+                "docker",
+                "load",
+                "-i",
+                "/workspace/bazel-bin/cmd/study_controller/study_controller_image_tarball.tar",
+            ]
+        )
+        mock_run.assert_any_call(
+            ["docker", "build", "-t", "xmc-vizier:0.1.24", "/workspace/test/e2e/testdata/vizier"]
+        )
+        self.assertEqual(len(images), 9)
+        self.assertIn("study_controller_image:latest", images)
+        self.assertIn("xmc-vizier:0.1.24", images)
+        self.assertEqual(
+            mock_run.call_count, 11
+        )  # 1 bazel build + 1 bazel info + 8 docker load + 1 docker build
 
     @patch.object(ImageBuilder, "_maybe_precompile_ui")
     @patch("test.e2e.lib.image_builder.run_cmd")
