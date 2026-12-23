@@ -32,6 +32,9 @@ spec:
         {{- with (include "xmanager-cloud.postgresSecretChecksumAnnotation" .) }}
         {{ . }}
         {{- end }}
+        {{- with (include "xmanager-cloud.redisSecretChecksumAnnotation" .) }}
+        {{ . }}
+        {{- end }}
       labels:
         app: health-service
     spec:
@@ -66,6 +69,7 @@ spec:
             name: db-config
             optional: true
         {{- include "xmanager-cloud.postgresCaVolume" . | nindent 8 }}
+        {{- include "xmanager-cloud.redisCaVolume" . | nindent 8 }}
       containers:
       - name: health-service
         image: {{ .Values.health_service_custom_image | quote }}
@@ -102,6 +106,7 @@ spec:
             mountPath: /config/db
             readOnly: true
           {{- include "xmanager-cloud.postgresCaVolumeMount" . | nindent 10 }}
+          {{- include "xmanager-cloud.redisCaVolumeMount" . | nindent 10 }}
         ports:
         - containerPort: 8080
           name: http-port
@@ -111,11 +116,7 @@ spec:
         - "-tls_cert_file="
         - "-tls_key_file="
         env:
-        - name: REDIS_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: redis-secret
-              key: redis-password
+        {{- include "xmanager-cloud.redisEnv" . | nindent 8 }}
         {{- include "xmanager-cloud.oauthEnv" . | nindent 8 }}
         {{- include "xmanager-cloud.postgresEnv" . | nindent 8 }}
         envFrom:

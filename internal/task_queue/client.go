@@ -378,7 +378,11 @@ func New(ctx context.Context, projectID, invokerSA, actuatorURL, actuatorAudienc
 
 	if c.redisClient == nil {
 		redisConfig := redisclient.Config{Addr: redisAddr, ContextTimeoutEnabled: c.redisContextTimeout}
-		c.redisClient = redisclient.NewPublisher(redisConfig, constants.RedisStream)
+		publisher, err := redisclient.NewPublisher(redisConfig, constants.RedisStream)
+		if err != nil {
+			return nil, fmt.Errorf("failed to initialize redis task queue publisher: %w", err)
+		}
+		c.redisClient = publisher
 		logging.Info(ctx, "Initialized Redis task queue publisher", "context_timeout_enabled", c.redisContextTimeout)
 	}
 

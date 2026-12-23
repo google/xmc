@@ -45,6 +45,9 @@ func TestStartConsumer_Validation(t *testing.T) {
 		if err == nil {
 			t.Fatal("StartConsumer with empty RedisAddr want error, got nil")
 		}
+		if _, err := NewRedisConsumer("rediss://u:p@redis:6380"); err == nil {
+			t.Error("NewRedisConsumer(invalid URL addr) = nil error, want error")
+		}
 		if !strings.Contains(err.Error(), "redis address cannot be empty") {
 			t.Errorf("StartConsumer error = %q, want substring 'redis address cannot be empty'", err.Error())
 		}

@@ -17,8 +17,12 @@ package redisclient
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"xmanager_cloud/internal/logging"
@@ -119,18 +123,98 @@ func (b *baseManager) Ping(ctx context.Context) error {
 	return b.Client.Ping(ctx).Err()
 }
 
-func getRedisOptions(redisConfig Config) *redis.Options {
-	options := &redis.Options{Addr: redisConfig.Addr, ContextTimeoutEnabled: redisConfig.ContextTimeoutEnabled}
-	redisPassword := os.Getenv("REDIS_PASSWORD")
-	if redisPassword != "" {
-		options.Password = redisPassword
+func validateAddr(addr string) error {
+	if strings.Contains(addr, "://") || strings.ContainsAny(addr, "@/") {
+		return fmt.Errorf("invalid redis address: must be host:port without a URL scheme, path, or embedded credentials; configure TLS via REDIS_TLS_ENABLED and credentials via REDIS_PASSWORD/REDIS_USERNAME")
+	}
+	return nil
+}
+
+func parseTLSEnabled(raw string) (bool, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false, nil
+	}
+	enabled, err := strconv.ParseBool(trimmed)
+	if err != nil {
+		return false, fmt.Errorf("invalid REDIS_TLS_ENABLED value %q: %w", raw, err)
+	}
+	return enabled, nil
+}
+
+func loadCACertPool(caCertFile string) (*x509.CertPool, error) {
+	caPEM, err := os.ReadFile(caCertFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read REDIS_TLS_CA_CERT_FILE %q: %w", caCertFile, err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return nil, fmt.Errorf("failed to parse any valid PEM certificates from REDIS_TLS_CA_CERT_FILE %q", caCertFile)
+	}
+	return pool, nil
+}
+
+func loadTLSConfig() (*tls.Config, error) {
+	tlsEnabled, err := parseTLSEnabled(os.Getenv("REDIS_TLS_ENABLED"))
+	if err != nil {
+		return nil, err
+	}
+	caCertFile := strings.TrimSpace(os.Getenv("REDIS_TLS_CA_CERT_FILE"))
+	serverName := strings.TrimSpace(os.Getenv("REDIS_TLS_SERVER_NAME"))
+	if !tlsEnabled {
+		if caCertFile != "" {
+			return nil, fmt.Errorf("REDIS_TLS_CA_CERT_FILE is set but REDIS_TLS_ENABLED is not true")
+		}
+		if serverName != "" {
+			return nil, fmt.Errorf("REDIS_TLS_SERVER_NAME is set but REDIS_TLS_ENABLED is not true")
+		}
+		return nil, nil
+	}
+	tlsConfig := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		ServerName: serverName,
+	}
+	if caCertFile != "" {
+		pool, err := loadCACertPool(caCertFile)
+		if err != nil {
+			return nil, err
+		}
+		tlsConfig.RootCAs = pool
+	}
+	return tlsConfig, nil
+}
+
+// LoadOptions builds validated go-redis client options from redisConfig and environment variables
+// (REDIS_PASSWORD, REDIS_USERNAME, REDIS_TLS_ENABLED, REDIS_TLS_CA_CERT_FILE, REDIS_TLS_SERVER_NAME).
+func LoadOptions(redisConfig Config) (*redis.Options, error) {
+	if err := validateAddr(redisConfig.Addr); err != nil {
+		return nil, err
+	}
+	tlsConfig, err := loadTLSConfig()
+	if err != nil {
+		return nil, err
+	}
+	options := &redis.Options{
+		Addr:                  redisConfig.Addr,
+		ContextTimeoutEnabled: redisConfig.ContextTimeoutEnabled,
+		TLSConfig:             tlsConfig,
+	}
+	if username := os.Getenv("REDIS_USERNAME"); username != "" {
+		options.Username = username
+	}
+	if password := os.Getenv("REDIS_PASSWORD"); password != "" {
+		options.Password = password
 	} else {
 		logging.Warn(context.Background(), "Redis password environment variable is empty")
 	}
-	return options
+	return options, nil
 }
 
-// NewClient returns a new *redis.Client configured with standard options for the given Config.
-func NewClient(redisConfig Config) *redis.Client {
-	return redis.NewClient(getRedisOptions(redisConfig))
+// NewClient returns a new *redis.Client configured with validated options for the given Config.
+func NewClient(redisConfig Config) (*redis.Client, error) {
+	options, err := LoadOptions(redisConfig)
+	if err != nil {
+		return nil, err
+	}
+	return redis.NewClient(options), nil
 }

@@ -179,15 +179,18 @@ func initObservers(ctx context.Context, cfg *config.Config, st storage.Storage, 
 // initStudyReconcilePublisher returns the publisher of study reconcile ticks on cfg.RedisAddr and
 // its cleanup, which closes it. Context deadlines bound its socket I/O, so a hung Redis fails a
 // publish at the publish timeout instead of the client's longer read timeout.
-func initStudyReconcilePublisher(cfg *config.Config) (*redisclient.PublisherClient, func() error) {
-	publisher := redisclient.NewPublisher(redisclient.Config{Addr: cfg.RedisAddr, ContextTimeoutEnabled: true}, constants.RedisStudyReconcileStream)
+func initStudyReconcilePublisher(cfg *config.Config) (*redisclient.PublisherClient, func() error, error) {
+	publisher, err := redisclient.NewPublisher(redisclient.Config{Addr: cfg.RedisAddr, ContextTimeoutEnabled: true}, constants.RedisStudyReconcileStream)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create study reconcile publisher: %w", err)
+	}
 	cleanup := func() error {
 		if err := publisher.Close(context.Background()); err != nil {
 			return fmt.Errorf("failed to close study reconcile publisher: %w", err)
 		}
 		return nil
 	}
-	return publisher, cleanup
+	return publisher, cleanup, nil
 }
 
 // runCleanups executes cleanup functions in reverse (LIFO) order to tear down
@@ -271,7 +274,10 @@ func NewProd(ctx context.Context, cfg *config.Config, oauthCfg *oauth.Config, ad
 	}
 	cleanups = append(cleanups, obsCleanup)
 
-	studyReconcilePublisher, publisherCleanup := initStudyReconcilePublisher(cfg)
+	studyReconcilePublisher, publisherCleanup, err := initStudyReconcilePublisher(cfg)
+	if err != nil {
+		return nil, err
+	}
 	cleanups = append(cleanups, publisherCleanup)
 
 	srv, err := New(Params{

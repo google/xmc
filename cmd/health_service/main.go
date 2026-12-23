@@ -164,7 +164,11 @@ func initGRPCServer(ctx context.Context, cfg *Config, oauthCfg oauth2.Config, au
 	var publisher redisclient.Publisher
 	if cfg.RedisAddr != "" {
 		redisCfg := redisclient.Config{Addr: cfg.RedisAddr}
-		publisher = redisclient.NewPublisher(redisCfg, constants.RedisResumeStream)
+		var pubErr error
+		publisher, pubErr = redisclient.NewPublisher(redisCfg, constants.RedisResumeStream)
+		if pubErr != nil {
+			logging.Fatal(ctx, "Failed to create Redis publisher", "error", pubErr)
+		}
 		redisPingClient = publisher
 	}
 
@@ -182,7 +186,10 @@ func initGRPCServer(ctx context.Context, cfg *Config, oauthCfg oauth2.Config, au
 		Authorizer:    authorizer,
 		Authenticator: authenticator,
 	})
-	pauseScheduler := initPauseScheduler(cfg, lazyDB, publisher)
+	pauseScheduler, err := initPauseScheduler(cfg, lazyDB, publisher)
+	if err != nil {
+		logging.Fatal(ctx, "Failed to create pause scheduler", "error", err)
+	}
 	srv := newServer(cfg, checker, guard, lazyDB, pauseScheduler)
 	spb.RegisterHealthServiceServer(grpcServer, srv)
 	reflection.Register(grpcServer)
@@ -199,12 +206,15 @@ func initGRPCServer(ctx context.Context, cfg *Config, oauthCfg oauth2.Config, au
 
 // initPauseScheduler wires the pause scheduler. Redis clients need no lazy wrapper: go-redis does no
 // network I/O at construction time, dials on the first command, and reconnects after failures.
-func initPauseScheduler(cfg *Config, lazyStorage LazyStorageProvider, taskQueuePublisher redisclient.Publisher) PauseScheduler {
+func initPauseScheduler(cfg *Config, lazyStorage LazyStorageProvider, taskQueuePublisher redisclient.Publisher) (PauseScheduler, error) {
 	var broadcastPublisher broadcast.Publisher
 	if cfg.RedisAddr != "" {
-		broadcastRedisClient := redisclient.NewClient(redisclient.Config{
+		broadcastRedisClient, err := redisclient.NewClient(redisclient.Config{
 			Addr: cfg.RedisAddr,
 		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to create pause scheduler redis client: %w", err)
+		}
 		broadcastPublisher = broadcast.NewPublisher(broadcastRedisClient, constants.RedisPauseStream)
 	}
 
@@ -215,7 +225,7 @@ func initPauseScheduler(cfg *Config, lazyStorage LazyStorageProvider, taskQueueP
 		BatchSize:           cfg.SchedulingResumeBatchSize,
 		MaxBacklogThreshold: cfg.SchedulingResumeMaxBacklog,
 		CacheTTL:            cfg.CacheTTL,
-	})
+	}), nil
 }
 
 func initGatewayMux(ctx context.Context, cfg *Config, authenticator *oauth2.Authenticator) http.Handler {

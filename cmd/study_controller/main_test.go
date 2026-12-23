@@ -129,8 +129,17 @@ type noopRedisClient struct{ redisclient.Client }
 
 func (noopRedisClient) Close() error { return nil }
 
+func mustNewRedisConsumer(t *testing.T, addr string) *redisclient.ConsumerClient {
+	t.Helper()
+	client, err := worker.NewRedisConsumer(addr)
+	if err != nil {
+		t.Fatalf("worker.NewRedisConsumer(%q) error = %v", addr, err)
+	}
+	return client
+}
+
 func TestServeWithClient_RejectsInvalidClients(t *testing.T) {
-	nonLockClient := worker.NewRedisConsumer("127.0.0.1:" + freePort(t))
+	nonLockClient := mustNewRedisConsumer(t, "127.0.0.1:"+freePort(t))
 	_ = nonLockClient.Close(context.Background())
 	nonLockClient.Client = noopRedisClient{}
 
@@ -156,7 +165,7 @@ func TestServeWithClient_RejectsInvalidClients(t *testing.T) {
 }
 
 func TestReadiness_UnreachableRedis(t *testing.T) {
-	client := worker.NewRedisConsumer("127.0.0.1:" + freePort(t))
+	client := mustNewRedisConsumer(t, "127.0.0.1:"+freePort(t))
 	defer client.Close(context.Background())
 	rec := httptest.NewRecorder()
 
@@ -203,7 +212,7 @@ func startSilentServer(t *testing.T) string {
 // including its default retries, to check that /readyz answers 503 within readinessPingTimeout,
 // before the 3s readiness probe timeout, when Redis accepts connections but never replies.
 func TestReadiness_HungRedisFailsBeforeProbeTimeout(t *testing.T) {
-	client := worker.NewRedisConsumer(startSilentServer(t))
+	client := mustNewRedisConsumer(t, startSilentServer(t))
 	defer client.Close(context.Background())
 	handler := newHTTPHandler(client, &fakePinger{})
 	rec := httptest.NewRecorder()
@@ -223,7 +232,7 @@ func TestReadiness_HungRedisFailsBeforeProbeTimeout(t *testing.T) {
 func TestStopConsumer_LogsCloseFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	client := worker.NewRedisConsumer("127.0.0.1:" + freePort(t))
+	client := mustNewRedisConsumer(t, "127.0.0.1:"+freePort(t))
 	handler, err := worker.NewRedisHandler(client, nil)
 	if err != nil {
 		t.Fatalf("NewRedisHandler() error = %v", err)
@@ -280,7 +289,7 @@ func TestServe_ReturnsListenerError(t *testing.T) {
 
 func TestServeWithClient_ServesHealthzWhileWaitingForVizierAndCancelsCleanly(t *testing.T) {
 	lis := mustListen(t)
-	client := worker.NewRedisConsumer(startPongRedisServer(t, nil))
+	client := mustNewRedisConsumer(t, startPongRedisServer(t, nil))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	t.Cleanup(func() { cancel(); <-done })
@@ -403,7 +412,7 @@ func startStubVizierServer(t *testing.T) string {
 func TestServeWithClient_LatchesVizierOnceComponentAppears(t *testing.T) {
 	lis := mustListen(t)
 	var consumerCmds atomic.Int32
-	client := worker.NewRedisConsumer(startPongRedisServer(t, &consumerCmds))
+	client := mustNewRedisConsumer(t, startPongRedisServer(t, &consumerCmds))
 	vizierAddr := startStubVizierServer(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -451,7 +460,7 @@ func TestServeWithClient_LatchesVizierOnceComponentAppears(t *testing.T) {
 
 func TestServeWithClient_ReturnsReconcilerError(t *testing.T) {
 	lis := mustListen(t)
-	client := worker.NewRedisConsumer("127.0.0.1:" + freePort(t))
+	client := mustNewRedisConsumer(t, "127.0.0.1:"+freePort(t))
 	vizierAddr := startStubVizierServer(t)
 	getter := &crreadertest.FakeGetter{Components: map[string]*unstructured.Unstructured{
 		"xmc/vizier": {Object: map[string]any{
@@ -480,14 +489,14 @@ func TestServeWithClient_ReturnsReconcilerError(t *testing.T) {
 func TestServeWithClient_AbortsResolveOnHTTPFailure(t *testing.T) {
 	lis := mustListen(t)
 	lis.Close()
-	if err := serveWithClient(context.Background(), lis, worker.NewRedisConsumer("127.0.0.1:"+freePort(t)), nil, "xmc", func() (crreader.Getter, error) { return &crreadertest.FakeGetter{}, nil }); err == nil {
+	if err := serveWithClient(context.Background(), lis, mustNewRedisConsumer(t, "127.0.0.1:"+freePort(t)), nil, "xmc", func() (crreader.Getter, error) { return &crreadertest.FakeGetter{}, nil }); err == nil {
 		t.Fatal("serveWithClient() with closed listener = nil, want non-nil")
 	}
 }
 
 func TestServeWithClient_ReturnsGetterError(t *testing.T) {
 	for _, fn := range []func() (crreader.Getter, error){nil, func() (crreader.Getter, error) { return nil, errors.New("k8s config unavailable") }} {
-		if err := serveWithClient(context.Background(), mustListen(t), worker.NewRedisConsumer("127.0.0.1:"+freePort(t)), nil, "xmc", fn); err == nil {
+		if err := serveWithClient(context.Background(), mustListen(t), mustNewRedisConsumer(t, "127.0.0.1:"+freePort(t)), nil, "xmc", fn); err == nil {
 			t.Fatal("serveWithClient() = nil, want non-nil")
 		}
 	}
@@ -496,7 +505,7 @@ func TestServeWithClient_ReturnsGetterError(t *testing.T) {
 func TestStopPromoter_HandlesNilAndActivePromoter(t *testing.T) {
 	stopPromoter(nil)
 
-	client := worker.NewRedisConsumer("127.0.0.1:" + freePort(t))
+	client := mustNewRedisConsumer(t, "127.0.0.1:"+freePort(t))
 	defer client.Close(context.Background())
 	promoter := redisclient.NewDelayedPromoter(client.Client, "test-stream", redisclient.DelayedPromoterConfig{
 		PollInterval: 5 * time.Millisecond,
