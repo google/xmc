@@ -373,11 +373,20 @@ func TestBatchRestartWorkUnits_DependencyFailures(t *testing.T) {
 			wantErr: grpcerr.ErrNotFound,
 		},
 		{
+			name: "storage_fetch_experiment_nil_not_found",
+			xidClient: &mockXidClient{
+				checkUserAuthorizationResp: &xidmsgpb.CheckUserAuthorizationResponse{Authorized: proto.Bool(true)},
+			},
+			storage: &storage.MockStorage{},
+			wantErr: grpcerr.ErrNotFound,
+		},
+		{
 			name: "storage_list_work_units_fails",
 			xidClient: &mockXidClient{
 				checkUserAuthorizationResp: &xidmsgpb.CheckUserAuthorizationResponse{Authorized: proto.Bool(true)},
 			},
 			storage: &storage.MockStorage{
+				Experiment:       &msgpb.Experiment{Name: "experiments/123"},
 				ListWorkUnitsErr: fmt.Errorf("storage list work units failed"),
 			},
 			wantErr: grpcerr.ErrInternal,
@@ -388,6 +397,7 @@ func TestBatchRestartWorkUnits_DependencyFailures(t *testing.T) {
 				checkUserAuthorizationResp: &xidmsgpb.CheckUserAuthorizationResponse{Authorized: proto.Bool(true)},
 			},
 			storage: &storage.MockStorage{
+				Experiment:          &msgpb.Experiment{Name: "experiments/123"},
 				ListWorkUnitsResp:   []*msgpb.WorkUnit{workUnit},
 				RunInTransactionErr: fmt.Errorf("storage restart work unit executions failed"),
 			},
@@ -399,6 +409,7 @@ func TestBatchRestartWorkUnits_DependencyFailures(t *testing.T) {
 				checkUserAuthorizationResp: &xidmsgpb.CheckUserAuthorizationResponse{Authorized: proto.Bool(true)},
 			},
 			storage: &storage.MockStorage{
+				Experiment:        &msgpb.Experiment{Name: "experiments/123"},
 				ListWorkUnitsResp: []*msgpb.WorkUnit{workUnit},
 				FetchWorkUnitErr:  fmt.Errorf("work unit missing"),
 			},

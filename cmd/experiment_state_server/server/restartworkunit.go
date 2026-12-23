@@ -113,6 +113,9 @@ func (h *WorkUnitHandler) fetchRestartExperiment(ctx context.Context, xid int64)
 		logging.Error(ctx, "Failed to fetch experiment", "error", err)
 		return nil, fmt.Errorf("failed to fetch experiment: %w: %w", grpcerr.ErrInternal, err)
 	}
+	if exp == nil {
+		return nil, fmt.Errorf("experiment %d not found: %w", xid, grpcerr.ErrNotFound)
+	}
 	if exp.GetExperimentType() == msgpb.Experiment_STUDY {
 		logging.Warn(ctx, "Work unit restart rejected on a study experiment", "xid", xid)
 		return nil, fmt.Errorf("experiment %d is a study: %w", xid, errStudyWorkUnitRestart)
