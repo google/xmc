@@ -100,6 +100,7 @@ func registerConfigs() {
 	configutil.StringEnv(&audience, "audience", "")
 	configutil.StringEnv(&jwksURL, "jwks_url", "")
 	configutil.StringEnv(&oidcIssuerURL, "oidc_issuer_url", "")
+	configutil.StringEnv(&defaultExecutionEnvironment, "default_execution_environment", "gke")
 	configutil.StringEnv(&componentsNamespace, "components_namespace", "")
 	configutil.StringEnv(&redisAddr, "redis_addr", "")
 	configutil.IntEnv(&redisMaxRetries, "redis_max_retries", constants.RedisMaxRetries)
