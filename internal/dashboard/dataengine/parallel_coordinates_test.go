@@ -30,6 +30,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -176,6 +177,14 @@ func testTrajectoryWithValues(wid int64, state dpb.ParallelCoordinatesData_RunTr
 	return t
 }
 
+func withWorkUnitTrialID(wu *essmsgpb.WorkUnit, trialID string) *essmsgpb.WorkUnit {
+	return prototest.Modify(wu, func(w *essmsgpb.WorkUnit) { w.TrialId = trialID })
+}
+
+func withTrajectoryTrialID(traj *dpb.ParallelCoordinatesData_RunTrajectory, trialID string) *dpb.ParallelCoordinatesData_RunTrajectory {
+	return prototest.Modify(traj, func(tr *dpb.ParallelCoordinatesData_RunTrajectory) { tr.TrialId = trialID })
+}
+
 type objectiveQueryRecorder struct {
 	conn  *mockClickHouseConn
 	calls int
@@ -213,8 +222,8 @@ func TestFetchParallelCoordinatesData(t *testing.T) {
 	reader := &fakeStudyReader{
 		experiment: baseStudyExperiment(),
 		workUnits: []*essmsgpb.WorkUnit{
-			testWorkUnitWithParams(1, essmsgpb.WorkUnitStatus_COMPLETED, testCompleteTime, map[string]*structpb.Value{"learning_rate": structpb.NewNumberValue(0.01)}),
-			testWorkUnitWithParams(2, essmsgpb.WorkUnitStatus_RUNNING, nil, map[string]*structpb.Value{"learning_rate": structpb.NewNumberValue(0.001)}),
+			withWorkUnitTrialID(testWorkUnitWithParams(1, essmsgpb.WorkUnitStatus_COMPLETED, testCompleteTime, map[string]*structpb.Value{"learning_rate": structpb.NewNumberValue(0.01)}), "1"),
+			withWorkUnitTrialID(testWorkUnitWithParams(2, essmsgpb.WorkUnitStatus_RUNNING, nil, map[string]*structpb.Value{"learning_rate": structpb.NewNumberValue(0.001)}), "trial_abc-9"),
 		},
 	}
 	rec := newObjectiveQueryRecorder([][]any{
@@ -229,8 +238,8 @@ func TestFetchParallelCoordinatesData(t *testing.T) {
 		t.Fatalf("fetchParallelCoordinatesData() error = %v", err)
 	}
 	want := []*dpb.ChartData_PlotData{wantStudyPlotData(0.75, 0.92,
-		testTrajectoryWithValues(1, dpb.ParallelCoordinatesData_RunTrajectory_COMPLETED, testCompleteTime, map[string]float64{"learning_rate": 0.01}, nil, proto.Float64(0.92)),
-		testTrajectoryWithValues(2, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil, map[string]float64{"learning_rate": 0.001}, nil, proto.Float64(0.75)),
+		withTrajectoryTrialID(testTrajectoryWithValues(1, dpb.ParallelCoordinatesData_RunTrajectory_COMPLETED, testCompleteTime, map[string]float64{"learning_rate": 0.01}, nil, proto.Float64(0.92)), "1"),
+		withTrajectoryTrialID(testTrajectoryWithValues(2, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil, map[string]float64{"learning_rate": 0.001}, nil, proto.Float64(0.75)), "trial_abc-9"),
 	)}
 	if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
 		t.Errorf("fetchParallelCoordinatesData() mismatch (-want +got):\n%s", diff)
@@ -364,7 +373,10 @@ func TestFetchParallelCoordinatesDataParametersObjectivesAndBounds(t *testing.T)
 func TestFetchParallelCoordinatesDataBigQueryGracefulDegradation(t *testing.T) {
 	reader := &fakeStudyReader{
 		experiment: baseStudyExperiment(),
-		workUnits:  []*essmsgpb.WorkUnit{testWorkUnitWithParams(1, essmsgpb.WorkUnitStatus_RUNNING, nil, map[string]*structpb.Value{"learning_rate": structpb.NewNumberValue(0.01)})},
+		workUnits: []*essmsgpb.WorkUnit{
+			withWorkUnitTrialID(testWorkUnitWithParams(1, essmsgpb.WorkUnitStatus_RUNNING, nil, map[string]*structpb.Value{"learning_rate": structpb.NewNumberValue(0.01)}), "trial_bq-1"),
+			testWorkUnitWithParams(2, essmsgpb.WorkUnitStatus_SCHEDULING, nil, map[string]*structpb.Value{"learning_rate": structpb.NewNumberValue(0.02)}),
+		},
 	}
 	engine, err := NewBigQuery(&stubBigQueryConn{})
 	if err != nil {
@@ -379,7 +391,8 @@ func TestFetchParallelCoordinatesDataBigQueryGracefulDegradation(t *testing.T) {
 		t.Fatalf("fetchParallelCoordinatesData() on BigQuery error = %v, want graceful degradation", err)
 	}
 	want := []*dpb.ChartData_PlotData{wantStudyPlotData(0, 1,
-		testTrajectoryWithValues(1, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil, map[string]float64{"learning_rate": 0.01}, nil, nil),
+		withTrajectoryTrialID(testTrajectoryWithValues(1, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil, map[string]float64{"learning_rate": 0.01}, nil, nil), "trial_bq-1"),
+		testTrajectoryWithValues(2, dpb.ParallelCoordinatesData_RunTrajectory_SCHEDULING, nil, map[string]float64{"learning_rate": 0.02}, nil, nil),
 	)}
 	if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
 		t.Errorf("BigQuery fallback mismatch (-want +got):\n%s", diff)
@@ -391,11 +404,12 @@ func TestFetchParallelCoordinatesDataBigQueryGracefulDegradation(t *testing.T) {
 
 func TestFetchParallelCoordinatesDataMultiPageSingleObjectiveQuery(t *testing.T) {
 	const total = workUnitPageSize + 2
+	trialIDForWID := func(wid int64) string { return fmt.Sprintf("opaque-trial-%d", total-wid+100) }
 	reader := &fakeStudyReader{experiment: baseStudyExperiment()}
 	for wid := int64(1); wid <= total; wid++ {
-		reader.workUnits = append(reader.workUnits, testWorkUnitWithParams(wid, essmsgpb.WorkUnitStatus_RUNNING, nil, map[string]*structpb.Value{
+		reader.workUnits = append(reader.workUnits, withWorkUnitTrialID(testWorkUnitWithParams(wid, essmsgpb.WorkUnitStatus_RUNNING, nil, map[string]*structpb.Value{
 			"learning_rate": structpb.NewNumberValue(float64(wid) * 1e-4),
-		}))
+		}), trialIDForWID(wid)))
 	}
 	rec := newObjectiveQueryRecorder([][]any{
 		{int64(1), 0.25, int64(1), testCreateTime.AsTime()},
@@ -409,6 +423,13 @@ func TestFetchParallelCoordinatesDataMultiPageSingleObjectiveQuery(t *testing.T)
 	if len(pc.GetTrajectories()) != total || reader.listCalls != 2 || rec.calls != 1 {
 		t.Fatalf("trajectories=%d listCalls=%d queryCalls=%d, want %d, 2, 1", len(pc.GetTrajectories()), reader.listCalls, rec.calls, total)
 	}
+	for i, traj := range pc.GetTrajectories() {
+		wantWID := int64(i + 1)
+		if traj.GetWid() != wantWID || traj.GetTrialId() != trialIDForWID(wantWID) {
+			t.Fatalf("trajectory[%d] = (wid=%d, trial_id=%q), want (wid=%d, trial_id=%q)",
+				i, traj.GetWid(), traj.GetTrialId(), wantWID, trialIDForWID(wantWID))
+		}
+	}
 	if pc.GetObjective().GetMinValue() != 0.25 || pc.GetObjective().GetMaxValue() != 0.95 ||
 		pc.GetTrajectories()[total-1].GetObjectiveValue() != 0.95 || pc.GetTrajectories()[1].ObjectiveValue != nil {
 		t.Errorf("unexpected multi-page objective join or bounds: obj=%v wid2=%v widLast=%v",
@@ -419,9 +440,15 @@ func TestFetchParallelCoordinatesDataMultiPageSingleObjectiveQuery(t *testing.T)
 func TestListRunTrajectoriesFollowsEveryPage(t *testing.T) {
 	for _, count := range []int{workUnitPageSize - 1, workUnitPageSize, workUnitPageSize + 1, 2*workUnitPageSize + 3} {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			trialIDForWID := func(wid int64) string {
+				if wid == int64(workUnitPageSize) {
+					return ""
+				}
+				return fmt.Sprintf("trial_page_%d", int64(count)-wid+1)
+			}
 			reader := &fakeStudyReader{}
 			for wid := int64(1); wid <= int64(count); wid++ {
-				reader.workUnits = append(reader.workUnits, testWorkUnit(wid, essmsgpb.WorkUnitStatus_SCHEDULING, nil))
+				reader.workUnits = append(reader.workUnits, withWorkUnitTrialID(testWorkUnit(wid, essmsgpb.WorkUnitStatus_SCHEDULING, nil), trialIDForWID(wid)))
 			}
 
 			got, err := listRunTrajectories(context.Background(), reader, 1001, nil)
@@ -432,12 +459,151 @@ func TestListRunTrajectoriesFollowsEveryPage(t *testing.T) {
 				t.Fatalf("listRunTrajectories() returned %d trajectories, want %d", len(got), count)
 			}
 			for i, trajectory := range got {
-				if trajectory.GetWid() != int64(i+1) {
-					t.Fatalf("trajectory %d has wid %d, want %d (ascending, no gaps or repeats)", i, trajectory.GetWid(), i+1)
+				wantWID := int64(i + 1)
+				if trajectory.GetWid() != wantWID || trajectory.GetTrialId() != trialIDForWID(wantWID) {
+					t.Fatalf("trajectory %d = (wid=%d, trial_id=%q), want (wid=%d, trial_id=%q)",
+						i, trajectory.GetWid(), trajectory.GetTrialId(), wantWID, trialIDForWID(wantWID))
 				}
 			}
 			if wantCalls := (count + workUnitPageSize - 1) / workUnitPageSize; reader.listCalls != wantCalls {
 				t.Errorf("ListWorkUnits called %d times, want %d", reader.listCalls, wantCalls)
+			}
+		})
+	}
+}
+
+func TestFetchParallelCoordinatesDataTrialIDProjection(t *testing.T) {
+	ts := testCreateTime.AsTime()
+	maxLenTrialID := strings.Repeat("t", 128)
+	lrParams := func(v float64) map[string]*structpb.Value {
+		return map[string]*structpb.Value{"learning_rate": structpb.NewNumberValue(v)}
+	}
+	tests := []struct {
+		name       string
+		workUnits  []*essmsgpb.WorkUnit
+		metricRows [][]any
+		wantTrajs  []*dpb.ParallelCoordinatesData_RunTrajectory
+	}{
+		{
+			name: "opaque numeric, alphanumeric, and 128-byte trial IDs preserved verbatim",
+			workUnits: []*essmsgpb.WorkUnit{
+				withWorkUnitTrialID(testWorkUnitWithParams(1, essmsgpb.WorkUnitStatus_COMPLETED, testCompleteTime, lrParams(0.01)), "1"),
+				withWorkUnitTrialID(testWorkUnitWithParams(2, essmsgpb.WorkUnitStatus_RUNNING, nil, lrParams(0.02)), "trial_abc-9"),
+				withWorkUnitTrialID(testWorkUnitWithParams(3, essmsgpb.WorkUnitStatus_SCHEDULING, nil, lrParams(0.03)), maxLenTrialID),
+			},
+			metricRows: [][]any{{int64(1), 0.91, int64(10), ts}},
+			wantTrajs: []*dpb.ParallelCoordinatesData_RunTrajectory{
+				withTrajectoryTrialID(testTrajectoryWithValues(1, dpb.ParallelCoordinatesData_RunTrajectory_COMPLETED, testCompleteTime, map[string]float64{"learning_rate": 0.01}, nil, proto.Float64(0.91)), "1"),
+				withTrajectoryTrialID(testTrajectoryWithValues(2, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil, map[string]float64{"learning_rate": 0.02}, nil, nil), "trial_abc-9"),
+				withTrajectoryTrialID(testTrajectoryWithValues(3, dpb.ParallelCoordinatesData_RunTrajectory_SCHEDULING, nil, map[string]float64{"learning_rate": 0.03}, nil, nil), maxLenTrialID),
+			},
+		},
+		{
+			name: "duplicate parameter combinations keep distinct wids and trial IDs",
+			workUnits: []*essmsgpb.WorkUnit{
+				withWorkUnitTrialID(testWorkUnitWithParams(10, essmsgpb.WorkUnitStatus_COMPLETED, testCompleteTime, lrParams(0.005)), "trial-alpha"),
+				withWorkUnitTrialID(testWorkUnitWithParams(20, essmsgpb.WorkUnitStatus_COMPLETED, testCompleteTime, lrParams(0.005)), "trial-beta"),
+			},
+			metricRows: [][]any{{int64(10), 0.81, int64(5), ts}, {int64(20), 0.85, int64(5), ts}},
+			wantTrajs: []*dpb.ParallelCoordinatesData_RunTrajectory{
+				withTrajectoryTrialID(testTrajectoryWithValues(10, dpb.ParallelCoordinatesData_RunTrajectory_COMPLETED, testCompleteTime, map[string]float64{"learning_rate": 0.005}, nil, proto.Float64(0.81)), "trial-alpha"),
+				withTrajectoryTrialID(testTrajectoryWithValues(20, dpb.ParallelCoordinatesData_RunTrajectory_COMPLETED, testCompleteTime, map[string]float64{"learning_rate": 0.005}, nil, proto.Float64(0.85)), "trial-beta"),
+			},
+		},
+		{
+			name: "identical trial ID across distinct wids is neither deduplicated nor re-keyed",
+			workUnits: []*essmsgpb.WorkUnit{
+				withWorkUnitTrialID(testWorkUnitWithParams(1, essmsgpb.WorkUnitStatus_COMPLETED, testCompleteTime, lrParams(0.01)), "dup-trial-7"),
+				withWorkUnitTrialID(testWorkUnitWithParams(2, essmsgpb.WorkUnitStatus_RUNNING, nil, lrParams(0.02)), "dup-trial-7"),
+			},
+			metricRows: [][]any{{int64(1), 0.70, int64(5), ts}, {int64(2), 0.90, int64(8), ts}},
+			wantTrajs: []*dpb.ParallelCoordinatesData_RunTrajectory{
+				withTrajectoryTrialID(testTrajectoryWithValues(1, dpb.ParallelCoordinatesData_RunTrajectory_COMPLETED, testCompleteTime, map[string]float64{"learning_rate": 0.01}, nil, proto.Float64(0.70)), "dup-trial-7"),
+				withTrajectoryTrialID(testTrajectoryWithValues(2, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil, map[string]float64{"learning_rate": 0.02}, nil, proto.Float64(0.90)), "dup-trial-7"),
+			},
+		},
+		{
+			name: "missing or empty trial ID yields empty string without synthesis",
+			workUnits: []*essmsgpb.WorkUnit{
+				testWorkUnitWithParams(1, essmsgpb.WorkUnitStatus_RUNNING, nil, lrParams(0.01)),
+				withWorkUnitTrialID(testWorkUnitWithParams(2, essmsgpb.WorkUnitStatus_RUNNING, nil, lrParams(0.02)), "trial-2"),
+				withWorkUnitTrialID(testWorkUnit(3, essmsgpb.WorkUnitStatus_SCHEDULING, nil), ""),
+			},
+			wantTrajs: []*dpb.ParallelCoordinatesData_RunTrajectory{
+				testTrajectoryWithValues(1, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil, map[string]float64{"learning_rate": 0.01}, nil, nil),
+				withTrajectoryTrialID(testTrajectoryWithValues(2, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil, map[string]float64{"learning_rate": 0.02}, nil, nil), "trial-2"),
+				testTrajectory(3, dpb.ParallelCoordinatesData_RunTrajectory_SCHEDULING, nil),
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := newObjectiveQueryRecorder(tt.metricRows, nil)
+			engine := newTestStudyEngine(t, &fakeStudyReader{experiment: baseStudyExperiment(), workUnits: tt.workUnits}, rec.conn)
+			got, err := engine.fetchParallelCoordinatesData(context.Background(), 1001, parallelCoordinatesPlot)
+			if err != nil {
+				t.Fatalf("fetchParallelCoordinatesData() error = %v", err)
+			}
+			if diff := cmp.Diff(tt.wantTrajs, got[0].GetParallelCoordinatesData().GetTrajectories(), protocmp.Transform()); diff != "" {
+				t.Errorf("trajectories mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestRunTrajectoryProtoJSONWireCompatibility(t *testing.T) {
+	marshalOpts := protojson.MarshalOptions{EmitUnpopulated: false}
+	tests := []struct {
+		name            string
+		traj            *dpb.ParallelCoordinatesData_RunTrajectory
+		wantContains    string
+		wantNotContains string
+		preChangeJSON   string
+	}{
+		{
+			name:            "empty trial_id omitted under EmitUnpopulated false and absent field unmarshals to empty",
+			traj:            testTrajectoryWithValues(1, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil, map[string]float64{"learning_rate": 0.01}, nil, proto.Float64(0.92)),
+			wantNotContains: `"trialId"`,
+			preChangeJSON:   `{"wid":"1","state":"RUNNING","createTime":"2026-11-19T10:00:00Z","numericValues":{"learning_rate":0.01},"objectiveValue":0.92}`,
+		},
+		{
+			name:         "populated trial_id emitted as trialId and round-trips",
+			traj:         withTrajectoryTrialID(testTrajectoryWithValues(2, dpb.ParallelCoordinatesData_RunTrajectory_COMPLETED, testCompleteTime, map[string]float64{"learning_rate": 0.001}, nil, proto.Float64(0.95)), "trial_abc-9"),
+			wantContains: `"trialId":"trial_abc-9"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			raw, err := marshalOpts.Marshal(tt.traj)
+			if err != nil {
+				t.Fatalf("Marshal() error = %v", err)
+			}
+			compact := strings.ReplaceAll(string(raw), " ", "")
+			if tt.wantContains != "" && !strings.Contains(compact, tt.wantContains) {
+				t.Errorf("Marshal() = %s, want substring %s", raw, tt.wantContains)
+			}
+			if tt.wantNotContains != "" && strings.Contains(compact, tt.wantNotContains) {
+				t.Errorf("Marshal() = %s, want %s omitted", raw, tt.wantNotContains)
+			}
+			var roundTripped dpb.ParallelCoordinatesData_RunTrajectory
+			if err := protojson.Unmarshal(raw, &roundTripped); err != nil {
+				t.Fatalf("Unmarshal(marshaled) error = %v", err)
+			}
+			if diff := cmp.Diff(tt.traj, &roundTripped, protocmp.Transform()); diff != "" {
+				t.Errorf("round-trip mismatch (-want +got):\n%s", diff)
+			}
+			if tt.preChangeJSON == "" {
+				return
+			}
+			var fromPreChange dpb.ParallelCoordinatesData_RunTrajectory
+			if err := protojson.Unmarshal([]byte(tt.preChangeJSON), &fromPreChange); err != nil {
+				t.Fatalf("Unmarshal(preChangeJSON) error = %v", err)
+			}
+			if diff := cmp.Diff(tt.traj, &fromPreChange, protocmp.Transform()); diff != "" {
+				t.Errorf("pre-change JSON unmarshal mismatch (-want +got):\n%s", diff)
+			}
+			if fromPreChange.GetTrialId() != "" {
+				t.Errorf("fromPreChange.GetTrialId() = %q, want empty", fromPreChange.GetTrialId())
 			}
 		})
 	}
@@ -499,7 +665,7 @@ func TestRunTrajectoryWithoutExecution(t *testing.T) {
 func TestProviderFetchChartDataServesParallelCoordinates(t *testing.T) {
 	reader := &fakeStudyReader{
 		experiment: baseStudyExperiment(),
-		workUnits:  []*essmsgpb.WorkUnit{testWorkUnit(1, essmsgpb.WorkUnitStatus_RUNNING, nil)},
+		workUnits:  []*essmsgpb.WorkUnit{withWorkUnitTrialID(testWorkUnit(1, essmsgpb.WorkUnitStatus_RUNNING, nil), "trial-provider-1")},
 	}
 	fp := "fp-v1"
 	connectWithMetrics := func() (ClickHouseConn, error) {
@@ -515,7 +681,7 @@ func TestProviderFetchChartDataServesParallelCoordinates(t *testing.T) {
 		Name: "experiments/1001/charts/study",
 		Xid:  1001,
 		PlotsData: []*dpb.ChartData_PlotData{wantStudyPlotData(0.88, 0.88,
-			testTrajectoryWithValues(1, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil, nil, nil, proto.Float64(0.88)),
+			withTrajectoryTrialID(testTrajectoryWithValues(1, dpb.ParallelCoordinatesData_RunTrajectory_RUNNING, nil, nil, nil, proto.Float64(0.88)), "trial-provider-1"),
 		)},
 	}
 
