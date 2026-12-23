@@ -39,6 +39,10 @@ describe('study_progress', () => {
       }),
     ).toEqual({ kind: 'unknown' });
     expect(decodeStudyCounts({ activeState: 'ACTIVE' })).toEqual(zero);
+    expect(decodeStudyCounts({ activeState: 'ACTIVE', childStateCounts: null as never })).toEqual(
+      zero,
+    );
+    expect(decodeStudyCounts({ childStateCounts: null as never })).toEqual({ kind: 'unknown' });
     expect(decodeStudyCounts({ launchState: 'LAUNCHING' })).toEqual(zero);
     expect(decodeStudyCounts({ childStateCounts: [] })).toEqual(zero);
   });

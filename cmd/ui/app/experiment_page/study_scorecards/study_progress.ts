@@ -77,7 +77,7 @@ function sumStateCounts(entries: readonly ExperimentStatus.StateCount[]): StudyC
 
 export function decodeStudyCounts(status: ExperimentStatus | null | undefined): StudyCounts {
   if (status == null) return { kind: 'unknown' };
-  if (status.childStateCounts === undefined) {
+  if (status.childStateCounts == null) {
     const known =
       (status.activeState && status.activeState !== 'ACTIVE_STATE_UNSPECIFIED') ||
       (status.launchState && status.launchState !== 'LAUNCH_STATE_UNSPECIFIED');
