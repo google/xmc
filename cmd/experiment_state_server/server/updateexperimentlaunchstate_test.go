@@ -461,3 +461,348 @@ func TestUpdateExperimentLaunchState_InvalidTransition(t *testing.T) {
 		t.Errorf("UpdateExperimentLaunchState() from COMPLETED to FAILED returned error %v, want %v", err, grpcerr.ErrInternal)
 	}
 }
+
+func TestUpdateExperimentLaunchState_StudyControllerAuthz(t *testing.T) {
+	ctx := context.Background()
+	xidAcls := &xidmsgpb.XidAcls{
+		Owners: []*xidmsgpb.XidAcls_Role{{Principal: &xidmsgpb.XidAcls_Role_User{User: "alice@example.com"}}},
+	}
+
+	t.Run("study_controller_completes_study_skips_xid_and_clears_acls", func(t *testing.T) {
+		xidClient := &mockXidClient{
+			checkUserAuthorizationErr: errors.New("should not check XID WRITER for study controller"),
+			getXidEntryResp:           &xidmsgpb.XidEntry{Name: proto.String("xids/123"), Acls: xidAcls},
+		}
+		st := &storage.MockStorage{
+			ComponentRepository: newHPOComponentRepo(testStudyControllerSA),
+			Experiment: &msgpb.Experiment{
+				Name:           "experiments/123",
+				Title:          "study",
+				ExperimentType: msgpb.Experiment_STUDY,
+				Acls:           xidAcls,
+				Status: &msgpb.ExperimentStatus{
+					ActiveState: msgpb.ExperimentStatus_ACTIVE,
+					LaunchState: msgpb.ExperimentStatus_LAUNCHING,
+				},
+			},
+		}
+		srv := newTestServer(t,
+			withAuthorizer(&mockAuthenticator{email: testStudyControllerSA}),
+			withXidClient(xidClient),
+			withStorage(st),
+		)
+
+		got, err := srv.UpdateExperimentLaunchState(ctx, &msgpb.UpdateExperimentLaunchStateRequest{
+			Name:        "experiments/123",
+			LaunchState: msgpb.ExperimentStatus_COMPLETED,
+		})
+		if err != nil {
+			t.Fatalf("UpdateExperimentLaunchState() returned unexpected error: %v", err)
+		}
+		if got.GetStatus().GetLaunchState() != msgpb.ExperimentStatus_COMPLETED {
+			t.Errorf("LaunchState = %v, want COMPLETED", got.GetStatus().GetLaunchState())
+		}
+		if got.GetStatus().GetActiveState() != msgpb.ExperimentStatus_INACTIVE {
+			t.Errorf("ActiveState = %v, want INACTIVE", got.GetStatus().GetActiveState())
+		}
+		if got.GetAcls() != nil {
+			t.Errorf("Acls = %v, want nil", got.GetAcls())
+		}
+		if xidClient.getXidEntryCalls != 0 {
+			t.Errorf("getXidEntryCalls = %d, want 0", xidClient.getXidEntryCalls)
+		}
+	})
+
+	t.Run("study_controller_completes_study_with_active_wu_stays_active", func(t *testing.T) {
+		xidClient := &mockXidClient{
+			checkUserAuthorizationErr: errors.New("should not check XID WRITER"),
+		}
+		st := &storage.MockStorage{
+			ComponentRepository: newHPOComponentRepo(testStudyControllerSA),
+			Experiment: &msgpb.Experiment{
+				Name:           "experiments/123",
+				Title:          "study",
+				ExperimentType: msgpb.Experiment_STUDY,
+				Status: &msgpb.ExperimentStatus{
+					ActiveState: msgpb.ExperimentStatus_ACTIVE,
+					LaunchState: msgpb.ExperimentStatus_LAUNCHING,
+					ChildStateCounts: []*msgpb.ExperimentStatus_StateCount{
+						{State: msgpb.WorkUnitStatus_RUNNING, Count: 1},
+					},
+				},
+			},
+		}
+		srv := newTestServer(t,
+			withAuthorizer(&mockAuthenticator{email: testStudyControllerSA}),
+			withXidClient(xidClient),
+			withStorage(st),
+		)
+
+		got, err := srv.UpdateExperimentLaunchState(ctx, &msgpb.UpdateExperimentLaunchStateRequest{
+			Name:        "experiments/123",
+			LaunchState: msgpb.ExperimentStatus_COMPLETED,
+		})
+		if err != nil {
+			t.Fatalf("UpdateExperimentLaunchState() returned unexpected error: %v", err)
+		}
+		if got.GetStatus().GetActiveState() != msgpb.ExperimentStatus_ACTIVE {
+			t.Errorf("ActiveState = %v, want ACTIVE", got.GetStatus().GetActiveState())
+		}
+		if got.GetAcls() != nil {
+			t.Errorf("Acls = %v, want nil", got.GetAcls())
+		}
+	})
+
+	t.Run("study_controller_idempotent_retry_on_completed_study", func(t *testing.T) {
+		xidClient := &mockXidClient{}
+		st := &storage.MockStorage{
+			ComponentRepository: newHPOComponentRepo(testStudyControllerSA),
+			Experiment: &msgpb.Experiment{
+				Name:           "experiments/123",
+				ExperimentType: msgpb.Experiment_STUDY,
+				Acls:           xidAcls,
+				Status: &msgpb.ExperimentStatus{
+					ActiveState: msgpb.ExperimentStatus_INACTIVE,
+					LaunchState: msgpb.ExperimentStatus_COMPLETED,
+				},
+			},
+			UpdateExperimentStatusErr: errors.New("should not mutate storage on idempotent retry"),
+		}
+		srv := newTestServer(t,
+			withAuthorizer(&mockAuthenticator{email: testStudyControllerSA}),
+			withXidClient(xidClient),
+			withStorage(st),
+		)
+
+		got, err := srv.UpdateExperimentLaunchState(ctx, &msgpb.UpdateExperimentLaunchStateRequest{
+			Name:        "experiments/123",
+			LaunchState: msgpb.ExperimentStatus_COMPLETED,
+		})
+		if err != nil {
+			t.Fatalf("UpdateExperimentLaunchState() returned unexpected error: %v", err)
+		}
+		if got.GetStatus().GetLaunchState() != msgpb.ExperimentStatus_COMPLETED {
+			t.Errorf("LaunchState = %v, want COMPLETED", got.GetStatus().GetLaunchState())
+		}
+		if got.GetAcls() != nil {
+			t.Errorf("Acls = %v, want nil", got.GetAcls())
+		}
+		if xidClient.getXidEntryCalls != 0 {
+			t.Errorf("getXidEntryCalls = %d, want 0", xidClient.getXidEntryCalls)
+		}
+	})
+
+	t.Run("study_controller_rejected_when_study_is_failed", func(t *testing.T) {
+		st := &storage.MockStorage{
+			ComponentRepository: newHPOComponentRepo(testStudyControllerSA),
+			Experiment: &msgpb.Experiment{
+				Name:           "experiments/123",
+				ExperimentType: msgpb.Experiment_STUDY,
+				Status: &msgpb.ExperimentStatus{
+					ActiveState: msgpb.ExperimentStatus_INACTIVE,
+					LaunchState: msgpb.ExperimentStatus_FAILED,
+				},
+			},
+		}
+		srv := newTestServer(t,
+			withAuthorizer(&mockAuthenticator{email: testStudyControllerSA}),
+			withStorage(st),
+		)
+
+		_, err := srv.UpdateExperimentLaunchState(ctx, &msgpb.UpdateExperimentLaunchStateRequest{
+			Name:        "experiments/123",
+			LaunchState: msgpb.ExperimentStatus_COMPLETED,
+		})
+		if !errors.Is(err, grpcerr.ErrFailedPrecondition) {
+			t.Errorf("error = %v, want ErrFailedPrecondition", err)
+		}
+	})
+
+	t.Run("study_controller_denied_on_standard_even_with_writer_acl", func(t *testing.T) {
+		xidClient := &mockXidClient{
+			checkUserAuthorizationResp: &xidmsgpb.CheckUserAuthorizationResponse{Authorized: proto.Bool(true)},
+		}
+		st := &storage.MockStorage{
+			ComponentRepository: newHPOComponentRepo(testStudyControllerSA),
+			Experiment: &msgpb.Experiment{
+				Name:           "experiments/123",
+				ExperimentType: msgpb.Experiment_STANDARD,
+				Status: &msgpb.ExperimentStatus{
+					ActiveState: msgpb.ExperimentStatus_ACTIVE,
+					LaunchState: msgpb.ExperimentStatus_LAUNCHING,
+				},
+			},
+		}
+		srv := newTestServer(t,
+			withAuthorizer(&mockAuthenticator{email: testStudyControllerSA}),
+			withXidClient(xidClient),
+			withStorage(st),
+		)
+
+		_, err := srv.UpdateExperimentLaunchState(ctx, &msgpb.UpdateExperimentLaunchStateRequest{
+			Name:        "experiments/123",
+			LaunchState: msgpb.ExperimentStatus_COMPLETED,
+		})
+		if !errors.Is(err, grpcerr.ErrPermissionDenied) {
+			t.Errorf("error = %v, want ErrPermissionDenied", err)
+		}
+	})
+
+	t.Run("study_controller_denied_on_failed_even_with_writer_acl", func(t *testing.T) {
+		xidClient := &mockXidClient{
+			checkUserAuthorizationResp: &xidmsgpb.CheckUserAuthorizationResponse{Authorized: proto.Bool(true)},
+		}
+		st := &storage.MockStorage{
+			ComponentRepository: newHPOComponentRepo(testStudyControllerSA),
+			Experiment: &msgpb.Experiment{
+				Name:           "experiments/123",
+				ExperimentType: msgpb.Experiment_STUDY,
+				Status: &msgpb.ExperimentStatus{
+					ActiveState: msgpb.ExperimentStatus_ACTIVE,
+					LaunchState: msgpb.ExperimentStatus_LAUNCHING,
+				},
+			},
+		}
+		srv := newTestServer(t,
+			withAuthorizer(&mockAuthenticator{email: testStudyControllerSA}),
+			withXidClient(xidClient),
+			withStorage(st),
+		)
+
+		_, err := srv.UpdateExperimentLaunchState(ctx, &msgpb.UpdateExperimentLaunchStateRequest{
+			Name:        "experiments/123",
+			LaunchState: msgpb.ExperimentStatus_FAILED,
+		})
+		if !errors.Is(err, grpcerr.ErrPermissionDenied) {
+			t.Errorf("error = %v, want ErrPermissionDenied", err)
+		}
+	})
+
+	t.Run("empty_or_mismatched_sa_fails_closed_when_lacking_writer_acl", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			sa   string
+		}{
+			{name: "empty_sa", sa: ""},
+			{name: "mismatched_sa", sa: "other-sa@example.iam.gserviceaccount.com"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				xidClient := &mockXidClient{
+					checkUserAuthorizationResp: &xidmsgpb.CheckUserAuthorizationResponse{Authorized: proto.Bool(false)},
+				}
+				st := &storage.MockStorage{
+					ComponentRepository: newHPOComponentRepo(tc.sa),
+					Experiment: &msgpb.Experiment{
+						Name:           "experiments/123",
+						ExperimentType: msgpb.Experiment_STUDY,
+						Status: &msgpb.ExperimentStatus{
+							ActiveState: msgpb.ExperimentStatus_ACTIVE,
+							LaunchState: msgpb.ExperimentStatus_LAUNCHING,
+						},
+					},
+				}
+				srv := newTestServer(t,
+					withAuthorizer(&mockAuthenticator{email: testStudyControllerSA}),
+					withXidClient(xidClient),
+					withStorage(st),
+				)
+
+				_, err := srv.UpdateExperimentLaunchState(ctx, &msgpb.UpdateExperimentLaunchStateRequest{
+					Name:        "experiments/123",
+					LaunchState: msgpb.ExperimentStatus_COMPLETED,
+				})
+				if !errors.Is(err, grpcerr.ErrPermissionDenied) {
+					t.Errorf("error = %v, want ErrPermissionDenied", err)
+				}
+			})
+		}
+	})
+
+	t.Run("catalog_lookup_error_fails_closed_with_internal", func(t *testing.T) {
+		st := &storage.MockStorage{
+			ComponentRepository: &storage.MockComponentRepository{GetActiveComponentErr: errors.New("spanner unavailable")},
+		}
+		srv := newTestServer(t,
+			withAuthorizer(&mockAuthenticator{email: testStudyControllerSA}),
+			withStorage(st),
+		)
+
+		_, err := srv.UpdateExperimentLaunchState(ctx, &msgpb.UpdateExperimentLaunchStateRequest{
+			Name:        "experiments/123",
+			LaunchState: msgpb.ExperimentStatus_COMPLETED,
+		})
+		if !errors.Is(err, grpcerr.ErrInternal) {
+			t.Errorf("error = %v, want ErrInternal", err)
+		}
+	})
+
+	t.Run("regular_writer_rejected_with_failed_precondition_for_completed_on_study", func(t *testing.T) {
+		xidClient := &mockXidClient{
+			checkUserAuthorizationResp: &xidmsgpb.CheckUserAuthorizationResponse{Authorized: proto.Bool(true)},
+		}
+		st := &storage.MockStorage{
+			ComponentRepository: newHPOComponentRepo(testStudyControllerSA),
+			Experiment: &msgpb.Experiment{
+				Name:           "experiments/123",
+				ExperimentType: msgpb.Experiment_STUDY,
+				Status: &msgpb.ExperimentStatus{
+					ActiveState: msgpb.ExperimentStatus_ACTIVE,
+					LaunchState: msgpb.ExperimentStatus_LAUNCHING,
+				},
+			},
+		}
+		srv := newTestServer(t,
+			withAuthorizer(&mockAuthenticator{email: "alice@example.com"}),
+			withXidClient(xidClient),
+			withStorage(st),
+		)
+
+		_, err := srv.UpdateExperimentLaunchState(ctx, &msgpb.UpdateExperimentLaunchStateRequest{
+			Name:        "experiments/123",
+			LaunchState: msgpb.ExperimentStatus_COMPLETED,
+		})
+		if !errors.Is(err, grpcerr.ErrFailedPrecondition) {
+			t.Errorf("error = %v, want ErrFailedPrecondition", err)
+		}
+	})
+
+	t.Run("regular_writer_allowed_for_failed_on_study", func(t *testing.T) {
+		xidClient := &mockXidClient{
+			checkUserAuthorizationResp: &xidmsgpb.CheckUserAuthorizationResponse{Authorized: proto.Bool(true)},
+			getXidEntryResp:            &xidmsgpb.XidEntry{Name: proto.String("xids/123"), Acls: xidAcls},
+		}
+		st := &storage.MockStorage{
+			ComponentRepository: newHPOComponentRepo(testStudyControllerSA),
+			Experiment: &msgpb.Experiment{
+				Name:           "experiments/123",
+				ExperimentType: msgpb.Experiment_STUDY,
+				Status: &msgpb.ExperimentStatus{
+					ActiveState: msgpb.ExperimentStatus_ACTIVE,
+					LaunchState: msgpb.ExperimentStatus_LAUNCHING,
+				},
+			},
+		}
+		srv := newTestServer(t,
+			withAuthorizer(&mockAuthenticator{email: "alice@example.com"}),
+			withXidClient(xidClient),
+			withStorage(st),
+		)
+
+		got, err := srv.UpdateExperimentLaunchState(ctx, &msgpb.UpdateExperimentLaunchStateRequest{
+			Name:        "experiments/123",
+			LaunchState: msgpb.ExperimentStatus_FAILED,
+		})
+		if err != nil {
+			t.Fatalf("UpdateExperimentLaunchState(FAILED) returned unexpected error: %v", err)
+		}
+		if got.GetStatus().GetLaunchState() != msgpb.ExperimentStatus_FAILED {
+			t.Errorf("LaunchState = %v, want FAILED", got.GetStatus().GetLaunchState())
+		}
+		if !proto.Equal(got.GetAcls(), xidAcls) {
+			t.Errorf("Acls = %v, want %v", got.GetAcls(), xidAcls)
+		}
+		if xidClient.getXidEntryCalls != 1 {
+			t.Errorf("getXidEntryCalls = %d, want 1", xidClient.getXidEntryCalls)
+		}
+	})
+}

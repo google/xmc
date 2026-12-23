@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	essmsgpb "xmanager_cloud/api/protos/experiment"
@@ -240,4 +241,176 @@ func TestUpdateExperimentLaunchState_SaveStatusMessageHistoryError(t *testing.T)
 	if !errors.Is(err, boomErr) {
 		t.Fatalf("UpdateExperimentLaunchState() error = %v, want %v", err, boomErr)
 	}
+}
+
+func seedLaunchingStudy(ctx context.Context, t *testing.T, st *spanner.Storage, xid int64, childCounts []*essmsgpb.ExperimentStatus_StateCount) {
+	t.Helper()
+	exp := spanner.BlankExperimentProto(xid)
+	exp.ExperimentType = essmsgpb.Experiment_STUDY
+	exp.Status.LaunchState = essmsgpb.ExperimentStatus_LAUNCHING
+	exp.Status.ChildStateCounts = childCounts
+	now := timestamppb.Now()
+	exp.CreateTime = now
+	exp.UpdateTime = now
+	exp.Status.UpdateTime = now
+	if err := st.RunInTransaction(ctx, func(ctx context.Context, tx *storage.Transaction) error {
+		return tx.Experiments.InsertExperiment(ctx, exp)
+	}); err != nil {
+		t.Fatalf("InsertExperiment(%d) failed: %v", xid, err)
+	}
+}
+
+func TestUpdateExperimentLaunchStateForStudyController(t *testing.T) {
+	t.Run("completes_study_with_zero_work_units_and_becomes_inactive", func(t *testing.T) {
+		ctx := context.Background()
+		_, essClient := emulator.Setup(ctx, t)
+		st, _ := spanner.NewStorage(essClient)
+
+		seedLaunchingStudy(ctx, t, st, 201, nil)
+
+		got, err := experiment.UpdateExperimentLaunchStateForStudyController(ctx, st, 201, essmsgpb.ExperimentStatus_COMPLETED)
+		if err != nil {
+			t.Fatalf("UpdateExperimentLaunchStateForStudyController() failed: %v", err)
+		}
+		if got.GetStatus().GetLaunchState() != essmsgpb.ExperimentStatus_COMPLETED {
+			t.Errorf("LaunchState = %v, want COMPLETED", got.GetStatus().GetLaunchState())
+		}
+		if got.GetStatus().GetActiveState() != essmsgpb.ExperimentStatus_INACTIVE {
+			t.Errorf("ActiveState = %v, want INACTIVE", got.GetStatus().GetActiveState())
+		}
+	})
+
+	t.Run("completes_study_with_non_terminal_work_unit_stays_active", func(t *testing.T) {
+		ctx := context.Background()
+		_, essClient := emulator.Setup(ctx, t)
+		st, _ := spanner.NewStorage(essClient)
+
+		seedLaunchingStudy(ctx, t, st, 202, []*essmsgpb.ExperimentStatus_StateCount{
+			{State: essmsgpb.WorkUnitStatus_RUNNING, Count: 1},
+		})
+
+		got, err := experiment.UpdateExperimentLaunchStateForStudyController(ctx, st, 202, essmsgpb.ExperimentStatus_COMPLETED)
+		if err != nil {
+			t.Fatalf("UpdateExperimentLaunchStateForStudyController() failed: %v", err)
+		}
+		if got.GetStatus().GetLaunchState() != essmsgpb.ExperimentStatus_COMPLETED {
+			t.Errorf("LaunchState = %v, want COMPLETED", got.GetStatus().GetLaunchState())
+		}
+		if got.GetStatus().GetActiveState() != essmsgpb.ExperimentStatus_ACTIVE {
+			t.Errorf("ActiveState = %v, want ACTIVE", got.GetStatus().GetActiveState())
+		}
+	})
+
+	t.Run("idempotent_retry_when_already_completed_does_not_mutate_storage", func(t *testing.T) {
+		ctx := context.Background()
+		origTime := timestamppb.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+		existing := &essmsgpb.Experiment{
+			Name:           "experiments/203",
+			Title:          "study-already-completed",
+			ExperimentType: essmsgpb.Experiment_STUDY,
+			UpdateTime:     origTime,
+			Status: &essmsgpb.ExperimentStatus{
+				ActiveState: essmsgpb.ExperimentStatus_INACTIVE,
+				LaunchState: essmsgpb.ExperimentStatus_COMPLETED,
+				UpdateTime:  origTime,
+			},
+		}
+		mockSt := &storage.MockStorage{
+			Experiment:                proto.Clone(existing).(*essmsgpb.Experiment),
+			UpdateExperimentStatusErr: errors.New("should not mutate storage on idempotent retry"),
+		}
+
+		got, err := experiment.UpdateExperimentLaunchStateForStudyController(ctx, mockSt, 203, essmsgpb.ExperimentStatus_COMPLETED)
+		if err != nil {
+			t.Fatalf("UpdateExperimentLaunchStateForStudyController() failed: %v", err)
+		}
+		if diff := cmp.Diff(existing, got, protocmp.Transform()); diff != "" {
+			t.Errorf("idempotent retry returned diff (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("rejects_when_study_is_already_failed", func(t *testing.T) {
+		ctx := context.Background()
+		mockSt := &storage.MockStorage{
+			Experiment: &essmsgpb.Experiment{
+				Name:           "experiments/204",
+				ExperimentType: essmsgpb.Experiment_STUDY,
+				Status: &essmsgpb.ExperimentStatus{
+					ActiveState: essmsgpb.ExperimentStatus_INACTIVE,
+					LaunchState: essmsgpb.ExperimentStatus_FAILED,
+				},
+			},
+		}
+
+		_, err := experiment.UpdateExperimentLaunchStateForStudyController(ctx, mockSt, 204, essmsgpb.ExperimentStatus_COMPLETED)
+		if !errors.Is(err, experiment.ErrStudyAlreadyFailed) || !errors.Is(err, grpcerr.ErrFailedPrecondition) {
+			t.Errorf("error = %v, want wrapping ErrStudyAlreadyFailed and ErrFailedPrecondition", err)
+		}
+	})
+
+	t.Run("denies_non_study_experiment", func(t *testing.T) {
+		ctx := context.Background()
+		mockSt := &storage.MockStorage{
+			Experiment: &essmsgpb.Experiment{
+				Name:           "experiments/205",
+				ExperimentType: essmsgpb.Experiment_STANDARD,
+				Status: &essmsgpb.ExperimentStatus{
+					ActiveState: essmsgpb.ExperimentStatus_ACTIVE,
+					LaunchState: essmsgpb.ExperimentStatus_LAUNCHING,
+				},
+			},
+		}
+
+		_, err := experiment.UpdateExperimentLaunchStateForStudyController(ctx, mockSt, 205, essmsgpb.ExperimentStatus_COMPLETED)
+		if !errors.Is(err, experiment.ErrStudyControllerNonStudyExperiment) || !errors.Is(err, grpcerr.ErrPermissionDenied) {
+			t.Errorf("error = %v, want wrapping ErrStudyControllerNonStudyExperiment and ErrPermissionDenied", err)
+		}
+	})
+
+	t.Run("denies_failed_launch_state", func(t *testing.T) {
+		ctx := context.Background()
+		mockSt := &storage.MockStorage{}
+
+		_, err := experiment.UpdateExperimentLaunchStateForStudyController(ctx, mockSt, 206, essmsgpb.ExperimentStatus_FAILED)
+		if !errors.Is(err, grpcerr.ErrPermissionDenied) {
+			t.Errorf("error = %v, want wrapping ErrPermissionDenied", err)
+		}
+	})
+}
+
+func TestUpdateExperimentLaunchState_RegularCallerOnStudy(t *testing.T) {
+	t.Run("rejects_completed_on_study_with_failed_precondition", func(t *testing.T) {
+		ctx := context.Background()
+		mockSt := &storage.MockStorage{
+			Experiment: &essmsgpb.Experiment{
+				Name:           "experiments/207",
+				ExperimentType: essmsgpb.Experiment_STUDY,
+				Status: &essmsgpb.ExperimentStatus{
+					ActiveState: essmsgpb.ExperimentStatus_ACTIVE,
+					LaunchState: essmsgpb.ExperimentStatus_LAUNCHING,
+				},
+			},
+		}
+
+		_, err := experiment.UpdateExperimentLaunchState(ctx, mockSt, 207, essmsgpb.ExperimentStatus_COMPLETED)
+		if !errors.Is(err, experiment.ErrStudyLaunchCompletionForbidden) || !errors.Is(err, grpcerr.ErrFailedPrecondition) {
+			t.Errorf("error = %v, want wrapping ErrStudyLaunchCompletionForbidden and ErrFailedPrecondition", err)
+		}
+	})
+
+	t.Run("allows_failed_on_study", func(t *testing.T) {
+		ctx := context.Background()
+		_, essClient := emulator.Setup(ctx, t)
+		st, _ := spanner.NewStorage(essClient)
+
+		seedLaunchingStudy(ctx, t, st, 208, nil)
+
+		got, err := experiment.UpdateExperimentLaunchState(ctx, st, 208, essmsgpb.ExperimentStatus_FAILED)
+		if err != nil {
+			t.Fatalf("UpdateExperimentLaunchState(FAILED) failed: %v", err)
+		}
+		if got.GetStatus().GetLaunchState() != essmsgpb.ExperimentStatus_FAILED {
+			t.Errorf("LaunchState = %v, want FAILED", got.GetStatus().GetLaunchState())
+		}
+	})
 }
