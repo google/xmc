@@ -129,14 +129,17 @@ the experiment, then pins them as `ExperimentComponentSnapshots` at their curren
 "uses experimental components" `WARNING` to the status returned by `GetExperiment` and
 `GetExperimentStatus` while the study is `ACTIVE`; the warning is computed at read time and never stored.
 
-The operator limits study size with the `hpo` component parameter `maxTrialBudget` (default `1000`;
-see the [hpo component README](../../deploy/profiles/stable-2026b/components/hpo/README.md)). In the
-creation transaction, ESS caps a larger `max_trial_budget` at that limit, stores the effective value,
-and appends a warning such as `max_trial_budget 5000 exceeds the hpo component limit; clamped to
-1000` to the initial status message, raising it to `WARNING`. Unlike the drift and experimental
-components warnings, this warning is persisted with the experiment and in its status message
-history. On read, drift detection appends its warnings to the stored message instead of replacing
-it, and skips a warning that is already present.
+The operator limits study size and concurrency with the `hpo` component parameters `maxTrialBudget`
+(default `1000`) and `maxParallelTrials` (default `100`; see the
+[hpo component README](../../deploy/profiles/stable-2026b/components/hpo/README.md)). In the creation
+transaction, ESS caps a larger `max_trial_budget` or `max_parallel_trials` independently at its
+configured limit (allowing `max_parallel_trials > max_trial_budget`), stores the effective values,
+and appends a distinct warning such as `max_trial_budget 5000 exceeds the hpo component limit;
+clamped to 1000` or `max_parallel_trials 250 exceeds the hpo component limit; clamped to 100`
+(joined with `"; "` when both are clamped) to the initial status message, raising it to `WARNING`.
+Unlike the drift and experimental components warnings, these warnings are persisted with the
+experiment and in its status message history. On read, drift detection appends its warnings to the
+stored message instead of replacing it, and skips a warning that is already present.
 
 After a study is committed, `CreateExperiment` publishes one protojson `StudyReconcilePayload`
 naming it to the `xmc-study-reconcile-stream` Redis stream (on `-redis_addr`), which the

@@ -30,10 +30,10 @@ import (
 
 // CreateExperiment orchestrates the creation of a new experiment using the provided transaction runner.
 // In the same transaction, it checks the components that the experiment requires, caps a study's
-// trial budget at the limit of the resolved hpo component, inserts the experiment, and pins the
-// components to it. It returns an error wrapping ErrComponentRequirementNotMet when a required
-// component is missing or not ready, and otherwise the created experiment proto with initial commit
-// timestamps populated.
+// trial budget and parallel trials at the limits of the resolved hpo component, inserts the
+// experiment, and pins the components to it. It returns an error wrapping
+// ErrComponentRequirementNotMet when a required component is missing or not ready, and otherwise
+// the created experiment proto with initial commit timestamps populated.
 func CreateExperiment(ctx context.Context, txRunner storage.TransactionRunner, exp *essmsgpb.Experiment) (*essmsgpb.Experiment, error) {
 	if exp == nil {
 		return nil, fmt.Errorf("experiment must not be nil")
@@ -69,22 +69,22 @@ func CreateExperiment(ctx context.Context, txRunner storage.TransactionRunner, e
 		logging.Error(ctx, "failed to create experiment", "error", err)
 		return nil, err
 	}
-	logStudyTrialBudgetClamp(ctx, requestedStudyConfig, exp.GetStudyConfig())
+	logStudyLimitClamps(ctx, requestedStudyConfig, exp.GetStudyConfig())
 
 	logging.Info(ctx, "Written experiment to storage")
 	return exp, nil
 }
 
-// insertExperiment resolves reqs, applies the study trial budget limit, inserts exp, pins the
-// resolved components, and records the initial status message history, all through tx. The
-// components are pinned after the experiment row that their snapshots reference.
+// insertExperiment resolves reqs, applies the study limits, inserts exp, pins the resolved
+// components, and records the initial status message history, all through tx. The components are
+// pinned after the experiment row that their snapshots reference.
 func insertExperiment(ctx context.Context, tx *storage.Transaction, xid int64, exp *essmsgpb.Experiment, reqs []Requirement) error {
 	recs, err := ResolveComponentRequirements(ctx, tx.Components, reqs)
 	if err != nil {
 		return err
 	}
 	initCreationTimestamps(exp)
-	clampStudyTrialBudget(ctx, exp, recs)
+	clampStudyLimits(ctx, exp, recs)
 	if err := tx.Experiments.InsertExperiment(ctx, exp); err != nil {
 		logging.Error(ctx, "failed to insert experiment", "experiment", exp, "error", err)
 		return err

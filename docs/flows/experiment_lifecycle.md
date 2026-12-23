@@ -85,19 +85,21 @@ runs one storage transaction, serializable for experiment types with component r
 
 1. **Resolve components**: repeat the requirement check authoritatively and read the records of the
    required components and their transitive dependencies.
-2. **Clamp the study budget**: for a `STUDY`, cap `study_config.max_trial_budget` at the resolved
-   `hpo` component's `parameters.maxTrialBudget` (`1000` when missing or invalid) and attach a
-   persisted `WARNING` status message when the budget is lowered
+2. **Clamp study limits**: for a `STUDY`, independently cap `study_config.max_trial_budget` at the
+   resolved `hpo` component's `parameters.maxTrialBudget` (`1000` when missing or invalid) and
+   `study_config.max_parallel_trials` at `parameters.maxParallelTrials` (`100` when missing or
+   invalid), attaching a persisted `WARNING` status message for each lowered limit (joined with
+   `"; "` when both are lowered)
    ([`internal/experiment/studybudget.go`](../../internal/experiment/studybudget.go)).
-3. **Insert the experiment** with the effective budget.
+3. **Insert the experiment** with the effective study limits.
 4. **Pin components**: write each resolved component as an `ExperimentComponentSnapshots` row at its
    current generation, after the experiment row it references.
-5. **Record the initial status message history**, including the clamp warning.
+5. **Record the initial status message history**, including any clamp warnings.
 
 The repeated check closes the window between the pre-check and the transaction: an unmet requirement
 found there still returns `FAILED_PRECONDITION` and leaves no experiment row, while other storage
 errors return `INTERNAL`. A retried transaction starts again from the requested status and study
-config, so the budget is never clamped twice.
+config, so limits are never clamped twice and warnings are not duplicated.
 
 **Study post-commit hooks (steps 10a–10b).** After the transaction commits, ESS runs two best-effort
 side effects for a `STUDY` (`STANDARD` experiments skip both):

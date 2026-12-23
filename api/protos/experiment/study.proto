@@ -46,8 +46,10 @@ message StudyConfig {
   // Field 5 is reserved for a future automated stopping configuration.
 
   // The maximum number of trials that run at the same time. Must be positive.
-  // It may exceed max_trial_budget: the effective parallelism never exceeds
-  // the remaining budget.
+  // It may be capped by the operator's hpo component limit; the effective value
+  // is stored and a WARNING status message is recorded. It may exceed
+  // max_trial_budget: the effective parallelism never exceeds the remaining
+  // budget.
   int32 max_parallel_trials = 6 [(google.api.field_behavior) = REQUIRED];
   // The workload template instantiated for each trial. In a single-job template
   // with no `${trial.<parameter_id>}` placeholders, trial parameters are

@@ -394,21 +394,25 @@ func TestHPOChart_ProfileReleaseRendersOnlyComponent(t *testing.T) {
 	}
 }
 
-// TestHPOChart_ComponentMaxTrialBudget checks that spec.parameters.maxTrialBudget defaults to "1000"
-// and renders overrides as strings, which the Experiment State Server parses.
-func TestHPOChart_ComponentMaxTrialBudget(t *testing.T) {
+// TestHPOChart_ComponentLimitParameters checks that spec.parameters.maxTrialBudget defaults to
+// "1000", spec.parameters.maxParallelTrials defaults to "100", and overrides render as strings
+// which the Experiment State Server parses.
+func TestHPOChart_ComponentLimitParameters(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name   string
 		values map[string]any
-		want   string
+		want   map[string]any
 	}{
-		{name: "default", values: map[string]any{"enabled": true}, want: "1000"},
-		{name: "empty parameters", values: map[string]any{"parameters": map[string]any{}}, want: "1000"},
-		{name: "string override", values: map[string]any{"parameters": map[string]any{"maxTrialBudget": "250"}}, want: "250"},
-		{name: "integer override", values: map[string]any{"parameters": map[string]any{"maxTrialBudget": 5000}}, want: "5000"},
+		{name: "default", values: map[string]any{"enabled": true}, want: map[string]any{"maxTrialBudget": "1000", "maxParallelTrials": "100"}},
+		{name: "empty parameters", values: map[string]any{"parameters": map[string]any{}}, want: map[string]any{"maxTrialBudget": "1000", "maxParallelTrials": "100"}},
+		{name: "string maxTrialBudget override", values: map[string]any{"parameters": map[string]any{"maxTrialBudget": "250"}}, want: map[string]any{"maxTrialBudget": "250", "maxParallelTrials": "100"}},
+		{name: "integer maxTrialBudget override", values: map[string]any{"parameters": map[string]any{"maxTrialBudget": 5000}}, want: map[string]any{"maxTrialBudget": "5000", "maxParallelTrials": "100"}},
 		// Helm parses YAML integers as float64, which toString would render as "1e+06".
-		{name: "large float override", values: map[string]any{"parameters": map[string]any{"maxTrialBudget": float64(1000000)}}, want: "1000000"},
+		{name: "large float maxTrialBudget override", values: map[string]any{"parameters": map[string]any{"maxTrialBudget": float64(1000000)}}, want: map[string]any{"maxTrialBudget": "1000000", "maxParallelTrials": "100"}},
+		{name: "string maxParallelTrials override", values: map[string]any{"parameters": map[string]any{"maxParallelTrials": "25"}}, want: map[string]any{"maxTrialBudget": "1000", "maxParallelTrials": "25"}},
+		{name: "integer maxParallelTrials override", values: map[string]any{"parameters": map[string]any{"maxParallelTrials": 250}}, want: map[string]any{"maxTrialBudget": "1000", "maxParallelTrials": "250"}},
+		{name: "large float maxParallelTrials override", values: map[string]any{"parameters": map[string]any{"maxParallelTrials": float64(1000000)}}, want: map[string]any{"maxTrialBudget": "1000", "maxParallelTrials": "1000000"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -425,7 +429,7 @@ func TestHPOChart_ComponentMaxTrialBudget(t *testing.T) {
 			if err := yaml.Unmarshal([]byte(rendered[hpoComponentFile]), &comp); err != nil {
 				t.Fatalf("failed to unmarshal rendered Component: %v", err)
 			}
-			if diff := cmp.Diff(map[string]any{"maxTrialBudget": tc.want}, comp.Spec.Parameters); diff != "" {
+			if diff := cmp.Diff(tc.want, comp.Spec.Parameters); diff != "" {
 				t.Errorf("spec.parameters mismatch (-want +got):\n%s", diff)
 			}
 		})
