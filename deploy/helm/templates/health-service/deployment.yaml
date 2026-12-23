@@ -36,6 +36,10 @@ spec:
         app: health-service
     spec:
       serviceAccountName: health-service-account
+      {{- with (include "xmanager-cloud.imagePullSecrets" .) }}
+      imagePullSecrets:
+      {{- . | nindent 6 }}
+      {{- end }}
       securityContext:
         seccompProfile:
           type: RuntimeDefault
@@ -69,7 +73,7 @@ spec:
       containers:
       - name: health-service
         image: {{ .Values.health_service_custom_image | quote }}
-        imagePullPolicy: Always
+        imagePullPolicy: {{ include "xmanager-cloud.imagePullPolicy" . }}
         securityContext:
           allowPrivilegeEscalation: false
           privileged: false

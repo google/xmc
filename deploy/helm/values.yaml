@@ -33,6 +33,14 @@ xmcUrl: ""
 taskSignatureTtlSeconds: 86400
 isDevEnvironment: false
 imageTag: latest
+# Container image pull policy applied across all XMC control-plane workloads
+# (10 Deployments + PostgreSQL migrations Job). Valid values: "Always", "IfNotPresent", "Never".
+# Non-default values ("IfNotPresent", "Never") also forward to xmc-bridge as
+# DEFAULT_IMAGE_PULL_POLICY unless componentsDeployment.defaultImagePullPolicy overrides it.
+imagePullPolicy: "Always"
+# Optional list of Kubernetes LocalObjectReference pull secrets in the release namespace
+# (e.g., [{name: "my-regcred"}]), applied to all XMC control-plane PodSpecs.
+imagePullSecrets: []
 xid_custom_image: "us-docker.pkg.dev/YOUR_GCP_PROJECT_ID/xmc/xid-service-dev:latest"
 actuator_custom_image: "us-docker.pkg.dev/YOUR_GCP_PROJECT_ID/xmc/actuator-dev:latest"
 reconciler_custom_image: "us-docker.pkg.dev/YOUR_GCP_PROJECT_ID/xmc/reconciler-dev:latest"
@@ -70,7 +78,9 @@ componentsDeployment:
   # Number of Components xmc-bridge reconciles in parallel.
   maxConcurrentReconciles: 1
   # Optional Kubernetes imagePullPolicy override ("Always", "IfNotPresent", "Never") forwarded by
-  # xmc-bridge to actuated 1P component releases; empty leaves each chart's default ("Always").
+  # xmc-bridge to actuated 1P component releases. When empty, falls back to top-level
+  # imagePullPolicy when it is not "Always" ("IfNotPresent" or "Never"); otherwise emits "" so
+  # each 1P chart keeps its default ("Always").
   defaultImagePullPolicy: ""
   rbac:
     # 3P wrapper custom resources that xmc-bridge may read (get, in the release namespace) through

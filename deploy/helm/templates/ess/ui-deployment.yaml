@@ -31,6 +31,10 @@ spec:
         app: ui
     spec:
       serviceAccountName: xmc-ui
+      {{- with (include "xmanager-cloud.imagePullSecrets" .) }}
+      imagePullSecrets:
+      {{- . | nindent 6 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -40,7 +44,7 @@ spec:
       containers:
       - name: xmc-ui
         image: {{ .Values.ui.image | quote }}
-        imagePullPolicy: Always
+        imagePullPolicy: {{ include "xmanager-cloud.imagePullPolicy" . }}
         securityContext:
           allowPrivilegeEscalation: false
           privileged: false

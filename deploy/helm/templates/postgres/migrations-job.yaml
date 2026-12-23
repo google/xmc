@@ -14,7 +14,7 @@
 {{- define "xmanager-cloud.postgresMigratorContainer" -}}
 - name: {{ .name }}
   image: {{ .root.Values.postgres_migrator_custom_image | quote }}
-  imagePullPolicy: Always
+  imagePullPolicy: {{ include "xmanager-cloud.imagePullPolicy" .root }}
   args:
   - "--migrations_dir={{ .migrationsDir }}"
   - "--command=up"
@@ -64,6 +64,10 @@ spec:
     spec:
       automountServiceAccountToken: false
       restartPolicy: Never
+      {{- with (include "xmanager-cloud.imagePullSecrets" .) }}
+      imagePullSecrets:
+      {{- . | nindent 6 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000

@@ -18,11 +18,13 @@
 domainSuffix: "local.xmc.dev"
 isDevEnvironment: true
 imageTag: latest
+imagePullPolicy: IfNotPresent
 taskSignatureTtlSeconds: 300
 redisAddr: "redis-service.xmc.svc.cluster.local:6379"
 
 # Local container image tags loaded directly into KinD nodes via ImageBuilder.
-# In local KinD deployments, ChartSanitizer patches imagePullPolicy from Always to IfNotPresent.
+# imagePullPolicy: IfNotPresent above ensures local KinD images are used directly even without
+# ChartSanitizer (which also patches the default "Always" pull policy to IfNotPresent).
 # If an image is not built/loaded into KinD, containerd will attempt to pull the unqualified
 # name from Docker Hub, failing with ImagePullBackOff and triggering automated diagnostics.
 xid_custom_image: "xid_service_image:latest"

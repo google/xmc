@@ -179,10 +179,20 @@ def render_template(
     *,
     namespace: str | None = None,
     string_values: dict[str, str] | None = None,
+    json_values: dict[str, str] | None = None,
+    values_files: tuple[str, ...] = (),
 ) -> str:
     """Renders a single chart template and returns the raw manifest text."""
     extra = ("--namespace", namespace) if namespace else ()
-    return _render(values, "--show-only", show_only, *extra, string_values=string_values)
+    return _render(
+        values,
+        "--show-only",
+        show_only,
+        *extra,
+        string_values=string_values,
+        json_values=json_values,
+        values_files=values_files,
+    )
 
 
 def render_chart(
@@ -192,6 +202,8 @@ def render_chart(
     release_name: str = "xmc",
     namespace: str | None = None,
     string_values: dict[str, str] | None = None,
+    json_values: dict[str, str] | None = None,
+    values_files: tuple[str, ...] = (),
 ) -> str:
     """Renders every enabled template and returns the concatenated manifest text.
 
@@ -205,6 +217,8 @@ def render_chart(
         release_name: Helm release name passed to `helm template`. Defaults to `"xmc"`.
         namespace: Optional Helm `--namespace` release namespace override.
         string_values: Optional Helm `--set-string` overrides keyed by dotted value path.
+        json_values: Optional Helm `--set-json` overrides keyed by dotted value path.
+        values_files: Optional values file paths passed via `-f` in order.
     """
     extra = ("--namespace", namespace) if namespace else ()
     return _render(
@@ -213,6 +227,8 @@ def render_chart(
         chart_dir=chart_dir,
         release_name=release_name,
         string_values=string_values,
+        json_values=json_values,
+        values_files=values_files,
     )
 
 
@@ -231,14 +247,21 @@ def _render(
     chart_dir: str | None = None,
     release_name: str = "xmc",
     string_values: dict[str, str] | None = None,
+    json_values: dict[str, str] | None = None,
+    values_files: tuple[str, ...] = (),
 ) -> str:
     """Shells out to helm and returns what it rendered."""
-    overrides = [arg for key, value in values.items() for arg in ("--set", f"{key}={value}")]
+    overrides = [arg for path in values_files for arg in ("-f", path)]
+    overrides.extend(arg for key, value in values.items() for arg in ("--set", f"{key}={value}"))
     if string_values:
         overrides.extend(
             arg
             for key, value in string_values.items()
             for arg in ("--set-string", f"{key}={value}")
+        )
+    if json_values:
+        overrides.extend(
+            arg for key, value in json_values.items() for arg in ("--set-json", f"{key}={value}")
         )
     command = [
         "helm",
