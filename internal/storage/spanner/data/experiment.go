@@ -51,7 +51,10 @@ func ExperimentRowToProto(row *spanner.Row) (*pb.Experiment, error) {
 	if nullExperimentType.Valid {
 		experiment.ExperimentType = experimentType
 	}
-	if nullPending.Valid && experiment.GetStatus() != nil {
+	if nullPending.Valid {
+		if experiment.Status == nil {
+			experiment.Status = &pb.ExperimentStatus{}
+		}
 		experiment.Status.StudyFinalizationPending = nullPending.Bool
 	}
 	studyConfig, err := studyConfigFromRow(row)

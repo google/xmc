@@ -119,9 +119,10 @@ func ExperimentRowToProto(row ExperimentRow) (*essmsgpb.Experiment, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal Status: %w", err)
 	}
-	if status != nil {
-		status.StudyFinalizationPending = row.StudyFinalizationPending
+	if status == nil {
+		status = &essmsgpb.ExperimentStatus{}
 	}
+	status.StudyFinalizationPending = row.StudyFinalizationPending
 	exp := &essmsgpb.Experiment{
 		Name:           validator.ConstructExperimentName(row.Xid),
 		Title:          row.Title,
