@@ -86,8 +86,10 @@ class TestHelmDeployer(unittest.TestCase):
         self.assertIn('username: "admin@xmc.local"', values)
         self.assertIn('password: "password123"', values)
         self.assertIn('xmc_bridge_custom_image: "xmc_bridge_image:latest"', values)
+        self.assertIn('hpo_custom_image: "study_controller_image:latest"', values)
         self.assertIn('postgres_migrator_custom_image: "postgres_migrator_image:latest"', values)
         self.assertIn('componentsDeployment:\n  probeInterval: "2s"', values)
+        self.assertIn('defaultImagePullPolicy: "IfNotPresent"', values)
 
     def test_generate_values_file_for_postgres(self) -> None:
         pg_cfg = E2EConfig(
