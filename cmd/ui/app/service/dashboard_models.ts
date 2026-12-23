@@ -103,6 +103,10 @@ export type RawSeriesPoint = ProtoChartData.SeriesPoint;
 export type RawBarData = ProtoChartData.BarData;
 export type RawBarBucket = ProtoChartData.BarBucket;
 export type RawSummaryBoxValue = ProtoChartData.SummaryBoxValue;
+export type RawParallelCoordinatesData = ProtoChartData.ParallelCoordinatesData;
+export type RawParallelAxis = ProtoChartData.ParallelCoordinatesData.Axis;
+export type RawParallelObjective = ProtoChartData.ParallelCoordinatesData.Objective;
+export type RawRunTrajectory = ProtoChartData.ParallelCoordinatesData.RunTrajectory;
 
 export type {
   ProtoCreateChartRequest,
@@ -134,8 +138,26 @@ export const PlotType = {
   SCATTER: 'SCATTER',
   BAR: 'BAR',
   HISTOGRAM: 'HISTOGRAM',
+  PARALLEL_COORDINATES: 'PARALLEL_COORDINATES',
 } as const;
 export type PlotType = (typeof PlotType)[keyof typeof PlotType] | number;
+
+export type ParallelScaleType = 'SCALE_TYPE_UNSPECIFIED' | 'LINEAR' | 'LOG' | 'REVERSE_LOG';
+export type ObjectiveGoalType = 'GOAL_TYPE_UNSPECIFIED' | 'MAXIMIZE' | 'MINIMIZE';
+export type TrajectoryWorkUnitState =
+  | 'WORK_UNIT_STATE_UNSPECIFIED'
+  | 'INITIALIZING'
+  | 'SCHEDULING'
+  | 'STARTING'
+  | 'RUNNING'
+  | 'PARTIALLY_FAILED'
+  | 'STOPPING'
+  | 'RESTARTING'
+  | 'STOPPED'
+  | 'DESCHEDULING'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'SCHEDULING_PAUSED';
 
 /**
  * Layout types matching canonical messages.proto string serialization names.
@@ -212,11 +234,13 @@ export interface PlotData {
   summaryData?: SummaryBoxValue;
   scatterSeries?: SeriesData;
   barData?: BarData;
+  parallelCoordinatesData?: ParallelCoordinatesData;
   seriesList?: SeriesData[];
   content?: {
     summaryData?: SummaryBoxValue;
     scatterSeries?: SeriesData;
     barData?: BarData;
+    parallelCoordinatesData?: ParallelCoordinatesData;
   };
 }
 
@@ -263,4 +287,36 @@ export interface SeriesData {
   seriesLabel?: string;
   /** UI-computed flag marking this series as a comparison baseline. */
   isBaseline?: boolean;
+}
+
+export interface ParallelAxis {
+  parameterId: string;
+  scaleType: ParallelScaleType;
+  doubleRange?: { minValue: number; maxValue: number };
+  integerRange?: { minValue: string; maxValue: string };
+  categoricalValues?: string[];
+  discreteValues?: number[];
+}
+
+export interface ParallelObjective {
+  metricId: string;
+  goal: ObjectiveGoalType;
+  minValue: number;
+  maxValue: number;
+}
+
+export interface RunTrajectory {
+  wid: string;
+  state: TrajectoryWorkUnitState;
+  createTime?: string;
+  completeTime?: string;
+  numericValues: Record<string, number>;
+  categoricalValues: Record<string, string>;
+  objectiveValue?: number;
+}
+
+export interface ParallelCoordinatesData {
+  axes: ParallelAxis[];
+  objective?: ParallelObjective;
+  trajectories: RunTrajectory[];
 }
