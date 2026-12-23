@@ -16,7 +16,7 @@ import { expect, type Page, test } from '@playwright/test';
 
 import { MOCK_QUEUE_JOBS_RESPONSE } from '../mock_platform_fixtures';
 import {
-  type CapturedRequest,
+  mockMethodRoute,
   setupMockRoutes,
   setupScreenshotEnvironment,
   waitForScreenshotFonts,
@@ -322,36 +322,16 @@ test.describe('Queue Jobs Table Controls - Screenshot Tests', () => {
     await page.setViewportSize({ width: 2400, height: 1200 });
     await setupMockRoutes(page);
 
-    const jobRequests: CapturedRequest[] = [];
-    await page.route(QUEUE_JOBS_ENDPOINT_REGEX, async (route) => {
-      const request = route.request();
-      if (request.resourceType() === 'document' || request.method() !== 'GET') {
-        await route.fallback();
-        return;
-      }
-      const parsedUrl = new URL(request.url());
-      const searchParams: Record<string, string> = {};
-      parsedUrl.searchParams.forEach((value, key) => {
-        searchParams[key] = value;
-      });
-      jobRequests.push({
-        method: request.method(),
-        url: request.url(),
-        searchParams,
-        body: null,
-      });
-
-      const filterParam = searchParams['filter'] ?? '';
-      const isEmptyFilter = filterParam.includes('nonexistent@google.com');
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(
-          isEmptyFilter
-            ? { jobs: [], totalQueueSize: 0, userAllocations: [] }
-            : { ...MOCK_QUEUE_JOBS_RESPONSE, totalQueueSize: 25, nextPageToken: 'jobs_page_2' },
-        ),
-      });
+    const jobRequests = await mockMethodRoute(page, {
+      method: 'GET',
+      urlPattern: QUEUE_JOBS_ENDPOINT_REGEX,
+      payload: (request) => {
+        const filterParam = request.searchParams['filter'] ?? '';
+        const isEmptyFilter = filterParam.includes('nonexistent@google.com');
+        return isEmptyFilter
+          ? { jobs: [], totalQueueSize: 0, userAllocations: [] }
+          : { ...MOCK_QUEUE_JOBS_RESPONSE, totalQueueSize: 25, nextPageToken: 'jobs_page_2' };
+      },
     });
 
     await openResourceDashboard(page);

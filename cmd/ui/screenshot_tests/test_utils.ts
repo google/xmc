@@ -78,10 +78,10 @@ export interface CapturedRequest<T = unknown> {
   body: T | null;
 }
 
-export interface MockRouteOptions<TResponse = unknown> {
+export interface MockRouteOptions<TRequest = unknown, TResponse = unknown> {
   method: HttpMethod;
   urlPattern: RegExp;
-  payload?: TResponse;
+  payload?: TResponse | ((request: CapturedRequest<TRequest>) => TResponse);
   status?: number;
 }
 
@@ -91,7 +91,7 @@ export interface MockRouteOptions<TResponse = unknown> {
  */
 export async function mockMethodRoute<TRequest = unknown, TResponse = unknown>(
   page: Page,
-  options: MockRouteOptions<TResponse>,
+  options: MockRouteOptions<TRequest, TResponse>,
 ): Promise<CapturedRequest<TRequest>[]> {
   const captured: CapturedRequest<TRequest>[] = [];
   await page.route(options.urlPattern, async (route: Route) => {
@@ -102,10 +102,7 @@ export async function mockMethodRoute<TRequest = unknown, TResponse = unknown>(
     }
 
     const parsedUrl = new URL(request.url());
-    const searchParams: Record<string, string> = {};
-    parsedUrl.searchParams.forEach((value, key) => {
-      searchParams[key] = value;
-    });
+    const searchParams = Object.fromEntries(parsedUrl.searchParams);
 
     let body: TRequest | null = null;
     const rawBody = request.postData();
@@ -117,17 +114,23 @@ export async function mockMethodRoute<TRequest = unknown, TResponse = unknown>(
       }
     }
 
-    captured.push({
+    const capturedRequest: CapturedRequest<TRequest> = {
       method: request.method(),
       url: request.url(),
       searchParams,
       body,
-    });
+    };
+    captured.push(capturedRequest);
+
+    const responsePayload =
+      typeof options.payload === 'function'
+        ? (options.payload as (req: CapturedRequest<TRequest>) => TResponse)(capturedRequest)
+        : options.payload;
 
     await route.fulfill({
       status: options.status ?? 200,
       contentType: 'application/json',
-      body: JSON.stringify(options.payload ?? {}),
+      body: JSON.stringify(responsePayload ?? {}),
     });
   });
 
