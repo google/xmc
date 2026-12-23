@@ -22,12 +22,17 @@ import (
 const (
 	// PauseSchedulingFlagName is the configuration key name for the pause scheduling feature flag.
 	PauseSchedulingFlagName = "XMC_PAUSE_SCHEDULING_ENABLED"
+	// PreemptionProtectionFlagName is the configuration key name for the preemption protection feature flag.
+	PreemptionProtectionFlagName = "XMC_PREEMPTION_PROTECTION_ENABLED"
 )
 
 // Flags represents the global feature flags across XMC services.
 type Flags struct {
 	// PauseSchedulingEnabled toggles the global scheduling pause feature flag across Actuator, ESS, Health Service, and UI.
 	PauseSchedulingEnabled bool
+	// PreemptionProtectionEnabled lets work units request cluster-side preemption protection. While
+	// it is false, ESS rejects every request that sets KubernetesJob.preemption_protection.
+	PreemptionProtectionEnabled bool
 }
 
 // Load initializes and returns a Flags instance populated from environment variables.
@@ -40,6 +45,7 @@ func Load() Flags {
 		defVal bool
 	}{
 		{&f.PauseSchedulingEnabled, PauseSchedulingFlagName, true},
+		{&f.PreemptionProtectionEnabled, PreemptionProtectionFlagName, false},
 	}
 
 	for _, flag := range flags {

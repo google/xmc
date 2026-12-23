@@ -10,6 +10,7 @@ The **Experiment State Server (ESS)** is the central control plane service in XM
 - **gRPC & HTTP APIs**: Implements AIP-compliant APIs defined in `api/protos/experiment/` (`GetExperiment`, `FetchExperimentStatus`, `ListExperiments`, `CreateExperiment`, `UpdateExperiment`).
 - **Component Drift Evaluation**: Dynamically evaluates live component drift against locked snapshot generations on read endpoints, propagating warning banners to client consoles (see [Dynamic Drift Detection](#dynamic-drift-detection)).
 - **Hyperparameter Optimization Studies**: Validates and persists `STUDY` experiments with their study definition, and pins the components a study requires (see [STUDY Experiments](#study-experiments)).
+- **Preemption Protection Eligibility**: `CreateWorkUnit`, `BatchCreateWorkUnits` and, for the `trial_template` of a `STUDY`, `CreateExperiment` check jobs that set `preemption_protection` against the static eligibility rules in [`internal/validator/preemption_protection.go`](../../internal/validator/preemption_protection.go) before anything is persisted, returning `INVALID_ARGUMENT` for an ineligible spec and `FAILED_PRECONDITION` while `XMC_PREEMPTION_PROTECTION_ENABLED` is off (the default).
 - **Paused Task Resumption (`resumption/`)**: When `XMC_PAUSE_SCHEDULING_ENABLED` is enabled, runs a background consumer on `xmc-scheduling-resume-stream` (`ess-group`) that claims resumption triggers from the Health Service, fences concurrent workers via `PauseSchedulingState.ResumptionWorkerId`, filters obsolete/terminal tasks, and replays buffered `PausedTasks` back to `xmc-tasks-stream` with backlog throttling.
 - **Expired Row Sweeping (`retentionsweep/`)**: Every replica calls `storage.ExpiredRowStore.DeleteExpiredRows` at startup and then every 12 hours to delete expired status messages, status history, processed paused tasks, and CLI login codes. On PostgreSQL an advisory lock lets only one replica sweep at a time; on Cloud Spanner the call is a no-op because `ROW DELETION POLICY` deletes these rows (see [Expired Rows](../../internal/storage/README.md#expired-rows-expiredrowstore)).
 - **Authentication & Authorization**: Integrates OAuth2/OIDC token verification and Google Cloud IAM validation (`auth_dev.go` / `auth_prod.go`).
@@ -113,6 +114,14 @@ fails with `INVALID_ARGUMENT`. It cannot be used in list filters.
     `docker_image`, `command`, deprecated `args`/`env_vars` maps, and structured `env`
     (`name`/`value`), while other `${...}` expressions (e.g. `${VAR}`, `${HOME}`) pass through
     unchanged.
+
+After authorizing the creator and still before allocating an XID, `CreateExperiment` also checks
+`trial_template` against the
+[preemption protection eligibility rules](../../internal/validator/preemption_protection.go) that
+`BatchCreateWorkUnits` applies to every trial. The template is immutable, so a template whose trials
+could never be created is rejected up front: with `FAILED_PRECONDITION` when it sets
+`preemption_protection` while `XMC_PREEMPTION_PROTECTION_ENABLED` is off, and with
+`INVALID_ARGUMENT` when it is not eligible (reported under `experiment.study_config.trial_template`).
 
 When trials are dispatched from `trial_template` (both in single-job `--<parameter_id>=<value>`
 append mode and `${trial.<parameter_id>}` substitution mode), parameter values follow a single

@@ -70,7 +70,14 @@ func (h *ExperimentHandler) CreateExperiment(ctx context.Context, req *msgpb.Cre
 		return nil, err
 	}
 
-	// 2.4. Check the components that the experiment requires before provisioning an XID, so that a
+	// 2.4. Check the trial template of a STUDY against the preemption protection eligibility rules
+	// before provisioning an XID. Every trial runs the template, which cannot be changed later, so
+	// a study stored with a template that BatchCreateWorkUnits rejects could never start a trial.
+	if err := h.validateTrialTemplateProtection(ctx, exp); err != nil {
+		return nil, err
+	}
+
+	// 2.5. Check the components that the experiment requires before provisioning an XID, so that a
 	// rejected request does not leave an orphaned XIDEntry behind. Step 5 repeats the check
 	// authoritatively in the transaction that inserts the experiment.
 	if err := h.precheckComponentRequirements(ctx, exp); err != nil {
@@ -147,6 +154,20 @@ func normalizeExperimentType(t msgpb.Experiment_ExperimentType) msgpb.Experiment
 		return msgpb.Experiment_STANDARD
 	}
 	return t
+}
+
+// validateTrialTemplateProtection checks the trial template of exp against the preemption
+// protection eligibility rules, which BatchCreateWorkUnits applies again to every trial created
+// from it. It returns a FailedPrecondition error when the template requests protection while the
+// feature is disabled and an InvalidArgument error when the template is not eligible. Only a STUDY
+// carries a trial template, so every other experiment passes.
+func (h *ExperimentHandler) validateTrialTemplateProtection(ctx context.Context, exp *msgpb.Experiment) error {
+	jobSet := exp.GetStudyConfig().GetTrialTemplate().GetExecutable().GetJobset()
+	if err := validator.ValidatePreemptionProtection(jobSet, h.cfg.FeatureFlags.PreemptionProtectionEnabled); err != nil {
+		logging.Warn(ctx, "CreateExperiment validation failed", "error", err)
+		return fmt.Errorf("CreateExperiment validation failed: experiment.study_config.trial_template: %w", err)
+	}
+	return nil
 }
 
 // precheckComponentRequirements returns a FailedPrecondition error when exp requires components and
