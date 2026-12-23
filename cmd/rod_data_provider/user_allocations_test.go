@@ -53,6 +53,7 @@ func TestAggregateUserAllocations(t *testing.T) {
 	workUnits := []storage.ActiveWorkUnitResources{
 		activeWorkUnit(bob, essmsgpb.WorkUnitStatus_RUNNING, storagetest.ActiveResourceSpec{GPUType: "nvidia-tesla-h100", GPUCount: 2}),
 		activeWorkUnit(bob, essmsgpb.WorkUnitStatus_SCHEDULING, storagetest.ActiveResourceSpec{GPUType: "nvidia-tesla-h100", GPUCount: 4}),
+		activeWorkUnit(bob, essmsgpb.WorkUnitStatus_DESCHEDULING, storagetest.ActiveResourceSpec{GPUType: "nvidia-tesla-h100", GPUCount: 1}),
 		activeWorkUnit(alice, essmsgpb.WorkUnitStatus_STARTING, storagetest.ActiveResourceSpec{GPUType: "nvidia-tesla-h100", GPUCount: 8}),
 		activeWorkUnit(alice, essmsgpb.WorkUnitStatus_RUNNING, storagetest.ActiveResourceSpec{CPUCores: 16}),
 		activeWorkUnit(alice, essmsgpb.WorkUnitStatus_INITIALIZING, storagetest.ActiveResourceSpec{MemoryGiB: 32.5}),
@@ -61,6 +62,7 @@ func TestAggregateUserAllocations(t *testing.T) {
 	}
 	h100Flavor := createTestResourceFlavor("h100-flavor", map[string]string{"cloud.google.com/gke-accelerator": "nvidia-tesla-h100"})
 	l4Flavor := createTestResourceFlavor("l4-flavor", map[string]string{"cloud.google.com/gke-accelerator": "nvidia-l4"})
+	l4ClassFlavor := createTestResourceFlavor("l4-class-flavor", map[string]string{"cloud.google.com/compute-class": "xmc-l4"})
 	tests := []struct {
 		name         string
 		cache        *cache.KueueCache
@@ -68,6 +70,7 @@ func TestAggregateUserAllocations(t *testing.T) {
 		wantCarol    string
 	}{
 		{name: "single gpu flavor attributes generic requests to its model", cache: gpuQueueCache(h100Flavor), clusterQueue: "gpu-cq", wantCarol: h100},
+		{name: "compute class gpu flavor attributes generic requests to its inferred model", cache: gpuQueueCache(l4ClassFlavor), clusterQueue: "gpu-cq", wantCarol: "nvidia.com/gpu: nvidia-l4"},
 		{name: "several labeled gpu flavors keep generic requests generic", cache: gpuQueueCache(h100Flavor, l4Flavor), clusterQueue: "gpu-cq", wantCarol: "nvidia.com/gpu"},
 		{name: "labeled and unlabeled gpu flavors keep generic requests generic", cache: gpuQueueCache(h100Flavor, createTestResourceFlavor("default-flavor", nil)), clusterQueue: "gpu-cq", wantCarol: "nvidia.com/gpu"},
 		{name: "queue missing from cache keeps generic requests generic", cache: gpuQueueCache(h100Flavor), clusterQueue: "other-cq", wantCarol: "nvidia.com/gpu"},
@@ -79,7 +82,7 @@ func TestAggregateUserAllocations(t *testing.T) {
 				{User: alice, ResourceType: "memory", PendingUnits: 32.5},
 				{User: alice, ResourceType: "cpu", RunningUnits: 16},
 				{User: alice, ResourceType: h100, RunningUnits: 8},
-				{User: bob, ResourceType: h100, RunningUnits: 2, PendingUnits: 4},
+				{User: bob, ResourceType: h100, RunningUnits: 3, PendingUnits: 4},
 				{User: carol, ResourceType: tc.wantCarol, RunningUnits: 4},
 				{User: dave, ResourceType: "google.com/tpu: tpu-v5-lite-podslice", PendingUnits: 4},
 			}

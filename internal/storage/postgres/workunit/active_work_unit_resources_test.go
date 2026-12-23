@@ -50,3 +50,13 @@ func TestRepository_FetchActiveWorkUnitResources_MultiPageSnapshot(t *testing.T)
 	want := storagetest.WantActiveWorkUnitResources(specs, map[int64]string{701: "alice@example.com", 702: "bob@example.com"})
 	storagetest.VerifyActiveResourcesSnapshot(ctx, t, repo, want)
 }
+
+func TestRepository_FetchActiveWorkUnitsByQueues_DeschedulingStatusOrder(t *testing.T) {
+	ctx := t.Context()
+	_, essPool := postgrestest.Setup(ctx, t)
+	repo := NewRepository(essPool)
+	postgrestest.SeedExperimentWithCreator(ctx, t, essPool, 711, "alice@example.com")
+	postgrestest.SeedExperimentWithCreator(ctx, t, essPool, 712, "bob@example.com")
+	insertActiveResourceWorkUnits(t, essPool, repo, storagetest.ActiveResourceSpecs(711, 712))
+	storagetest.VerifyActiveQueueStatusOrder(ctx, t, repo)
+}

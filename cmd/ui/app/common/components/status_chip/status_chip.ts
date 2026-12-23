@@ -38,7 +38,6 @@ export enum StatusOption {
 const STATUS_COLOR_MAP: Readonly<Record<StatusOption, string>> = {
   [StatusOption.SUCCESS]: 'green',
   [StatusOption.COMPLETED]: 'green',
-  // TODO: Add .light-green and .grey CSS rules in status_chip.scss so STARTING/DESCHEDULING/SCHEDULING chips render distinct colors.
   [StatusOption.STARTING]: 'light-green',
   [StatusOption.FAILED]: 'red',
   [StatusOption.RUNNING]: 'blue',
@@ -47,12 +46,34 @@ const STATUS_COLOR_MAP: Readonly<Record<StatusOption, string>> = {
   [StatusOption.INITIALIZING]: 'yellow',
   [StatusOption.UNKNOWN]: 'yellow',
   [StatusOption.RESTARTING]: 'yellow',
-  [StatusOption.DESCHEDULING]: 'grey',
+  [StatusOption.DESCHEDULING]: 'orange',
   [StatusOption.SCHEDULING]: 'grey',
   [StatusOption.SCHEDULING_PAUSED]: 'orange',
   [StatusOption.STOPPING]: 'black',
   [StatusOption.STOPPED]: 'black',
 };
+
+const WORK_UNIT_STATE_STATUS_MAP: ReadonlyMap<string, StatusOption> = new Map([
+  ['RUNNING', StatusOption.RUNNING],
+  ['STARTING', StatusOption.STARTING],
+  ['DESCHEDULING', StatusOption.DESCHEDULING],
+  ['SCHEDULING', StatusOption.SCHEDULING],
+  ['SCHEDULING_PAUSED', StatusOption.SCHEDULING_PAUSED],
+  ['INITIALIZING', StatusOption.INITIALIZING],
+  ['COMPLETED', StatusOption.COMPLETED],
+  ['FAILED', StatusOption.FAILED],
+  ['STOPPED', StatusOption.STOPPED],
+  ['STOPPING', StatusOption.STOPPING],
+  ['RESTARTING', StatusOption.RESTARTING],
+]);
+
+/**
+ * Maps a WorkUnitStatus.WorkUnitState to the status chip option that displays it. States without
+ * a chip of their own, and a missing state, map to UNKNOWN.
+ */
+export function workUnitStateToStatusOption(state?: string): StatusOption {
+  return WORK_UNIT_STATE_STATUS_MAP.get(state ?? '') ?? StatusOption.UNKNOWN;
+}
 
 /**
  * Display a status chip for an experiment, work unit, or job.

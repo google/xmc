@@ -67,10 +67,10 @@ func collectQueueAcceleratorCandidates(cq *kueuev1beta1.ClusterQueue, rfMap map[
 }
 
 // aggregateUserAllocations sums each active work unit's requested resources (canonical resource
-// types; memory in GiB) per creator and resource type. STARTING and RUNNING work units are admitted
-// by Kueue and count as running; SCHEDULING and INITIALIZING are not admitted yet and count as
-// pending, even though the jobs table orders INITIALIZING with running jobs. A generic accelerator
-// is attributed to the queue's only flavor model when uniqueAccelerators has one.
+// types; memory in GiB) per creator and resource type. STARTING, RUNNING and DESCHEDULING work units
+// hold a Kueue admission and count as running; SCHEDULING and INITIALIZING are not admitted yet and
+// count as pending, even though the jobs table orders INITIALIZING with running jobs. A generic
+// accelerator is attributed to the queue's only flavor model when uniqueAccelerators has one.
 func aggregateUserAllocations(workUnits []storage.ActiveWorkUnitResources, uniqueAccelerators map[string]string) []*spb.UserResourceAllocation {
 	grouped := make(map[userResourceKey]*spb.UserResourceAllocation)
 	for _, wu := range workUnits {

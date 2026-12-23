@@ -69,3 +69,12 @@ func TestFetchActiveWorkUnitResources_MultiPageSnapshot(t *testing.T) {
 	want := storagetest.WantActiveWorkUnitResources(specs, map[int64]string{201: "alice@example.com", 202: "bob@example.com"})
 	storagetest.VerifyActiveResourcesSnapshot(ctx, t, store, want)
 }
+
+func TestFetchActiveWorkUnitsByQueues_DeschedulingStatusOrder(t *testing.T) {
+	ctx := t.Context()
+	store := newEmulatorStorage(ctx, t)
+	seedExperimentWithCreator(ctx, t, store, 211, "alice@example.com")
+	seedExperimentWithCreator(ctx, t, store, 212, "bob@example.com")
+	seedActiveResourceWorkUnits(ctx, t, store, storagetest.ActiveResourceSpecs(211, 212))
+	storagetest.VerifyActiveQueueStatusOrder(ctx, t, store)
+}

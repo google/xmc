@@ -52,6 +52,11 @@ describe('QueueJobStatusPipe', () => {
       description: 'STARTING',
     },
     {
+      input: { status: 'DESCHEDULING' },
+      expected: StatusOption.DESCHEDULING,
+      description: 'DESCHEDULING',
+    },
+    {
       input: { status: 'SCHEDULING' },
       expected: StatusOption.SCHEDULING,
       description: 'SCHEDULING',
@@ -131,6 +136,11 @@ describe('QueueJobPositionPipe', () => {
       input: { status: 'STARTING', positionInQueue: 5 },
       expected: 'N/A - running',
       description: 'STARTING job',
+    },
+    {
+      input: { status: 'DESCHEDULING', positionInQueue: 4 },
+      expected: 'N/A - running',
+      description: 'DESCHEDULING job',
     },
     {
       input: { status: 'INITIALIZING', positionInQueue: 2 },
