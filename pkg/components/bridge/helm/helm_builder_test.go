@@ -39,6 +39,7 @@ func TestBuildHelmValues(t *testing.T) {
 	t.Setenv("IS_NON_PROD_AUTH", "")
 	t.Setenv("TOKEN_URL", "")
 	t.Setenv("OIDC_CLIENT_ID", "")
+	t.Setenv("DEFAULT_IMAGE_PULL_POLICY", "")
 
 	t.Run("basic 1p component with parameters and image tag", func(t *testing.T) {
 		opts := HelmComponentOptions{
@@ -451,6 +452,7 @@ func TestBuildHelmValues_DefaultEnvImageAndCustomNamespace(t *testing.T) {
 			t.Setenv("CMS_ADDRESS", "")
 			t.Setenv("IAP_EXPECTED_GRPC_AUDIENCE", "")
 			t.Setenv("CLIENT_ID", "")
+			t.Setenv("DEFAULT_IMAGE_PULL_POLICY", "")
 			opts := ParseHelmComponentOptions(
 				"ingestion-gateway",
 				tt.namespace,
@@ -610,6 +612,7 @@ func TestBuildHelmValues_BridgeEnvPassThrough(t *testing.T) {
 			t.Setenv("IS_NON_PROD_AUTH", "")
 			t.Setenv("TOKEN_URL", "")
 			t.Setenv("OIDC_CLIENT_ID", "")
+			t.Setenv("DEFAULT_IMAGE_PULL_POLICY", "")
 			t.Setenv(defaultComponentEnvImageVar(tt.opts.Ref.Name), "")
 			got := BuildHelmValues(tt.opts)[ComponentNameToHelmKey(tt.opts.Ref.Name)]
 			if diff := cmp.Diff(tt.want, got); diff != "" {
@@ -691,6 +694,86 @@ func TestBuildHelmValues_BridgeNonProdOIDC(t *testing.T) {
 			t.Setenv("TOKEN_URL", tt.tokenURL)
 			t.Setenv("CLIENT_ID", tt.clientID)
 			t.Setenv("OIDC_CLIENT_ID", tt.oidcClientID)
+			t.Setenv("DEFAULT_IMAGE_PULL_POLICY", "")
+			t.Setenv(defaultComponentEnvImageVar(tt.opts.Ref.Name), "")
+
+			got := BuildHelmValues(tt.opts)[ComponentNameToHelmKey(tt.opts.Ref.Name)]
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("BuildHelmValues() component values mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestBuildHelmValues_BridgeImagePullPolicy(t *testing.T) {
+	tests := []struct {
+		name       string
+		pullPolicy string
+		opts       HelmComponentOptions
+		want       map[string]any
+	}{
+		{
+			name: "unset env omits imagePullPolicy",
+			opts: HelmComponentOptions{Ref: ComponentRef{Name: "hpo"}, Enabled: true},
+			want: map[string]any{"enabled": true},
+		},
+		{
+			name: "strips CR parameters and raw values when env is unset",
+			opts: HelmComponentOptions{
+				Ref:        ComponentRef{Name: "hpo"},
+				Enabled:    true,
+				Parameters: map[string]string{"imagePullPolicy": "Never"},
+				RawValues:  map[string]any{"imagePullPolicy": "IfNotPresent"},
+			},
+			want: map[string]any{"enabled": true},
+		},
+		{
+			name:       "injects Always and strips CR overrides",
+			pullPolicy: "Always",
+			opts: HelmComponentOptions{
+				Ref:        ComponentRef{Name: "hpo"},
+				Enabled:    true,
+				Parameters: map[string]string{"imagePullPolicy": "Never"},
+				RawValues:  map[string]any{"imagePullPolicy": "IfNotPresent"},
+			},
+			want: map[string]any{"enabled": true, "imagePullPolicy": "Always"},
+		},
+		{
+			name:       "injects trimmed IfNotPresent",
+			pullPolicy: " IfNotPresent ",
+			opts:       HelmComponentOptions{Ref: ComponentRef{Name: "hpo"}, Enabled: true},
+			want:       map[string]any{"enabled": true, "imagePullPolicy": "IfNotPresent"},
+		},
+		{
+			name:       "injects Never",
+			pullPolicy: "Never",
+			opts:       HelmComponentOptions{Ref: ComponentRef{Name: "hpo"}, Enabled: true},
+			want:       map[string]any{"enabled": true, "imagePullPolicy": "Never"},
+		},
+		{
+			name:       "invalid policy is omitted and strips CR overrides",
+			pullPolicy: "ifnotpresent",
+			opts: HelmComponentOptions{
+				Ref:        ComponentRef{Name: "hpo"},
+				Enabled:    true,
+				Parameters: map[string]string{"imagePullPolicy": "Never"},
+			},
+			want: map[string]any{"enabled": true},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PROJECT_ID", "")
+			t.Setenv("REDIS_ADDR", "")
+			t.Setenv("ESS_ADDR", "")
+			t.Setenv("CMS_ADDRESS", "")
+			t.Setenv("IAP_EXPECTED_GRPC_AUDIENCE", "")
+			t.Setenv("IS_NON_PROD_AUTH", "")
+			t.Setenv("TOKEN_URL", "")
+			t.Setenv("CLIENT_ID", "")
+			t.Setenv("OIDC_CLIENT_ID", "")
+			t.Setenv("DEFAULT_IMAGE_PULL_POLICY", tt.pullPolicy)
 			t.Setenv(defaultComponentEnvImageVar(tt.opts.Ref.Name), "")
 
 			got := BuildHelmValues(tt.opts)[ComponentNameToHelmKey(tt.opts.Ref.Name)]

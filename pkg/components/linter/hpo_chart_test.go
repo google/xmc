@@ -51,9 +51,10 @@ type studyControllerWorkload struct {
 				ServiceAccountName            string `yaml:"serviceAccountName"`
 				TerminationGracePeriodSeconds int    `yaml:"terminationGracePeriodSeconds"`
 				Containers                    []struct {
-					Image string   `yaml:"image"`
-					Args  []string `yaml:"args"`
-					Env   []struct {
+					Image           string   `yaml:"image"`
+					ImagePullPolicy string   `yaml:"imagePullPolicy"`
+					Args            []string `yaml:"args"`
+					Env             []struct {
 						Name      string `yaml:"name"`
 						Value     string `yaml:"value"`
 						ValueFrom struct {
@@ -70,11 +71,11 @@ type studyControllerWorkload struct {
 }
 
 type studyControllerSummary struct {
-	Kind, Name, ServiceAccount, Image string
-	Replicas                          int
-	TerminationGracePeriodSeconds     int
-	PodLabels                         map[string]string
-	Args                              []string
+	Kind, Name, ServiceAccount, Image, ImagePullPolicy string
+	Replicas                                           int
+	TerminationGracePeriodSeconds                      int
+	PodLabels                                          map[string]string
+	Args                                               []string
 	// Env maps every container environment variable to its value, or to
 	// "secretKeyRef:<secret>/<key>" when it is read from a Secret.
 	Env map[string]string
@@ -121,7 +122,7 @@ func summarizeStudyController(t *testing.T, manifest string) studyControllerSumm
 		return got
 	}
 	c := w.Spec.Template.Spec.Containers[0]
-	got.Image, got.Args = c.Image, c.Args
+	got.Image, got.ImagePullPolicy, got.Args = c.Image, c.ImagePullPolicy, c.Args
 	for _, e := range c.Env {
 		if got.Env == nil {
 			got.Env = map[string]string{}
@@ -154,7 +155,7 @@ func TestHPOChart_BridgeReleaseRendersWorkload(t *testing.T) {
 
 	want := studyControllerSummary{
 		Kind: "Deployment", Name: "xmc-study-controller", ServiceAccount: "xmc-study-controller",
-		Image: "registry.example.com/xmc/study-controller-dev:v7", Replicas: 1,
+		Image: "registry.example.com/xmc/study-controller-dev:v7", ImagePullPolicy: "Always", Replicas: 1,
 		PodLabels: map[string]string{
 			"app":                          "xmc-study-controller",
 			"app.kubernetes.io/name":       "xmc-study-controller",
@@ -462,6 +463,34 @@ func TestHPOChart_StudyControllerServiceAccount(t *testing.T) {
 				t.Errorf("%s contains %q = %v, want %v:\n%s", tc.file, tc.want, got, tc.wantOut, rendered[tc.file])
 			}
 			assertWellFormedManifests(t, rendered[tc.file])
+		})
+	}
+}
+
+// TestHPOChart_ImagePullPolicy checks that xmc-study-controller defaults imagePullPolicy to Always
+// and honors bridge-injected hpoDeployment.imagePullPolicy overrides.
+func TestHPOChart_ImagePullPolicy(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		values map[string]any
+		want   string
+	}{
+		{name: "default", values: withBridgeValues(nil), want: "Always"},
+		{name: "empty falls back to Always", values: withBridgeValues(map[string]any{"hpoDeployment": map[string]any{"imagePullPolicy": ""}}), want: "Always"},
+		{name: "IfNotPresent", values: withBridgeValues(map[string]any{"hpoDeployment": map[string]any{"imagePullPolicy": "IfNotPresent"}}), want: "IfNotPresent"},
+		{name: "Never", values: withBridgeValues(map[string]any{"hpoDeployment": map[string]any{"imagePullPolicy": "Never"}}), want: "Never"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rendered, err := renderChartWithValues(hpoChartDir(t), "xmc-cmp-hpo", tc.values)
+			if err != nil {
+				t.Fatalf("renderChartWithValues(xmc-cmp-hpo) failed: %v", err)
+			}
+			if got := summarizeStudyController(t, rendered[hpoDeploymentFile]).ImagePullPolicy; got != tc.want {
+				t.Errorf("imagePullPolicy = %q, want %q", got, tc.want)
+			}
 		})
 	}
 }
