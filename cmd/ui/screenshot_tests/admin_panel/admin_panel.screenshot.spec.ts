@@ -15,9 +15,10 @@
 import { expect, type Page, test } from '@playwright/test';
 
 import { MOCK_HEALTHY_STATUS, MOCK_MULTI_GROUP_CONFIGS } from '../mock_platform_fixtures';
-import { setupMockRoutes, setupScreenshotEnvironment } from '../test_utils';
+import { setupMockRoutes, setupScreenshotEnvironment, waitForScreenshotFonts } from '../test_utils';
 
 const ADMIN_PANEL_SELECTOR = 'xmc-admin-panel';
+const ADMIN_PAGE_TITLE_SELECTOR = '[data-testid="admin-page-title"]';
 const ADMIN_FOOTER_SELECTOR = '.admin-panel-footer';
 const CONFIG_ROW_SELECTOR = 'xmc-config-entries-card .config-row';
 const GROUP_HEADER_ROW_SELECTOR = 'xmc-config-entries-card .group-header-row';
@@ -48,6 +49,15 @@ async function openAdminPanel(page: Page, heightPx = 1300) {
   });
 }
 
+async function assertAdminPanelNotOverflowing(page: Page) {
+  await expect(page.locator(ADMIN_PAGE_TITLE_SELECTOR)).toBeVisible();
+  await expect(page.locator(ADMIN_FOOTER_SELECTOR)).toBeVisible();
+  const isUnclipped = await page
+    .locator(ADMIN_PANEL_SELECTOR)
+    .evaluate((el) => el.scrollTop === 0 && el.scrollHeight <= el.clientHeight);
+  expect(isUnclipped).toBe(true);
+}
+
 test.describe('Admin Panel Page - Screenshot Tests', () => {
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize({ width: 1600, height: 1350 });
@@ -73,7 +83,7 @@ test.describe('Admin Panel Page - Screenshot Tests', () => {
 
 test.describe('Admin Panel Page - Interactive and Error States', () => {
   test.beforeEach(async ({ page }) => {
-    await page.setViewportSize({ width: 1600, height: 1450 });
+    await page.setViewportSize({ width: 1600, height: 1640 });
     await setupMockRoutes(page);
   });
 
@@ -88,24 +98,28 @@ test.describe('Admin Panel Page - Interactive and Error States', () => {
       });
     });
 
-    await openAdminPanel(page, 1380);
+    await openAdminPanel(page, 1540);
     const adminPanel = page.locator(ADMIN_PANEL_SELECTOR);
     const groupHeaders = page.locator(GROUP_HEADER_ROW_SELECTOR);
     const configRows = page.locator(CONFIG_ROW_SELECTOR);
 
     await expect(groupHeaders).toHaveCount(2);
     await expect(configRows).toHaveCount(4);
+    await assertAdminPanelNotOverflowing(page);
 
     // Collapse the first configuration group
     await groupHeaders.first().click();
     await expect(groupHeaders.first()).toHaveAttribute('aria-expanded', 'false');
     await expect(configRows).toHaveCount(2);
+    await assertAdminPanelNotOverflowing(page);
+    await waitForScreenshotFonts(page);
     await expect(adminPanel).toHaveScreenshot('admin-panel-config-group-collapsed.png');
 
     // Re-expand the first configuration group
     await groupHeaders.first().click();
     await expect(groupHeaders.first()).toHaveAttribute('aria-expanded', 'true');
     await expect(configRows).toHaveCount(4);
+    await assertAdminPanelNotOverflowing(page);
   });
 
   test('should filter configuration entries and render empty state when no entries match', async ({
@@ -119,7 +133,7 @@ test.describe('Admin Panel Page - Interactive and Error States', () => {
       });
     });
 
-    await openAdminPanel(page, 1380);
+    await openAdminPanel(page, 1540);
     const adminPanel = page.locator(ADMIN_PANEL_SELECTOR);
     const filterInput = page.locator(FILTER_INPUT_SELECTOR);
     const configRows = page.locator(CONFIG_ROW_SELECTOR);
@@ -127,6 +141,8 @@ test.describe('Admin Panel Page - Interactive and Error States', () => {
     await expect(configRows).toHaveCount(4);
     await filterInput.fill('Queue');
     await expect(configRows).toHaveCount(2);
+    await assertAdminPanelNotOverflowing(page);
+    await waitForScreenshotFonts(page);
     await expect(adminPanel).toHaveScreenshot('admin-panel-config-filtered.png');
 
     await filterInput.fill('nonexistent_config_key');
@@ -134,6 +150,8 @@ test.describe('Admin Panel Page - Interactive and Error States', () => {
     const noResultsCell = page.locator(NO_RESULTS_CELL_SELECTOR);
     await expect(noResultsCell).toBeVisible();
     await expect(noResultsCell).toHaveText('No entries match the filter');
+    await assertAdminPanelNotOverflowing(page);
+    await waitForScreenshotFonts(page);
     await expect(adminPanel).toHaveScreenshot('admin-panel-config-no-results.png');
   });
 
@@ -160,6 +178,7 @@ test.describe('Admin Panel Page - Interactive and Error States', () => {
     await page.mouse.move(0, 0);
 
     await expect(overallBadge).toContainText('HEALTHY');
+    await waitForScreenshotFonts(page);
     await expect(adminPanel).toHaveScreenshot('admin-panel-refreshed-healthy.png');
   });
 
@@ -180,6 +199,7 @@ test.describe('Admin Panel Page - Interactive and Error States', () => {
     const errorBanner = adminPanel.locator(ERROR_BANNER_SELECTOR);
     await expect(errorBanner).toBeVisible();
     await expect(errorBanner).toContainText('Failed to load admin panel. Please try again later.');
+    await waitForScreenshotFonts(page);
 
     await expect(adminPanel).toHaveScreenshot('admin-panel-status-error.png');
   });
@@ -200,6 +220,7 @@ test.describe('Admin Panel Page - Interactive and Error States', () => {
     const configErrorBanner = page.locator(CONFIG_CARD_ERROR_BANNER_SELECTOR);
     await expect(configErrorBanner).toBeVisible();
     await expect(configErrorBanner).toContainText('Failed to load configuration entries.');
+    await waitForScreenshotFonts(page);
 
     await expect(adminPanel).toHaveScreenshot('admin-panel-configs-error.png');
   });

@@ -14,7 +14,7 @@
 
 import { expect, type Page, test } from '@playwright/test';
 
-import { setupMockRoutes, setupScreenshotEnvironment } from '../test_utils';
+import { setupMockRoutes, setupScreenshotEnvironment, waitForScreenshotFonts } from '../test_utils';
 
 const DASHBOARDS_PAGE_SELECTOR = 'xmc-dashboards-page';
 const DASHBOARD_TITLE_SELECTOR = '[data-testid="dashboard-detail-title"]';
@@ -100,6 +100,7 @@ test.describe('Dashboard Details Page - Screenshot Tests', () => {
 
     await page.locator(SUMMARY_BOX_SELECTOR).first().waitFor({ state: 'visible' });
     await page.locator(PLOT_CANVAS_ELEMENT_SELECTOR).first().waitFor({ state: 'visible' });
+    await waitForScreenshotFonts(page);
     await waitForEChartsCanvasesSettled(page);
   });
 
@@ -119,6 +120,7 @@ test.describe('Dashboard Details Page - Screenshot Tests', () => {
       EXPECTED_SUMMARY_BOX_COUNT + EXPECTED_SCATTER_CANVAS_COUNT,
     );
 
+    await waitForScreenshotFonts(page);
     await expect(dashboardPage).toHaveScreenshot('dashboard-details-page.png');
   });
 });

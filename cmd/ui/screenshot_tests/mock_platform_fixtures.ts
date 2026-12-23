@@ -245,6 +245,14 @@ export const MOCK_SCHEDULING_STATUS: GetSchedulingStatusResponse = {
 export const MOCK_QUEUE_JOBS_RESPONSE: GetRunningAndPendingJobsResponse = {
   jobs: MOCK_JOBS,
   totalQueueSize: MOCK_JOBS.length,
+  userAllocations: [
+    {
+      user: 'jdoe@google.com',
+      resourceType: 'nvidia.com/gpu',
+      runningUnits: 8,
+      pendingUnits: 4,
+    },
+  ],
 };
 
 export const MOCK_SUBMIT_QUEUE_RESPONSE: GetSubmitQueueResponse = {

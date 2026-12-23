@@ -12,16 +12,30 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 @use '@angular/material' as mat;
-@use '@angular/material/prebuilt-themes/azure-blue';
 @use 'custom_colors' as *;
 
 html {
+  @include mat.theme(
+    (
+      color: (
+        theme-type: light,
+        primary: mat.$azure-palette,
+        tertiary: mat.$blue-palette,
+      ),
+      typography: (
+        Roboto,
+        'Helvetica Neue',
+        sans-serif,
+      ),
+      density: 0,
+    )
+  );
   background-color: var(--mat-sys-surface, #ffffff);
   color: var(--mat-sys-on-surface, #202124);
 }
 
 body {
-  font-family: 'Google Sans', sans-serif;
+  font-family: 'Google Sans', Roboto, 'Helvetica Neue', sans-serif;
   margin: 0;
 }
 

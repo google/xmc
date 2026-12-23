@@ -129,6 +129,24 @@ export async function setupMockRoutes(page: Page) {
   }
 }
 
+const ROBOTO_FONT_SPECS = [
+  '300 14px Roboto',
+  '400 14px Roboto',
+  '500 14px Roboto',
+  '700 14px Roboto',
+] as const;
+
+/**
+ * Preloads Roboto weights and waits for web fonts to finish loading prior to screenshot capture.
+ */
+export async function waitForScreenshotFonts(page: Page) {
+  await page.evaluate(async (specs) => {
+    if (!document.fonts) return;
+    await Promise.allSettled(specs.map((spec) => document.fonts.load(spec)));
+    await document.fonts.ready;
+  }, ROBOTO_FONT_SPECS);
+}
+
 /**
  * Prepares the Playwright page runtime for deterministic component screenshot assertions.
  */
@@ -136,4 +154,5 @@ export async function setupScreenshotEnvironment(page: Page) {
   await page.addStyleTag({
     content: BASE_SCREENSHOT_STYLES,
   });
+  await waitForScreenshotFonts(page);
 }

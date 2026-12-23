@@ -14,7 +14,7 @@
 
 import { expect, type Page, test } from '@playwright/test';
 
-import { setupMockRoutes, setupScreenshotEnvironment } from '../test_utils';
+import { setupMockRoutes, setupScreenshotEnvironment, waitForScreenshotFonts } from '../test_utils';
 
 const DASHBOARD_SELECTOR = 'xmc-resource-dashboard';
 const QUEUE_CARD_SELECTOR = 'xmc-rod-queue-card';
@@ -38,25 +38,28 @@ async function selectPrimaryResourceType(page: Page, resourceType: string) {
     .click();
 }
 
+async function openResourceDashboard(page: Page) {
+  const jobsPromise = page.waitForResponse(
+    (resp) => resp.url().includes('/jobs') && resp.status() === 200,
+  );
+  const secondaryPromise = page.waitForResponse(
+    (resp) => resp.url().includes('batchGetSecondaryData') && resp.status() === 200,
+  );
+  await page.goto('/resources');
+  await page.waitForSelector(DASHBOARD_SELECTOR);
+  await jobsPromise;
+  await secondaryPromise;
+
+  // Explicitly wait for predictability section to be rendered in DOM before screenshot
+  await page.locator(PREDICTABILITY_SECTION_SELECTOR).first().waitFor({ state: 'visible' });
+  await setupScreenshotEnvironment(page);
+}
+
 test.describe('Resource Dashboard (ROD) Container - Screenshot Tests', () => {
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize({ width: 2400, height: 1200 });
     await setupMockRoutes(page);
-
-    const jobsPromise = page.waitForResponse(
-      (resp) => resp.url().includes('/jobs') && resp.status() === 200,
-    );
-    const secondaryPromise = page.waitForResponse(
-      (resp) => resp.url().includes('batchGetSecondaryData') && resp.status() === 200,
-    );
-    await page.goto('/resources');
-    await page.waitForSelector(DASHBOARD_SELECTOR);
-    await jobsPromise;
-    await secondaryPromise;
-
-    // Explicitly wait for predictability section to be rendered in DOM before screenshot
-    await page.locator(PREDICTABILITY_SECTION_SELECTOR).first().waitFor({ state: 'visible' });
-    await setupScreenshotEnvironment(page);
+    await openResourceDashboard(page);
   });
 
   test('should match baseline screenshot for initial layout and cluster queues', async ({
@@ -120,6 +123,7 @@ test.describe('Resource Dashboard (ROD) Container - Screenshot Tests', () => {
     await expect(statsGrid).toBeVisible();
     await expect(statsGrid).toContainText('12.5 jobs/hr');
     await expect(statsGrid).toContainText('~100 nvidia.com/gpu/hr');
+    await waitForScreenshotFonts(page);
 
     await expect(dashboard).toHaveScreenshot('resource-dashboard-smart-finder-filtered.png');
   });
@@ -154,10 +158,43 @@ test.describe('Resource Dashboard (ROD) Container - Screenshot Tests', () => {
     await expect(statsGrid).toContainText('~48.8 nvidia.com/gpu/hr');
 
     await page.mouse.move(0, 0);
+    await waitForScreenshotFonts(page);
     await expect(dashboard).toHaveScreenshot('resource-dashboard-velocity-7d.png');
   });
 
+  test('should render empty state when requested resource amount exceeds free queue capacity', async ({
+    page,
+  }) => {
+    const dashboard = page.locator(DASHBOARD_SELECTOR);
+    await selectPrimaryResourceType(page, 'nvidia.com/gpu');
+    await dashboard.locator(AMOUNT_INPUT_SELECTOR).first().fill('999');
+
+    const emptyState = dashboard.locator(EMPTY_STATE_SELECTOR);
+    await expect(emptyState).toBeVisible();
+    await expect(emptyState).toHaveText('No matching cluster queues found.');
+    await waitForScreenshotFonts(page);
+
+    await expect(dashboard).toHaveScreenshot('resource-dashboard-empty-state.png');
+  });
+});
+
+test.describe('Resource Dashboard Copy Flag - Screenshot Tests', () => {
   test('should transition copy flag button from Copy flag to Copied on click', async ({ page }) => {
+    // Suppress the 2000ms reset timer before Zone.js boots without pausing requestAnimationFrame
+    await page.addInitScript(() => {
+      const originalSetTimeout = window.setTimeout.bind(window);
+      window.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+        if (typeof timeout === 'number' && timeout >= 2000) {
+          return 0;
+        }
+        return originalSetTimeout(handler, timeout, ...args);
+      }) as typeof window.setTimeout;
+    });
+
+    await page.setViewportSize({ width: 2400, height: 1200 });
+    await setupMockRoutes(page);
+    await openResourceDashboard(page);
+
     const dashboard = page.locator(DASHBOARD_SELECTOR);
     const firstCopyBtn = dashboard.locator(COPY_FLAG_BTN_SELECTOR).first();
     await expect(firstCopyBtn).toContainText('Copy flag');
@@ -171,21 +208,9 @@ test.describe('Resource Dashboard (ROD) Container - Screenshot Tests', () => {
     await page.mouse.move(0, 0);
 
     await expect(firstCopyBtn).toContainText('Copied');
+    await waitForScreenshotFonts(page);
     await expect(dashboard).toHaveScreenshot('resource-dashboard-copy-flag-copied.png');
-  });
-
-  test('should render empty state when requested resource amount exceeds free queue capacity', async ({
-    page,
-  }) => {
-    const dashboard = page.locator(DASHBOARD_SELECTOR);
-    await selectPrimaryResourceType(page, 'nvidia.com/gpu');
-    await dashboard.locator(AMOUNT_INPUT_SELECTOR).first().fill('999');
-
-    const emptyState = dashboard.locator(EMPTY_STATE_SELECTOR);
-    await expect(emptyState).toBeVisible();
-    await expect(emptyState).toHaveText('No matching cluster queues found.');
-
-    await expect(dashboard).toHaveScreenshot('resource-dashboard-empty-state.png');
+    await expect(firstCopyBtn).toContainText('Copied');
   });
 });
 

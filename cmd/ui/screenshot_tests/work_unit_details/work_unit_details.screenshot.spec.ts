@@ -14,7 +14,7 @@
 
 import { expect, test } from '@playwright/test';
 
-import { setupMockRoutes, setupScreenshotEnvironment } from '../test_utils';
+import { setupMockRoutes, setupScreenshotEnvironment, waitForScreenshotFonts } from '../test_utils';
 
 const WORK_UNIT_PAGE_SELECTOR = 'xmc-work-unit-page';
 const WORK_UNIT_HEADER_SELECTOR = 'xmc-work-unit-header';
@@ -111,6 +111,7 @@ test.describe('WorkUnit Details Page - Screenshot Tests', () => {
     const timelineItems = page.locator(STATUS_TIMELINE_ITEM_SELECTOR);
     await timelineItems.first().waitFor({ state: 'visible' });
     await expect(timelineItems).toHaveCount(3);
+    await waitForScreenshotFonts(page);
 
     await expect(wuPage).toHaveScreenshot('work-unit-details-status-history-tab.png');
   });
