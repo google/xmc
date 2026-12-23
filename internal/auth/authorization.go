@@ -145,6 +145,9 @@ func (a *Authorizer) matchesGroupPrincipal(ctx context.Context, c caller, author
 // isUserInGroup checks if a user is a member of a group.
 // The cache is used to avoid calling the API for every request.
 func (a *Authorizer) isUserInGroup(ctx context.Context, userEmail, groupEmail string) (bool, error) {
+	if a.IDService == nil {
+		return false, nil
+	}
 	if _, err := mail.ParseAddress(groupEmail); err != nil {
 		return false, fmt.Errorf("invalid group email: %w", err)
 	}

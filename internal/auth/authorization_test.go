@@ -511,3 +511,47 @@ func TestIsPrincipalInList_GroupErrorResiliency(t *testing.T) {
 		t.Errorf("IsUserAuthorized(%s, xidAcls, %v) = %v, want %v", goodUser, Reader, authorized, true)
 	}
 }
+
+func TestIsUserAuthorized_NilIDService(t *testing.T) {
+	a, err := NewAuthorizer(AuthorizerParams{
+		IDService:     nil,
+		CacheTTL:      10 * time.Minute,
+		CacheErrorTTL: time.Minute,
+		IAPIssuer:     DefaultIAPIssuer,
+		Admission:     AdmitAll(),
+	})
+	if err != nil {
+		t.Fatalf("NewAuthorizer() failed: %v", err)
+	}
+
+	xidAcls := &xpb.XidAcls{
+		Readers: []*xpb.XidAcls_Role{
+			{Principal: &xpb.XidAcls_Role_Group{Group: "group@example.com"}},
+			{Principal: &xpb.XidAcls_Role_User{User: "direct@example.com"}},
+		},
+	}
+
+	gotGroup, err := a.IsUserAuthorized(t.Context(), "other@example.com", xidAcls, Reader)
+	if err != nil {
+		t.Fatalf("IsUserAuthorized() error = %v, want nil", err)
+	}
+	if gotGroup {
+		t.Error("IsUserAuthorized() = true for group ACL when IDService is nil, want false")
+	}
+
+	gotDirect, err := a.IsUserAuthorized(t.Context(), "direct@example.com", xidAcls, Reader)
+	if err != nil {
+		t.Fatalf("IsUserAuthorized() error = %v, want nil", err)
+	}
+	if !gotDirect {
+		t.Error("IsUserAuthorized() = false for direct user ACL when IDService is nil, want true")
+	}
+
+	isMember, err := a.isUserInGroup(t.Context(), "other@example.com", "group@example.com")
+	if err != nil {
+		t.Fatalf("isUserInGroup() error = %v, want nil", err)
+	}
+	if isMember {
+		t.Error("isUserInGroup() = true when IDService is nil, want false")
+	}
+}

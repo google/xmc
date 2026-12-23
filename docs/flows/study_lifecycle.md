@@ -264,11 +264,11 @@ sequenceDiagram
   (the chart may already be committed) makes the observer read
   `charts/study-{xid}-parallel-coordinates` back with `GetChart`, verify `Xid == xid` and `Wid == 0`,
   and record `SUCCESS` when it matches. Note that
-  `dashboard-service` gRPC currently validates `CLIENT_ID` on forwarded tokens (full
-  `IAP_EXPECTED_HTTP_AUDIENCE`, `IAP_EXPECTED_GRPC_AUDIENCE`, `IAP_EXPECTED_ISSUER`, and `JWKS`
-  validator parity with `ESS` lands in a follow-up change, so IAP-fronted gRPC `CreateExperiment`
-  callers such as `xm_cloud` or JWKS OIDC callers record `ChartArtifact` `FAILED` with
-  `Unauthenticated` until then). When no Dashboard Service is configured (`ess_dashboard_service_addr`
+  `dashboard-service` gRPC validates `CLIENT_ID` on forwarded tokens and supports
+  `IAP_EXPECTED_ISSUER` and JWKS validator parity with `ESS` (full
+  `IAP_EXPECTED_HTTP_AUDIENCE` and `IAP_EXPECTED_GRPC_AUDIENCE` parity with `ESS` lands in a
+  follow-up change, so IAP-fronted gRPC `CreateExperiment` callers such as `xm_cloud` record
+  `ChartArtifact` `FAILED` with `Unauthenticated` until then). When no Dashboard Service is configured (`ess_dashboard_service_addr`
   empty, the Helm default when `dashboardServiceDeployment.enabled` is `false`), `ESS` skips
   provisioning so no artifact is left stuck in `PROVISIONING`.
 - **Deterministic chart ID**: the study chart's resource name is computable from the experiment XID

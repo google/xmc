@@ -28,7 +28,9 @@ import (
 	"time"
 
 	"xmanager_cloud/cmd/experiment_state_server/config"
+	authz "xmanager_cloud/internal/auth"
 	"xmanager_cloud/internal/storage"
+	oauth "xmanager_cloud/pkg/auth/oauth2"
 )
 
 func TestProdServer_Close(t *testing.T) {
@@ -185,6 +187,37 @@ func TestNewProd_Validation(t *testing.T) {
 		ps, err := NewProd(t.Context(), &config.Config{}, nil, nil)
 		if ps != nil || err == nil {
 			t.Errorf("NewProd(cfg, nil) = (%v, %v), want (nil, error)", ps, err)
+		}
+	})
+}
+
+func TestNewGRPCAuthorizer_Secretless(t *testing.T) {
+	dummyADC := filepath.Join(t.TempDir(), "dummy-credentials.json")
+	if err := os.WriteFile(dummyADC, []byte(`{"type": "service_account", "project_id": "dummy"}`), 0o600); err != nil {
+		t.Fatalf("failed to write dummy ADC file: %v", err)
+	}
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", dummyADC)
+
+	cfg := &config.Config{
+		IAPIssuer:    authz.DefaultIAPIssuer,
+		HTTPAudience: "http-aud",
+		GRPCAudience: "grpc-aud",
+	}
+
+	t.Run("fails in prod auth mode without valid ADC", func(t *testing.T) {
+		_, err := NewGRPCAuthorizer(t.Context(), cfg, &oauth.Config{ClientID: "prod-client"}, authz.AdmitAll())
+		if err == nil {
+			t.Fatal("NewGRPCAuthorizer() expected error in prod auth mode without valid ADC, got nil")
+		}
+	})
+
+	t.Run("succeeds in non-prod auth mode without valid ADC", func(t *testing.T) {
+		authorizer, err := NewGRPCAuthorizer(t.Context(), cfg, &oauth.Config{MockAuth: true}, authz.AdmitAll())
+		if err != nil {
+			t.Fatalf("NewGRPCAuthorizer() unexpected error in non-prod mode: %v", err)
+		}
+		if authorizer == nil {
+			t.Fatal("NewGRPCAuthorizer() returned nil authorizer")
 		}
 	})
 }

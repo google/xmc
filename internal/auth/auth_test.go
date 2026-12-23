@@ -15,8 +15,15 @@
 package auth
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"google.golang.org/api/option"
+	"google.golang.org/grpc/metadata"
+
+	"xmanager_cloud/pkg/auth/jwks/jwkstest"
 )
 
 func TestNewAuthorizer(t *testing.T) {
@@ -52,6 +59,87 @@ func TestNewAuthorizer(t *testing.T) {
 			}
 			if !tt.wantErr && got.admission == nil {
 				t.Error("NewAuthorizer() did not install the admission checker")
+			}
+		})
+	}
+}
+
+func TestNewCloudIdentityService(t *testing.T) {
+	dummyADC := filepath.Join(t.TempDir(), "dummy-credentials.json")
+	if err := os.WriteFile(dummyADC, []byte(`{"type": "service_account", "project_id": "dummy"}`), 0o600); err != nil {
+		t.Fatalf("failed to write dummy ADC file: %v", err)
+	}
+
+	tests := []struct {
+		name     string
+		optional bool
+		wantErr  bool
+	}{
+		{
+			name:     "fails when optional is false and credentials are invalid",
+			optional: false,
+			wantErr:  true,
+		},
+		{
+			name:     "returns nil without error when optional is true and credentials are invalid",
+			optional: true,
+			wantErr:  false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, err := NewCloudIdentityService(t.Context(), tt.optional, option.WithCredentialsFile(dummyADC))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("NewCloudIdentityService() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if svc != nil {
+				t.Errorf("NewCloudIdentityService() = %v, want nil", svc)
+			}
+		})
+	}
+}
+
+func TestAuthorizer_ConfigureJWKSValidator(t *testing.T) {
+	signer := jwkstest.NewSigner(t, "test-kid")
+	srv, fetched := jwkstest.NewServer(t, signer, "/keys")
+
+	tests := []struct {
+		name      string
+		jwksURL   string
+		audiences []string
+		wantSet   bool
+		wantFetch bool
+		wantErr   bool
+	}{
+		{name: "empty jwksURL leaves validator unset", jwksURL: "", audiences: []string{"aud-1"}, wantErr: true},
+		{name: "empty audiences skips validator and avoids JWKS fetch", jwksURL: srv.URL + "/keys", audiences: nil, wantErr: true},
+		{name: "valid jwksURL and audiences validates signed JWT", jwksURL: srv.URL + "/keys", audiences: []string{"aud-1"}, wantSet: true, wantFetch: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fetched["/keys"].Store(false)
+			a, err := NewAuthorizer(AuthorizerParams{
+				CacheTTL:      time.Minute,
+				CacheErrorTTL: time.Minute,
+				IAPAudiences:  tt.audiences,
+				IAPIssuer:     srv.URL,
+				Admission:     AdmitAll(),
+			})
+			if err != nil {
+				t.Fatalf("NewAuthorizer() error = %v", err)
+			}
+			a.ConfigureJWKSValidator(t.Context(), tt.jwksURL, srv.URL, tt.audiences)
+			if (a.jwksValidator != nil) != tt.wantSet {
+				t.Fatalf("jwksValidator set = %v, want %v", a.jwksValidator != nil, tt.wantSet)
+			}
+			ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+signer.Sign(t, srv.URL, "aud-1", "user@example.com")))
+			_, _, err = a.AuthenticateUserFromContext(ctx)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("AuthenticateUserFromContext() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if fetched["/keys"].Load() != tt.wantFetch {
+				t.Errorf("JWKS endpoint fetched = %v, want %v", fetched["/keys"].Load(), tt.wantFetch)
 			}
 		})
 	}

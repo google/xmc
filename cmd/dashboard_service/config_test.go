@@ -16,6 +16,8 @@ package main
 
 import (
 	"testing"
+
+	"xmanager_cloud/internal/auth"
 )
 
 func TestLoadConfig(t *testing.T) {
@@ -47,6 +49,26 @@ func TestLoadConfig(t *testing.T) {
 		}
 		if got := LoadConfig().MetricsStore; got != "bigquery" {
 			t.Errorf("LoadConfig().MetricsStore = %q, want %q", got, "bigquery")
+		}
+	})
+
+	t.Run("loads IAPIssuer and JWKSURL", func(t *testing.T) {
+		t.Cleanup(loadEnvConfig)
+		t.Setenv("IAP_EXPECTED_ISSUER", "")
+		t.Setenv("dashboard_jwks_url", "https://dex.example.com/dex/keys")
+		loadEnvConfig()
+
+		got := LoadConfig()
+		if got.IAPIssuer != auth.DefaultIAPIssuer {
+			t.Errorf("LoadConfig().IAPIssuer = %q, want %q", got.IAPIssuer, auth.DefaultIAPIssuer)
+		}
+		if got.JWKSURL != "https://dex.example.com/dex/keys" {
+			t.Errorf("LoadConfig().JWKSURL = %q, want %q", got.JWKSURL, "https://dex.example.com/dex/keys")
+		}
+
+		t.Setenv("IAP_EXPECTED_ISSUER", "https://dex.example.com/dex")
+		if gotCustom := LoadConfig().IAPIssuer; gotCustom != "https://dex.example.com/dex" {
+			t.Errorf("LoadConfig().IAPIssuer = %q, want %q", gotCustom, "https://dex.example.com/dex")
 		}
 	})
 }
