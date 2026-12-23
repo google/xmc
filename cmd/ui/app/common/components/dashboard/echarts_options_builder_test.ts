@@ -26,6 +26,12 @@ describe('echarts_options_builder dispatcher', () => {
       expect((option.title as TitleComponentOption)?.text).toBe('No metric data available');
       expect((option.series as SeriesOption[])?.length).toBe(0);
     });
+
+    it('should allow overriding the empty-state message', () => {
+      const option = getEmptyChartOption('No study parameters available');
+      expect((option.title as TitleComponentOption)?.text).toBe('No study parameters available');
+      expect((option.series as SeriesOption[])?.length).toBe(0);
+    });
   });
 
   describe('buildEChartsOption type resolution and dispatching', () => {
@@ -42,6 +48,29 @@ describe('echarts_options_builder dispatcher', () => {
       barData: {
         metricName: 'count',
         buckets: [{ categoryOrBin: 'bin1', valueOrCount: 10 }],
+      },
+    };
+
+    const mockParallelData: PlotData = {
+      plotId: 'p3',
+      parallelCoordinatesData: {
+        axes: [
+          {
+            parameterId: 'lr',
+            scaleType: 'LOG',
+            doubleRange: { minValue: 0.001, maxValue: 0.1 },
+          },
+        ],
+        objective: { metricId: 'accuracy', goal: 'MAXIMIZE', minValue: 0.5, maxValue: 0.95 },
+        trajectories: [
+          {
+            wid: '1',
+            state: 'COMPLETED',
+            numericValues: { lr: 0.01 },
+            categoricalValues: {},
+            objectiveValue: 0.9,
+          },
+        ],
       },
     };
 
@@ -103,6 +132,37 @@ describe('echarts_options_builder dispatcher', () => {
         const seriesArr = option.series as SeriesOption[];
         expect(seriesArr.length).toBe(1);
         expect(seriesArr[0].type).toBe('bar');
+      }
+    });
+
+    it('should dispatch to parallel coordinates builder for PARALLEL_COORDINATES plots', () => {
+      const parallelSpec: PlotSpec = {
+        plotId: 'p_parallel',
+        type: PlotType.PARALLEL_COORDINATES,
+        data: { metrics: ['accuracy'] },
+      };
+      const option = buildEChartsOption(parallelSpec, mockParallelData);
+      const seriesArr = option.series as SeriesOption[];
+      expect(seriesArr).toHaveLength(1);
+      expect(seriesArr[0].type).toBe('parallel');
+      expect(option.parallelAxis).toHaveLength(2);
+    });
+
+    it('should resolve parallel coordinates when spec type is unspecified and data type is enum, number, string, or nested content', () => {
+      const typesToTest: Array<PlotType | string | number> = [
+        PlotType.PARALLEL_COORDINATES,
+        5,
+        'PARALLEL_COORDINATES',
+      ];
+      for (const t of typesToTest) {
+        const option = buildEChartsOption(unspecifiedSpec, {
+          plotId: 'p3',
+          type: t,
+          content: { parallelCoordinatesData: mockParallelData.parallelCoordinatesData },
+        });
+        const seriesArr = option.series as SeriesOption[];
+        expect(seriesArr).toHaveLength(1);
+        expect(seriesArr[0].type).toBe('parallel');
       }
     });
 
