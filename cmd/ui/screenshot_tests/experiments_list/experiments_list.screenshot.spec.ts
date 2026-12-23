@@ -116,7 +116,8 @@ test.describe('Experiments List Page - Screenshot Tests', () => {
     await expect(nextButton).toBeEnabled();
     const nextPagePromise = page.waitForResponse(
       (resp) =>
-        EXPERIMENTS_ENDPOINT_REGEX.test(resp.url()) && resp.url().includes('pageToken=page_token_2'),
+        EXPERIMENTS_ENDPOINT_REGEX.test(resp.url()) &&
+        resp.url().includes('pageToken=page_token_2'),
     );
     await nextButton.click();
     await nextPagePromise;

@@ -242,7 +242,9 @@ test.describe('Experiment Details Page - Screenshot Tests', () => {
     });
   });
 
-  test('should support sorting, filtering, and pagination on Work Units table', async ({ page }) => {
+  test('should support sorting, filtering, and pagination on Work Units table', async ({
+    page,
+  }) => {
     const workUnitRequests = await mockMethodRoute(page, {
       method: 'GET',
       urlPattern: WORK_UNITS_ENDPOINT_REGEX,
