@@ -17,9 +17,11 @@ package essclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync/atomic"
 	"testing"
 
@@ -27,7 +29,10 @@ import (
 	"golang.org/x/oauth2"
 	"google.golang.org/api/idtoken"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/testing/protocmp"
 	spb "xmanager_cloud/api/protos/experiment"
 	xmcoauth "xmanager_cloud/pkg/auth/oauth2"
@@ -42,13 +47,15 @@ func (s stubTokenSource) Token() (*oauth2.Token, error) { return s.tok, s.err }
 
 type fakeESSServer struct {
 	spb.UnimplementedExperimentStateServiceServer
-	gotAuth       string
-	gotName       string
-	resp          *spb.Experiment
-	err           error
-	listReqs      []*spb.ListWorkUnitsRequest
-	listFn        func(context.Context, *spb.ListWorkUnitsRequest) (*spb.ListWorkUnitsResponse, error)
-	batchCreateFn func(context.Context, *spb.BatchCreateWorkUnitsRequest) (*spb.BatchCreateWorkUnitsResponse, error)
+	gotAuth         string
+	gotName         string
+	resp            *spb.Experiment
+	err             error
+	listReqs        []*spb.ListWorkUnitsRequest
+	listFn          func(context.Context, *spb.ListWorkUnitsRequest) (*spb.ListWorkUnitsResponse, error)
+	batchCreateFn   func(context.Context, *spb.BatchCreateWorkUnitsRequest) (*spb.BatchCreateWorkUnitsResponse, error)
+	updateLaunchFn  func(context.Context, *spb.UpdateExperimentLaunchStateRequest) (*spb.Experiment, error)
+	completeFinalFn func(context.Context, *spb.CompleteStudyFinalizationRequest) (*spb.Experiment, error)
 }
 
 func (f *fakeESSServer) GetExperiment(ctx context.Context, req *spb.GetExperimentRequest) (*spb.Experiment, error) {
@@ -77,6 +84,20 @@ func (f *fakeESSServer) BatchCreateWorkUnits(ctx context.Context, req *spb.Batch
 		return f.batchCreateFn(ctx, req)
 	}
 	return &spb.BatchCreateWorkUnitsResponse{}, nil
+}
+
+func (f *fakeESSServer) UpdateExperimentLaunchState(ctx context.Context, req *spb.UpdateExperimentLaunchStateRequest) (*spb.Experiment, error) {
+	if f.updateLaunchFn != nil {
+		return f.updateLaunchFn(ctx, req)
+	}
+	return &spb.Experiment{Name: req.GetName()}, nil
+}
+
+func (f *fakeESSServer) CompleteStudyFinalization(ctx context.Context, req *spb.CompleteStudyFinalizationRequest) (*spb.Experiment, error) {
+	if f.completeFinalFn != nil {
+		return f.completeFinalFn(ctx, req)
+	}
+	return &spb.Experiment{Name: req.GetName()}, nil
 }
 
 func TestIDTokenCredentials(t *testing.T) {
@@ -288,6 +309,33 @@ func TestClient_ListAndBatchCreateWorkUnits(t *testing.T) {
 		}
 	})
 
+	t.Run("multi-page ListWorkUnits exceeding 100 WUs across pages", func(t *testing.T) {
+		allWUs := make([]*spb.WorkUnit, 235)
+		for i := range allWUs {
+			allWUs[i] = &spb.WorkUnit{TrialId: fmt.Sprintf("trial-%d", i+1)}
+		}
+		fakeSrv.listReqs = nil
+		fakeSrv.listFn = func(_ context.Context, req *spb.ListWorkUnitsRequest) (*spb.ListWorkUnitsResponse, error) {
+			start, _ := strconv.Atoi(req.GetPageToken())
+			end := min(start+int(req.GetPageSize()), len(allWUs))
+			next := ""
+			if end < len(allWUs) {
+				next = strconv.Itoa(end)
+			}
+			return &spb.ListWorkUnitsResponse{WorkUnits: allWUs[start:end], NextPageToken: next}, nil
+		}
+		got, err := client.ListWorkUnits(context.Background(), "experiments/42")
+		if err != nil {
+			t.Fatalf("ListWorkUnits() error = %v", err)
+		}
+		if len(fakeSrv.listReqs) != 3 {
+			t.Fatalf("ListWorkUnits page requests = %d, want 3", len(fakeSrv.listReqs))
+		}
+		if diff := cmp.Diff(allWUs, got, protocmp.Transform()); diff != "" {
+			t.Fatalf("ListWorkUnits(>100 WUs) mismatch (-want +got):\n%s", diff)
+		}
+	})
+
 	t.Run("ListWorkUnits rejects repeating next_page_token cycle", func(t *testing.T) {
 		fakeSrv.listFn = func(_ context.Context, req *spb.ListWorkUnitsRequest) (*spb.ListWorkUnitsResponse, error) {
 			if req.GetPageToken() == "" {
@@ -331,6 +379,82 @@ func TestClient_ListAndBatchCreateWorkUnits(t *testing.T) {
 		}
 		if _, err := client.BatchCreateWorkUnits(context.Background(), &spb.BatchCreateWorkUnitsRequest{Parent: "experiments/42"}); err == nil {
 			t.Fatal("BatchCreateWorkUnits(rpc err) error = nil, want error")
+		}
+	})
+
+	t.Run("UpdateExperimentLaunchState and CompleteStudyFinalization round-trip and propagate errors", func(t *testing.T) {
+		if _, err := NewWithClient(nil); err == nil {
+			t.Fatal("NewWithClient(nil) error = nil, want error")
+		}
+		if _, err := (*Client)(nil).UpdateExperimentLaunchState(context.Background(), "experiments/42", spb.ExperimentStatus_COMPLETED); err == nil {
+			t.Fatal("(*Client)(nil).UpdateExperimentLaunchState() error = nil, want error")
+		}
+		if _, err := (*Client)(nil).CompleteStudyFinalization(context.Background(), "experiments/42"); err == nil {
+			t.Fatal("(*Client)(nil).CompleteStudyFinalization() error = nil, want error")
+		}
+		conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			t.Fatalf("grpc.NewClient() error = %v", err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		directClient, err := NewWithClient(spb.NewExperimentStateServiceClient(conn))
+		if err != nil {
+			t.Fatalf("NewWithClient() error = %v", err)
+		}
+
+		wantLaunchReq := &spb.UpdateExperimentLaunchStateRequest{Name: "experiments/42", LaunchState: spb.ExperimentStatus_COMPLETED}
+		wantLaunchResp := &spb.Experiment{
+			Name: "experiments/42", ExperimentType: spb.Experiment_STUDY,
+			Status: &spb.ExperimentStatus{ActiveState: spb.ExperimentStatus_ACTIVE, LaunchState: spb.ExperimentStatus_COMPLETED, StudyFinalizationPending: true},
+		}
+		var gotLaunchReq *spb.UpdateExperimentLaunchStateRequest
+		fakeSrv.updateLaunchFn = func(_ context.Context, req *spb.UpdateExperimentLaunchStateRequest) (*spb.Experiment, error) {
+			gotLaunchReq = req
+			return wantLaunchResp, nil
+		}
+		gotLaunch, err := directClient.UpdateExperimentLaunchState(context.Background(), "experiments/42", spb.ExperimentStatus_COMPLETED)
+		if err != nil {
+			t.Fatalf("UpdateExperimentLaunchState() error = %v", err)
+		}
+		if diff := cmp.Diff(wantLaunchReq, gotLaunchReq, protocmp.Transform()); diff != "" {
+			t.Errorf("UpdateExperimentLaunchState req mismatch (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(wantLaunchResp, gotLaunch, protocmp.Transform()); diff != "" {
+			t.Errorf("UpdateExperimentLaunchState resp mismatch (-want +got):\n%s", diff)
+		}
+
+		wantFinalReq := &spb.CompleteStudyFinalizationRequest{Name: "experiments/42"}
+		wantFinalResp := &spb.Experiment{
+			Name: "experiments/42", ExperimentType: spb.Experiment_STUDY,
+			Status: &spb.ExperimentStatus{ActiveState: spb.ExperimentStatus_INACTIVE, LaunchState: spb.ExperimentStatus_COMPLETED},
+		}
+		var gotFinalReq *spb.CompleteStudyFinalizationRequest
+		fakeSrv.completeFinalFn = func(_ context.Context, req *spb.CompleteStudyFinalizationRequest) (*spb.Experiment, error) {
+			gotFinalReq = req
+			return wantFinalResp, nil
+		}
+		gotFinal, err := directClient.CompleteStudyFinalization(context.Background(), "experiments/42")
+		if err != nil {
+			t.Fatalf("CompleteStudyFinalization() error = %v", err)
+		}
+		if diff := cmp.Diff(wantFinalReq, gotFinalReq, protocmp.Transform()); diff != "" {
+			t.Errorf("CompleteStudyFinalization req mismatch (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(wantFinalResp, gotFinal, protocmp.Transform()); diff != "" {
+			t.Errorf("CompleteStudyFinalization resp mismatch (-want +got):\n%s", diff)
+		}
+
+		fakeSrv.updateLaunchFn = func(context.Context, *spb.UpdateExperimentLaunchStateRequest) (*spb.Experiment, error) {
+			return nil, status.Error(codes.FailedPrecondition, "study already failed")
+		}
+		if _, err := directClient.UpdateExperimentLaunchState(context.Background(), "experiments/42", spb.ExperimentStatus_COMPLETED); status.Code(err) != codes.FailedPrecondition {
+			t.Errorf("UpdateExperimentLaunchState() code = %v, want FailedPrecondition", status.Code(err))
+		}
+		fakeSrv.completeFinalFn = func(context.Context, *spb.CompleteStudyFinalizationRequest) (*spb.Experiment, error) {
+			return nil, status.Error(codes.Unavailable, "ess transient")
+		}
+		if _, err := directClient.CompleteStudyFinalization(context.Background(), "experiments/42"); status.Code(err) != codes.Unavailable {
+			t.Errorf("CompleteStudyFinalization() code = %v, want Unavailable", status.Code(err))
 		}
 	})
 }

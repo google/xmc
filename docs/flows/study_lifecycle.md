@@ -15,10 +15,16 @@ profile values and actuation details.
 > `vizier` Component CR endpoint at startup (`503` on `/readyz` until resolved and reachable via
 > `Health/Check`), serializes per-study execution under an advisory Redis lease lock,
 > authenticates to ESS with its Workload Identity Google ID token to re-read each ticked
-> experiment (`STUDY` + `ACTIVE` gate), idempotently registers active studies in OSS Vizier via
-> `VizierService.CreateStudy`, computes open trial slots from `ListWorkUnits`, polls
-> `SuggestTrials` LROs deterministically, and dispatches new `WorkUnit`s via
-> `BatchCreateWorkUnits`; ClickHouse measurement reporting and early-stopping are not yet wired.
+> experiment (`STUDY` + `ACTIVE` or `study_finalization_pending` gate), idempotently registers
+> studies in OSS Vizier via `VizierService.CreateStudy`, reports newly terminal `WorkUnit`s via
+> `ListTrials` + idempotent `CompleteTrial` (using an M1 synthetic zero `FinalMeasurement` for
+> `COMPLETED` trials and `INFEASIBLE` for `FAILED`/`STOPPED` trials), computes open trial slots
+> from `ListWorkUnits` against the effective budget (including finite discrete `GRID_SEARCH`
+> capping), polls `SuggestTrials` LROs deterministically, dispatches new `WorkUnit`s via
+> `BatchCreateWorkUnits`, closes launching via `UpdateExperimentLaunchState(COMPLETED)` on budget
+> or search-space exhaustion, drains active trials, and durably finalizes inactive studies via
+> `CompleteStudyFinalization`; ClickHouse objective measurement reporting into Vizier and
+> early-stopping are not yet wired.
 
 ---
 
@@ -78,9 +84,9 @@ flowchart LR
     SC -.->|"ZADD 10s (30s fallback)<br/>& 1s Lua promoter -> XADD"| Delayed
     Delayed -.->|"XADD due tick"| Stream
     SC <-->|"SET NX PX 70s / Lua DEL<br/>& /readyz PING"| Lock
-    SC -->|"GetExperiment, ListWorkUnits,<br/>BatchCreateWorkUnits (WI GSA token)"| ESS
+    SC -->|"GetExperiment, ListWorkUnits, BatchCreateWorkUnits,<br/>UpdateExperimentLaunchState, CompleteStudyFinalization (WI GSA token)"| ESS
     ESS -.->|"Enqueue created WorkUnits<br/>(xmc-tasks-stream)"| Tasks
-    SC -->|"CreateStudy, SuggestTrials + GetOperation<br/>& /readyz Health/Check"| Viz
+    SC -->|"CreateStudy, ListTrials, CompleteTrial / GetTrial,<br/>SuggestTrials + GetOperation & /readyz Health/Check"| Viz
     SC -.->|"Invalid payload / invalid study /<br/>exhausted retries"| DLQ
 
     Client -->|"ListCharts / getData<br/>(experiments/{xid}/charts/...)"| DS
@@ -131,40 +137,102 @@ flowchart TD
     Acq -->|"NX miss (ErrNotAcquired)"| Cont["outcome=contended<br/>Log INFO + XACK (skip reconcile)"]
     Acq -->|"Redis error"| RetryAcq["outcome=retry_error<br/>Warn + re-enqueue (up to 5 retries -> DLQ)"]
     Acq -->|"Acquired"| Read["ESS GetExperiment(experiments/{xid})<br/>(60s timeout, WI GSA ID token)"]
-    Read -->|"NotFound / non-STUDY /<br/>active_state != ACTIVE"| Skip["Log INFO skip<br/>release lease (2s detached)<br/>outcome=reconciled + XACK"]
+    Read -->|"NotFound / non-STUDY /<br/>(!ACTIVE && !study_finalization_pending)"| Skip["Log INFO skip<br/>release lease (2s detached)<br/>outcome=reconciled + XACK"]
     Read -->|"Other ESS error or nil exp"| Fallback["release lease (2s detached)<br/>AddDelayedMessage 30s (Postpone 75s on release err)<br/>outcome=retry_error + re-enqueue"]
-    Read -->|"STUDY & ACTIVE"| Sched["AddDelayedMessage(10s, 2s detached ctx)<br/>(first-wins; error -> retry_error)"]
+    Read -->|"STUDY & (ACTIVE or<br/>study_finalization_pending)"| Sched["AddDelayedMessage(10s, 2s detached ctx)<br/>(first-wins; error -> retry_error)"]
     Sched -->|"Scheduled or already pending"| VizCreate["VizierService.CreateStudy<br/>(owners/xmc, display_name=study-{xid})"]
-    VizCreate -->|"OK (created or existing)"| Dispatch["ListWorkUnits -> M slots<br/>SuggestTrials LRO -> dedup -> BatchCreateWorkUnits"]
-    Dispatch -->|"OK (or M <= 0 / 0 new trials)"| Ok["release lease (2s detached)<br/>schedule 10s (Postpone 75s on release err) -> reconciled + XACK"]
+    VizCreate -->|"OK & !ACTIVE<br/>(study_finalization_pending)"| Finalize["ListWorkUnits -> ListTrials + CompleteTrial<br/>-> CompleteStudyFinalization -> CancelDelayedMessage"]
+    Finalize -->|"OK"| DoneFin["release lease (2s detached), nextTick=0<br/>outcome=reconciled + XACK (ticks stopped)"]
+    Finalize -->|"Transient ESS / Vizier error"| RetryRun
+    VizCreate -->|"OK & ACTIVE"| Report["ListWorkUnits -> ListTrials + CompleteTrial"]
+    Report -->|"launch_state != LAUNCHING<br/>(COMPLETED drain or FAILED)"| Ok["release lease (2s detached)<br/>schedule 10s (Postpone 75s on release err) -> reconciled + XACK"]
+    Report -->|"launch_state == LAUNCHING"| Dispatch["effectiveBudget (B1a) -> M slots<br/>SuggestTrials LRO -> dedup -> BatchCreateWorkUnits"]
+    Dispatch -->|"Budget / discrete grid / raw-zero exhausted"| CloseLaunch["UpdateExperimentLaunchState(COMPLETED)"]
+    CloseLaunch -->|"Returned ACTIVE (drain phase)"| Ok
+    CloseLaunch -->|"Returned !ACTIVE (Scenario b guard)"| Finalize
+    CloseLaunch -->|"Transient ESS error"| RetryRun
+    Dispatch -->|"OK (slots left / M <= 0 / all-dup)"| Ok
     Dispatch -->|"Transient ESS / Vizier error"| RetryRun
+    Report -->|"Transient ESS / Vizier error"| RetryRun
     VizCreate -->|"ErrInvalidStudyConfig (not cancelled)"| InvStudy["release lease -> cancel pending tick (2s detached)<br/>(no re-arm) -> outcome=invalid_study + move to DLQ + XACK"]
     VizCreate -->|"Transient gRPC error or SIGTERM"| RetryRun["release lease -> schedule 10s (Postpone 75s on release err)<br/>outcome=retry_error + re-enqueue (up to 5 retries -> DLQ)"]
 ```
 
-### Trial Suggestion & Dispatch
+### Trial Reporting, Dispatch, & Study Completion
 
-After `CreateStudy` succeeds for an `ACTIVE` `STUDY`, `xmc-study-controller` executes deterministic
-slot accounting and trial dispatch on each tick:
+After `CreateStudy` succeeds for an `ACTIVE` `STUDY`, `xmc-study-controller` reports terminal trial
+outcomes, runs deterministic slot accounting and trial dispatch, closes launching on budget or
+search-space exhaustion, and durably finalizes the study once all work units finish:
 
-1. **Slot accounting (`ListWorkUnits`)**: Pages through all existing `WorkUnit`s for
-   `experiments/{xid}` (`page_size = 100`, `order_by = "work_unit_id"`, rejecting repeating
-   `next_page_token` cycles). Computes `total_trials = len(work_units)`, `active_trials` (excluding
-   terminal states `STOPPED`, `COMPLETED`, `FAILED`), and `existing_trial_ids`. Open slots are
-   `M = min(max_parallel_trials - active_trials, max_trial_budget - total_trials, 500)`; when
-   `M <= 0`, the tick completes as a no-op.
-2. **Deterministic `SuggestTrials` LRO polling**: Calls `SuggestTrials` with
-   `client_id = "study-{xid}-trial-{total_trials}"` and polls `GetOperation` with bounded
-   exponential backoff (`50ms`–`2s`). Anchoring `client_id` to `(xid, total_trials)` ensures crash
-   retries before `BatchCreateWorkUnits` recover the same assigned `ACTIVE` trials instead of
-   leaking orphaned Vizier trials. Response decoding handles both `anypb.Any` (`type_url != ""`) and
-   OSS Vizier 0.1.24's raw serialized payload (`type_url == ""`).
-3. **Defensive dedup & `BatchCreateWorkUnits` dispatch**: Filters out any `trial_id` already
+1. **Terminal trial reporting (`ListTrials` + idempotent `CompleteTrial`)**: Pages through all
+   existing `WorkUnit`s for `experiments/{xid}` (`page_size = 100`, `order_by = "work_unit_id"`,
+   rejecting repeating `next_page_token` cycles) and calls `VizierService.ListTrials` to discover
+   trials already in a terminal Vizier state (`SUCCEEDED` or `INFEASIBLE`). For every remaining
+   terminal `WorkUnit` with a non-empty `trial_id`:
+   - `COMPLETED` calls `CompleteTrial` with an M1 synthetic zero `FinalMeasurement`
+     (`step_count = 1`, primary objective `metric_id` with `value = 0.0`). In OSS Vizier `0.1.24`,
+     `CompleteTrial` requires either `final_measurement` or `trial_infeasible = true`; real
+     ClickHouse objective reporting into Vizier is wired in a subsequent milestone.
+   - `FAILED` (`infeasible_reason = "work unit failed"`) and `STOPPED`
+     (`infeasible_reason = "work unit stopped"`) call `CompleteTrial` with `trial_infeasible = true`.
+   - On `codes.FailedPrecondition` (for example, a crash retry after an ambiguous server commit),
+     the Vizier adapter calls `GetTrial` and treats the trial as converged if its Vizier state
+     already matches the expected terminal state (`SUCCEEDED` vs. `INFEASIBLE`). Partial failures
+     continue reporting remaining terminal trials on the same tick and return a joined retryable
+     error before any `SuggestTrials` or `CompleteStudyFinalization` call.
+2. **Effective budget & discrete finite-grid cap**: Starts from ESS's persisted clamped
+   `study_config.max_trial_budget`. When `algorithm == "GRID_SEARCH"` and every parameter is finite
+   and discrete (`CATEGORICAL`, `DISCRETE`, or `INTEGER`), `xmc-study-controller` computes the
+   overflow-safe Cartesian product cardinality `grid_size` (short-circuiting at `max_trial_budget`)
+   and sets `effective_budget = min(max_trial_budget, grid_size)`. This emits an exact partial
+   final batch and closes launching cleanly without triggering OSS Vizier `0.1.24`'s modulo
+   wrap-around on finite grids smaller than `max_trial_budget`. When `GRID_SEARCH` includes any
+   `DOUBLE` parameter, `effective_budget` stays equal to `max_trial_budget` so XMC does not couple
+   to OSS Vizier's internal double grid resolution.
+3. **Slot accounting & deterministic `SuggestTrials` LRO polling (`launch_state == LAUNCHING`)**:
+   Computes `total_trials = len(work_units)`, `active_trials` (excluding terminal states `STOPPED`,
+   `COMPLETED`, `FAILED`), and `existing_trial_ids`. Open slots are
+   `M = min(max_parallel_trials - active_trials, effective_budget - total_trials, 500)`. When
+   `M > 0`, calls `SuggestTrials` with `client_id = "study-{xid}-trial-{total_trials}"` and polls
+   `GetOperation` with bounded exponential backoff (`50ms`–`2s`). Anchoring `client_id` to
+   `(xid, total_trials)` ensures crash retries before `BatchCreateWorkUnits` recover the same
+   assigned `ACTIVE` trials instead of leaking orphaned Vizier trials. Response decoding handles
+   both `anypb.Any` (`type_url != ""`) and OSS Vizier `0.1.24`'s raw serialized payload
+   (`type_url == ""`).
+4. **Defensive dedup & `BatchCreateWorkUnits` dispatch**: Filters out any `trial_id` already
    present in `existing_trial_ids` or duplicated within the batch, builds `WorkUnit_STANDARD`
    requests with `work_unit_id` unset, deep-cloned `trial_template.executable`, `priority`,
    `parameters`, and `trial_id`, and submits `BatchCreateWorkUnits` (which enqueues the created
    `WorkUnit`s onto `xmc-tasks-stream`).
-4. **Actuator parameter injection (`args_list`)**: When `xmc-actuator` launches a study `WorkUnit`,
+5. **Strict exhaustion gate & closing study launch (`UpdateExperimentLaunchState(COMPLETED)`)**:
+   The controller transitions `launch_state` to `COMPLETED` (which atomically sets
+   `status.study_finalization_pending = true` in ESS) **only** when:
+   - `total_trials >= effective_budget` (before calling `SuggestTrials`),
+   - `M > 0` and `SuggestTrials` succeeds (`err == nil`) with `len(suggestions) == 0` (clean
+     raw-zero exhaustion from a BYO Vizier engine), or
+   - `BatchCreateWorkUnits` succeeds and `total_trials + len(reqs) >= effective_budget`.
+   Transient RPC errors, zero parallel capacity (`M <= 0`), and non-empty suggestion responses
+   filtered entirely as duplicates (`len(reqs) == 0`) never close launching.
+6. **Drain phase & durable one-shot finalization (`study_finalization_pending` +
+   `CompleteStudyFinalization`)**:
+   - **Drain phase (`launch_state == COMPLETED, active_state == ACTIVE`)**: Skips trial dispatch
+     and re-arms the `10s` tick so newly terminal trials are reported as running work units finish.
+   - **Last WU finishes between drain ticks (Scenario a)**: ESS transitions the study to
+     `active_state = INACTIVE` while keeping `status.study_finalization_pending = true`. The next
+     tick enters the one-shot finalization path (never calling `SuggestTrials` or
+     `BatchCreateWorkUnits`): pre-arm `10s`, `CreateStudy`, `ListWorkUnits`, `ListTrials` +
+     idempotent `CompleteTrial`, and — only after every terminal trial is confirmed reported in
+     Vizier — call `CompleteStudyFinalization` to clear `study_finalization_pending`, cancel the
+     pre-armed tick, and return `nextTick = 0`. Subsequent ticks see
+     `!ACTIVE && !study_finalization_pending` and exit immediately with zero ESS `ListWorkUnits` or
+     Vizier RPCs and zero periodic inactive ticks.
+   - **Last WU finishes before `UpdateExperimentLaunchState(COMPLETED)` commits (Scenario b)**:
+     If `UpdateExperimentLaunchState(COMPLETED)` returns `active_state != ACTIVE`, the controller
+     does not drop ticks early; it immediately runs the same durable finalization sequence
+     (re-listing work units to catch any trial that completed after the first `ListWorkUnits`,
+     reporting remaining terminal trials, calling `CompleteStudyFinalization`, and cancelling the
+     pending tick).
+7. **Actuator parameter injection (`args_list`)**: When `xmc-actuator` launches a study `WorkUnit`,
    it injects `work_unit.parameters` into container `args_list`: if `${trial.<id>}` placeholders are
    present, they are substituted in place; otherwise, single-job executables append
    `--<id>=<value>` flags. Integral `NumberValue`s are formatted without a trailing `.0`.
@@ -174,7 +242,7 @@ slot accounting and trial dispatch on each tick:
 | Parameter | Value | Role |
 | :--- | :--- | :--- |
 | Lock key | `xmc:study-reconcile-lock:{xid}` | Isolates locking per study (`int64` XID) so distinct studies reconcile concurrently across workers. |
-| Periodic tick delay | `10s` (`30s` ESS-error fallback; `75s` postpone on lease release failure) | Pre-`CreateStudy` `10s` tick narrows the crash window; all post-reconcile scheduling (`10s` for `ACTIVE` `STUDY`, `30s` for non-`NotFound` ESS error or nil exp, or `PostponeDelayedMessage` with `defaultLeaseTTL + 5s` = `75s` if `releaseLease` fails with a non-`ErrLeaseLost` error) runs after `releaseLease` completes on `context.WithoutCancel(ctx)` + `2s` timeout (deduped by `{xid}` with `delay + 24h` safety TTL), stopping on `NotFound`, non-`STUDY`, or inactive states. Residual window: if both the lease release and the postpone fail during a Redis outage, the tick is retried through the stream and may be ACKed as contended. |
+| Periodic tick delay | `10s` (`30s` ESS-error fallback; `75s` postpone on lease release failure) | Pre-`CreateStudy` `10s` tick narrows the crash window for both `ACTIVE` studies and `INACTIVE` studies with `study_finalization_pending = true`; all post-reconcile scheduling (`10s` for `ACTIVE` `STUDY` or retryable finalization errors, `30s` for non-`NotFound` ESS error or nil exp, or `PostponeDelayedMessage` with `defaultLeaseTTL + 5s` = `75s` if `releaseLease` fails with a non-`ErrLeaseLost` error) runs after `releaseLease` completes on `context.WithoutCancel(ctx)` + `2s` timeout (deduped by `{xid}` with `delay + 24h` safety TTL). Ticks stop cleanly on `NotFound`, non-`STUDY`, `INACTIVE` with `study_finalization_pending = false`, or immediately after `CompleteStudyFinalization` cancels the pre-armed tick and returns `nextTick = 0`. Residual window: if both the lease release and the postpone fail during a Redis outage, the tick is retried through the stream and may be ACKed as contended. |
 | Lease TTL | `70s` | Exceeds the `60s` reconcile timeout (`< 2m` `RedisProcessTimeout`) so an active reconcile never outlives its lease without needing a background renewal goroutine. |
 | Reconcile timeout | `60s` | Bounds per-tick execution below `ConsumerClient`'s `2m` process timeout so the handler cancels work and releases the lock before stream timeout handling fires. |
 | Release timeout | `2s` (detached) | Runs `if GET == token then DEL` on `context.WithoutCancel(ctx)` so `SIGTERM` shutdown still frees the lock in Redis rather than leaving a `70s` orphan. |
