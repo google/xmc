@@ -226,6 +226,7 @@ jobs:
             expected_queue: "${{ inputs.queue_name || 'cpu-queue' }}"
             expected_work_units: '3'
             expected_duration_sec: '60'
+            verify_ui: true
           - id: 'init_container_job'
             name: 'Init Container Job'
             example_path: 'examples/init_container_job'

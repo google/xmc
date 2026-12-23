@@ -55,14 +55,43 @@ def _extract_and_verify_queue_titles(session: Session, expected_q: str | None) -
     return titles
 
 
+def _verify_queue_card_badges_and_quotas(card: Any) -> None:
+    """Verifies status badge and formatted quota values on a queue card."""
+    badge = (card.locator(sel.QUEUE_STATUS_BADGE_SEL).first.text_content() or "").strip()
+    if not badge:
+        raise UIError("Queue card status badge rendered with empty text.")
+    max_sched = (card.locator(sel.MAX_SCHEDULABLE_VAL_SEL).first.text_content() or "").strip()
+    if not max_sched:
+        raise UIError("Queue card max schedulable quota rendered with empty text.")
+    nominal = (card.locator(sel.NOMINAL_QUOTA_VAL_SEL).first.text_content() or "").strip()
+    if "/" not in nominal:
+        raise UIError(f"Expected formatted 'free / total' nominal quota, got '{nominal}'.")
+
+
+def _verify_copy_flag_button(session: Session, card: Any) -> None:
+    """Clicks the copy flag button and verifies its label updates to 'Copied'."""
+    copy_btn = card.locator(sel.COPY_FLAG_BTN_SEL).first
+    copy_btn.wait_for(state="visible", timeout=5000)
+    copy_btn.click()
+    for _ in range(10):
+        session.settle_and_wait_fonts(200)
+        if "Copied" in (copy_btn.text_content() or ""):
+            return
+    raise UIError(
+        f"Copy flag button did not update to 'Copied', got '{(copy_btn.text_content() or '').strip()}'."
+    )
+
+
 def assert_queue_cards(session: Session, expected_queue: str | None = None) -> list[str]:
-    """Asserts that cluster queue cards and quota flavors render on /resources."""
+    """Asserts that cluster queue cards, badges, quotas, and copy-flag controls render on /resources."""
     session.wait_for_selector_with_retry(sel.QUEUE_CARD_SEL, 30000)
     titles = _extract_and_verify_queue_titles(session, expected_queue)
     first_card = session.page.locator(sel.QUEUE_CARD_SEL).first
     flavor = (first_card.locator(sel.FLAVOR_NAME_SEL).first.text_content() or "").strip()
     if flavor != EXPECTED_FIRST_CARD_FLAVOR:
         raise UIError(f"Expected flavor '{EXPECTED_FIRST_CARD_FLAVOR}', got '{flavor}'.")
+    _verify_queue_card_badges_and_quotas(first_card)
+    _verify_copy_flag_button(session, first_card)
     print(f"  [✓] Verified {len(titles)} queue card(s): {titles} (flavor={flavor})")
     return titles
 
@@ -164,6 +193,31 @@ def _verify_expected_queue_positive_7d_velocity(session: Session, q: str | None,
     print(f"  [✓] Verified positive 7d velocity on '{target_cq}': {vals[:2]}")
 
 
+def _verify_smart_finder_rows_and_empty_state(session: Session, timeout_ms: int = 15000) -> None:
+    """Exercises + Add resource type, remove filter row, unschedulable amount empty state, and reset."""
+    session.page.locator(sel.ADD_RESOURCE_BTN_SEL).first.click()
+    session.settle_and_wait_fonts()
+    if session.page.locator(sel.RESOURCE_AMOUNT_INPUT_SEL).count() != 2:
+        raise UIError("Expected 2 Smart Resource Finder rows after clicking '+ Add resource type'.")
+    session.page.locator(sel.REMOVE_RESOURCE_BTN_SEL).last.click()
+    session.settle_and_wait_fonts()
+    if session.page.locator(sel.RESOURCE_AMOUNT_INPUT_SEL).count() != 1:
+        raise UIError("Expected 1 Smart Resource Finder row after removing filter row.")
+
+    amount_input = session.page.locator(sel.RESOURCE_AMOUNT_INPUT_SEL).first
+    amount_input.fill("999999999")
+    session.settle_and_wait_fonts()
+    empty_loc = session.page.locator(sel.QUEUE_LIST_EMPTY_STATE_SEL).first
+    empty_loc.wait_for(state="visible", timeout=timeout_ms)
+    empty_text = (empty_loc.text_content() or "").strip()
+    if "No matching cluster queues found." not in empty_text:
+        raise UIError(f"Unexpected queue list empty state text: '{empty_text}'.")
+
+    amount_input.fill("1")
+    session.settle_and_wait_fonts()
+    session.page.wait_for_selector(sel.QUEUE_CARD_SEL, timeout=timeout_ms)
+
+
 def assert_smart_resource_finder_and_predictability(
     session: Session, expected_q: str | None = None
 ) -> str:
@@ -174,6 +228,7 @@ def assert_smart_resource_finder_and_predictability(
         session.page.locator(sel.VELOCITY_PILL_SEL_TMPL.format(tf=tf)).first.click()
         session.page.wait_for_selector(sel.ACTIVE_PILL_SEL_TMPL.format(tf=tf), timeout=15000)
     _verify_expected_queue_positive_7d_velocity(session, expected_q, 15000)
+    _verify_smart_finder_rows_and_empty_state(session, 15000)
     print(f"  [✓] Verified Smart Resource Finder & Predictability for resource '{resource_name}'")
     return resource_name
 
