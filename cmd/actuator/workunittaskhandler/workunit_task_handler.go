@@ -142,9 +142,6 @@ func New(p Params) (*Handler, error) {
 	if p.K8sClient == nil {
 		return nil, fmt.Errorf("k8s client is required")
 	}
-	if p.ProjectID == "" {
-		return nil, fmt.Errorf("project ID is required")
-	}
 	if p.Audience == "" {
 		return nil, fmt.Errorf("audience is required")
 	}

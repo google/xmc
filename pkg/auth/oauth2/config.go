@@ -52,6 +52,79 @@ const (
 	maxCLISessionTTL     = 30 * 24 * time.Hour
 )
 
+// NonProdOIDCConfig holds non-production OIDC password-grant settings for service-to-service
+// clients that do not sign or verify browser session JWTs.
+type NonProdOIDCConfig struct {
+	Enabled      bool
+	TokenURL     string
+	ClientID     string
+	ClientSecret string
+	Username     string
+	Password     string
+}
+
+// LoadNonProdOIDCConfig validates auth mode flags and loads non-production OIDC credentials from
+// the environment without requiring JWT_SECRET. Production binaries fail closed with
+// ErrDevAuthNotCompiledIn if MOCK_AUTH or DISABLE_AUTHENTICATION is set.
+func LoadNonProdOIDCConfig() (NonProdOIDCConfig, error) {
+	mockAuth := getEnvBool("MOCK_AUTH", false)
+	disableAuth := getEnvBool("DISABLE_AUTHENTICATION", false)
+	if err := validateAuthModes(mockAuth, disableAuth); err != nil {
+		return NonProdOIDCConfig{}, err
+	}
+	if !getEnvBool("IS_NON_PROD_AUTH", false) {
+		return NonProdOIDCConfig{}, nil
+	}
+
+	tokenURL := strings.TrimSpace(getEnv("TOKEN_URL", ""))
+	clientID := strings.TrimSpace(getEnv("CLIENT_ID", ""))
+	if clientID == "" {
+		clientID = strings.TrimSpace(getEnv("OIDC_CLIENT_ID", ""))
+	}
+	clientSecret, err := loadClientSecret()
+	if err != nil {
+		return NonProdOIDCConfig{}, err
+	}
+	username, err := getEnvOrFile("OIDC_USERNAME", getEnv("AUTH_USERNAME", ""))
+	if err != nil {
+		return NonProdOIDCConfig{}, fmt.Errorf("failed to load OIDC_USERNAME: %w", err)
+	}
+	password, err := getEnvOrFile("OIDC_PASSWORD", getEnv("AUTH_PASSWORD", ""))
+	if err != nil {
+		return NonProdOIDCConfig{}, fmt.Errorf("failed to load OIDC_PASSWORD: %w", err)
+	}
+
+	cfg := NonProdOIDCConfig{
+		Enabled:      true,
+		TokenURL:     tokenURL,
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+		Username:     strings.TrimSpace(username),
+		Password:     password,
+	}
+	if err := cfg.validate(); err != nil {
+		return NonProdOIDCConfig{}, err
+	}
+	return cfg, nil
+}
+
+func (c NonProdOIDCConfig) validate() error {
+	switch {
+	case c.TokenURL == "":
+		return errors.New("IS_NON_PROD_AUTH=true requires TOKEN_URL")
+	case c.ClientID == "":
+		return errors.New("IS_NON_PROD_AUTH=true requires CLIENT_ID or OIDC_CLIENT_ID")
+	case c.ClientSecret == "":
+		return errors.New("IS_NON_PROD_AUTH=true requires CLIENT_SECRET or OIDC_CLIENT_SECRET")
+	case c.Username == "":
+		return errors.New("IS_NON_PROD_AUTH=true requires OIDC_USERNAME")
+	case c.Password == "":
+		return errors.New("IS_NON_PROD_AUTH=true requires OIDC_PASSWORD")
+	default:
+		return nil
+	}
+}
+
 // Config holds the configuration properties for OAuth2 and the authorization checks.
 type Config struct {
 	Port                  string

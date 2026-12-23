@@ -14,15 +14,15 @@
 
 """Helm template tests for per-service ConfigMap checksum rollout annotations."""
 
-import re
 import unittest
 
-from chart_test_lib import render_template, require_helm
+from chart_test_lib import pod_config_checksum, render_template, require_helm
 
 COMPONENT_AWARE_DEPLOYMENTS: tuple[tuple[str, str], ...] = (
     ("templates/ess/deployment.yaml", "experiment-state-server-deployment"),
     ("templates/dashboard-service/deployment.yaml", "dashboard-service-deployment"),
     ("templates/actuator/deployment.yaml", "actuator-deployment"),
+    ("templates/reconciler/deployment.yaml", "reconciler-deployment"),
     ("templates/health-service/deployment.yaml", "health-service-deployment"),
     ("templates/components/deployment.yaml", "xmc-bridge-deployment"),
 )
@@ -53,6 +53,12 @@ CONFIG_MUTATIONS: tuple[tuple[str, str, dict[str, str], str | None], ...] = (
         None,
     ),
     (
+        "templates/reconciler/deployment.yaml",
+        "reconciler-deployment",
+        {"clusterName": "mutated-cluster"},
+        None,
+    ),
+    (
         "templates/health-service/deployment.yaml",
         "health-service-deployment",
         {"healthService.cacheTTL": "45s"},
@@ -71,20 +77,6 @@ CONFIG_MUTATIONS: tuple[tuple[str, str, dict[str, str], str | None], ...] = (
         None,
     ),
 )
-
-POD_CONFIG_CHECKSUM_PATTERN = re.compile(
-    r"template:\s*\n\s*metadata:\s*\n\s*annotations:(?:\s*\n\s*\S+:.*)*?\n\s*checksum/config:\s*([0-9a-f]{64})\b"
-)
-
-
-def pod_config_checksum(manifest: str) -> str:
-    """Extracts the pod template metadata.annotations['checksum/config'] SHA-256 digest."""
-    match = POD_CONFIG_CHECKSUM_PATTERN.search(manifest)
-    if match is None:
-        raise AssertionError(
-            "pod template metadata.annotations['checksum/config'] SHA-256 digest not found"
-        )
-    return match.group(1)
 
 
 class ComponentsRolloutChecksumTest(unittest.TestCase):

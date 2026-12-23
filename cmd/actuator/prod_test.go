@@ -134,14 +134,19 @@ func TestNewProd_Validation(t *testing.T) {
 		}
 	})
 
-	t.Run("empty_project_id", func(t *testing.T) {
+	t.Run("empty_project_id_allowed", func(t *testing.T) {
+		t.Setenv("SPANNER_EMULATOR_HOST", "localhost:9010")
+		t.Setenv("SPANNER_ESS_DATABASE", "invalid-db-format")
 		cfg := Config{}
 		server, err := NewProd(ctx, &cfg, "")
 		if err == nil {
-			t.Fatalf("NewProd(empty projectID) expected error, got nil (server: %v)", server)
+			t.Fatalf("NewProd(empty projectID with invalid spanner db) expected storage error, got nil (server: %v)", server)
 		}
-		if !strings.Contains(err.Error(), "project ID is required") {
-			t.Errorf("NewProd error mismatch: got %q, want 'project ID is required'", err.Error())
+		if strings.Contains(err.Error(), "project ID is required") {
+			t.Errorf("NewProd should allow empty projectID, got error: %q", err.Error())
+		}
+		if !strings.Contains(err.Error(), "failed to create spanner client") {
+			t.Errorf("NewProd error mismatch: got %q, want 'failed to create spanner client'", err.Error())
 		}
 	})
 

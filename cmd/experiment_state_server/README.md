@@ -174,6 +174,24 @@ A study's work units are its trials, which only the study controller creates. `C
 ([`internal/workunit/createworkunit.go`](../../internal/workunit/createworkunit.go)), and rejects
 `parameters` and `trial_id` with `INVALID_ARGUMENT`.
 
+#### Completing Study Launches: `UpdateExperimentLaunchState`
+
+Only the study controller may transition a `STUDY` experiment's `launch_state` to `COMPLETED`
+([`server/updateexperimentlaunchstate.go`](server/updateexperimentlaunchstate.go),
+[`internal/experiment/updateexperimentlaunchstate.go`](../../internal/experiment/updateexperimentlaunchstate.go)):
+
+- **Study controller (`parameters.studyControllerServiceAccount`)**: Bypassing XID `WRITER` ACLs and
+  skipping `GetXidEntry` (returning `acls` unset, matching `GetExperiment`), the study controller may
+  call `UpdateExperimentLaunchState(COMPLETED)` on `STUDY` experiments. Retrying `COMPLETED` on an
+  already-`COMPLETED` `STUDY` returns the existing experiment idempotently without mutating storage,
+  while calling `COMPLETED` on a `FAILED` `STUDY` returns `FAILED_PRECONDITION`. Calling
+  `UpdateExperimentLaunchState` with `FAILED` or on a non-`STUDY` (`STANDARD`) experiment returns
+  `PERMISSION_DENIED` even if the study controller also holds XID `WRITER` ACLs.
+- **Regular `WRITER` callers**: Calling `UpdateExperimentLaunchState(COMPLETED)` on a `STUDY`
+  experiment is rejected with `FAILED_PRECONDITION`. `UpdateExperimentLaunchState(FAILED)` remains
+  allowed so clients can mark a study launch failed if setup exits with an error. `STANDARD`
+  experiments are unchanged.
+
 #### Reading Studies & Deployment Admission: `GetExperiment`
 
 ESS's gRPC authorizer (`server.NewProd` / `studyControllerAdmission`) admits the active `hpo`
@@ -235,9 +253,11 @@ every other user, calls with their own identity. The email comes from the Google
 that ESS verifies (the `x-goog-user-email` header is not trusted), so it never matches the
 configured study controller, and `BatchCreateWorkUnits` fails with `PERMISSION_DENIED`. XID ACLs
 grant nothing there. Conversely, the configured `parameters.studyControllerServiceAccount` identity
-bypasses deployment admission and XID ACLs to call `GetExperiment`, `ListWorkUnits`, and
-`BatchCreateWorkUnits` on all `STUDY` experiments (on non-`STUDY` experiments, `GetExperiment` and
-`ListWorkUnits` return `PERMISSION_DENIED` and `BatchCreateWorkUnits` returns `UNIMPLEMENTED`).
+bypasses deployment admission and XID ACLs to call `GetExperiment`, `ListWorkUnits`,
+`BatchCreateWorkUnits`, and `UpdateExperimentLaunchState(COMPLETED)` on all `STUDY` experiments (on
+non-`STUDY` experiments, `GetExperiment`, `ListWorkUnits`, and `UpdateExperimentLaunchState` return
+`PERMISSION_DENIED` and `BatchCreateWorkUnits` returns `UNIMPLEMENTED`; on `STUDY` experiments,
+`UpdateExperimentLaunchState(FAILED)` also returns `PERMISSION_DENIED`).
 
 The check is only as strong as control over the configured identity. These principals can pass it:
 
