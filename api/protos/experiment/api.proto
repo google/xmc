@@ -58,6 +58,18 @@ service ExperimentStateService {
     option (google.api.method_signature) = "name,launch_state";
   }
 
+  // Marks durable trial-outcome finalization as complete for a STUDY
+  // experiment. Only the study controller may call this method, and only after
+  // the study's launch has completed and all trials have finished (INACTIVE).
+  rpc CompleteStudyFinalization(CompleteStudyFinalizationRequest)
+      returns (Experiment) {
+    option (google.api.http) = {
+      post: "/v1/{name=experiments/*}:completeStudyFinalization"
+      body: "*"
+    };
+    option (google.api.method_signature) = "name";
+  }
+
   // Gets the current state and metadata of an experiment.
   // AIP-131 compliant.
   rpc GetExperiment(GetExperimentRequest) returns (Experiment) {
@@ -452,6 +464,17 @@ message UpdateExperimentLaunchStateRequest {
   // The launch state to update the experiment to.
   ExperimentStatus.LaunchState launch_state = 2
       [(google.api.field_behavior) = REQUIRED];
+}
+
+message CompleteStudyFinalizationRequest {
+  // The resource name of the study experiment to mark as finalized.
+  // Format: experiments/{xid}
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = {
+      type: "cloud.xmanager.googleapis.com/Experiment"
+    }
+  ];
 }
 
 // -----------------------------------------------------------------------------

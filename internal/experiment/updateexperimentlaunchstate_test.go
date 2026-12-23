@@ -29,6 +29,7 @@ import (
 	"xmanager_cloud/internal/storage"
 	"xmanager_cloud/internal/storage/spanner"
 	"xmanager_cloud/internal/storage/spanner/emulator"
+	"xmanager_cloud/internal/storage/state"
 	"xmanager_cloud/internal/validator"
 )
 
@@ -71,6 +72,9 @@ func TestUpdateExperimentLaunchState_Success(t *testing.T) {
 
 			if updatedExp.GetStatus().GetLaunchState() != tc.wantStateCode {
 				t.Errorf("UpdateExperimentLaunchState returned experiment with launch state %v, want %v", updatedExp.GetStatus().GetLaunchState(), tc.wantStateCode)
+			}
+			if updatedExp.GetStatus().GetStudyFinalizationPending() {
+				t.Errorf("STANDARD experiment StudyFinalizationPending = true, want false")
 			}
 
 			if !updatedExp.GetStatus().GetUpdateTime().AsTime().After(exp.GetStatus().GetUpdateTime().AsTime()) {
@@ -278,6 +282,16 @@ func TestUpdateExperimentLaunchStateForStudyController(t *testing.T) {
 		if got.GetStatus().GetActiveState() != essmsgpb.ExperimentStatus_INACTIVE {
 			t.Errorf("ActiveState = %v, want INACTIVE", got.GetStatus().GetActiveState())
 		}
+		if !got.GetStatus().GetStudyFinalizationPending() {
+			t.Errorf("StudyFinalizationPending = false, want true")
+		}
+		fetched, err := st.FetchExperiment(ctx, 201)
+		if err != nil {
+			t.Fatalf("FetchExperiment(201) failed: %v", err)
+		}
+		if !fetched.GetStatus().GetStudyFinalizationPending() {
+			t.Errorf("persisted StudyFinalizationPending = false, want true")
+		}
 	})
 
 	t.Run("completes_study_with_non_terminal_work_unit_stays_active", func(t *testing.T) {
@@ -298,6 +312,24 @@ func TestUpdateExperimentLaunchStateForStudyController(t *testing.T) {
 		}
 		if got.GetStatus().GetActiveState() != essmsgpb.ExperimentStatus_ACTIVE {
 			t.Errorf("ActiveState = %v, want ACTIVE", got.GetStatus().GetActiveState())
+		}
+		if !got.GetStatus().GetStudyFinalizationPending() {
+			t.Errorf("StudyFinalizationPending = false, want true")
+		}
+		// Simulate WorkUnits draining to terminal: ActiveState transitions to INACTIVE while
+		// StudyFinalizationPending remains true.
+		got.Status.ChildStateCounts = []*essmsgpb.ExperimentStatus_StateCount{
+			{State: essmsgpb.WorkUnitStatus_COMPLETED, Count: 1},
+		}
+		drained, err := state.UpdateExperimentActiveState(got)
+		if err != nil {
+			t.Fatalf("UpdateExperimentActiveState failed: %v", err)
+		}
+		if drained.GetStatus().GetActiveState() != essmsgpb.ExperimentStatus_INACTIVE {
+			t.Errorf("drained ActiveState = %v, want INACTIVE", drained.GetStatus().GetActiveState())
+		}
+		if !drained.GetStatus().GetStudyFinalizationPending() {
+			t.Errorf("drained StudyFinalizationPending = false, want true")
 		}
 	})
 
@@ -411,6 +443,9 @@ func TestUpdateExperimentLaunchState_RegularCallerOnStudy(t *testing.T) {
 		}
 		if got.GetStatus().GetLaunchState() != essmsgpb.ExperimentStatus_FAILED {
 			t.Errorf("LaunchState = %v, want FAILED", got.GetStatus().GetLaunchState())
+		}
+		if got.GetStatus().GetStudyFinalizationPending() {
+			t.Errorf("FAILED study StudyFinalizationPending = true, want false")
 		}
 	})
 }

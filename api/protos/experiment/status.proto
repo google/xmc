@@ -15,6 +15,7 @@ syntax = "proto3";
 
 package cloud.xmanager.v1;
 
+import "google/api/field_behavior.proto";
 import "google/protobuf/timestamp.proto";
 import "xmanager_cloud/experiment_state_server/proto/structured_message.proto";
 
@@ -70,6 +71,10 @@ message ExperimentStatus {
   google.protobuf.Timestamp update_time = 6;
   // The structured status message of the experiment.
   StructuredMessage structured_status_message = 7;
+  // Output only. Whether a STUDY experiment has pending durable trial-outcome
+  // finalization after its launch completed. Set to true when a STUDY
+  // transitions LAUNCHING -> COMPLETED and cleared by CompleteStudyFinalization.
+  bool study_finalization_pending = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
 }
 
 // WorkUnitStatus contains the status of a work unit.

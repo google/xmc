@@ -22,13 +22,19 @@ import {
   MOCK_EXPERIMENTS_LIST,
 } from './mock_experiment_fixtures';
 import {
+  MOCK_BASELINE_CHART_DATA,
   MOCK_CLUSTER_QUEUES,
+  MOCK_COMPARISON_CHARTS_RESPONSE,
+  MOCK_COMPARISON_DASHBOARD,
   MOCK_CONFIGS,
   MOCK_DASHBOARDS_LIST,
   MOCK_HEALTH_STATUS,
   MOCK_QUEUE_JOBS_RESPONSE,
   MOCK_SCHEDULING_STATUS,
   MOCK_SECONDARY_DATA_RESPONSE,
+  MOCK_SUBMIT_QUEUE_RESPONSE,
+  MOCK_TUNED_V1_CHART_DATA,
+  MOCK_TUNED_V2_CHART_DATA,
   MOCK_USER,
   MOCK_USER_INFO,
 } from './mock_platform_fixtures';
@@ -84,9 +90,16 @@ const MOCK_JSON_ROUTES: Array<[RegExp, unknown]> = [
   [/\/health\/configs/, MOCK_CONFIGS],
   [/\/health\/scheduling$/, MOCK_SCHEDULING_STATUS],
   [/\/clusterqueues(?:\?.*)?$/, MOCK_CLUSTER_QUEUES],
-  [/\/clusterqueues\/.*\/jobs/, MOCK_QUEUE_JOBS_RESPONSE],
+  [/\/clusterqueues\/[^/]+\/jobs(?:\?.*)?$/, MOCK_QUEUE_JOBS_RESPONSE],
+  [/\/clusterqueues\/[^/]+\/submitqueue(?:\?.*)?$/, MOCK_SUBMIT_QUEUE_RESPONSE],
   [/.*batchGetSecondaryData.*/, MOCK_SECONDARY_DATA_RESPONSE],
   [/\/dashboards(?:\?.*)?$/, MOCK_DASHBOARDS_LIST],
+  [/\/dashboards\/[^/]+(?:\?.*)?$/, MOCK_COMPARISON_DASHBOARD],
+  [/\/dashboards\/[^/]+\/charts(?:\?.*)?$/, MOCK_COMPARISON_CHARTS_RESPONSE],
+  [/\/charts\/(?!baseline:|tuned_v1:|tuned_v2:)[^/:]+:getData(?:\?.*)?$/, MOCK_BASELINE_CHART_DATA],
+  [/\/charts\/baseline:getData(?:\?.*)?$/, MOCK_BASELINE_CHART_DATA],
+  [/\/charts\/tuned_v1:getData(?:\?.*)?$/, MOCK_TUNED_V1_CHART_DATA],
+  [/\/charts\/tuned_v2:getData(?:\?.*)?$/, MOCK_TUNED_V2_CHART_DATA],
   [/\/experiments(?:\?.*)?$/, MOCK_EXPERIMENTS_LIST],
   [/\/experiments\/\d+(?:\?.*)?$/, MOCK_EXPERIMENT_DETAILS],
   [/\/experiments\/\d+\/workUnits(?:\?.*)?$/, MOCK_EXPERIMENT_WORK_UNITS],
@@ -100,7 +113,7 @@ const MOCK_JSON_ROUTES: Array<[RegExp, unknown]> = [
 /**
  * UI test harness utilities for Playwright visual screenshot testing.
  * Mocks user auth, feature flag configuration, admin panel, cluster queue data,
- * experiments, work units, artifacts, and status messages routes.
+ * dashboards, charts, experiments, work units, artifacts, and status messages routes.
  */
 export async function setupMockRoutes(page: Page) {
   await page.route(/\/config\.js/, async (route: Route) => {
@@ -116,6 +129,24 @@ export async function setupMockRoutes(page: Page) {
   }
 }
 
+const ROBOTO_FONT_SPECS = [
+  '300 14px Roboto',
+  '400 14px Roboto',
+  '500 14px Roboto',
+  '700 14px Roboto',
+] as const;
+
+/**
+ * Preloads Roboto weights and waits for web fonts to finish loading prior to screenshot capture.
+ */
+export async function waitForScreenshotFonts(page: Page) {
+  await page.evaluate(async (specs) => {
+    if (!document.fonts) return;
+    await Promise.allSettled(specs.map((spec) => document.fonts.load(spec)));
+    await document.fonts.ready;
+  }, ROBOTO_FONT_SPECS);
+}
+
 /**
  * Prepares the Playwright page runtime for deterministic component screenshot assertions.
  */
@@ -123,4 +154,5 @@ export async function setupScreenshotEnvironment(page: Page) {
   await page.addStyleTag({
     content: BASE_SCREENSHOT_STYLES,
   });
+  await waitForScreenshotFonts(page);
 }
