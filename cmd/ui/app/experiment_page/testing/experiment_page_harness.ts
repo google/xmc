@@ -16,6 +16,8 @@ import { MatButtonHarness } from '@angular/material/button/testing';
 import { MatTabGroupHarness } from '@angular/material/tabs/testing';
 
 import { LoadingBarHarness } from 'app/common/components/loading_bar/testing/loading_bar_harness';
+import { ParallelCoordinatesDashboardHarness } from 'app/experiment_page/parallel_coordinates_dashboard/testing/parallel_coordinates_dashboard_harness';
+import { WorkUnitsTableHarness } from 'app/experiment_page/work_units_table/testing/work_units_table_harness';
 
 /** Harness for interacting with <xmc-experiment-page> in tests. */
 export class ExperimentPageHarness extends ComponentHarness {
@@ -33,6 +35,10 @@ export class ExperimentPageHarness extends ComponentHarness {
     MatButtonHarness.with({ text: /Edit Experiment/ }),
   );
   private readonly _tabGroup = this.locatorFor(MatTabGroupHarness);
+  private readonly _parallelDashboard = this.locatorForOptional(
+    ParallelCoordinatesDashboardHarness,
+  );
+  private readonly _workUnitsTable = this.locatorForOptional(WorkUnitsTableHarness);
 
   async hasLoadingBar(): Promise<boolean> {
     return !!(await this._loadingBar());
@@ -76,5 +82,13 @@ export class ExperimentPageHarness extends ComponentHarness {
     const tabGroup = await this._tabGroup();
     const tabs = await tabGroup.getTabs({ label: 'Status History' });
     return tabs.length > 0;
+  }
+
+  async hasParallelCoordinatesDashboard(): Promise<boolean> {
+    return !!(await this._parallelDashboard());
+  }
+
+  async hasWorkUnitsTable(): Promise<boolean> {
+    return !!(await this._workUnitsTable());
   }
 }
