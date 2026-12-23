@@ -116,6 +116,8 @@ CREATE INDEX WorkUnitsByQueueName ON WorkUnits (QueueName);
 -- Partial index for active work unit queries by position.
 CREATE INDEX WorkUnitsByQueueAndPosition ON WorkUnits (QueueName, SortPhase DESC, PositionInQueue ASC, CreateTime ASC, WorkUnitId ASC, Xid ASC)
   INCLUDE (IsPendingOrRunningJob) WHERE IsPendingOrRunningJob IS NOT NULL;
+-- Enforces per-experiment trial_id uniqueness for STUDY work units while allowing NULL TrialId on STANDARD work units.
+CREATE UNIQUE INDEX WorkUnitsByExperimentAndTrialId ON WorkUnits (Xid, TrialId) WHERE TrialId IS NOT NULL;
 
 -- Table that holds the list of operations.
 CREATE TABLE Operations (

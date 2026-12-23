@@ -140,13 +140,17 @@ func (h *WorkUnitHandler) assembleStudyTrials(ctx context.Context, xid int64, cf
 }
 
 // batchCreateError reports err to the client: an authorization failure without the configuration
-// details it was logged with, an unsupported experiment type as is, and every other failure as
+// details it was logged with, unsupported experiment type and commit-safety rejections
+// (AlreadyExists, FailedPrecondition, ResourceExhausted) as is, and every other failure as
 // Internal.
 func batchCreateError(err error) error {
 	if errors.Is(err, workunit.ErrNotStudyController) {
 		return workunit.ErrNotStudyController
 	}
-	if errors.Is(err, workunit.ErrBatchCreateRequiresStudy) {
+	if errors.Is(err, workunit.ErrBatchCreateRequiresStudy) ||
+		errors.Is(err, grpcerr.ErrAlreadyExists) ||
+		errors.Is(err, grpcerr.ErrFailedPrecondition) ||
+		errors.Is(err, grpcerr.ErrResourceExhausted) {
 		return fmt.Errorf("BatchCreateWorkUnits rejected: %w", err)
 	}
 	return fmt.Errorf("failed to batch create work units: %v: %w", err, grpcerr.ErrInternal)
@@ -180,7 +184,7 @@ func (h *WorkUnitHandler) actuateCreatedWorkUnits(ctx context.Context, xid int64
 		return nil
 	}
 	names := h.compensateFailedWorkUnits(ctx, xid, failed)
-	return fmt.Errorf("%d of %d work units were created but could not be scheduled, restart them: %s: %w", len(failed), len(created), strings.Join(names, ", "), grpcerr.ErrInternal)
+	return fmt.Errorf("%d of %d work units were created but could not be scheduled: %s: %w", len(failed), len(created), strings.Join(names, ", "), grpcerr.ErrInternal)
 }
 
 // enqueueResult returns the enqueue error of task i from results. A task without a result fails

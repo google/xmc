@@ -237,22 +237,35 @@ experiment's largest work unit ID. ESS checks, in order
 | The experiment is a `STUDY`; other types are not supported yet. | `UNIMPLEMENTED` |
 | The request holds 1 to 500 requests, each work unit is valid, as for `CreateWorkUnit`, and trial IDs are unique in the batch. | `INVALID_ARGUMENT` |
 | Each work unit has a `trial_id` (at most 128 bytes, printable) and `parameters` with exactly one feasible value per `study_config` parameter: a finite number in range for `DOUBLE`, an integral one for `INTEGER`, one of the values for `DISCRETE`, and one of the category strings for `CATEGORICAL`. | `INVALID_ARGUMENT` |
+| Inside the commit transaction, the study's `launch_state` is `LAUNCHING` (and `study_config` is present). | `FAILED_PRECONDITION` |
+| Inside the commit transaction, `total_trials + len(requests) <= max_trial_budget` and `active_trials + len(requests) <= max_parallel_trials` (computed from the locked experiment's `child_state_counts`, excluding terminal states `STOPPED`, `COMPLETED`, `FAILED` from `active_trials`). | `RESOURCE_EXHAUSTED` |
+| Every `(experiment, trial_id)` is unique across all persisted work units of the study (enforced by the `WorkUnitsByExperimentAndTrialId` unique index on both Cloud Spanner and PostgreSQL). | `ALREADY_EXISTS` |
 
 ESS then writes all work units in one transaction
 ([`internal/workunit/batchcreateworkunits.go`](../../internal/workunit/batchcreateworkunits.go)): it
-checks the caller against the `hpo` component again, reads the experiment once, allocates the IDs with a
-single next-ID read, inserts the work units in one write, and updates the experiment's denormalized
-status and resources once. After the commit it records one creation operation per work unit and
-enqueues all creation tasks in one pipelined Redis round trip. A work unit whose operation or task
-cannot be created gets the `FATAL` status message `CreateWorkUnit` uses on enqueue failure
-(`CreateWorkUnit` does not mark `FATAL` if operation creation fails); ESS writes these messages for
-all such work units in one transaction.
-Then any already-recorded `Operation` for such a work unit is marked `Done` with `INTERNAL`, and the RPC
-returns `INTERNAL` naming those work units; the other work units are scheduled. This cleanup runs
-even if the caller cancels the RPC, bounded by its own timeout. Because the trials are already
-stored, the study controller must not create them again when it retries; ESS does not deduplicate
-`trial_id` across batches. `parameters` and `trial_id` are immutable and returned by `GetWorkUnit`
-and `ListWorkUnits`.
+checks the caller against the `hpo` component again, reads and locks the experiment once, revalidates
+`launch_state == LAUNCHING` and remaining `max_trial_budget` / `max_parallel_trials` capacity,
+allocates the IDs with a single next-ID read, inserts the work units in one write (subject to the
+unique `(experiment, trial_id)` index), and updates the experiment's denormalized status and
+resources once. After the commit it records one creation operation per work unit and enqueues all
+creation tasks in one pipelined Redis round trip. A work unit whose operation or task cannot be
+created gets the `FATAL` status message `CreateWorkUnit` uses on enqueue failure (`CreateWorkUnit`
+does not mark `FATAL` if operation creation fails); ESS writes these messages for all such work
+units in one transaction. Then any already-recorded `Operation` for such a work unit is marked
+`Done` with `INTERNAL`, and the RPC returns `INTERNAL` naming those work units; the other work
+units are scheduled. This cleanup runs even if the caller cancels the RPC, bounded by its own
+timeout. Because `(experiment, trial_id)` uniqueness is enforced at the database layer, duplicate
+submissions across batches, stale concurrent holders, or ambiguous commit retries fail atomically
+with `ALREADY_EXISTS` without duplicating trials or leaking budget. `parameters` and `trial_id` are
+immutable and returned by `GetWorkUnit` and `ListWorkUnits`.
+
+#### Rejecting Manual Study Trial Restarts
+
+`RestartWorkUnit` and `BatchRestartWorkUnits` reject `STUDY` experiments with `FAILED_PRECONDITION`
+(mirroring unary `CreateWorkUnit`), enforced both early in the handler (so `BatchRestartWorkUnits`
+rejects empty studies too) and inside the `restartWorkUnitExecutions` transaction. Study trials are
+managed exclusively by the study controller and cannot be restarted manually; `STANDARD` experiment
+restart behavior is unchanged.
 
 ##### Trust Boundary
 

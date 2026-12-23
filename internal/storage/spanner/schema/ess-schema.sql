@@ -331,6 +331,9 @@ ON WorkUnits (
   IsPendingOrRunningJob
 ) WHERE IsPendingOrRunningJob IS NOT NULL;
 
+-- Enforces per-experiment trial_id uniqueness for STUDY work units while allowing NULL TrialId on STANDARD work units.
+CREATE UNIQUE NULL_FILTERED INDEX WorkUnitsByExperimentAndTrialId ON WorkUnits (BitReversedXid, TrialId), INTERLEAVE IN Experiments;
+
 -- Table that holds the list of operations.
 CREATE TABLE Operations (
   -- The associated XID.

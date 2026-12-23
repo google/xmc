@@ -27,15 +27,30 @@ import (
 	"xmanager_cloud/internal/grpcerr"
 	"xmanager_cloud/internal/logging"
 	"xmanager_cloud/internal/storage"
+	"xmanager_cloud/internal/storage/state"
 	"xmanager_cloud/internal/validator"
 )
 
 // initialExecutionID is the execution ID of the first execution of a work unit.
 const initialExecutionID = int64(1)
 
-// ErrBatchCreateRequiresStudy is returned when work units are batch created on an experiment that
-// is not a STUDY.
-var ErrBatchCreateRequiresStudy = status.Error(codes.Unimplemented, "BatchCreateWorkUnits is only supported on STUDY experiments")
+var (
+	// ErrBatchCreateRequiresStudy is returned when work units are batch created on an experiment that
+	// is not a STUDY.
+	ErrBatchCreateRequiresStudy = status.Error(codes.Unimplemented, "BatchCreateWorkUnits is only supported on STUDY experiments")
+
+	// ErrStudyNotLaunching is returned when trials are batch created on a STUDY experiment whose
+	// launch_state is not LAUNCHING.
+	ErrStudyNotLaunching = fmt.Errorf("study experiment is not in LAUNCHING state: %w", grpcerr.ErrFailedPrecondition)
+
+	// ErrStudyTrialBudgetExceeded is returned when creating a batch of trials would exceed the
+	// study's max_trial_budget.
+	ErrStudyTrialBudgetExceeded = fmt.Errorf("study max_trial_budget exceeded: %w", grpcerr.ErrResourceExhausted)
+
+	// ErrStudyParallelTrialsExceeded is returned when creating a batch of trials would exceed the
+	// study's max_parallel_trials limit.
+	ErrStudyParallelTrialsExceeded = fmt.Errorf("study max_parallel_trials exceeded: %w", grpcerr.ErrResourceExhausted)
+)
 
 // BatchCreateWorkUnits creates wus as new work units of the STUDY experiment xid in a single
 // transaction, after checking within it that creator is the study controller (see
@@ -86,6 +101,9 @@ func batchCreateWorkUnitsInTx(ctx context.Context, tx *storage.Transaction, xid 
 	if exp.GetExperimentType() != essmsgpb.Experiment_STUDY {
 		return nil, fmt.Errorf("experiment %d: %w", xid, ErrBatchCreateRequiresStudy)
 	}
+	if err := validateStudyBatchCommit(exp, len(wus)); err != nil {
+		return nil, fmt.Errorf("experiment %d: %w", xid, err)
+	}
 	firstWID, err := tx.WorkUnits.FetchNextWorkUnitID(ctx, xid)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch next work unit ID: %w", err)
@@ -103,6 +121,34 @@ func batchCreateWorkUnitsInTx(ctx context.Context, tx *storage.Transaction, xid 
 		return nil, err
 	}
 	return created, nil
+}
+
+// validateStudyBatchCommit revalidates inside the transaction that exp is still LAUNCHING and has
+// enough remaining max_trial_budget and max_parallel_trials capacity for batchSize new trials.
+func validateStudyBatchCommit(exp *essmsgpb.Experiment, batchSize int) error {
+	if launchState := exp.GetStatus().GetLaunchState(); launchState != essmsgpb.ExperimentStatus_LAUNCHING {
+		return fmt.Errorf("launch state is %v: %w", launchState, ErrStudyNotLaunching)
+	}
+	cfg := exp.GetStudyConfig()
+	if cfg == nil {
+		return fmt.Errorf("study_config is missing: %w", grpcerr.ErrFailedPrecondition)
+	}
+	var totalTrials, activeTrials int64
+	for _, sc := range exp.GetStatus().GetChildStateCounts() {
+		count := sc.GetCount()
+		totalTrials += count
+		if !slices.Contains(state.WorkUnitTerminalStates, sc.GetState()) {
+			activeTrials += count
+		}
+	}
+	batch := int64(batchSize)
+	if budget := int64(cfg.GetMaxTrialBudget()); totalTrials+batch > budget {
+		return fmt.Errorf("total trials %d + %d > %d: %w", totalTrials, batch, budget, ErrStudyTrialBudgetExceeded)
+	}
+	if maxParallel := int64(cfg.GetMaxParallelTrials()); activeTrials+batch > maxParallel {
+		return fmt.Errorf("active trials %d + %d > %d: %w", activeTrials, batch, maxParallel, ErrStudyParallelTrialsExceeded)
+	}
+	return nil
 }
 
 // newBatchWorkUnits returns copies of wus named as work units firstWID, firstWID+1, ... of

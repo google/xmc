@@ -115,14 +115,16 @@ func (s *batchStorage) AddWorkUnitOperation(ctx context.Context, xid, wid int64,
 	return &lropb.Operation{Name: validator.ConstructOperationName(xid, wid, fmt.Sprintf("%08d-0000-0000-0000-000000000000", wid))}, nil
 }
 
-// newBatchStorage returns storage holding the STUDY experiment 123, whose next work unit ID is 4,
-// and an hpo component whose studyControllerServiceAccount is serviceAccount.
+// newBatchStorage returns storage holding the LAUNCHING STUDY experiment 123, whose next work unit
+// ID is 4, and an hpo component whose studyControllerServiceAccount is serviceAccount.
 func newBatchStorage(serviceAccount string) *batchStorage {
 	return &batchStorage{MockStorage: &storage.MockStorage{
 		Experiment: &msgpb.Experiment{
 			Name: batchParent, ExperimentType: msgpb.Experiment_STUDY, Priority: msgpb.Priority_HIGH,
-			Status:     &msgpb.ExperimentStatus{},
-			TypeConfig: &msgpb.Experiment_StudyConfig{StudyConfig: experimenttest.StudyConfig()},
+			Status: &msgpb.ExperimentStatus{LaunchState: msgpb.ExperimentStatus_LAUNCHING},
+			TypeConfig: &msgpb.Experiment_StudyConfig{StudyConfig: prototest.Modify(experimenttest.StudyConfig(), func(cfg *msgpb.StudyConfig) {
+				cfg.MaxParallelTrials = 5
+			})},
 		},
 		NextWorkUnitID:            4,
 		ComponentRepository:       &storage.MockComponentRepository{Records: experimenttest.HPOCatalog(map[string]string{"studyControllerServiceAccount": serviceAccount})},
@@ -269,6 +271,32 @@ func TestBatchCreateWorkUnits_Rejections(t *testing.T) {
 			st.InsertWorkUnitsErr = errors.New("insert failed")
 			return st
 		}, wantCode: codes.Internal},
+		{name: "duplicate trial ID preserved as AlreadyExists", storage: func() *batchStorage {
+			st := newBatchStorage("test@example.com")
+			st.InsertWorkUnitsErr = fmt.Errorf("duplicate trial_id: %w", grpcerr.ErrAlreadyExists)
+			return st
+		}, wantCode: codes.AlreadyExists},
+		{name: "non-LAUNCHING study preserved as FailedPrecondition", storage: func() *batchStorage {
+			st := newBatchStorage("test@example.com")
+			st.Experiment.Status.LaunchState = msgpb.ExperimentStatus_COMPLETED
+			return st
+		}, wantCode: codes.FailedPrecondition},
+		{name: "budget overshoot preserved as ResourceExhausted", storage: func() *batchStorage {
+			st := newBatchStorage("test@example.com")
+			st.Experiment.GetStudyConfig().MaxTrialBudget = 1
+			st.Experiment.Status.ChildStateCounts = []*msgpb.ExperimentStatus_StateCount{
+				{State: msgpb.WorkUnitStatus_COMPLETED, Count: 1},
+			}
+			return st
+		}, wantCode: codes.ResourceExhausted},
+		{name: "parallel cap overshoot preserved as ResourceExhausted", storage: func() *batchStorage {
+			st := newBatchStorage("test@example.com")
+			st.Experiment.GetStudyConfig().MaxParallelTrials = 1
+			st.Experiment.Status.ChildStateCounts = []*msgpb.ExperimentStatus_StateCount{
+				{State: msgpb.WorkUnitStatus_RUNNING, Count: 1},
+			}
+			return st
+		}, wantCode: codes.ResourceExhausted},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -385,7 +413,7 @@ func TestBatchCreateWorkUnits_PartialSchedulingFailure(t *testing.T) {
 				actuator.EnqueueBatchErrs = []error{nil, errors.New("redis down"), nil}
 			},
 			wantTasks:  3,
-			wantFailed: "1 of 3 work units were created but could not be scheduled, restart them: experiments/123/workUnits/5:",
+			wantFailed: "1 of 3 work units were created but could not be scheduled: experiments/123/workUnits/5:",
 			wantFATAL:  []int64{5}, wantStopped: 1, wantStoppedWID: 5,
 		},
 		{
@@ -394,7 +422,7 @@ func TestBatchCreateWorkUnits_PartialSchedulingFailure(t *testing.T) {
 				actuator.EnqueueBatchFunc = func(context.Context, []tq.WorkUnitTask) []error { return []error{nil} }
 			},
 			wantTasks:  3,
-			wantFailed: "2 of 3 work units were created but could not be scheduled, restart them: experiments/123/workUnits/5, experiments/123/workUnits/6:",
+			wantFailed: "2 of 3 work units were created but could not be scheduled: experiments/123/workUnits/5, experiments/123/workUnits/6:",
 			wantFATAL:  []int64{5, 6}, wantStopped: 2, wantStoppedWID: 6,
 		},
 		{
@@ -403,7 +431,7 @@ func TestBatchCreateWorkUnits_PartialSchedulingFailure(t *testing.T) {
 				st.operationErrs = map[string]error{"experiments/123/workUnits/6": errors.New("operation write failed")}
 			},
 			wantTasks:  2,
-			wantFailed: "1 of 3 work units were created but could not be scheduled, restart them: experiments/123/workUnits/6:",
+			wantFailed: "1 of 3 work units were created but could not be scheduled: experiments/123/workUnits/6:",
 			wantFATAL:  []int64{6}, wantStopped: 0,
 		},
 		{
@@ -412,7 +440,7 @@ func TestBatchCreateWorkUnits_PartialSchedulingFailure(t *testing.T) {
 				st.NextWorkUnitID = -5
 			},
 			wantTasks:  0,
-			wantFailed: "3 of 3 work units were created but could not be scheduled, restart them: experiments/123/workUnits/-5, experiments/123/workUnits/-4, experiments/123/workUnits/-3:",
+			wantFailed: "3 of 3 work units were created but could not be scheduled: experiments/123/workUnits/-5, experiments/123/workUnits/-4, experiments/123/workUnits/-3:",
 			wantFATAL:  nil, wantStopped: 0,
 		},
 	}
@@ -454,7 +482,7 @@ func TestBatchCreateWorkUnits_CompensatesAfterCallerCancels(t *testing.T) {
 
 	_, err := server.BatchCreateWorkUnits(ctx, batchRequest(3, nil))
 
-	wantFailed := "3 of 3 work units were created but could not be scheduled, restart them: experiments/123/workUnits/4, experiments/123/workUnits/5, experiments/123/workUnits/6:"
+	wantFailed := "3 of 3 work units were created but could not be scheduled: experiments/123/workUnits/4, experiments/123/workUnits/5, experiments/123/workUnits/6:"
 	if !errors.Is(err, grpcerr.ErrInternal) || !strings.Contains(err.Error(), wantFailed) {
 		t.Errorf("BatchCreateWorkUnits() = %v, want Internal containing %q", err, wantFailed)
 	}

@@ -40,6 +40,7 @@ func TestSentinelErrors(t *testing.T) {
 		{name: "Unavailable", sentinel: ErrUnavailable, wantCode: codes.Unavailable},
 		{name: "DeadlineExceeded", sentinel: ErrDeadlineExceeded, wantCode: codes.DeadlineExceeded},
 		{name: "Unauthenticated", sentinel: ErrUnauthenticated, wantCode: codes.Unauthenticated},
+		{name: "ResourceExhausted", sentinel: ErrResourceExhausted, wantCode: codes.ResourceExhausted},
 	}
 
 	for _, tt := range tests {
