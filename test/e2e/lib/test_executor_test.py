@@ -14,13 +14,26 @@
 
 """Unit tests for PlaywrightTestExecutor."""
 
+import json
 import os
+import shutil
+import subprocess
+import sys
 import tempfile
+import types
 import unittest
+import venv
+from collections.abc import Mapping
+from importlib import metadata as importlib_metadata
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from test.e2e.lib.config import E2E_VENV_DEPENDENCIES, E2EConfig
-from test.e2e.lib.test_executor import PlaywrightTestExecutor
+from test.e2e.lib.command import run_cmd as real_run_cmd
+from test.e2e.lib.config import E2E_VENV_DEPENDENCIES, E2EConfig, E2ETier
+from test.e2e.lib.test_executor import (
+    PlaywrightTestExecutor,
+    verify_local_xmanager_sdk,
+)
 
 
 class TestPlaywrightTestExecutor(unittest.TestCase):
@@ -210,30 +223,59 @@ class TestPlaywrightTestExecutor(unittest.TestCase):
     @patch("os.path.exists", return_value=True)
     @patch("test.e2e.lib.test_executor.run_cmd")
     def test_ensure_xmanager_installed_runs_for_workload_tier_only(self, mock_run, mock_exists):
-        import subprocess
-
-        from test.e2e.lib.config import E2ETier
-
         # UI tier should not invoke install_xmanager.py
         self.executor._ensure_xmanager_installed("/mock/python")
         mock_run.assert_not_called()
 
-        # WORKLOAD tier should probe import and invoke install_xmanager.py on failure
+        # WORKLOAD tier should probe local SDK and invoke install_xmanager.py on failure
         self.cfg.tier = E2ETier.WORKLOAD
         mock_run.side_effect = [
-            subprocess.CalledProcessError(returncode=1, cmd=["python", "-c"]),
+            subprocess.CalledProcessError(returncode=1, cmd=["python", "-I", "-c"]),
             None,
         ]
         self.executor._ensure_xmanager_installed("/mock/python")
         self.assertEqual(mock_run.call_count, 2)
+        probe_cmd = mock_run.call_args_list[0].args[0]
+        self.assertEqual(probe_cmd[:3], ["/mock/python", "-I", "-c"])
+        self.assertEqual(
+            probe_cmd[4],
+            os.path.join("/workspace", "sdks", "python", "xmanager-cloud"),
+        )
+        self.assertEqual(mock_run.call_args_list[0].kwargs, {"capture_output": True})
+        install_cmd = mock_run.call_args_list[1].args[0]
+        self.assertEqual(
+            install_cmd,
+            [
+                sys.executable,
+                os.path.join("/workspace", "deploy", "cli", "install_xmanager.py"),
+                "--venv",
+                self.executor.venv_dir,
+            ],
+        )
+
+    @patch("os.path.exists", return_value=False)
+    @patch("test.e2e.lib.test_executor.run_cmd")
+    def test_ensure_xmanager_installed_skips_when_install_script_missing(
+        self, mock_run, mock_exists
+    ):
+        self.cfg.tier = E2ETier.WORKLOAD
+        self.executor._ensure_xmanager_installed("/mock/python")
+        mock_run.assert_not_called()
+
+    @patch("os.path.exists", return_value=True)
+    @patch("test.e2e.lib.test_executor.run_cmd")
+    def test_ensure_xmanager_installed_skips_when_local_sdk_probe_succeeds(
+        self, mock_run, mock_exists
+    ):
+        self.cfg.tier = E2ETier.WORKLOAD
+        self.executor._ensure_xmanager_installed("/mock/python")
+        mock_run.assert_called_once()
 
     @patch("os.path.exists", return_value=False)
     @patch("test.e2e.lib.test_executor.run_cmd")
     def test_setup_venv_falls_back_to_venv_for_workload_tier_when_deps_missing(
         self, mock_run, mock_exists
     ):
-        from test.e2e.lib.config import E2ETier
-
         self.cfg.tier = E2ETier.WORKLOAD
         with (
             patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": "/custom/browsers"}),
@@ -245,6 +287,332 @@ class TestPlaywrightTestExecutor(unittest.TestCase):
             py_bin = self.executor.setup_venv()
             expected_py = os.path.join(self.executor.venv_dir, "bin", "python")
             self.assertEqual(py_bin, expected_py)
+
+    @patch("os.path.exists")
+    @patch("test.e2e.lib.test_executor.run_cmd")
+    def test_setup_venv_falls_back_when_prebaked_xmanager_lacks_study_or_local_sdk(
+        self, mock_run, mock_exists
+    ):
+        self.cfg.tier = E2ETier.WORKLOAD
+        install_script = os.path.join("/workspace", "deploy", "cli", "install_xmanager.py")
+        mock_exists.side_effect = lambda p: p == install_script
+        mock_run.side_effect = [
+            None,  # python -m venv
+            None,  # pip install
+            None,  # playwright install chromium
+            subprocess.CalledProcessError(returncode=1, cmd=["python", "-I", "-c"]),
+            None,  # install_xmanager.py
+        ]
+
+        stale_xm_cloud_shim = types.SimpleNamespace()
+        stale_xmanager = types.SimpleNamespace(xm_cloud=stale_xm_cloud_shim)
+
+        with (
+            patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": "/custom/browsers"}),
+            patch.dict(
+                "sys.modules",
+                {
+                    "playwright": MagicMock(),
+                    "requests": MagicMock(),
+                    "absl": MagicMock(),
+                    "dotenv": MagicMock(),
+                    "google": MagicMock(),
+                    "google.auth": MagicMock(),
+                    "grpc": MagicMock(),
+                    "xmanager": stale_xmanager,
+                    "xmanager.xm_cloud": stale_xm_cloud_shim,
+                    "xm_cloud": None,
+                },
+            ),
+        ):
+            py_bin = self.executor.setup_venv()
+
+        expected_py = os.path.join(self.executor.venv_dir, "bin", "python")
+        self.assertEqual(py_bin, expected_py)
+        self.assertEqual(
+            mock_run.call_args_list[-1].args[0],
+            [sys.executable, install_script, "--venv", self.executor.venv_dir],
+        )
+
+    @patch("test.e2e.lib.test_executor.sys")
+    @patch("test.e2e.lib.test_executor.importlib_metadata.distribution")
+    def test_setup_venv_uses_prebaked_workload_env_when_local_sdk_verified(
+        self, mock_dist, mock_sys
+    ):
+        self.cfg.tier = E2ETier.WORKLOAD
+        workspace_root = Path(self.tmp_dir.name) / "ws"
+        sdk_dir = workspace_root / "sdks" / "python" / "xmanager-cloud"
+        sdk_dir.mkdir(parents=True)
+        self.cfg.workspace_root = str(workspace_root)
+        mock_sys.executable = "/usr/bin/python3"
+
+        mock_dist.return_value.read_text.return_value = json.dumps(
+            {"url": sdk_dir.resolve().as_uri(), "dir_info": {}}
+        )
+        fake_xm_cloud = _fake_xm_cloud_module(with_study_and_param=True)
+
+        with (
+            patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": "/custom/browsers"}),
+            patch.dict(
+                "sys.modules",
+                _fake_workload_sys_modules(fake_xm_cloud),
+            ),
+        ):
+            py_bin = self.executor.setup_venv()
+
+        self.assertEqual(py_bin, "/usr/bin/python3")
+
+
+def _fake_xm_cloud_module(*, with_study_and_param: bool) -> types.SimpleNamespace:
+    """Builds a synthetic xm_cloud namespace without dynamic-attribute type ignores."""
+    if with_study_and_param:
+        return types.SimpleNamespace(
+            study=lambda *a, **k: None,
+            param=lambda *a, **k: None,
+        )
+    return types.SimpleNamespace()
+
+
+def _fake_workload_sys_modules(
+    xm_cloud_mod: types.SimpleNamespace,
+) -> dict[str, MagicMock | types.SimpleNamespace]:
+    """Builds sys.modules entries for in-process workload SDK verification tests."""
+    return {
+        "playwright": MagicMock(),
+        "requests": MagicMock(),
+        "absl": MagicMock(),
+        "dotenv": MagicMock(),
+        "google": MagicMock(),
+        "google.auth": MagicMock(),
+        "grpc": MagicMock(),
+        "xm_cloud": xm_cloud_mod,
+        "xmanager": MagicMock(),
+        "xmanager.xm_cloud": MagicMock(),
+        "xmanager_cloud": MagicMock(),
+        "xmanager_cloud.experiment_state_server": MagicMock(),
+        "xmanager_cloud.experiment_state_server.proto": MagicMock(),
+        "xmanager_cloud.experiment_state_server.proto.api_pb2": MagicMock(),
+        "xmanager_cloud.experiment_state_server.proto.study_pb2": MagicMock(),
+    }
+
+
+def _populate_synthetic_sdk_site_packages(
+    site_packages: Path,
+    *,
+    include_top_level_xm_cloud: bool = True,
+    include_study_and_param: bool = True,
+    direct_url_payload: Mapping[str, object] | None = None,
+) -> None:
+    """Writes synthetic xmanager / xmanager-cloud modules and .dist-info into site-packages."""
+    xmanager_dir = site_packages / "xmanager"
+    xmanager_dir.mkdir(parents=True, exist_ok=True)
+    (xmanager_dir / "__init__.py").write_text("", encoding="utf-8")
+    (xmanager_dir / "xm_cloud.py").write_text("LEGACY = True\n", encoding="utf-8")
+
+    if include_top_level_xm_cloud:
+        xm_cloud_dir = site_packages / "xm_cloud"
+        xm_cloud_dir.mkdir(parents=True, exist_ok=True)
+        body = (
+            "def study(*args, **kwargs):\n    return None\n"
+            "def param(*args, **kwargs):\n    return None\n"
+            if include_study_and_param
+            else "LEGACY_ONLY = True\n"
+        )
+        (xm_cloud_dir / "__init__.py").write_text(body, encoding="utf-8")
+
+    proto_dir = site_packages / "xmanager_cloud" / "experiment_state_server" / "proto"
+    proto_dir.mkdir(parents=True, exist_ok=True)
+    (site_packages / "xmanager_cloud" / "__init__.py").write_text("", encoding="utf-8")
+    (site_packages / "xmanager_cloud" / "experiment_state_server" / "__init__.py").write_text(
+        "", encoding="utf-8"
+    )
+    (proto_dir / "__init__.py").write_text("", encoding="utf-8")
+    (proto_dir / "api_pb2.py").write_text("", encoding="utf-8")
+    (proto_dir / "study_pb2.py").write_text("", encoding="utf-8")
+
+    dist_info = site_packages / "xmanager_cloud-0.1.0.dist-info"
+    dist_info.mkdir(parents=True, exist_ok=True)
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: xmanager-cloud\nVersion: 0.1.0\n",
+        encoding="utf-8",
+    )
+    if direct_url_payload is not None:
+        (dist_info / "direct_url.json").write_text(
+            json.dumps(direct_url_payload),
+            encoding="utf-8",
+        )
+
+
+class TestLocalXmanagerSdkVerification(unittest.TestCase):
+    """Tests for verify_local_xmanager_sdk and real isolated venv probing."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.workspace_root = Path(self.tmp_dir.name) / "workspace"
+        self.sdk_dir = self.workspace_root / "sdks" / "python" / "xmanager-cloud"
+        self.sdk_dir.mkdir(parents=True)
+        install_script = self.workspace_root / "deploy" / "cli" / "install_xmanager.py"
+        install_script.parent.mkdir(parents=True)
+        install_script.write_text("# stub\n", encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _create_isolated_venv(self) -> tuple[Path, Path]:
+        venv_dir = Path(self.tmp_dir.name) / "probe_venv"
+        venv.create(venv_dir, with_pip=False)
+        venv_python = venv_dir / "bin" / "python"
+        out = subprocess.check_output(
+            [
+                str(venv_python),
+                "-I",
+                "-c",
+                "import sysconfig; print(sysconfig.get_paths()['purelib'])",
+            ],
+            text=True,
+        ).strip()
+        return venv_python, Path(out)
+
+    def test_verify_local_xmanager_sdk_rejection_cases(self):
+        valid_xm_cloud = _fake_xm_cloud_module(with_study_and_param=True)
+        missing_study_xm_cloud = _fake_xm_cloud_module(with_study_and_param=False)
+
+        with patch.dict("sys.modules", _fake_workload_sys_modules(missing_study_xm_cloud)):
+            with self.assertRaisesRegex(ImportError, "missing callable study or param"):
+                verify_local_xmanager_sdk(self.sdk_dir)
+
+        with (
+            patch.dict("sys.modules", _fake_workload_sys_modules(valid_xm_cloud)),
+            patch(
+                "test.e2e.lib.test_executor.importlib_metadata.distribution",
+                side_effect=importlib_metadata.PackageNotFoundError("xmanager-cloud"),
+            ),
+        ):
+            with self.assertRaisesRegex(ImportError, "not installed"):
+                verify_local_xmanager_sdk(self.sdk_dir)
+
+        for label, direct_url_raw, pattern in (
+            ("pypi_no_direct_url", None, "lacks PEP 610 direct_url.json"),
+            ("invalid_json", "{not-valid-json", "direct_url.json is not valid JSON"),
+            ("non_object_json", "[]", "payload is not a JSON object"),
+            (
+                "wheel_archive_not_dir",
+                json.dumps({"url": self.sdk_dir.resolve().as_uri(), "archive_info": {}}),
+                "not installed from a local directory",
+            ),
+            (
+                "other_workspace_dir",
+                json.dumps(
+                    {
+                        "url": (Path(self.tmp_dir.name) / "other").resolve().as_uri(),
+                        "dir_info": {},
+                    }
+                ),
+                "source .* !=",
+            ),
+        ):
+            with self.subTest(case=label):
+                mock_dist = MagicMock()
+                mock_dist.read_text.return_value = direct_url_raw
+                with (
+                    patch.dict("sys.modules", _fake_workload_sys_modules(valid_xm_cloud)),
+                    patch(
+                        "test.e2e.lib.test_executor.importlib_metadata.distribution",
+                        return_value=mock_dist,
+                    ),
+                ):
+                    with self.assertRaisesRegex(ImportError, pattern):
+                        verify_local_xmanager_sdk(self.sdk_dir)
+
+    def _run_ensure_with_real_probe(
+        self,
+        executor: PlaywrightTestExecutor,
+        venv_python: Path,
+        install_script: str,
+    ) -> list[list[str]]:
+        install_calls: list[list[str]] = []
+
+        def run_probe_or_record_install(cmd: list[str], **kwargs):
+            if install_script in cmd:
+                install_calls.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return real_run_cmd(cmd, **kwargs)
+
+        with patch(
+            "test.e2e.lib.test_executor.run_cmd",
+            side_effect=run_probe_or_record_install,
+        ):
+            executor._ensure_xmanager_installed(str(venv_python))
+        return install_calls
+
+    def test_ensure_xmanager_installed_real_venv_probe_matrix(self):
+        cfg = E2EConfig(
+            project_id="test-proj",
+            spanner_instance="test-inst",
+            cluster_name="test-cluster",
+            kind_bin="kind",
+            workspace_root=str(self.workspace_root),
+            screenshots_dir="/screenshots",
+            temp_dir=self.tmp_dir.name,
+            tier=E2ETier.WORKLOAD,
+        )
+        executor = PlaywrightTestExecutor(cfg)
+        install_script = str(self.workspace_root / "deploy" / "cli" / "install_xmanager.py")
+
+        cases = (
+            ("stale_xmanager_only", False, False, None, True),
+            (
+                "xm_cloud_without_study",
+                True,
+                False,
+                {"url": self.sdk_dir.resolve().as_uri(), "dir_info": {}},
+                True,
+            ),
+            ("pypi_xmanager_cloud_no_direct_url", True, True, None, True),
+            (
+                "other_checkout_xmanager_cloud",
+                True,
+                True,
+                {"url": (Path(self.tmp_dir.name) / "other").resolve().as_uri(), "dir_info": {}},
+                True,
+            ),
+            (
+                "valid_local_xmanager_cloud",
+                True,
+                True,
+                {"url": self.sdk_dir.resolve().as_uri(), "dir_info": {}},
+                False,
+            ),
+        )
+
+        for (
+            name,
+            include_xm_cloud,
+            include_study,
+            direct_url,
+            expect_install,
+        ) in cases:
+            with self.subTest(case=name):
+                venv_python, site_packages = self._create_isolated_venv()
+                self.addCleanup(shutil.rmtree, venv_python.parent.parent, ignore_errors=True)
+                _populate_synthetic_sdk_site_packages(
+                    site_packages,
+                    include_top_level_xm_cloud=include_xm_cloud,
+                    include_study_and_param=include_study,
+                    direct_url_payload=direct_url,
+                )
+                install_calls = self._run_ensure_with_real_probe(
+                    executor, venv_python, install_script
+                )
+
+                if expect_install:
+                    self.assertEqual(
+                        install_calls,
+                        [[sys.executable, install_script, "--venv", executor.venv_dir]],
+                    )
+                else:
+                    self.assertEqual(install_calls, [])
+                shutil.rmtree(venv_python.parent.parent)
 
 
 if __name__ == "__main__":
