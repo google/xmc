@@ -81,6 +81,16 @@ class TestResolveTestScope(unittest.TestCase):
         self.assertFalse(is_non_code_file("deploy/deploy_dev_env.sh"))
         self.assertTrue(is_non_code_file("test/packaging/xmc_metrics_install_test.py"))
         self.assertFalse(is_non_code_file("test/e2e/lib/config.py"))
+        self.assertTrue(is_non_code_file(".github/workflows/nightly-examples-e2e.yml"))
+        self.assertTrue(is_non_code_file(".github/workflows/e2e-tests.yml"))
+        self.assertTrue(is_non_code_file(".github/workflows/lint.yml"))
+        self.assertTrue(is_non_code_file(".github/workflows/custom.yaml"))
+        self.assertFalse(is_non_code_file(".github/workflows/unit-tests.yml"))
+        self.assertFalse(is_non_code_file("./.github/workflows/unit-tests.yml"))
+        self.assertFalse(is_non_code_file(".github/workflows/nested/custom.yml"))
+        self.assertFalse(is_non_code_file(".github/workflows/helper.py"))
+        self.assertFalse(is_non_code_file(".github/actions/run-backend-tests/action.yml"))
+        self.assertFalse(is_non_code_file(".github/actions/run-backend-tests/extra.yml"))
 
     def test_classify_modified_files_inverted_default_safety(self):
         # Brand new unknown backend folder MUST trigger backend code flag!
@@ -861,6 +871,70 @@ class TestResolveTestScope(unittest.TestCase):
         self.assertTrue(unit_wf["has_core_infra"])
         self.assertTrue(unit_wf["has_ui"])
         self.assertTrue(unit_wf["has_backend"])
+
+    def test_non_core_workflows_skip_backend_full_suite_fallback(self):
+        for wf_path in (
+            ".github/workflows/nightly-examples-e2e.yml",
+            ".github/workflows/e2e-tests.yml",
+            ".github/workflows/lint.yml",
+            ".github/workflows/custom.yaml",
+        ):
+            with self.subTest(wf_path=wf_path):
+                scope = resolve_test_scope([wf_path], use_rdeps=True)
+                self.assertEqual(
+                    (
+                        scope["run_backend"],
+                        scope["run_ui"],
+                        scope["backend_mode"],
+                        scope["bazel_targets"],
+                        scope["run_helm"],
+                        scope["run_proto_breaking"],
+                    ),
+                    (False, False, "none", "", False, False),
+                )
+
+    @patch("tools.benchmark.resolve_test_scope.subprocess.run")
+    def test_non_core_workflow_with_backend_package_uses_rdeps_not_all(self, mock_run):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            (base / "BUILD.bazel").touch()
+            pkg_auth = base / "pkg" / "auth"
+            pkg_auth.mkdir(parents=True)
+            (pkg_auth / "BUILD.bazel").touch()
+
+            mock_run.return_value = unittest.mock.Mock(
+                returncode=0,
+                stdout="//pkg/auth:auth_test\n",
+            )
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                scope = resolve_test_scope(
+                    [".github/workflows/nightly-examples-e2e.yml", "pkg/auth/handlers.go"],
+                    use_rdeps=True,
+                    cwd=base,
+                )
+            self.assertEqual(scope["backend_mode"], "rdeps")
+            self.assertEqual(scope["bazel_targets"], "//pkg/auth:auth_test")
+            self.assertEqual(stderr.getvalue(), "")
+            query_str = mock_run.call_args[0][0][-1]
+            self.assertIn("//pkg/auth:all", query_str)
+            self.assertNotIn("//:all", query_str)
+
+    def test_core_workflow_and_backend_action_still_trigger_full_backend_suite(self):
+        for path in (
+            ".github/workflows/unit-tests.yml",
+            ".github/actions/run-backend-tests/action.yml",
+            ".github/actions/run-backend-tests/extra.yml",
+        ):
+            with self.subTest(path=path):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    base = Path(tmpdir)
+                    (base / "BUILD.bazel").touch()
+                    stderr = io.StringIO()
+                    with redirect_stderr(stderr):
+                        scope = resolve_test_scope([path], use_rdeps=True, cwd=base)
+                    self.assertTrue(scope["run_backend"])
+                    self.assertEqual(scope["backend_mode"], "all")
 
     def test_classify_backend_ci_entrypoint_as_core_infra(self):
         """Verifies the backend CI entrypoint and its shared modules trigger full-suite runs."""
