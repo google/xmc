@@ -50,10 +50,10 @@ func (k *Kubernetes) IsCompatibleWithWorkUnit(workUnit *epb.WorkUnit) (bool, str
 	}
 	for _, job := range workUnit.GetExecutable().GetJobset().GetJobs() {
 		if jobUsesTPU(job) {
-			return false, fmt.Sprintf("job %q requests TPU resources, which require the %q execution environment", job.GetName(), name)
+			return false, fmt.Sprintf("job %q requests TPU resources, which require the %q execution environment", job.GetName(), "gke")
 		}
 		if gcsVol := findGCSVolume(job); gcsVol != nil {
-			return false, fmt.Sprintf("job %q requests GCS FUSE volume %q (gcsfuse.csi.storage.gke.io), which requires the %q execution environment", job.GetName(), gcsVol.GetName(), name)
+			return false, fmt.Sprintf("job %q requests GCS FUSE volume %q (gcsfuse.csi.storage.gke.io), which requires the %q execution environment", job.GetName(), gcsVol.GetName(), "gke")
 		}
 	}
 	return true, ""

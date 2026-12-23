@@ -77,8 +77,8 @@ func TestKubernetesRegistrationAndMetadata(t *testing.T) {
 	if env.Description() != kubernetesDescription {
 		t.Errorf("Description() = %q, want %q", env.Description(), kubernetesDescription)
 	}
-	if _, ok := Lookup(name); !ok {
-		t.Errorf("Lookup(%q) = false, want GKE environment still registered", name)
+	if _, ok := Lookup("gke"); !ok {
+		t.Errorf("Lookup(%q) = false, want GKE environment still registered", "gke")
 	}
 }
 
