@@ -584,6 +584,115 @@ class TestLocalRunner(unittest.TestCase):
             mock_detect.assert_called_once_with(files=["cmd/ui/main.ts"])
             mock_build_load.assert_not_called()
 
+    @patch("tools.dev_env.local_runner.run_command")
+    def test_reload_applies_spanner_migrations_before_build_and_rollout(
+        self, mock_run: MagicMock
+    ) -> None:
+        """Verifies reload applies Spanner migrations strictly before building and restarting."""
+        from tools.dev_env.change_detector import ChangeDetectionResult
+
+        mock_result = ChangeDetectionResult(
+            services=["experiment_state_server"],
+            helm_upgrade_needed=False,
+            migrations_needed=True,
+            modified_files=["internal/storage/spanner/migrations/ess/002_new.up.sql"],
+            reasons={
+                "experiment_state_server": [
+                    "internal/storage/spanner/migrations/ess/002_new.up.sql"
+                ]
+            },
+        )
+        order = MagicMock()
+        order.attach_mock(mock_run, "run_cmd")
+        with (
+            patch.object(self.runner.kind_mgr, "exists", return_value=True),
+            patch.object(self.runner.change_detector, "detect_changes", return_value=mock_result),
+            patch.object(self.runner.spanner_mgr, "apply_migrations") as mock_apply_migrations,
+            patch.object(
+                self.runner.image_builder,
+                "build_images",
+                return_value=["experiment_state_server_image:latest"],
+            ) as mock_build_images,
+            patch.object(self.runner.image_builder, "load_images_into_kind") as mock_load_images,
+        ):
+            order.attach_mock(mock_apply_migrations, "apply_migrations")
+            order.attach_mock(mock_build_images, "build_images")
+            order.attach_mock(mock_load_images, "load_images")
+            reloaded = self.runner._reload_once(
+                changed_files=["internal/storage/spanner/migrations/ess/002_new.up.sql"]
+            )
+            self.assertTrue(reloaded)
+            self.assertEqual(
+                [c[0] for c in order.mock_calls[:3]],
+                ["apply_migrations", "build_images", "load_images"],
+            )
+            self.assertEqual(order.mock_calls[3][0], "run_cmd")
+
+    @patch("tools.dev_env.local_runner.run_command")
+    def test_reload_skips_migrations_when_not_needed_or_auto_migrate_disabled(
+        self, _mock_run: MagicMock
+    ) -> None:
+        """Verifies non-migration reloads and auto_migrate=False do not invoke apply_migrations."""
+        from tools.dev_env.change_detector import ChangeDetectionResult
+
+        non_sql_result = ChangeDetectionResult(
+            services=["reconciler"],
+            helm_upgrade_needed=False,
+            migrations_needed=False,
+            modified_files=["cmd/reconciler/main.go"],
+            reasons={"reconciler": ["cmd/reconciler/main.go"]},
+        )
+        sql_only_result = ChangeDetectionResult(
+            services=[],
+            helm_upgrade_needed=False,
+            migrations_needed=True,
+            modified_files=["internal/storage/spanner/migrations/ess/002_new.up.sql"],
+        )
+        with (
+            patch.object(self.runner.kind_mgr, "exists", return_value=True),
+            patch.object(self.runner.spanner_mgr, "apply_migrations") as mock_apply_migrations,
+            patch.object(
+                self.runner.image_builder, "build_images", return_value=["reconciler_image:latest"]
+            ),
+            patch.object(self.runner.image_builder, "load_images_into_kind"),
+        ):
+            with patch.object(
+                self.runner.change_detector, "detect_changes", return_value=non_sql_result
+            ):
+                self.assertTrue(self.runner._reload_once(changed_files=["cmd/reconciler/main.go"]))
+                mock_apply_migrations.assert_not_called()
+
+            # Explicit service filter yields empty target_services, while migrations_needed=True:
+            with patch.object(
+                self.runner.change_detector, "detect_changes", return_value=sql_only_result
+            ):
+                self.assertTrue(
+                    self.runner._reload_once(
+                        services=["reconciler"],
+                        changed_files=["internal/storage/spanner/migrations/ess/002_new.up.sql"],
+                    )
+                )
+                mock_apply_migrations.assert_called_once_with()
+
+            # auto_migrate=False logs skip without calling apply_migrations and returns False:
+            mock_apply_migrations.reset_mock()
+            self.runner.config.auto_migrate = False
+            try:
+                with patch.object(
+                    self.runner.change_detector, "detect_changes", return_value=sql_only_result
+                ):
+                    self.assertFalse(
+                        self.runner._reload_once(
+                            services=["reconciler"],
+                            changed_files=[
+                                "internal/storage/spanner/migrations/ess/002_new.up.sql"
+                            ],
+                        )
+                    )
+                    mock_apply_migrations.assert_not_called()
+            finally:
+                self.runner.config.auto_migrate = True
+
     @patch("tools.dev_env.local_runner.time.sleep")
     def test_watch_loop_revert_workspace_triggers_reload(self, mock_sleep: MagicMock) -> None:
         """Verifies watch loop triggers reload with reverted files when workspace becomes clean."""

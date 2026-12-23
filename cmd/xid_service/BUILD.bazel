@@ -49,6 +49,7 @@ go_binary(
 oci_image_for_service(
     name = "xid_service_image",
     binary = ":xid_service",
+    schema_versions = {"xid": "//internal/storage/spanner/migrations/version:xid_version_txt"},
 )
 
 go_test(

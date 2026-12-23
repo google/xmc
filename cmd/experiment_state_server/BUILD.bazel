@@ -77,6 +77,7 @@ go_binary(
 oci_image_for_service(
     name = "experiment_state_server_image",
     binary = ":experiment_state_server",
+    schema_versions = {"ess": "//internal/storage/spanner/migrations/version:ess_version_txt"},
 )
 
 # Regression check that the image guard detects the mockauth-tagged dev binary.

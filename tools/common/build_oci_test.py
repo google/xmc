@@ -27,7 +27,9 @@ from unittest.mock import patch
 from tools.common.build_oci import (
     EXEC_PERMISSION,
     FILE_PERMISSION,
+    _build_parser,
     build_oci,
+    build_schema_labels,
     detect_elf_architecture,
     main,
     resolve_ca_bundle_path,
@@ -75,15 +77,18 @@ class TestBuildOci(unittest.TestCase):
         binary_name: str = "test-service",
         image_tag: str = "test-service:latest",
         ca_bundle: str | None = None,
+        ess_schema_version: int | None = None,
+        xid_schema_version: int | None = None,
     ) -> argparse.Namespace:
         target_tar = output_tar if output_tar is not None else self.root / "out.tar"
-        return argparse.Namespace(
-            binary_path=str(binary_path),
-            binary_name=binary_name,
-            image_tag=image_tag,
-            output_tar=str(target_tar),
-            ca_bundle=ca_bundle,
-        )
+        argv = [str(binary_path), binary_name, image_tag, str(target_tar)]
+        if ca_bundle is not None:
+            argv.extend(["--ca-bundle", ca_bundle])
+        if ess_schema_version is not None:
+            argv.extend(["--ess-schema-version", str(ess_schema_version)])
+        if xid_schema_version is not None:
+            argv.extend(["--xid-schema-version", str(xid_schema_version)])
+        return _build_parser().parse_args(argv)
 
     def _read_oci_tarball(
         self, output_tar: Path
@@ -390,6 +395,70 @@ class TestBuildOci(unittest.TestCase):
         parsed_args = captured["args"]
         assert isinstance(parsed_args, argparse.Namespace)
         self.assertEqual(parsed_args.ca_bundle, "/tmp/custom.pem")
+
+    def test_parser_rejects_non_positive_schema_versions(self):
+        """Test CLI parser rejects non-positive or non-numeric schema versions."""
+        parser = _build_parser()
+        for flag in ("--ess-schema-version", "--xid-schema-version"):
+            for bad_val in ("0", "-1", "abc"):
+                with self.subTest(flag=flag, value=bad_val), self.assertRaises(SystemExit):
+                    parser.parse_args(["bin", "svc", "svc:latest", "out.tar", flag, bad_val])
+
+    def test_build_schema_labels_validation_and_omission(self):
+        """Test build_schema_labels validates positive versions and omits unset labels."""
+        default_args = self._make_args("bin")
+        self.assertEqual(build_schema_labels(default_args), {})
+
+        both_args = self._make_args("bin", ess_schema_version=7, xid_schema_version=2)
+        self.assertEqual(
+            build_schema_labels(both_args),
+            {
+                "xmc.google.com/ess-schema-version": "7",
+                "xmc.google.com/xid-schema-version": "2",
+            },
+        )
+
+        for bad_val in (0, -2, False):
+            with self.subTest(bad_val=bad_val):
+                bad_ns = argparse.Namespace(
+                    binary_path="bin",
+                    binary_name="svc",
+                    image_tag="svc:latest",
+                    output_tar="out.tar",
+                    ca_bundle=None,
+                    ess_schema_version=bad_val,
+                    xid_schema_version=None,
+                )
+                with self.assertRaises(HandledError) as ctx:
+                    build_schema_labels(bad_ns)
+                self.assertIn("--ess-schema-version", ctx.exception.message)
+
+    def test_build_oci_embeds_schema_version_labels(self):
+        """Test build_oci stamps schema version labels into OCI config.json when provided."""
+        binary = self._write_elf_binary("ess_svc", _EM_X86_64)
+        ca_bundle = self._write_file("host/ca-certificates.crt", _SAMPLE_CA_PEM)
+        output_tar = self.root / "labeled.tar"
+        args = self._make_args(
+            binary,
+            output_tar=output_tar,
+            binary_name="experiment_state_server",
+            image_tag="experiment_state_server_image:latest",
+            ess_schema_version=6,
+            xid_schema_version=2,
+        )
+
+        with patch("tools.common.build_oci._DEFAULT_CA_BUNDLE_PATHS", (str(ca_bundle),)):
+            res = build_oci(args)
+
+        expected_labels = {
+            "xmc.google.com/ess-schema-version": "6",
+            "xmc.google.com/xid-schema-version": "2",
+        }
+        self.assertEqual(res["labels"], expected_labels)
+        _, config, _ = self._read_oci_tarball(output_tar)
+        container_cfg = config["config"]
+        assert isinstance(container_cfg, dict)
+        self.assertEqual(container_cfg["Labels"], expected_labels)
 
 
 if __name__ == "__main__":

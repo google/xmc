@@ -15,6 +15,7 @@
 """Local KinD development environment lifecycle orchestrator."""
 
 import concurrent.futures
+import dataclasses
 import logging
 import time
 from pathlib import Path
@@ -34,6 +35,15 @@ from tools.dev_env.spanner_manager import SpannerManager
 _LOGGER = logging.getLogger("xmc.dev_env.local_runner")
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+@dataclasses.dataclass(frozen=True)
+class ReloadPlan:
+    """Resolved actions for a single local hot-reload iteration."""
+
+    services: set[str]
+    helm_needed: bool
+    migrations_needed: bool
 
 
 class LocalRunner:
@@ -263,10 +273,11 @@ class LocalRunner:
         changed_files: list[str] | None = None,
         helm: bool = False,
         base_ref: str | None = None,
-    ) -> tuple[set[str], bool]:
-        """Resolves target services and Helm requirement from args and git status."""
+    ) -> ReloadPlan:
+        """Resolves target services, Helm upgrade, and Spanner migration needs."""
         target_services: set[str] = set()
         helm_needed = helm
+        migrations_needed = False
         raw_services = services or []
         lowercase_services = {s.strip().lower() for s in raw_services if s and s.strip()}
 
@@ -277,6 +288,7 @@ class LocalRunner:
                 if changed_files is None
                 else self.change_detector.detect_changes(files=changed_files)
             )
+            migrations_needed = migrations_needed or det.migrations_needed
             target_services.update(det.services)
             if det.helm_upgrade_needed:
                 helm_needed = True
@@ -295,6 +307,7 @@ class LocalRunner:
             )
             if changed_files is not None:
                 det = self.change_detector.detect_changes(files=changed_files)
+                migrations_needed = migrations_needed or det.migrations_needed
                 if det.helm_upgrade_needed:
                     helm_needed = True
                 target_services.update(s for s in explicit_targets if s in det.services)
@@ -302,7 +315,7 @@ class LocalRunner:
                 target_services.update(explicit_targets)
                 helm_needed = explicit_helm
 
-        return target_services, helm_needed
+        return ReloadPlan(target_services, helm_needed, migrations_needed)
 
     def _rebuild_and_load_services(self, sorted_targets: list[str]) -> None:
         """Compiles image tarballs and imports them into the KinD cluster."""
@@ -405,22 +418,31 @@ class LocalRunner:
             helm,
             base_ref,
         )
-        target_services, helm_needed = self._resolve_target_services(
+        plan = self._resolve_target_services(
             services=services,
             changed_files=changed_files,
             helm=helm,
             base_ref=base_ref,
         )
-        if not target_services and not helm_needed:
+        if not plan.services and not plan.helm_needed and not plan.migrations_needed:
             log_info("No modified microservices or Helm manifests detected. Working tree clean.")
             return False
         start_time = time.perf_counter()
-        sorted_targets = sorted(target_services)
+        sorted_targets = sorted(plan.services)
+        migrations_applied = False
+
+        if plan.migrations_needed:
+            if self.config.auto_migrate:
+                log_info("=== [Spanner] Applying updated Spanner schema migrations ===")
+                self.spanner_mgr.apply_migrations()
+                migrations_applied = True
+            else:
+                log_info("=== [Spanner] Skipping Spanner migrations (auto_migrate=False) ===")
 
         if sorted_targets:
             self._rebuild_and_load_services(sorted_targets)
 
-        if helm_needed:
+        if plan.helm_needed:
             log_info("=== [Helm] Updating Helm release on KinD cluster ===")
             self.helm_deployer.deploy()
             self.kind_mgr.apply_manifests()
@@ -431,7 +453,7 @@ class LocalRunner:
             rollout_failed = self._wait_for_restarted_rollouts(ctx, triggered)
             failed.extend(rollout_failed)
             elapsed = time.perf_counter() - start_time
-            msg_suffix = " and Helm release" if helm_needed else ""
+            msg_suffix = " and Helm release" if plan.helm_needed else ""
             if failed:
                 raise RuntimeError(
                     f"Services{msg_suffix} reloaded in {elapsed:.2f}s with {len(failed)} failure(s): "
@@ -441,9 +463,13 @@ class LocalRunner:
                 f"Services{msg_suffix} reloaded in {elapsed:.2f}s: {', '.join(sorted_targets)}"
             )
             return True
-        if helm_needed:
+        if plan.helm_needed:
             elapsed = time.perf_counter() - start_time
             log_success(f"Helm release reloaded in {elapsed:.2f}s")
+            return True
+        if migrations_applied:
+            elapsed = time.perf_counter() - start_time
+            log_success(f"Spanner schema migrations processed in {elapsed:.2f}s")
             return True
 
         return False
