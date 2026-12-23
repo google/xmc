@@ -70,6 +70,7 @@ func initValidatorClients(redisConfig redisclient.Config) (*redisclient.Consumer
 	})
 	publisher, err := redisclient.NewPublisher(redisConfig, streamName)
 	if err != nil {
+		_ = consumer.Close(context.Background())
 		return nil, nil, fmt.Errorf("create Redis publisher: %w", err)
 	}
 	return consumer, publisher, nil
