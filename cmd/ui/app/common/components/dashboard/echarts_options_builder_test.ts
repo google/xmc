@@ -26,6 +26,12 @@ describe('echarts_options_builder dispatcher', () => {
       expect((option.title as TitleComponentOption)?.text).toBe('No metric data available');
       expect((option.series as SeriesOption[])?.length).toBe(0);
     });
+
+    it('should allow overriding the empty-state message', () => {
+      const option = getEmptyChartOption('No study parameters available');
+      expect((option.title as TitleComponentOption)?.text).toBe('No study parameters available');
+      expect((option.series as SeriesOption[])?.length).toBe(0);
+    });
   });
 
   describe('buildEChartsOption type resolution and dispatching', () => {

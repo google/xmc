@@ -58,10 +58,10 @@ export function buildEChartsOption(
 /**
  * Returns a fallback empty EChartsOption configuration.
  */
-export function getEmptyChartOption(): EChartsOption {
+export function getEmptyChartOption(message = 'No metric data available'): EChartsOption {
   return {
     title: {
-      text: 'No metric data available',
+      text: message,
       left: 'center',
       top: 'middle',
       textStyle: { color: '#9aa0a6', fontSize: 13, fontWeight: 'normal' },

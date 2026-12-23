@@ -27,6 +27,17 @@ export const XMC_SERIES_PALETTE = [
 
 export const XMC_BASELINE_COLOR = '#e52592'; // Baseline: Magenta / Deep Pink
 
+/**
+ * 5-stop Viridis color ramp for continuous objective gradients (e.g., parallel coordinates).
+ */
+export const VIRIDIS_COLOR_STOPS: readonly string[] = [
+  '#440154',
+  '#3b528b',
+  '#21918c',
+  '#5ec962',
+  '#fde725',
+];
+
 export const XMC_SERIES_SYMBOLS: Array<'circle' | 'rect' | 'diamond' | 'triangle' | 'roundRect'> = [
   'circle',
   'rect',
