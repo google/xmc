@@ -166,6 +166,37 @@ describe('parallel_coordinates_options_builder', () => {
     expect(series[1].data).toEqual([[null, null]]);
   });
 
+  it('safely handles nullish trajectory value maps and null JSON fields without throwing', () => {
+    const data = {
+      axes: [
+        {
+          parameterId: 'alpha',
+          scaleType: 'LINEAR',
+          doubleRange: { minValue: 0, maxValue: 1 },
+          categoricalValues: null,
+        },
+        { parameterId: 'opt', scaleType: 'SCALE_TYPE_UNSPECIFIED', categoricalValues: ['adam'] },
+      ],
+      objective: { metricId: 'loss', goal: 'MINIMIZE', minValue: 0, maxValue: 1 },
+      trajectories: [
+        {
+          wid: '1',
+          state: 'RUNNING',
+          numericValues: null,
+          categoricalValues: undefined,
+          objectiveValue: null,
+        },
+      ],
+    } as unknown as ParallelCoordinatesData;
+
+    const opt = buildParallelCoordinatesOption(data);
+    expect(opt.visualMap).toBeUndefined();
+    const series = opt.series as Array<{ data: unknown[][] }>;
+    expect(series).toHaveLength(2);
+    expect(series[0].data).toEqual([]);
+    expect(series[1].data).toEqual([[null, null, null]]);
+  });
+
   it('returns empty chart option via getEmptyChartOption when no axes and no objective are present', () => {
     const opt = buildParallelCoordinatesOption({ axes: [], trajectories: [] });
     expect((opt.title as { text?: string }).text).toBe('No study parameters available');

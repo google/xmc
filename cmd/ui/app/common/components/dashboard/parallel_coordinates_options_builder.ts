@@ -59,7 +59,7 @@ export function buildParallelCoordinatesOption(
   }
   const domains = axes.map(extractNumericDomain);
   const parallelAxes = axes.map((axis, idx) => buildParameterAxis(axis, idx, domains[idx], theme));
-  const hasMeasured = (data.trajectories ?? []).some((t) => t.objectiveValue !== undefined);
+  const hasMeasured = (data.trajectories ?? []).some((t) => t.objectiveValue != null);
   const objBounds = obj ? padBounds(obj.minValue, obj.maxValue) : undefined;
   if (obj && objBounds) {
     parallelAxes.push(buildObjectiveAxis(obj, axes.length, objBounds, hasMeasured, theme));
@@ -114,7 +114,7 @@ function buildTitleOption(
 }
 
 function extractNumericDomain(axis: ParallelAxis): NumericDomain | undefined {
-  if (axis.categoricalValues !== undefined) return undefined;
+  if (axis.categoricalValues != null) return undefined;
   const raw = resolveRawMinMax(axis) ?? { min: 0, max: 1 };
   return {
     min: raw.min,
@@ -139,7 +139,7 @@ function buildParameterAxis(
 ): ParallelAxisOption {
   const nameTextStyle = { color: theme.axisTextColor, fontSize: 11 };
   const axisLabel = { color: theme.axisTextColor };
-  if (axis.categoricalValues !== undefined) {
+  if (axis.categoricalValues != null) {
     return {
       dim,
       name: axis.parameterId,
@@ -253,7 +253,7 @@ function buildParallelSeries(
   for (const t of trajectories) {
     const row = axes.map((ax, i) => encodeAxisValue(t, ax, domains[i]));
     if (obj) row.push(t.objectiveValue ?? null);
-    if (obj && t.objectiveValue !== undefined) measured.push(row);
+    if (obj && t.objectiveValue != null) measured.push(row);
     else unmeasured.push(row);
   }
   const series: ParallelSeriesOption[] = [
@@ -280,12 +280,18 @@ function encodeAxisValue(
   axis: ParallelAxis,
   domain: NumericDomain | undefined,
 ): ParallelValue {
-  if (axis.categoricalValues !== undefined) {
-    return Object.prototype.hasOwnProperty.call(t.categoricalValues, axis.parameterId)
+  if (axis.categoricalValues != null) {
+    return t.categoricalValues != null &&
+      Object.prototype.hasOwnProperty.call(t.categoricalValues, axis.parameterId)
       ? t.categoricalValues[axis.parameterId]
       : null;
   }
-  if (!Object.prototype.hasOwnProperty.call(t.numericValues, axis.parameterId)) return null;
+  if (
+    t.numericValues == null ||
+    !Object.prototype.hasOwnProperty.call(t.numericValues, axis.parameterId)
+  ) {
+    return null;
+  }
   const raw = t.numericValues[axis.parameterId];
   return domain?.useReverseLog ? reverseLogForward(raw, domain.min, domain.max) : raw;
 }
