@@ -22,9 +22,9 @@ import {
   RunTrajectory,
 } from 'app/service/dashboard_models';
 
-import { getEmptyChartOption } from './echarts_options_builder';
 import {
   DEFAULT_XMC_THEME_CONFIG,
+  getEmptyChartOption,
   VIRIDIS_COLOR_STOPS,
   XmcChartThemeConfig,
 } from './echarts_theme';
@@ -49,9 +49,12 @@ export function reverseLogInverse(u: number, min: number, max: number): number {
 }
 
 export function buildParallelCoordinatesOption(
-  data: ParallelCoordinatesData,
+  data?: ParallelCoordinatesData,
   theme: XmcChartThemeConfig = DEFAULT_XMC_THEME_CONFIG,
 ): EChartsOption {
+  if (!data) {
+    return getEmptyChartOption('No study parameters available');
+  }
   const axes = data.axes ?? [];
   const obj = data.objective;
   if (axes.length === 0 && !obj) {
@@ -59,12 +62,16 @@ export function buildParallelCoordinatesOption(
   }
   const domains = axes.map(extractNumericDomain);
   const parallelAxes = axes.map((axis, idx) => buildParameterAxis(axis, idx, domains[idx], theme));
-  const hasMeasured = (data.trajectories ?? []).some((t) => t.objectiveValue != null);
+  const hasMeasured = (data.trajectories ?? []).some(hasFiniteObjective);
   const objBounds = obj ? padBounds(obj.minValue, obj.maxValue) : undefined;
   if (obj && objBounds) {
     parallelAxes.push(buildObjectiveAxis(obj, axes.length, objBounds, hasMeasured, theme));
   }
   return buildParallelChartConfig(data, axes, domains, parallelAxes, objBounds, hasMeasured, theme);
+}
+
+function hasFiniteObjective(t: RunTrajectory): boolean {
+  return t.objectiveValue != null && Number.isFinite(t.objectiveValue);
 }
 
 function buildParallelChartConfig(
@@ -128,7 +135,7 @@ function resolveRawMinMax(axis: ParallelAxis): { min: number; max: number } | un
   if (axis.integerRange)
     return { min: Number(axis.integerRange.minValue), max: Number(axis.integerRange.maxValue) };
   const vals = axis.discreteValues;
-  return vals && vals.length > 0 ? { min: vals[0], max: vals[vals.length - 1] } : undefined;
+  return vals && vals.length > 0 ? { min: Math.min(...vals), max: Math.max(...vals) } : undefined;
 }
 
 function buildParameterAxis(
@@ -252,13 +259,14 @@ function buildParallelSeries(
   const unmeasured: ParallelValue[][] = [];
   for (const t of trajectories) {
     const row = axes.map((ax, i) => encodeAxisValue(t, ax, domains[i]));
-    if (obj) row.push(t.objectiveValue ?? null);
-    if (obj && t.objectiveValue != null) measured.push(row);
+    const hasObjective = hasFiniteObjective(t);
+    if (obj) row.push(hasObjective ? t.objectiveValue! : null);
+    if (!obj || hasObjective) measured.push(row);
     else unmeasured.push(row);
   }
   const series: ParallelSeriesOption[] = [
     {
-      name: 'Measured trials',
+      name: obj ? 'Measured trials' : 'Trials',
       type: 'parallel',
       lineStyle: { width: 1.5, opacity: 0.75 },
       data: measured,
@@ -293,14 +301,17 @@ function encodeAxisValue(
     return null;
   }
   const raw = t.numericValues[axis.parameterId];
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
   return domain?.useReverseLog ? reverseLogForward(raw, domain.min, domain.max) : raw;
 }
 
 function padBounds(min: number, max: number): readonly [number, number] {
   if (!Number.isFinite(min) || !Number.isFinite(max)) return [0, 1];
-  if (min !== max) return [min, max];
-  const pad = Math.abs(min) * 0.1 || 1;
-  return [min - pad, max + pad];
+  const realMin = Math.min(min, max);
+  const realMax = Math.max(min, max);
+  if (realMin !== realMax) return [realMin, realMax];
+  const pad = Math.abs(realMin) * 0.1 || 1;
+  return [realMin - pad, realMax + pad];
 }
 
 function formatGoalLabel(goal: ObjectiveGoalType): string {

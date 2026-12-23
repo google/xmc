@@ -161,9 +161,70 @@ describe('parallel_coordinates_options_builder', () => {
     const opt = buildParallelCoordinatesOption(data);
     expect((opt.title as { text?: string }).text).toBe('Study Parameters');
     expect(opt.visualMap).toBeUndefined();
+    const series = opt.series as Array<{ name: string; data: unknown[][] }>;
+    expect(series).toHaveLength(1);
+    expect(series[0].name).toBe('Trials');
+    expect(series[0].data).toEqual([[null, null]]);
+  });
+
+  it('renders solid Trials series when no objective is defined', () => {
+    const data: ParallelCoordinatesData = {
+      axes: [
+        { parameterId: 'lr', scaleType: 'LINEAR', doubleRange: { minValue: 0.01, maxValue: 0.1 } },
+      ],
+      trajectories: [
+        { wid: '1', state: 'COMPLETED', numericValues: { lr: 0.05 }, categoricalValues: {} },
+      ],
+    };
+
+    const opt = buildParallelCoordinatesOption(data);
+    expect(opt.visualMap).toBeUndefined();
+    const series = opt.series as Array<{ name: string; data: unknown[][] }>;
+    expect(series).toHaveLength(1);
+    expect(series[0].name).toBe('Trials');
+    expect(series[0].data).toEqual([[0.05]]);
+  });
+
+  it('handles unsorted discrete values, inverted bounds, and non-finite numeric values safely', () => {
+    const data: ParallelCoordinatesData = {
+      axes: [
+        { parameterId: 'batch', scaleType: 'LINEAR', discreteValues: [64, 16, 32] },
+        {
+          parameterId: 'inverted',
+          scaleType: 'LINEAR',
+          doubleRange: { minValue: 10, maxValue: 2 },
+        },
+        {
+          parameterId: 'momentum',
+          scaleType: 'REVERSE_LOG',
+          doubleRange: { minValue: 0.5, maxValue: 0.99 },
+        },
+      ],
+      objective: { metricId: 'loss', goal: 'MINIMIZE', minValue: 1, maxValue: 0 },
+      trajectories: [
+        {
+          wid: '1',
+          state: 'COMPLETED',
+          numericValues: {
+            batch: 32,
+            inverted: Number.NaN,
+            momentum: Number.POSITIVE_INFINITY,
+          },
+          categoricalValues: {},
+          objectiveValue: Number.NaN,
+        },
+      ],
+    };
+
+    const opt = buildParallelCoordinatesOption(data);
+    const axes = opt.parallelAxis as Array<Record<string, unknown>>;
+    expect(axes[0]).toMatchObject({ dim: 0, name: 'batch', min: 16, max: 64 });
+    expect(axes[1]).toMatchObject({ dim: 1, name: 'inverted', min: 2, max: 10 });
+    expect(opt.visualMap).toBeUndefined();
     const series = opt.series as Array<{ data: unknown[][] }>;
     expect(series).toHaveLength(2);
-    expect(series[1].data).toEqual([[null, null]]);
+    expect(series[0].data).toEqual([]);
+    expect(series[1].data).toEqual([[32, null, null, null]]);
   });
 
   it('safely handles nullish trajectory value maps and null JSON fields without throwing', () => {
@@ -197,9 +258,13 @@ describe('parallel_coordinates_options_builder', () => {
     expect(series[1].data).toEqual([[null, null, null]]);
   });
 
-  it('returns empty chart option via getEmptyChartOption when no axes and no objective are present', () => {
-    const opt = buildParallelCoordinatesOption({ axes: [], trajectories: [] });
-    expect((opt.title as { text?: string }).text).toBe('No study parameters available');
-    expect(opt.series).toEqual([]);
+  it('returns empty chart option via getEmptyChartOption when data is missing or empty', () => {
+    const missingOpt = buildParallelCoordinatesOption(undefined);
+    expect((missingOpt.title as { text?: string }).text).toBe('No study parameters available');
+    expect(missingOpt.series).toEqual([]);
+
+    const emptyOpt = buildParallelCoordinatesOption({ axes: [], trajectories: [] });
+    expect((emptyOpt.title as { text?: string }).text).toBe('No study parameters available');
+    expect(emptyOpt.series).toEqual([]);
   });
 });

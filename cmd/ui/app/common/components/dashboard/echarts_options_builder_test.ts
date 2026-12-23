@@ -51,6 +51,29 @@ describe('echarts_options_builder dispatcher', () => {
       },
     };
 
+    const mockParallelData: PlotData = {
+      plotId: 'p3',
+      parallelCoordinatesData: {
+        axes: [
+          {
+            parameterId: 'lr',
+            scaleType: 'LOG',
+            doubleRange: { minValue: 0.001, maxValue: 0.1 },
+          },
+        ],
+        objective: { metricId: 'accuracy', goal: 'MAXIMIZE', minValue: 0.5, maxValue: 0.95 },
+        trajectories: [
+          {
+            wid: '1',
+            state: 'COMPLETED',
+            numericValues: { lr: 0.01 },
+            categoricalValues: {},
+            objectiveValue: 0.9,
+          },
+        ],
+      },
+    };
+
     const unspecifiedSpec: PlotSpec = {
       plotId: 'p_unspec',
       type: PlotType.PLOT_TYPE_UNSPECIFIED,
@@ -109,6 +132,37 @@ describe('echarts_options_builder dispatcher', () => {
         const seriesArr = option.series as SeriesOption[];
         expect(seriesArr.length).toBe(1);
         expect(seriesArr[0].type).toBe('bar');
+      }
+    });
+
+    it('should dispatch to parallel coordinates builder for PARALLEL_COORDINATES plots', () => {
+      const parallelSpec: PlotSpec = {
+        plotId: 'p_parallel',
+        type: PlotType.PARALLEL_COORDINATES,
+        data: { metrics: ['accuracy'] },
+      };
+      const option = buildEChartsOption(parallelSpec, mockParallelData);
+      const seriesArr = option.series as SeriesOption[];
+      expect(seriesArr).toHaveLength(1);
+      expect(seriesArr[0].type).toBe('parallel');
+      expect(option.parallelAxis).toHaveLength(2);
+    });
+
+    it('should resolve parallel coordinates when spec type is unspecified and data type is enum, number, string, or nested content', () => {
+      const typesToTest: Array<PlotType | string | number> = [
+        PlotType.PARALLEL_COORDINATES,
+        5,
+        'PARALLEL_COORDINATES',
+      ];
+      for (const t of typesToTest) {
+        const option = buildEChartsOption(unspecifiedSpec, {
+          plotId: 'p3',
+          type: t,
+          content: { parallelCoordinatesData: mockParallelData.parallelCoordinatesData },
+        });
+        const seriesArr = option.series as SeriesOption[];
+        expect(seriesArr).toHaveLength(1);
+        expect(seriesArr[0].type).toBe('parallel');
       }
     });
 

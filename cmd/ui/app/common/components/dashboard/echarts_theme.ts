@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import type { EChartsOption } from 'echarts';
+
 /**
  * XMC Color Palette for Multi-Series and Baseline Curves.
  */
@@ -63,3 +65,20 @@ export const DEFAULT_XMC_THEME_CONFIG: XmcChartThemeConfig = {
   tooltipBgColor: '#202124',
   tooltipTextColor: '#ffffff',
 };
+
+/**
+ * Returns a fallback empty EChartsOption configuration.
+ */
+export function getEmptyChartOption(message = 'No metric data available'): EChartsOption {
+  return {
+    title: {
+      text: message,
+      left: 'center',
+      top: 'middle',
+      textStyle: { color: '#9aa0a6', fontSize: 13, fontWeight: 'normal' },
+    },
+    xAxis: { show: false },
+    yAxis: { show: false },
+    series: [],
+  };
+}
