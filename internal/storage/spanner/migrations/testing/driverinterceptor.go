@@ -116,6 +116,15 @@ var fixes = []interceptedStatement{
 		direction: UP,
 		action:    func(drops, adds, statement string, result *strings.Builder) {},
 	},
+	// The emulator rejects updating a proto referenced by stored generated columns
+	// (Experiments.ActiveState, Experiments.LaunchState), while real Spanner accepts it. The
+	// emulator's bundle is created from the current descriptor set, which already contains
+	// study_finalization_pending, so skip it.
+	{version: 24,
+		trigger:   "ALTER PROTO BUNDLE UPDATE (CLOUD.XMANAGER.V1.EXPERIMENTSTATUS)",
+		direction: UP,
+		action:    func(drops, adds, statement string, result *strings.Builder) {},
+	},
 	{version: 00,
 		trigger:   "ALTER PROTO BUNDLE",
 		direction: DONT_CARE,

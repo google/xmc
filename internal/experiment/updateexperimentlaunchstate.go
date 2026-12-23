@@ -134,6 +134,9 @@ func validateStudyControllerLaunchStateUpdate(xid int64, exp *essmsgpb.Experimen
 
 func applyLaunchStateMutation(ctx context.Context, tx *storage.Transaction, xid int64, currentExp, updatedExp *essmsgpb.Experiment, launchState essmsgpb.ExperimentStatus_LaunchState) (*essmsgpb.Experiment, error) {
 	updatedExp.Status.LaunchState = launchState
+	if updatedExp.GetExperimentType() == essmsgpb.Experiment_STUDY && launchState == essmsgpb.ExperimentStatus_COMPLETED {
+		updatedExp.Status.StudyFinalizationPending = true
+	}
 	updatedExp.Status.UpdateTime = timestamppb.New(time.Now())
 	updatedExp.UpdateTime = updatedExp.Status.UpdateTime
 

@@ -17,6 +17,7 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "experiment",
     srcs = [
+        "completestudyfinalization.go",
         "componentrequirements.go",
         "createexperiment.go",
         "driftdetection.go",
@@ -49,6 +50,7 @@ go_library(
 go_test(
     name = "experiment_test",
     srcs = [
+        "completestudyfinalization_test.go",
         "componentrequirements_test.go",
         "createexperiment_test.go",
         "driftdetection_test.go",
