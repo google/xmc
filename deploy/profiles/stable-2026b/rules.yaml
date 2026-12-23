@@ -3,7 +3,7 @@
 staticChecks:
   enforceDeletionProtection: true
   maxDrainTimeoutSeconds: 300
-  # stable-2026b ships EXPERIMENTAL catalog components (vizier, hpo), disabled by default;
+  # stable-2026b ships EXPERIMENTAL catalog components (vizier, hpo, mlflow), disabled by default;
   # enabling one still requires spec.acknowledgeExperimental: true.
   allowExperimental: true
 
