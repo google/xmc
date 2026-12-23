@@ -539,3 +539,92 @@ func TestLoadConfigCLISessionTTL(t *testing.T) {
 		t.Errorf("LoadConfig() with CLI_SESSION_TTL unset = %v, %v; want 12h", cfg, err)
 	}
 }
+
+func TestLoadNonProdOIDCConfig(t *testing.T) {
+	clearEnv := func(t *testing.T) {
+		t.Helper()
+		for _, k := range []string{
+			"MOCK_AUTH", "DISABLE_AUTHENTICATION", "IS_NON_PROD_AUTH", "JWT_SECRET",
+			"TOKEN_URL", "CLIENT_ID", "OIDC_CLIENT_ID", "CLIENT_SECRET", "OIDC_CLIENT_SECRET",
+			"OIDC_USERNAME", "AUTH_USERNAME", "OIDC_PASSWORD", "AUTH_PASSWORD",
+		} {
+			t.Setenv(k, "")
+		}
+	}
+
+	t.Run("disabled when IS_NON_PROD_AUTH is false without JWT_SECRET", func(t *testing.T) {
+		clearEnv(t)
+		got, err := LoadNonProdOIDCConfig()
+		if err != nil {
+			t.Fatalf("LoadNonProdOIDCConfig() error = %v", err)
+		}
+		if got.Enabled {
+			t.Errorf("Enabled = true, want false")
+		}
+	})
+
+	t.Run("loads OIDC credentials with OIDC_CLIENT_ID fallback and no JWT_SECRET", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("IS_NON_PROD_AUTH", "true")
+		t.Setenv("TOKEN_URL", " http://dex.dex.svc.cluster.local:5556/dex/token ")
+		t.Setenv("OIDC_CLIENT_ID", "xmc-client")
+		t.Setenv("CLIENT_SECRET", "xmc-secret")
+		t.Setenv("OIDC_USERNAME", "study-controller@xmc.local")
+		t.Setenv("OIDC_PASSWORD", "password123")
+
+		got, err := LoadNonProdOIDCConfig()
+		if err != nil {
+			t.Fatalf("LoadNonProdOIDCConfig() error = %v", err)
+		}
+		want := NonProdOIDCConfig{
+			Enabled:      true,
+			TokenURL:     "http://dex.dex.svc.cluster.local:5556/dex/token",
+			ClientID:     "xmc-client",
+			ClientSecret: "xmc-secret",
+			Username:     "study-controller@xmc.local",
+			Password:     "password123",
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("LoadNonProdOIDCConfig() mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("returns error when required OIDC env var is missing", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			envs map[string]string
+		}{
+			{
+				name: "missing TOKEN_URL",
+				envs: map[string]string{"CLIENT_ID": "id", "CLIENT_SECRET": "sec", "OIDC_USERNAME": "u", "OIDC_PASSWORD": "p"},
+			},
+			{
+				name: "missing CLIENT_ID",
+				envs: map[string]string{"TOKEN_URL": "http://dex/token", "CLIENT_SECRET": "sec", "OIDC_USERNAME": "u", "OIDC_PASSWORD": "p"},
+			},
+			{
+				name: "missing CLIENT_SECRET",
+				envs: map[string]string{"TOKEN_URL": "http://dex/token", "CLIENT_ID": "id", "OIDC_USERNAME": "u", "OIDC_PASSWORD": "p"},
+			},
+			{
+				name: "missing OIDC_USERNAME",
+				envs: map[string]string{"TOKEN_URL": "http://dex/token", "CLIENT_ID": "id", "CLIENT_SECRET": "sec", "OIDC_PASSWORD": "p"},
+			},
+			{
+				name: "missing OIDC_PASSWORD",
+				envs: map[string]string{"TOKEN_URL": "http://dex/token", "CLIENT_ID": "id", "CLIENT_SECRET": "sec", "OIDC_USERNAME": "u"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				clearEnv(t)
+				t.Setenv("IS_NON_PROD_AUTH", "true")
+				for k, v := range tc.envs {
+					t.Setenv(k, v)
+				}
+				if _, err := LoadNonProdOIDCConfig(); err == nil {
+					t.Fatal("LoadNonProdOIDCConfig() error = nil, want error")
+				}
+			})
+		}
+	})
+}

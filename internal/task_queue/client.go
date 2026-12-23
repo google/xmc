@@ -38,6 +38,7 @@ import (
 	"golang.org/x/sync/singleflight"
 	"google.golang.org/api/iamcredentials/v1"
 	"google.golang.org/api/option"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
@@ -140,6 +141,39 @@ func NewOidcTokenProvider(cfg OidcTokenProviderConfig) *OidcTokenProvider {
 	}
 }
 
+// TokenSourceFunc returns a function that fetches a cached OIDC token for audience with a 10-second
+// per-call timeout.
+func (p *OidcTokenProvider) TokenSourceFunc(audience string) func(context.Context) (string, error) {
+	return func(reqCtx context.Context) (string, error) {
+		reqCtx, cancel := context.WithTimeout(reqCtx, 10*time.Second)
+		defer cancel()
+		return p.GenerateToken(reqCtx, "", audience)
+	}
+}
+
+// PerRPCCredentials returns gRPC PerRPCCredentials that attach a cached OIDC Bearer token for
+// audience to each outgoing plaintext in-cluster RPC.
+func (p *OidcTokenProvider) PerRPCCredentials(audience string) credentials.PerRPCCredentials {
+	return &oidcPerRPCCredentials{tokenFn: p.TokenSourceFunc(audience)}
+}
+
+type oidcPerRPCCredentials struct {
+	tokenFn func(context.Context) (string, error)
+}
+
+func (c *oidcPerRPCCredentials) GetRequestMetadata(ctx context.Context, _ ...string) (map[string]string, error) {
+	tok, err := c.tokenFn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("obtain OIDC bearer token: %w", err)
+	}
+	if tok == "" {
+		return nil, fmt.Errorf("obtain OIDC bearer token: empty token")
+	}
+	return map[string]string{"authorization": "Bearer " + tok}, nil
+}
+
+func (c *oidcPerRPCCredentials) RequireTransportSecurity() bool { return false }
+
 // GenerateToken fetches or returns a cached signed OIDC token.
 func (p *OidcTokenProvider) GenerateToken(ctx context.Context, invokerSA, audience string) (string, error) {
 	if err := ctx.Err(); err != nil {
@@ -154,7 +188,7 @@ func (p *OidcTokenProvider) GenerateToken(ctx context.Context, invokerSA, audien
 	}
 	p.mu.RUnlock()
 
-	res, err, _ := p.sfGroup.Do("fetchToken", func() (any, error) {
+	ch := p.sfGroup.DoChan("fetchToken", func() (any, error) {
 		p.mu.RLock()
 		if p.token != "" && time.Now().Add(1*time.Minute).Before(p.expiry) {
 			token := p.token
@@ -163,7 +197,9 @@ func (p *OidcTokenProvider) GenerateToken(ctx context.Context, invokerSA, audien
 		}
 		p.mu.RUnlock()
 
-		token, ttl, err := p.fetchToken(ctx)
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		token, ttl, err := p.fetchToken(fetchCtx)
 		if err != nil {
 			return "", err
 		}
@@ -175,14 +211,20 @@ func (p *OidcTokenProvider) GenerateToken(ctx context.Context, invokerSA, audien
 
 		return token, nil
 	})
-	if err != nil {
-		return "", err
+
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return "", res.Err
+		}
+		token, ok := res.Val.(string)
+		if !ok {
+			return "", fmt.Errorf("unexpected token type from singleflight: %T", res.Val)
+		}
+		return token, nil
 	}
-	token, ok := res.(string)
-	if !ok {
-		return "", fmt.Errorf("unexpected token type from singleflight: %T", res)
-	}
-	return token, nil
 }
 
 func (p *OidcTokenProvider) buildTokenRequest(ctx context.Context) (*http.Request, error) {

@@ -103,15 +103,10 @@ func newCMSTokenCredentialsWithFactory(ctx context.Context, newIDTokenSource idT
 
 func buildNonProdTokenFunc(oauthCfg *xmcoauth.Config) TokenSourceFunc {
 	if !oauthCfg.MockAuth && oauthCfg.TokenURL != "" && oauthCfg.ClientID != "" && oauthCfg.Username != "" && oauthCfg.Password != "" {
-		provider := tq.NewOidcTokenProvider(tq.OidcTokenProviderConfig{
+		return tq.NewOidcTokenProvider(tq.OidcTokenProviderConfig{
 			TokenURL: oauthCfg.TokenURL, ClientID: oauthCfg.ClientID, ClientSecret: oauthCfg.ClientSecret,
 			Username: oauthCfg.Username, Password: oauthCfg.Password, Scope: "openid email profile",
-		})
-		return func(reqCtx context.Context) (string, error) {
-			reqCtx, cancel := context.WithTimeout(reqCtx, 10*time.Second)
-			defer cancel()
-			return provider.GenerateToken(reqCtx, "", oauthCfg.ClientID)
-		}
+		}).TokenSourceFunc(oauthCfg.ClientID)
 	}
 	if oauthCfg.JWTSecret == "" {
 		return nil

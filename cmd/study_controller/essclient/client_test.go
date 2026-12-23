@@ -18,6 +18,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 
@@ -28,6 +30,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/testing/protocmp"
 	spb "xmanager_cloud/api/protos/experiment"
+	xmcoauth "xmanager_cloud/pkg/auth/oauth2"
 )
 
 type stubTokenSource struct {
@@ -328,6 +331,123 @@ func TestClient_ListAndBatchCreateWorkUnits(t *testing.T) {
 		}
 		if _, err := client.BatchCreateWorkUnits(context.Background(), &spb.BatchCreateWorkUnitsRequest{Parent: "experiments/42"}); err == nil {
 			t.Fatal("BatchCreateWorkUnits(rpc err) error = nil, want error")
+		}
+	})
+}
+
+func TestClientAuthModes(t *testing.T) {
+	t.Run("fails closed with ErrDevAuthNotCompiledIn when MOCK_AUTH or DISABLE_AUTHENTICATION is set", func(t *testing.T) {
+		for _, envKey := range []string{"MOCK_AUTH", "DISABLE_AUTHENTICATION"} {
+			t.Run(envKey, func(t *testing.T) {
+				t.Setenv("MOCK_AUTH", "")
+				t.Setenv("DISABLE_AUTHENTICATION", "")
+				t.Setenv("IS_NON_PROD_AUTH", "")
+				t.Setenv(envKey, "true")
+
+				_, err := newWithFactory(context.Background(), "localhost:50051", "aud", idtoken.NewTokenSource)
+				if !errors.Is(err, xmcoauth.ErrDevAuthNotCompiledIn) {
+					t.Fatalf("newWithFactory() error = %v, want %v", err, xmcoauth.ErrDevAuthNotCompiledIn)
+				}
+			})
+		}
+	})
+
+	t.Run("uses Google ID token fallback in production without JWT_SECRET", func(t *testing.T) {
+		t.Setenv("MOCK_AUTH", "false")
+		t.Setenv("DISABLE_AUTHENTICATION", "false")
+		t.Setenv("IS_NON_PROD_AUTH", "false")
+		t.Setenv("JWT_SECRET", "")
+
+		fakeSrv := &fakeESSServer{resp: &spb.Experiment{Name: "experiments/1"}}
+		lis, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("net.Listen() error = %v", err)
+		}
+		grpcSrv := grpc.NewServer()
+		spb.RegisterExperimentStateServiceServer(grpcSrv, fakeSrv)
+		go func() { _ = grpcSrv.Serve(lis) }()
+		t.Cleanup(grpcSrv.Stop)
+
+		client, err := newWithFactory(context.Background(), lis.Addr().String(), "prod-aud", func(context.Context, string, ...idtoken.ClientOption) (oauth2.TokenSource, error) {
+			return stubTokenSource{tok: &oauth2.Token{AccessToken: "prod-id-token"}}, nil
+		})
+		if err != nil {
+			t.Fatalf("newWithFactory() error = %v", err)
+		}
+		t.Cleanup(func() { _ = client.Close() })
+
+		if _, err := client.GetExperiment(context.Background(), "experiments/1"); err != nil {
+			t.Fatalf("GetExperiment() error = %v", err)
+		}
+		if fakeSrv.gotAuth != "Bearer prod-id-token" {
+			t.Errorf("Authorization header = %q, want %q", fakeSrv.gotAuth, "Bearer prod-id-token")
+		}
+	})
+
+	t.Run("uses OidcTokenProvider when IS_NON_PROD_AUTH=true without JWT_SECRET", func(t *testing.T) {
+		var gotUser, gotPass, gotGrant string
+		tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			gotGrant = r.FormValue("grant_type")
+			gotUser = r.FormValue("username")
+			gotPass = r.FormValue("password")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id_token":"dex-oidc-token","expires_in":300}`))
+		}))
+		defer tokenSrv.Close()
+
+		t.Setenv("MOCK_AUTH", "false")
+		t.Setenv("DISABLE_AUTHENTICATION", "false")
+		t.Setenv("IS_NON_PROD_AUTH", "true")
+		t.Setenv("JWT_SECRET", "")
+		t.Setenv("TOKEN_URL", tokenSrv.URL)
+		t.Setenv("CLIENT_ID", "xmc-client")
+		t.Setenv("CLIENT_SECRET", "xmc-client-secret")
+		t.Setenv("OIDC_USERNAME", "study-controller@xmc.local")
+		t.Setenv("OIDC_PASSWORD", "password123")
+
+		fakeSrv := &fakeESSServer{resp: &spb.Experiment{Name: "experiments/2"}}
+		lis, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("net.Listen() error = %v", err)
+		}
+		grpcSrv := grpc.NewServer()
+		spb.RegisterExperimentStateServiceServer(grpcSrv, fakeSrv)
+		go func() { _ = grpcSrv.Serve(lis) }()
+		t.Cleanup(grpcSrv.Stop)
+
+		client, err := newWithFactory(context.Background(), lis.Addr().String(), "unused-prod-aud", func(context.Context, string, ...idtoken.ClientOption) (oauth2.TokenSource, error) {
+			t.Fatal("idtoken factory must not be called when IS_NON_PROD_AUTH=true")
+			return nil, nil
+		})
+		if err != nil {
+			t.Fatalf("newWithFactory() error = %v", err)
+		}
+		t.Cleanup(func() { _ = client.Close() })
+
+		if _, err := client.GetExperiment(context.Background(), "experiments/2"); err != nil {
+			t.Fatalf("GetExperiment() error = %v", err)
+		}
+		if fakeSrv.gotAuth != "Bearer dex-oidc-token" {
+			t.Errorf("Authorization header = %q, want %q", fakeSrv.gotAuth, "Bearer dex-oidc-token")
+		}
+		if gotGrant != "password" || gotUser != "study-controller@xmc.local" || gotPass != "password123" {
+			t.Errorf("token request = (%q, %q, %q), want (password, study-controller@xmc.local, password123)", gotGrant, gotUser, gotPass)
+		}
+	})
+
+	t.Run("fails when IS_NON_PROD_AUTH=true and required OIDC env vars are missing", func(t *testing.T) {
+		t.Setenv("MOCK_AUTH", "false")
+		t.Setenv("DISABLE_AUTHENTICATION", "false")
+		t.Setenv("IS_NON_PROD_AUTH", "true")
+		t.Setenv("TOKEN_URL", "http://dex/token")
+		t.Setenv("CLIENT_ID", "xmc-client")
+		t.Setenv("CLIENT_SECRET", "xmc-secret")
+		t.Setenv("OIDC_USERNAME", "study-controller@xmc.local")
+		t.Setenv("OIDC_PASSWORD", "")
+
+		if _, err := newWithFactory(context.Background(), "localhost:50051", "aud", idtoken.NewTokenSource); err == nil {
+			t.Fatal("newWithFactory() error = nil, want error for missing OIDC_PASSWORD")
 		}
 	})
 }
