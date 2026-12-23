@@ -141,3 +141,10 @@ mat-card {
     color: #1a73e8 !important;
   }
 }
+
+.study-scorecards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+  padding: 16px 16px 0;
+}
