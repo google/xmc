@@ -23,6 +23,18 @@ filegroup(
     visibility = ["//test/e2e:__pkg__"],
 )
 
+filegroup(
+    name = "fixture_files",
+    srcs = [
+        "Dockerfile",
+        "requirements.txt",
+        "server_env.py",
+        "supported_algorithms.py",
+        "vizier_server.py",
+    ],
+    visibility = ["//pkg/study/vizier:__pkg__"],
+)
+
 py_library(
     name = "server_env",
     srcs = ["server_env.py"],

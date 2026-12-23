@@ -102,15 +102,22 @@ func (f *fakeExperimentReader) BatchCreateWorkUnits(ctx context.Context, req *sp
 }
 
 type fakeStudyEngine struct {
-	calls        int
-	xid          int64
-	cfg          *spb.StudyConfig
-	err          error
-	onCreate     func()
-	suggestCalls []suggestCall
-	suggestions  []study.TrialSuggestion
-	suggestErr   error
-	suggestFn    func(context.Context, string, int32, string) ([]study.TrialSuggestion, error)
+	calls             int
+	xid               int64
+	cfg               *spb.StudyConfig
+	err               error
+	onCreate          func()
+	suggestCalls      []suggestCall
+	suggestions       []study.TrialSuggestion
+	suggestErr        error
+	suggestFn         func(context.Context, string, int32, string) ([]study.TrialSuggestion, error)
+	listTerminalCalls []string
+	terminalTrialIDs  map[string]bool
+	listTerminalErr   error
+	completeCalls     []study.CompleteTrialParams
+	completeErr       error
+	completeFn        func(context.Context, study.CompleteTrialParams) error
+	rpcOrder          []string
 }
 
 type suggestCall struct {
@@ -133,6 +140,7 @@ func (f *fakeStudyEngine) CreateStudy(_ context.Context, xid int64, cfg *spb.Stu
 }
 
 func (f *fakeStudyEngine) SuggestTrials(ctx context.Context, studyName string, count int32, clientID string) ([]study.TrialSuggestion, error) {
+	f.rpcOrder = append(f.rpcOrder, "suggest")
 	f.suggestCalls = append(f.suggestCalls, suggestCall{studyName: studyName, count: count, clientID: clientID})
 	if f.suggestFn != nil {
 		return f.suggestFn(ctx, studyName, count, clientID)
@@ -141,6 +149,31 @@ func (f *fakeStudyEngine) SuggestTrials(ctx context.Context, studyName string, c
 		return nil, f.suggestErr
 	}
 	return f.suggestions, nil
+}
+
+func (f *fakeStudyEngine) ListTerminalTrialIDs(_ context.Context, studyName string) (map[string]bool, error) {
+	f.rpcOrder = append(f.rpcOrder, "list")
+	f.listTerminalCalls = append(f.listTerminalCalls, studyName)
+	if f.listTerminalErr != nil {
+		return nil, f.listTerminalErr
+	}
+	if f.terminalTrialIDs == nil {
+		return nil, nil
+	}
+	cloned := make(map[string]bool, len(f.terminalTrialIDs))
+	for k, v := range f.terminalTrialIDs {
+		cloned[k] = v
+	}
+	return cloned, nil
+}
+
+func (f *fakeStudyEngine) CompleteTrial(ctx context.Context, params study.CompleteTrialParams) error {
+	f.rpcOrder = append(f.rpcOrder, "complete:"+params.TrialID)
+	f.completeCalls = append(f.completeCalls, params)
+	if f.completeFn != nil {
+		return f.completeFn(ctx, params)
+	}
+	return f.completeErr
 }
 
 func TestNewESSReconciler_RejectsNilDependencies(t *testing.T) {
@@ -809,23 +842,124 @@ func TestESSReconciler_TrialDispatch(t *testing.T) {
 		}
 	})
 
-	t.Run("ListWorkUnits and SuggestTrials errors are retryable", func(t *testing.T) {
+	t.Run("ListWorkUnits, ListTerminalTrialIDs, CompleteTrial, and SuggestTrials errors are retryable", func(t *testing.T) {
 		t.Parallel()
+		terminalWUs := makeWorkUnitsWithStates(spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_FAILED)
 		for _, tc := range []struct {
-			name       string
-			listErr    error
-			suggestErr error
+			name            string
+			workUnits       []*spb.WorkUnit
+			listErr         error
+			listTerminalErr error
+			completeFn      func(context.Context, study.CompleteTrialParams) error
+			suggestErr      error
+			wantCompletes   int
 		}{
 			{name: "ListWorkUnits error", listErr: status.Error(codes.Unavailable, "ess down")},
+			{name: "ListTerminalTrialIDs error", workUnits: terminalWUs, listTerminalErr: status.Error(codes.Unavailable, "vizier list down")},
+			{
+				name:          "CompleteTrial partial error still completes remaining terminal trials",
+				workUnits:     terminalWUs,
+				wantCompletes: 2,
+				completeFn: func(_ context.Context, p study.CompleteTrialParams) error {
+					if p.TrialID == "existing-1" {
+						return status.Error(codes.DeadlineExceeded, "vizier complete timeout")
+					}
+					return nil
+				},
+			},
 			{name: "SuggestTrials error", suggestErr: status.Error(codes.DeadlineExceeded, "vizier timeout")},
 		} {
-			reader := &fakeExperimentReader{exp: makeActiveStudy(2, 10), listErr: tc.listErr}
-			engine := &fakeStudyEngine{suggestErr: tc.suggestErr}
+			reader := &fakeExperimentReader{exp: makeActiveStudy(2, 10), workUnits: tc.workUnits, listErr: tc.listErr}
+			engine := &fakeStudyEngine{
+				listTerminalErr: tc.listTerminalErr,
+				completeFn:      tc.completeFn,
+				suggestErr:      tc.suggestErr,
+			}
 			reconcile, _ := NewESSReconciler(reader, engine, redisclient.NewFakeClient())
 			delay, err := reconcile(context.Background(), 42)
 			if err == nil || delay != defaultReconcileTickDelay || errors.Is(err, study.ErrInvalidStudyConfig) {
 				t.Fatalf("%s: reconcile() = (%v, %v), want retryable non-ErrInvalidStudyConfig", tc.name, delay, err)
 			}
+			if len(engine.completeCalls) != tc.wantCompletes {
+				t.Fatalf("%s: completeCalls = %d, want %d", tc.name, len(engine.completeCalls), tc.wantCompletes)
+			}
+			if (tc.listTerminalErr != nil || tc.completeFn != nil) && len(engine.suggestCalls) != 0 {
+				t.Fatalf("%s: suggestCalls = %d, want 0 when terminal reporting fails", tc.name, len(engine.suggestCalls))
+			}
+		}
+	})
+
+	t.Run("reports newly terminal trials before SuggestTrials and skips non-terminal or already-reported WUs", func(t *testing.T) {
+		t.Parallel()
+		const studyName = "owners/xmc/studies/study-42"
+		wuWithState := func(trialID string, st spb.WorkUnitStatus_WorkUnitState) *spb.WorkUnit {
+			return &spb.WorkUnit{
+				TrialId:                  trialID,
+				CurrentWorkUnitExecution: &spb.WorkUnitExecution{Status: &spb.WorkUnitStatus{State: st}},
+			}
+		}
+		reader := &fakeExperimentReader{
+			exp: makeActiveStudy(6, 20),
+			workUnits: []*spb.WorkUnit{
+				nil,
+				wuWithState("", spb.WorkUnitStatus_COMPLETED),
+				wuWithState("t-unspec", spb.WorkUnitStatus_WORK_UNIT_STATE_UNSPECIFIED),
+				wuWithState("t-sched", spb.WorkUnitStatus_SCHEDULING),
+				wuWithState("t-run", spb.WorkUnitStatus_RUNNING),
+				wuWithState("t-stopping", spb.WorkUnitStatus_STOPPING),
+				wuWithState("t-already", spb.WorkUnitStatus_COMPLETED),
+				wuWithState("t-comp", spb.WorkUnitStatus_COMPLETED),
+				wuWithState("t-comp", spb.WorkUnitStatus_COMPLETED),
+				wuWithState("t-fail", spb.WorkUnitStatus_FAILED),
+				wuWithState("t-stop", spb.WorkUnitStatus_STOPPED),
+			},
+		}
+		engine := &fakeStudyEngine{
+			terminalTrialIDs: map[string]bool{"t-already": true},
+		}
+		reconcile, err := NewESSReconciler(reader, engine, redisclient.NewFakeClient())
+		if err != nil {
+			t.Fatalf("NewESSReconciler() = %v", err)
+		}
+		if delay, err := reconcile(context.Background(), 42); err != nil || delay != defaultReconcileTickDelay {
+			t.Fatalf("reconcile() = (%v, %v), want (%v, nil)", delay, err, defaultReconcileTickDelay)
+		}
+		wantCompletes := []study.CompleteTrialParams{
+			{StudyName: studyName, TrialID: "t-comp", MetricID: "accuracy"},
+			{StudyName: studyName, TrialID: "t-fail", Infeasible: true, InfeasibleReason: "work unit failed"},
+			{StudyName: studyName, TrialID: "t-stop", Infeasible: true, InfeasibleReason: "work unit stopped"},
+		}
+		if diff := cmp.Diff(wantCompletes, engine.completeCalls); diff != "" {
+			t.Fatalf("completeCalls mismatch (-want +got):\n%s", diff)
+		}
+		wantOrder := []string{"list", "complete:t-comp", "complete:t-fail", "complete:t-stop", "suggest"}
+		if diff := cmp.Diff(wantOrder, engine.rpcOrder); diff != "" {
+			t.Fatalf("rpcOrder mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("reports terminal trials even when budget is exhausted and handles empty metrics slice", func(t *testing.T) {
+		t.Parallel()
+		exp := makeActiveStudy(2, 2)
+		exp.GetStudyConfig().Metrics = nil
+		reader := &fakeExperimentReader{
+			exp:       exp,
+			workUnits: makeWorkUnitsWithStates(spb.WorkUnitStatus_COMPLETED, spb.WorkUnitStatus_FAILED),
+		}
+		engine := &fakeStudyEngine{}
+		reconcile, err := NewESSReconciler(reader, engine, redisclient.NewFakeClient())
+		if err != nil {
+			t.Fatalf("NewESSReconciler() = %v", err)
+		}
+		if _, err := reconcile(context.Background(), 42); err != nil {
+			t.Fatalf("reconcile() = %v", err)
+		}
+		wantOrder := []string{"list", "complete:existing-1", "complete:existing-2"}
+		if diff := cmp.Diff(wantOrder, engine.rpcOrder); diff != "" {
+			t.Fatalf("rpcOrder at budget cap mismatch (-want +got):\n%s", diff)
+		}
+		if engine.completeCalls[0].MetricID != "" {
+			t.Fatalf("MetricID with empty cfg.Metrics = %q, want empty", engine.completeCalls[0].MetricID)
 		}
 	})
 }

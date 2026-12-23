@@ -14,7 +14,7 @@
 
 // Package vizier resolves the live vizier Component CR endpoint, manages the Vizier gRPC client,
 // converts XMC StudyConfig messages into OSS Vizier StudySpec protos (ToStudySpec), and implements
-// idempotent study registration via Engine.
+// study registration, trial suggestion, and terminal-trial reporting via Engine.
 package vizier
 
 import (

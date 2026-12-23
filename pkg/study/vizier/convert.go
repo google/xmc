@@ -195,6 +195,21 @@ func extractTrialID(idx int, t *vizierpb.Trial, seen map[string]struct{}) (strin
 	if t == nil {
 		return "", fmt.Errorf("trial[%d] must not be nil", idx)
 	}
+	id, ok := parseTrialID(t)
+	if !ok {
+		return "", fmt.Errorf("trial[%d] missing valid trial id", idx)
+	}
+	if _, dup := seen[id]; dup {
+		return "", fmt.Errorf("trial[%d] duplicate trial id %q", idx, id)
+	}
+	seen[id] = struct{}{}
+	return id, nil
+}
+
+func parseTrialID(t *vizierpb.Trial) (string, bool) {
+	if t == nil {
+		return "", false
+	}
 	id := t.GetId()
 	if id == "" {
 		const marker = "/trials/"
@@ -204,13 +219,9 @@ func extractTrialID(idx int, t *vizierpb.Trial, seen map[string]struct{}) (strin
 		}
 	}
 	if id == "" || strings.Contains(id, "/") {
-		return "", fmt.Errorf("trial[%d] missing valid trial id", idx)
+		return "", false
 	}
-	if _, dup := seen[id]; dup {
-		return "", fmt.Errorf("trial[%d] duplicate trial id %q", idx, id)
-	}
-	seen[id] = struct{}{}
-	return id, nil
+	return id, true
 }
 
 func convertTrialParameters(trialIdx int, params []*vizierpb.Trial_Parameter) (*structpb.Struct, error) {
