@@ -56,7 +56,7 @@ spec:
       containers:
       - name: study-controller
         image: {{ include "hpo.image" . | quote }}
-        imagePullPolicy: {{ $deploy.imagePullPolicy | default "Always" }}
+        imagePullPolicy: {{ $deploy.imagePullPolicy | default "Always" | quote }}
         securityContext:
           allowPrivilegeEscalation: false
           privileged: false
