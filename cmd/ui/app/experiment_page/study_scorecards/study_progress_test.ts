@@ -79,6 +79,9 @@ describe('study_progress', () => {
         other: 0n,
       };
       expect(decodeChildStateCounts({ activeState: 'ACTIVE' })).toEqual(zero);
+      expect(
+        decodeChildStateCounts({ activeState: 'ACTIVE', childStateCounts: null as unknown as [] }),
+      ).toEqual(zero);
       expect(decodeChildStateCounts({ launchState: 'LAUNCHING' })).toEqual(zero);
       expect(decodeChildStateCounts({ childStateCounts: [] })).toEqual(zero);
     });

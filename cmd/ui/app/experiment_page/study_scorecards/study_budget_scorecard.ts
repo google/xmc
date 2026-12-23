@@ -18,28 +18,17 @@ import { MatProgressBarModule } from '@angular/material/progress-bar';
 
 import { Experiment } from 'app/protos/experiment_state_server';
 
-import { deriveStudyProgress, StudyLifecycleTone } from './study_progress';
+import { deriveStudyProgress, StudyLifecycleState } from './study_progress';
 
-const LIFECYCLE_TONE_CLASSES: Readonly<Record<StudyLifecycleTone, string>> = {
+const LIFECYCLE_TONE_CLASSES: Readonly<Record<StudyLifecycleState['tone'], string>> = {
   active: 'lifecycle-chip lifecycle-active',
-  pending: 'lifecycle-chip lifecycle-pending',
   completed: 'lifecycle-chip lifecycle-completed',
   error: 'lifecycle-chip lifecycle-error',
   neutral: 'lifecycle-chip lifecycle-neutral',
 };
-
-const CORE_BUCKET_KEYS = ['completed', 'active', 'failed', 'stopped'] as const;
-const BUCKET_LABELS: Readonly<Record<(typeof CORE_BUCKET_KEYS)[number] | 'other', string>> = {
-  completed: 'Completed',
-  active: 'Active',
-  failed: 'Failed',
-  stopped: 'Stopped',
-  other: 'Other',
-};
-
-function formatBigIntOrUnknown(value: bigint | null): string {
-  return value === null ? 'Unknown' : value.toLocaleString();
-}
+const CORE_KEYS = ['completed', 'active', 'failed', 'stopped'] as const;
+const formatCount = (value: bigint | null): string =>
+  value === null ? 'Unknown' : value.toLocaleString();
 
 /** Displays trial budget progress, study lifecycle phase, and neutral work-unit state buckets. */
 @Component({
@@ -59,20 +48,19 @@ export class StudyBudgetScorecard {
 
   protected readonly budgetSummaryText = computed(() => {
     const { counts, budget } = this.progress();
-    if (counts === null && budget === null) return 'Unknown';
-    return `${formatBigIntOrUnknown(counts?.total ?? null)} / ${formatBigIntOrUnknown(budget)}`;
+    return counts === null && budget === null
+      ? 'Unknown'
+      : `${formatCount(counts?.total ?? null)} / ${formatCount(budget)}`;
   });
 
   protected readonly bucketRows = computed(() => {
     const counts = this.progress().counts;
     const keys =
-      counts === null || counts.other > 0n
-        ? ([...CORE_BUCKET_KEYS, 'other'] as const)
-        : CORE_BUCKET_KEYS;
+      counts === null || counts.other > 0n ? ([...CORE_KEYS, 'other'] as const) : CORE_KEYS;
     return keys.map((key) => ({
       key,
-      label: BUCKET_LABELS[key],
-      value: formatBigIntOrUnknown(counts ? counts[key] : null),
+      label: key[0].toUpperCase() + key.slice(1),
+      value: formatCount(counts ? counts[key] : null),
     }));
   });
 }

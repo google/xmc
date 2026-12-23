@@ -25,6 +25,7 @@ import {
   RawChart,
   RawChartData,
   RawDashboard,
+  RawParallelCoordinatesData,
   RawPlotData,
   RawPlotSpec,
   RawSeriesData,
@@ -34,6 +35,12 @@ import {
   SeriesPoint,
   SummaryBoxValue,
 } from './dashboard_models';
+import {
+  buildStudyChartName,
+  normalizeParallelCoordinatesData,
+} from './parallel_coordinates_normalizer';
+
+export { buildStudyChartName, normalizeParallelCoordinatesData };
 
 export function normalizeDashboard(d?: RawDashboard): Dashboard {
   if (!d) return { title: 'Dashboard' };
@@ -118,6 +125,7 @@ export function normalizePlotData(pd?: RawPlotData): PlotData | undefined {
     summaryData: normalizeSummaryBoxValue(extractRawSummary(pd)),
     scatterSeries: normalizeSeriesData(extractRawScatter(pd)),
     barData: normalizeRawBarData(extractRawBar(pd)),
+    parallelCoordinatesData: normalizeParallelCoordinatesData(extractRawParallelCoordinates(pd)),
     seriesList,
   });
   return result;
@@ -217,6 +225,15 @@ function extractRawScatter(pd: RawPlotData): RawSeriesData | undefined {
 
 function extractRawBar(pd: RawPlotData): RawBarData | undefined {
   return pd.barData ?? pd.bar_data ?? pd.content?.barData ?? pd.content?.bar_data;
+}
+
+function extractRawParallelCoordinates(pd: RawPlotData): RawParallelCoordinatesData | undefined {
+  return (
+    pd.parallelCoordinatesData ??
+    pd.parallel_coordinates_data ??
+    pd.content?.parallelCoordinatesData ??
+    pd.content?.parallel_coordinates_data
+  );
 }
 
 function normalizeRawBarData(rawBar?: RawBarData): BarData | undefined {

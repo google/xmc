@@ -179,6 +179,24 @@ describe('dashboard_normalizer', () => {
       expect(pd?.barData?.buckets?.[0].categoryOrBin).toBe('us-central1');
       expect(pd?.barData?.buckets?.[0].valueOrCount).toBe(45);
     });
+
+    it('should normalize PARALLEL_COORDINATES plot data', () => {
+      const pd = normalizePlotData({
+        plot_id: 'study',
+        type: PlotType.PARALLEL_COORDINATES,
+        content: {
+          parallel_coordinates_data: {
+            axes: [{ parameter_id: 'lr', double_range: { min_value: 0.001, max_value: 0.1 } }],
+            objective: { metric_id: 'acc', goal: 'MAXIMIZE', min_value: 0.5, max_value: 0.9 },
+            trajectories: [{ wid: '1', state: 'COMPLETED', objective_value: 0.8 }],
+          },
+        },
+      });
+
+      expect(pd?.type).toBe(PlotType.PARALLEL_COORDINATES);
+      expect(pd?.parallelCoordinatesData?.axes[0].parameterId).toBe('lr');
+      expect(pd?.parallelCoordinatesData?.trajectories[0].objectiveValue).toBe(0.8);
+    });
   });
 
   describe('normalizeChartData', () => {

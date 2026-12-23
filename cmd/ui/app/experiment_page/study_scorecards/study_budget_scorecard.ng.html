@@ -13,38 +13,37 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
-<mat-card class="scorecard-card">
+<mat-card appearance="outlined">
   <mat-card-content class="scorecard-content">
-    <div class="scorecard-header">
-      <h3 class="scorecard-title">Trial Budget &amp; Pruning</h3>
+    @let percent = progress().progressPercent;
+    <div class="row-between">
+      <mat-card-title class="scorecard-title">Trial Budget &amp; Pruning</mat-card-title>
       <span data-testid="study-lifecycle-chip" [class]="lifecycleChipClass()">{{
         progress().lifecycle.label
       }}</span>
     </div>
-    <div class="budget-metric-row">
+    <div class="row-between">
       <span class="budget-value" data-testid="study-budget-value">{{ budgetSummaryText() }}</span>
-      @if (progress().progressPercent !== null) {
-        <span class="budget-percent" data-testid="study-budget-percent"
-          >{{ progress().progressPercent }}%</span
-        >
+      @if (percent !== null) {
+        <span class="muted-text" data-testid="study-budget-percent">{{ percent }}%</span>
       }
     </div>
-    @if (progress().progressPercent !== null) {
+    @if (percent !== null) {
       <mat-progress-bar
         mode="determinate"
         aria-label="Study trial budget progress"
-        [value]="progress().progressPercent!"
+        [value]="percent"
       />
     }
     <dl class="buckets-grid">
       @for (row of bucketRows(); track row.key) {
-        <div class="bucket-item" [attr.data-testid]="'study-bucket-' + row.key">
-          <dt class="bucket-label">{{ row.label }}</dt>
+        <div [attr.data-testid]="'study-bucket-' + row.key">
+          <dt class="muted-text">{{ row.label }}</dt>
           <dd class="bucket-value">{{ row.value }}</dd>
         </div>
       }
     </dl>
-    <p class="attribution-note" data-testid="study-attribution-note">
+    <p class="muted-text" data-testid="study-attribution-note">
       Early-stop attribution is unavailable; stopped counts reflect all stopped work units.
     </p>
   </mat-card-content>
