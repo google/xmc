@@ -42,24 +42,17 @@ const (
 	vizierFixturePort = "7077/tcp"
 )
 
-var vizierFixtureFiles = []string{
-	"Dockerfile",
-	"requirements.txt",
-	"server_env.py",
-	"supported_algorithms.py",
-	"vizier_server.py",
-}
+var vizierFixtureFiles = []string{"Dockerfile", "requirements.txt", "server_env.py", "supported_algorithms.py", "vizier_server.py"}
 
 func locateVizierFixtureDir(t *testing.T) string {
 	t.Helper()
 	if srcDir := os.Getenv("TEST_SRCDIR"); srcDir != "" {
 		for _, ws := range []string{os.Getenv("TEST_WORKSPACE"), "_main", "xmanager_cloud"} {
-			if ws == "" {
-				continue
-			}
 			candidate := filepath.Join(srcDir, ws, "test", "e2e", "testdata", "vizier")
-			if _, err := os.Stat(filepath.Join(candidate, "Dockerfile")); err == nil {
-				return candidate
+			if ws != "" {
+				if _, err := os.Stat(filepath.Join(candidate, "Dockerfile")); err == nil {
+					return candidate
+				}
 			}
 		}
 	}
@@ -72,8 +65,7 @@ func locateVizierFixtureDir(t *testing.T) string {
 
 func stageVizierBuildContext(t *testing.T) string {
 	t.Helper()
-	srcDir := locateVizierFixtureDir(t)
-	buildDir := t.TempDir()
+	srcDir, buildDir := locateVizierFixtureDir(t), t.TempDir()
 	for _, name := range vizierFixtureFiles {
 		raw, err := os.ReadFile(filepath.Join(srcDir, name))
 		if err != nil {
@@ -92,41 +84,28 @@ func stageVizierBuildContext(t *testing.T) string {
 
 func startVizierContainer(t *testing.T) string {
 	t.Helper()
-	buildDir := stageVizierBuildContext(t)
 	startCtx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	c, err := testcontainers.GenericContainer(startCtx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
 			FromDockerfile: testcontainers.FromDockerfile{
-				Context:    buildDir,
-				Dockerfile: "Dockerfile",
-				Repo:       "xmc-vizier-test",
-				Tag:        "0.1.24",
-				KeepImage:  true,
+				Context: stageVizierBuildContext(t), Dockerfile: "Dockerfile", Repo: "xmc-vizier-test", Tag: "0.1.24", KeepImage: true,
 			},
 			ExposedPorts: []string{vizierFixturePort},
-			WaitingFor: wait.ForAll(
-				wait.ForLog("Vizier fixture listening on"),
-				wait.ForListeningPort(vizierFixturePort),
-			).WithDeadline(2 * time.Minute),
+			WaitingFor:   wait.ForAll(wait.ForLog("Vizier fixture listening on"), wait.ForListeningPort(vizierFixturePort)).WithDeadline(2 * time.Minute),
 		},
 		Started: true,
 	})
 	if c != nil {
-		t.Cleanup(func() {
-			_ = testcontainers.TerminateContainer(c)
-		})
+		t.Cleanup(func() { _ = testcontainers.TerminateContainer(c) })
 	}
 	if err != nil {
 		t.Fatalf("start OSS Vizier 0.1.24 container: %v", err)
 	}
-	host, err := c.Host(startCtx)
-	if err != nil {
-		t.Fatalf("resolve OSS Vizier host: %v", err)
-	}
-	port, err := c.MappedPort(startCtx, vizierFixturePort)
-	if err != nil {
-		t.Fatalf("resolve OSS Vizier port: %v", err)
+	host, hostErr := c.Host(startCtx)
+	port, portErr := c.MappedPort(startCtx, vizierFixturePort)
+	if hostErr != nil || portErr != nil {
+		t.Fatalf("resolve OSS Vizier endpoint: hostErr=%v portErr=%v", hostErr, portErr)
 	}
 	return net.JoinHostPort(host, port.Port())
 }
@@ -208,21 +187,13 @@ func TestOSSVizier0124Integration(t *testing.T) {
 		}
 
 		// 2. Infeasible completion with reason and no FinalMeasurement.
-		infeasibleParams := study.CompleteTrialParams{
-			StudyName:        studyName,
-			TrialID:          t1,
-			Infeasible:       true,
-			InfeasibleReason: "work unit failed",
-		}
+		infeasibleParams := study.CompleteTrialParams{StudyName: studyName, TrialID: t1, Infeasible: true, InfeasibleReason: "work unit failed"}
 		if err := engine.CompleteTrial(ctx, infeasibleParams); err != nil {
 			t.Fatalf("CompleteTrial(infeasible %s) error = %v", t1, err)
 		}
 		gotT1, err := engine.client.GetTrial(ctx, &vizierpb.GetTrialRequest{Name: studyName + "/trials/" + t1})
-		if err != nil {
-			t.Fatalf("GetTrial(%s) error = %v", t1, err)
-		}
-		if gotT1.GetState() != vizierpb.Trial_INFEASIBLE || gotT1.GetInfeasibleReason() != "work unit failed" {
-			t.Fatalf("trial %s = (state=%s, reason=%q), want (INFEASIBLE, %q)", t1, gotT1.GetState(), gotT1.GetInfeasibleReason(), "work unit failed")
+		if err != nil || gotT1.GetState() != vizierpb.Trial_INFEASIBLE || gotT1.GetInfeasibleReason() != "work unit failed" {
+			t.Fatalf("GetTrial(%s) = (state=%s, reason=%q, err=%v), want (INFEASIBLE, %q, nil)", t1, gotT1.GetState(), gotT1.GetInfeasibleReason(), err, "work unit failed")
 		}
 
 		// 3. ListTerminalTrialIDs returns SUCCEEDED and INFEASIBLE trials while omitting ACTIVE t2.
@@ -236,9 +207,7 @@ func TestOSSVizier0124Integration(t *testing.T) {
 
 		// 4. Duplicate CompleteTrial triggers real server FAILED_PRECONDITION and succeeds idempotently via GetTrial.
 		_, rawDupErr := engine.client.CompleteTrial(ctx, &vizierpb.CompleteTrialRequest{
-			Name:             studyName + "/trials/" + t1,
-			TrialInfeasible:  true,
-			InfeasibleReason: "work unit failed",
+			Name: studyName + "/trials/" + t1, TrialInfeasible: true, InfeasibleReason: "work unit failed",
 		})
 		if status.Code(rawDupErr) != codes.FailedPrecondition {
 			t.Fatalf("raw duplicate CompleteTrial() code = %s (%v), want FailedPrecondition", status.Code(rawDupErr), rawDupErr)
@@ -251,9 +220,7 @@ func TestOSSVizier0124Integration(t *testing.T) {
 		}
 
 		// 5. Real google-vizier==0.1.24 rejects feasible CompleteTrial when final_measurement is omitted.
-		if _, err := engine.client.CompleteTrial(ctx, &vizierpb.CompleteTrialRequest{
-			Name: studyName + "/trials/" + t2,
-		}); err == nil {
+		if _, err := engine.client.CompleteTrial(ctx, &vizierpb.CompleteTrialRequest{Name: studyName + "/trials/" + t2}); err == nil {
 			t.Fatalf("raw CompleteTrial(%s without FinalMeasurement) = nil, want server rejection", t2)
 		}
 		if err := engine.CompleteTrial(ctx, study.CompleteTrialParams{StudyName: studyName, TrialID: t2, MetricID: "accuracy"}); err != nil {
@@ -267,18 +234,10 @@ func TestOSSVizier0124Integration(t *testing.T) {
 
 		// 2x2 finite grid (cardinality = 4) with max_trial_budget = 10 and max_parallel_trials = 3.
 		gridCfg := prototest.Modify(experimenttest.StudyConfig(), func(c *spb.StudyConfig) {
-			c.Algorithm = "GRID_SEARCH"
-			c.MaxTrialBudget = 10
-			c.MaxParallelTrials = 3
+			c.Algorithm, c.MaxTrialBudget, c.MaxParallelTrials = "GRID_SEARCH", 10, 3
 			c.Parameters = []*spb.ParameterSpec{
-				{
-					ParameterId:        "optimizer",
-					ParameterValueSpec: &spb.ParameterSpec_CategoricalValueSpec{CategoricalValueSpec: &spb.CategoricalValueSpec{Values: []string{"adam", "sgd"}}},
-				},
-				{
-					ParameterId:        "dropout",
-					ParameterValueSpec: &spb.ParameterSpec_DiscreteValueSpec{DiscreteValueSpec: &spb.DiscreteValueSpec{Values: []float64{0.1, 0.5}}},
-				},
+				{ParameterId: "optimizer", ParameterValueSpec: &spb.ParameterSpec_CategoricalValueSpec{CategoricalValueSpec: &spb.CategoricalValueSpec{Values: []string{"adam", "sgd"}}}},
+				{ParameterId: "dropout", ParameterValueSpec: &spb.ParameterSpec_DiscreteValueSpec{DiscreteValueSpec: &spb.DiscreteValueSpec{Values: []float64{0.1, 0.5}}}},
 			}
 		})
 		const gridCardinality = 4
@@ -289,34 +248,22 @@ func TestOSSVizier0124Integration(t *testing.T) {
 			t.Fatalf("CreateStudy(201) error = %v", err)
 		}
 		seenPoints := make(map[string]bool, gridCardinality)
-		dispatched := 0
-		for dispatched < gridCardinality {
+		for dispatched := 0; dispatched < gridCardinality; {
 			batchSize := min(int(gridCfg.GetMaxParallelTrials()), gridCardinality-dispatched)
-			clientID := fmt.Sprintf("study-201-trial-%d", dispatched)
-			batch, suggestErr := engine.SuggestTrials(ctx, boundedStudy, int32(batchSize), clientID)
+			batch, suggestErr := engine.SuggestTrials(ctx, boundedStudy, int32(batchSize), fmt.Sprintf("study-201-trial-%d", dispatched))
 			if suggestErr != nil || len(batch) != batchSize {
 				t.Fatalf("SuggestTrials(count=%d) = (%d, %v), want %d", batchSize, len(batch), suggestErr, batchSize)
 			}
 			for _, s := range batch {
 				fields := s.Parameters.GetFields()
-				key := fmt.Sprintf("%s|%.1f", fields["optimizer"].GetStringValue(), fields["dropout"].GetNumberValue())
-				seenPoints[key] = true
-				if err := engine.CompleteTrial(ctx, study.CompleteTrialParams{
-					StudyName: boundedStudy,
-					TrialID:   s.TrialID,
-					MetricID:  "accuracy",
-				}); err != nil {
+				seenPoints[fmt.Sprintf("%s|%.1f", fields["optimizer"].GetStringValue(), fields["dropout"].GetNumberValue())] = true
+				if err := engine.CompleteTrial(ctx, study.CompleteTrialParams{StudyName: boundedStudy, TrialID: s.TrialID, MetricID: "accuracy"}); err != nil {
 					t.Fatalf("CompleteTrial(%s) error = %v", s.TrialID, err)
 				}
 			}
 			dispatched += len(batch)
 		}
-		wantPoints := map[string]bool{
-			"adam|0.1": true,
-			"adam|0.5": true,
-			"sgd|0.1":  true,
-			"sgd|0.5":  true,
-		}
+		wantPoints := map[string]bool{"adam|0.1": true, "adam|0.5": true, "sgd|0.1": true, "sgd|0.5": true}
 		if diff := cmp.Diff(wantPoints, seenPoints); diff != "" {
 			t.Fatalf("bounded GRID_SEARCH points mismatch (-want +got):\n%s", diff)
 		}

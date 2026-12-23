@@ -526,11 +526,7 @@ func TestEngine_ListTerminalTrialIDs(t *testing.T) {
 			want    map[string]bool
 			wantErr bool
 		}{
-			{
-				name:  "empty trial list",
-				pages: map[string]*vizierpb.ListTrialsResponse{"": {}},
-				want:  map[string]bool{},
-			},
+			{name: "empty trial list", pages: map[string]*vizierpb.ListTrialsResponse{"": {}}, want: map[string]bool{}},
 			{
 				name: "mixed active, succeeded, infeasible, and paginated results",
 				pages: map[string]*vizierpb.ListTrialsResponse{
@@ -555,11 +551,8 @@ func TestEngine_ListTerminalTrialIDs(t *testing.T) {
 				want: map[string]bool{"t-succ": true, "t-infeas": true},
 			},
 			{
-				name: "repeating next_page_token fails",
-				pages: map[string]*vizierpb.ListTrialsResponse{
-					"":    {NextPageToken: "dup"},
-					"dup": {NextPageToken: "dup"},
-				},
+				name:    "repeating next_page_token fails",
+				pages:   map[string]*vizierpb.ListTrialsResponse{"": {NextPageToken: "dup"}, "dup": {NextPageToken: "dup"}},
 				wantErr: true,
 			},
 		}
@@ -595,11 +588,9 @@ func TestEngine_ListTerminalTrialIDs(t *testing.T) {
 	t.Run("RPC errors remain retryable", func(t *testing.T) {
 		t.Parallel()
 		for _, code := range []codes.Code{codes.Unavailable, codes.DeadlineExceeded, codes.Unknown} {
-			srv := &fakeVizierServer{
-				listFn: func(context.Context, *vizierpb.ListTrialsRequest) (*vizierpb.ListTrialsResponse, error) {
-					return nil, status.Error(code, "transient failure")
-				},
-			}
+			srv := &fakeVizierServer{listFn: func(context.Context, *vizierpb.ListTrialsRequest) (*vizierpb.ListTrialsResponse, error) {
+				return nil, status.Error(code, "transient failure")
+			}}
 			_, err := newBufconnEngine(t, srv).ListTerminalTrialIDs(context.Background(), studyName)
 			if err == nil || errors.Is(err, study.ErrInvalidStudyConfig) || status.Code(err) != code {
 				t.Fatalf("ListTerminalTrialIDs(code=%s) = %v, want retryable code %s", code, err, code)
@@ -625,7 +616,7 @@ func TestEngine_CompleteTrial(t *testing.T) {
 
 		srv := &fakeVizierServer{}
 		engine := newBufconnEngine(t, srv)
-		invalidCases := []struct {
+		for _, tc := range []struct {
 			name   string
 			params study.CompleteTrialParams
 		}{
@@ -633,8 +624,7 @@ func TestEngine_CompleteTrial(t *testing.T) {
 			{name: "empty trial id", params: study.CompleteTrialParams{StudyName: studyName, MetricID: "accuracy"}},
 			{name: "slash in trial id", params: study.CompleteTrialParams{StudyName: studyName, TrialID: "1/2", MetricID: "accuracy"}},
 			{name: "empty metric id for feasible completion", params: study.CompleteTrialParams{StudyName: studyName, TrialID: "1"}},
-		}
-		for _, tc := range invalidCases {
+		} {
 			if err := engine.CompleteTrial(context.Background(), tc.params); err == nil || errors.Is(err, study.ErrInvalidStudyConfig) {
 				t.Fatalf("%s: CompleteTrial() = %v, want validation error without ErrInvalidStudyConfig", tc.name, err)
 			}
@@ -646,7 +636,7 @@ func TestEngine_CompleteTrial(t *testing.T) {
 
 	t.Run("feasible synthetic zero FinalMeasurement and infeasible reason", func(t *testing.T) {
 		t.Parallel()
-		tests := []struct {
+		for _, tc := range []struct {
 			name    string
 			params  study.CompleteTrialParams
 			wantReq *vizierpb.CompleteTrialRequest
@@ -655,30 +645,16 @@ func TestEngine_CompleteTrial(t *testing.T) {
 				name:   "feasible completion attaches M1 synthetic zero FinalMeasurement",
 				params: study.CompleteTrialParams{StudyName: studyName, TrialID: "1", MetricID: "accuracy"},
 				wantReq: &vizierpb.CompleteTrialRequest{
-					Name: studyName + "/trials/1",
-					FinalMeasurement: &vizierpb.Measurement{
-						StepCount: 1,
-						Metrics:   []*vizierpb.Measurement_Metric{{MetricId: "accuracy", Value: 0.0}},
-					},
+					Name:             studyName + "/trials/1",
+					FinalMeasurement: &vizierpb.Measurement{StepCount: 1, Metrics: []*vizierpb.Measurement_Metric{{MetricId: "accuracy", Value: 0.0}}},
 				},
 			},
 			{
-				name: "infeasible completion sets TrialInfeasible and InfeasibleReason without FinalMeasurement",
-				params: study.CompleteTrialParams{
-					StudyName:        studyName,
-					TrialID:          "2",
-					Infeasible:       true,
-					InfeasibleReason: "work unit failed",
-				},
-				wantReq: &vizierpb.CompleteTrialRequest{
-					Name:             studyName + "/trials/2",
-					TrialInfeasible:  true,
-					InfeasibleReason: "work unit failed",
-				},
+				name:    "infeasible completion sets TrialInfeasible and InfeasibleReason without FinalMeasurement",
+				params:  study.CompleteTrialParams{StudyName: studyName, TrialID: "2", Infeasible: true, InfeasibleReason: "work unit failed"},
+				wantReq: &vizierpb.CompleteTrialRequest{Name: studyName + "/trials/2", TrialInfeasible: true, InfeasibleReason: "work unit failed"},
 			},
-		}
-
-		for _, tc := range tests {
+		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				srv := &fakeVizierServer{}
@@ -697,50 +673,22 @@ func TestEngine_CompleteTrial(t *testing.T) {
 
 	t.Run("FailedPrecondition verifies terminal state via GetTrial", func(t *testing.T) {
 		t.Parallel()
-		tests := []struct {
+		feasible := study.CompleteTrialParams{StudyName: studyName, TrialID: "1", MetricID: "accuracy"}
+		infeasible := study.CompleteTrialParams{StudyName: studyName, TrialID: "2", Infeasible: true, InfeasibleReason: "work unit stopped"}
+		for _, tc := range []struct {
 			name       string
 			params     study.CompleteTrialParams
 			trialState vizierpb.Trial_State
 			getErr     error
 			wantErr    bool
 		}{
-			{
-				name:       "already SUCCEEDED feasible trial returns nil",
-				params:     study.CompleteTrialParams{StudyName: studyName, TrialID: "1", MetricID: "accuracy"},
-				trialState: vizierpb.Trial_SUCCEEDED,
-			},
-			{
-				name:       "already INFEASIBLE trial returns nil",
-				params:     study.CompleteTrialParams{StudyName: studyName, TrialID: "2", Infeasible: true, InfeasibleReason: "work unit stopped"},
-				trialState: vizierpb.Trial_INFEASIBLE,
-			},
-			{
-				name:       "ImmutableStudyError with ACTIVE trial propagates FailedPrecondition",
-				params:     study.CompleteTrialParams{StudyName: studyName, TrialID: "1", MetricID: "accuracy"},
-				trialState: vizierpb.Trial_ACTIVE,
-				wantErr:    true,
-			},
-			{
-				name:       "mismatched terminal state INFEASIBLE on feasible request propagates error",
-				params:     study.CompleteTrialParams{StudyName: studyName, TrialID: "1", MetricID: "accuracy"},
-				trialState: vizierpb.Trial_INFEASIBLE,
-				wantErr:    true,
-			},
-			{
-				name:       "mismatched terminal state SUCCEEDED on infeasible request propagates error",
-				params:     study.CompleteTrialParams{StudyName: studyName, TrialID: "2", Infeasible: true},
-				trialState: vizierpb.Trial_SUCCEEDED,
-				wantErr:    true,
-			},
-			{
-				name:    "GetTrial RPC error propagates FailedPrecondition",
-				params:  study.CompleteTrialParams{StudyName: studyName, TrialID: "1", MetricID: "accuracy"},
-				getErr:  status.Error(codes.Unavailable, "vizier restarting"),
-				wantErr: true,
-			},
-		}
-
-		for _, tc := range tests {
+			{name: "already SUCCEEDED feasible trial returns nil", params: feasible, trialState: vizierpb.Trial_SUCCEEDED},
+			{name: "already INFEASIBLE trial returns nil", params: infeasible, trialState: vizierpb.Trial_INFEASIBLE},
+			{name: "ImmutableStudyError with ACTIVE trial propagates FailedPrecondition", params: feasible, trialState: vizierpb.Trial_ACTIVE, wantErr: true},
+			{name: "mismatched terminal state INFEASIBLE on feasible request propagates error", params: feasible, trialState: vizierpb.Trial_INFEASIBLE, wantErr: true},
+			{name: "mismatched terminal state SUCCEEDED on infeasible request propagates error", params: infeasible, trialState: vizierpb.Trial_SUCCEEDED, wantErr: true},
+			{name: "GetTrial RPC error propagates FailedPrecondition", params: feasible, getErr: status.Error(codes.Unavailable, "vizier restarting"), wantErr: true},
+		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				wantName := studyName + "/trials/" + tc.params.TrialID
@@ -773,11 +721,9 @@ func TestEngine_CompleteTrial(t *testing.T) {
 		t.Parallel()
 		params := study.CompleteTrialParams{StudyName: studyName, TrialID: "1", MetricID: "accuracy"}
 		for _, code := range []codes.Code{codes.Unavailable, codes.DeadlineExceeded, codes.Unknown} {
-			srv := &fakeVizierServer{
-				completeFn: func(context.Context, *vizierpb.CompleteTrialRequest) (*vizierpb.Trial, error) {
-					return nil, status.Error(code, "transient error")
-				},
-			}
+			srv := &fakeVizierServer{completeFn: func(context.Context, *vizierpb.CompleteTrialRequest) (*vizierpb.Trial, error) {
+				return nil, status.Error(code, "transient error")
+			}}
 			err := newBufconnEngine(t, srv).CompleteTrial(context.Background(), params)
 			if err == nil || errors.Is(err, study.ErrInvalidStudyConfig) || status.Code(err) != code {
 				t.Fatalf("CompleteTrial(code=%s) = %v, want retryable code %s", code, err, code)
