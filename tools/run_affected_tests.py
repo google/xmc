@@ -454,6 +454,17 @@ def raise_for_test_failure(outcome: BazelTestOutcome, report: Mapping[str, Any])
     )
 
 
+def available_cpu_count() -> int:
+    """Returns usable logical CPUs, preferring Linux process CPU affinity when available."""
+    sched_getaffinity = getattr(os, "sched_getaffinity", None)
+    if sched_getaffinity is not None:
+        try:
+            return len(sched_getaffinity(0))
+        except OSError:
+            pass
+    return os.cpu_count() or 0
+
+
 def has_bazel_jobs_flag(bazel_flags: Sequence[str]) -> bool:
     """Returns True if bazel_flags already specifies a Bazel job concurrency flag."""
     for flag in bazel_flags:
@@ -473,7 +484,7 @@ def resolve_extra_bazel_flags(args: argparse.Namespace) -> list[str]:
         flags.append(f"--repository_cache={args.repository_cache}")
     if (
         not args.ci
-        and (os.cpu_count() or 0) <= LOW_CPU_THRESHOLD
+        and available_cpu_count() <= LOW_CPU_THRESHOLD
         and not has_bazel_jobs_flag(args.bazel_flags)
     ):
         flags.append(LOW_CPU_DEFAULT_JOBS_FLAG)

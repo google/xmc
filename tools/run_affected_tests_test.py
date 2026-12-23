@@ -397,7 +397,7 @@ class RaiseForTestFailureTest(unittest.TestCase):
 @mock.patch.object(rat, "resolve_scope", return_value=RDEPS_SCOPE)
 class RunAffectedTestsTest(unittest.TestCase):
     def setUp(self) -> None:
-        cpu_patch = mock.patch.object(rat.os, "cpu_count", return_value=8)
+        cpu_patch = mock.patch.object(rat, "available_cpu_count", return_value=8)
         self.mock_cpu_count = cpu_patch.start()
         self.addCleanup(cpu_patch.stop)
 
@@ -510,6 +510,25 @@ class RunAffectedTestsTest(unittest.TestCase):
 
 
 class ResolveExtraBazelFlagsTest(unittest.TestCase):
+    def test_available_cpu_count_prefers_sched_getaffinity_and_falls_back(self):
+        with (
+            mock.patch.object(rat.os, "sched_getaffinity", return_value={0, 1}, create=True),
+            mock.patch.object(rat.os, "cpu_count", return_value=16),
+        ):
+            self.assertEqual(rat.available_cpu_count(), 2)
+        with (
+            mock.patch.object(
+                rat.os, "sched_getaffinity", side_effect=OSError("unsupported"), create=True
+            ),
+            mock.patch.object(rat.os, "cpu_count", return_value=4),
+        ):
+            self.assertEqual(rat.available_cpu_count(), 4)
+        with (
+            mock.patch.object(rat.os, "sched_getaffinity", None, create=True),
+            mock.patch.object(rat.os, "cpu_count", return_value=None),
+        ):
+            self.assertEqual(rat.available_cpu_count(), 0)
+
     def test_has_bazel_jobs_flag(self):
         for flags in (
             ["--jobs=4"],
@@ -528,10 +547,10 @@ class ResolveExtraBazelFlagsTest(unittest.TestCase):
                 self.assertFalse(rat.has_bazel_jobs_flag(flags))
 
     def test_caps_local_runs_on_low_cpu_or_unknown_cpu_hosts(self):
-        for cpus in (1, 2, None):
+        for cpus in (0, 1, 2):
             with (
                 self.subTest(cpus=cpus),
-                mock.patch.object(rat.os, "cpu_count", return_value=cpus),
+                mock.patch.object(rat, "available_cpu_count", return_value=cpus),
             ):
                 flags = rat.resolve_extra_bazel_flags(
                     parse("--repository-cache=/cache", "--bazel-flag=--nocache_test_results")
@@ -542,9 +561,9 @@ class ResolveExtraBazelFlagsTest(unittest.TestCase):
                 )
 
     def test_omits_jobs_cap_on_higher_cpu_hosts_or_ci_or_explicit_jobs(self):
-        with mock.patch.object(rat.os, "cpu_count", return_value=4):
+        with mock.patch.object(rat, "available_cpu_count", return_value=4):
             self.assertEqual(rat.resolve_extra_bazel_flags(parse()), [])
-        with mock.patch.object(rat.os, "cpu_count", return_value=2):
+        with mock.patch.object(rat, "available_cpu_count", return_value=2):
             self.assertEqual(rat.resolve_extra_bazel_flags(parse("--ci")), [])
             self.assertEqual(
                 rat.resolve_extra_bazel_flags(parse("--bazel-flag=--jobs=1")),
