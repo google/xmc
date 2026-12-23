@@ -127,9 +127,11 @@ function toInt64(value?: number | string | null): string {
 }
 
 function toEnum<T extends string>(raw: unknown, byTag: readonly T[], fallback: T): T {
-  return typeof raw === 'number'
-    ? (byTag[raw] ?? fallback)
-    : typeof raw === 'string'
-      ? (raw as T)
-      : fallback;
+  if (typeof raw === 'number') {
+    return byTag[raw] ?? fallback;
+  }
+  if (typeof raw === 'string') {
+    return byTag.includes(raw as T) ? (raw as T) : fallback;
+  }
+  return fallback;
 }

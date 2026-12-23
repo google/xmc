@@ -104,4 +104,16 @@ describe('parallel_coordinates_normalizer', () => {
     expect(normalized?.trajectories[0].objectiveValue).toBe(0);
     expect(normalized?.trajectories[1].objectiveValue).toBeUndefined();
   });
+
+  it('falls back on unrecognized string or numeric enum values', () => {
+    const normalized = normalizeParallelCoordinatesData({
+      axes: [{ parameterId: 'lr', scaleType: 'UNKNOWN_SCALE' }],
+      objective: { metricId: 'loss', goal: 'UNKNOWN_GOAL' },
+      trajectories: [{ wid: '1', state: 'UNKNOWN_STATE' }],
+    });
+
+    expect(normalized?.axes[0].scaleType).toBe('SCALE_TYPE_UNSPECIFIED');
+    expect(normalized?.objective?.goal).toBe('GOAL_TYPE_UNSPECIFIED');
+    expect(normalized?.trajectories[0].state).toBe('WORK_UNIT_STATE_UNSPECIFIED');
+  });
 });

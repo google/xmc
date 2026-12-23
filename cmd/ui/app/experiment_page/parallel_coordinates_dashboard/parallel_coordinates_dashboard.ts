@@ -231,6 +231,9 @@ export class ParallelCoordinatesDashboard implements OnDestroy {
   }
 
   private ensureAndRenderChart(canvasEl: HTMLDivElement, data: ParallelCoordinatesData): void {
+    if (this.chartInstance && this.chartInstance.getDom() !== canvasEl) {
+      this.cleanupChart();
+    }
     if (!this.chartInstance) {
       this.chartInstance = echarts.init(canvasEl);
       if (typeof ResizeObserver !== 'undefined') {
