@@ -14,7 +14,13 @@
 
 import { expect, type Page, test } from '@playwright/test';
 
-import { setupMockRoutes, setupScreenshotEnvironment, waitForScreenshotFonts } from '../test_utils';
+import { MOCK_QUEUE_JOBS_RESPONSE } from '../mock_platform_fixtures';
+import {
+  mockMethodRoute,
+  setupMockRoutes,
+  setupScreenshotEnvironment,
+  waitForScreenshotFonts,
+} from '../test_utils';
 
 const DASHBOARD_SELECTOR = 'xmc-resource-dashboard';
 const QUEUE_CARD_SELECTOR = 'xmc-rod-queue-card';
@@ -30,6 +36,12 @@ const FULL_WIDTH_TOGGLE_SELECTOR = '.full-width-toggle-btn';
 const FULL_WIDTH_SPLIT_SELECTOR = '.rod-split-container.full-width';
 const RESIZE_DIVIDER_SELECTOR = 'xmc-rod-resize-divider';
 const AVAILABILITY_CONTENT_SELECTOR = '[data-testid="availability-content"]';
+const JOBS_TABLE_SELECTOR = '[data-testid="jobs-table"]';
+const JOBS_SORT_AUTHOR_SELECTOR = '[data-testid="jobs-table"] th[mat-sort-header="author"]';
+const JOBS_PAGINATOR_SELECTOR = '[data-testid="jobs-paginator"]';
+const JOBS_EMPTY_STATE_SELECTOR = '.jobs-empty-state';
+const JOB_ROW_SELECTOR = '[data-testid="job-row"]';
+const QUEUE_JOBS_ENDPOINT_REGEX = /\/clusterqueues\/[^/]+\/jobs(?:\?.*)?$/;
 
 async function selectPrimaryResourceType(page: Page, resourceType: string) {
   await page.locator(RESOURCE_TYPE_SELECT_SELECTOR).first().click();
@@ -300,5 +312,68 @@ test.describe('Resource Availability Tab - Screenshot Tests', () => {
 
     const dashboard = page.locator(DASHBOARD_SELECTOR);
     await expect(dashboard).toHaveScreenshot('resource-dashboard-availability.png');
+  });
+});
+
+test.describe('Queue Jobs Table Controls - Screenshot Tests', () => {
+  test('should support sorting, pagination, and filtering including empty state on Queue Jobs table', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 2400, height: 1200 });
+    await setupMockRoutes(page);
+
+    const jobRequests = await mockMethodRoute(page, {
+      method: 'GET',
+      urlPattern: QUEUE_JOBS_ENDPOINT_REGEX,
+      payload: (request) => {
+        const filterParam = request.searchParams['filter'] ?? '';
+        const isEmptyFilter = filterParam.includes('nonexistent@google.com');
+        return isEmptyFilter
+          ? { jobs: [], totalQueueSize: 0, userAllocations: [] }
+          : { ...MOCK_QUEUE_JOBS_RESPONSE, totalQueueSize: 25, nextPageToken: 'jobs_page_2' };
+      },
+    });
+
+    await openResourceDashboard(page);
+    const dashboard = page.locator(DASHBOARD_SELECTOR);
+    await expect(dashboard.locator(JOBS_TABLE_SELECTOR)).toBeVisible();
+
+    // 1. Sort by Author
+    const sortPromise = page.waitForResponse(
+      (resp) => QUEUE_JOBS_ENDPOINT_REGEX.test(resp.url()) && resp.url().includes('orderBy='),
+    );
+    await dashboard.locator(JOBS_SORT_AUTHOR_SELECTOR).click();
+    await sortPromise;
+    expect(jobRequests.at(-1)?.searchParams['orderBy']).toContain('author');
+
+    // 2. Paginate to next page
+    const paginator = dashboard.locator(JOBS_PAGINATOR_SELECTOR);
+    await expect(paginator).toBeVisible();
+    const nextPageBtn = paginator.getByRole('button', { name: 'Next page' });
+    await expect(nextPageBtn).toBeEnabled();
+    const pagePromise = page.waitForResponse(
+      (resp) =>
+        QUEUE_JOBS_ENDPOINT_REGEX.test(resp.url()) && resp.url().includes('pageToken=jobs_page_2'),
+    );
+    await nextPageBtn.click();
+    await pagePromise;
+    expect(jobRequests.at(-1)?.searchParams['pageToken']).toBe('jobs_page_2');
+
+    // 3. Filter by Author with no matching jobs -> .jobs-empty-state
+    const authorInput = dashboard.getByLabel('Author', { exact: true });
+    await authorInput.fill('nonexistent@google.com');
+    const emptyFilterPromise = page.waitForResponse(
+      (resp) => QUEUE_JOBS_ENDPOINT_REGEX.test(resp.url()) && resp.url().includes('filter='),
+    );
+    await authorInput.press('Enter');
+    await emptyFilterPromise;
+    await expect(dashboard.locator(JOBS_EMPTY_STATE_SELECTOR)).toBeVisible();
+
+    // 4. Clear filters restores rows
+    const clearPromise = page.waitForResponse((resp) => QUEUE_JOBS_ENDPOINT_REGEX.test(resp.url()));
+    await dashboard.getByRole('button', { name: 'Clear filters' }).click();
+    await clearPromise;
+    await expect(dashboard.locator(JOBS_EMPTY_STATE_SELECTOR)).toBeHidden();
+    await expect(dashboard.locator(JOB_ROW_SELECTOR).first()).toBeVisible();
   });
 });

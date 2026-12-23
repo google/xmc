@@ -14,7 +14,12 @@
 
 import { expect, test } from '@playwright/test';
 
-import { setupMockRoutes, setupScreenshotEnvironment, waitForScreenshotFonts } from '../test_utils';
+import {
+  mockMethodRoute,
+  setupMockRoutes,
+  setupScreenshotEnvironment,
+  waitForScreenshotFonts,
+} from '../test_utils';
 
 const WORK_UNIT_PAGE_SELECTOR = 'xmc-work-unit-page';
 const WORK_UNIT_HEADER_SELECTOR = 'xmc-work-unit-header';
@@ -24,6 +29,9 @@ const ARTIFACTS_PIPELINE_SELECTOR = 'xmc-artifacts-list .pipeline-container';
 const ARTIFACT_CARD_SELECTOR = 'xmc-artifacts-list xmc-artifact-card';
 const STATUS_MESSAGES_LIST_SELECTOR = 'xmc-status-messages-list';
 const STATUS_TIMELINE_ITEM_SELECTOR = 'xmc-status-messages-list .timeline-item';
+const DIALOG_SELECTOR = 'mat-dialog-container';
+const STOP_ENDPOINT_REGEX = /\/experiments\/10293841\/workUnits\/1:stop(?:\?.*)?$/;
+const RESTART_ENDPOINT_REGEX = /\/experiments\/10293841\/workUnits\/1:restart(?:\?.*)?$/;
 
 test.describe('WorkUnit Details Page - Screenshot Tests', () => {
   test.beforeEach(async ({ page }) => {
@@ -114,5 +122,67 @@ test.describe('WorkUnit Details Page - Screenshot Tests', () => {
     await waitForScreenshotFonts(page);
 
     await expect(wuPage).toHaveScreenshot('work-unit-details-status-history-tab.png');
+  });
+
+  test('should send POST :stop when Stop is confirmed and nothing when cancelled', async ({
+    page,
+  }) => {
+    const stopRequests = await mockMethodRoute(page, {
+      method: 'POST',
+      urlPattern: STOP_ENDPOINT_REGEX,
+      payload: { name: 'operations/stop-wu-1' },
+    });
+
+    const header = page.locator(WORK_UNIT_HEADER_SELECTOR);
+    await header.getByRole('button', { name: 'Stop' }).click();
+
+    const dialog = page.locator(DIALOG_SELECTOR);
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toBeHidden();
+    expect(stopRequests).toHaveLength(0);
+
+    const stopResponsePromise = page.waitForResponse(
+      (resp) => STOP_ENDPOINT_REGEX.test(resp.url()) && resp.request().method() === 'POST',
+    );
+    await header.getByRole('button', { name: 'Stop' }).click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Confirm' }).click();
+    await stopResponsePromise;
+
+    expect(stopRequests).toHaveLength(1);
+    expect(stopRequests[0].method).toBe('POST');
+    expect(stopRequests[0].url).toMatch(STOP_ENDPOINT_REGEX);
+  });
+
+  test('should send POST :restart when Restart is confirmed and nothing when cancelled', async ({
+    page,
+  }) => {
+    const restartRequests = await mockMethodRoute(page, {
+      method: 'POST',
+      urlPattern: RESTART_ENDPOINT_REGEX,
+      payload: { name: 'operations/restart-wu-1' },
+    });
+
+    const header = page.locator(WORK_UNIT_HEADER_SELECTOR);
+    await header.getByRole('button', { name: 'Restart' }).click();
+
+    const dialog = page.locator(DIALOG_SELECTOR);
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toBeHidden();
+    expect(restartRequests).toHaveLength(0);
+
+    const restartResponsePromise = page.waitForResponse(
+      (resp) => RESTART_ENDPOINT_REGEX.test(resp.url()) && resp.request().method() === 'POST',
+    );
+    await header.getByRole('button', { name: 'Restart' }).click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Confirm' }).click();
+    await restartResponsePromise;
+
+    expect(restartRequests).toHaveLength(1);
+    expect(restartRequests[0].method).toBe('POST');
+    expect(restartRequests[0].url).toMatch(RESTART_ENDPOINT_REGEX);
   });
 });

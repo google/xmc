@@ -69,6 +69,74 @@ const BASE_SCREENSHOT_STYLES = `
   }
 `;
 
+export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+
+export interface CapturedRequest<T = unknown> {
+  method: string;
+  url: string;
+  searchParams: Record<string, string>;
+  body: T | null;
+}
+
+export interface MockRouteOptions<TRequest = unknown, TResponse = unknown> {
+  method: HttpMethod;
+  urlPattern: RegExp;
+  payload?: TResponse | ((request: CapturedRequest<TRequest>) => TResponse);
+  status?: number;
+}
+
+/**
+ * Registers a LIFO method-aware JSON route mock and captures matching outbound requests.
+ * Non-matching HTTP methods and document navigations fall back to earlier route handlers.
+ */
+export async function mockMethodRoute<TRequest = unknown, TResponse = unknown>(
+  page: Page,
+  options: MockRouteOptions<TRequest, TResponse>,
+): Promise<CapturedRequest<TRequest>[]> {
+  const captured: CapturedRequest<TRequest>[] = [];
+  await page.route(options.urlPattern, async (route: Route) => {
+    const request = route.request();
+    if (request.resourceType() === 'document' || request.method() !== options.method) {
+      await route.fallback();
+      return;
+    }
+
+    const parsedUrl = new URL(request.url());
+    const searchParams = Object.fromEntries(parsedUrl.searchParams);
+
+    let body: TRequest | null = null;
+    const rawBody = request.postData();
+    if (rawBody) {
+      try {
+        body = JSON.parse(rawBody) as TRequest;
+      } catch {
+        body = null;
+      }
+    }
+
+    const capturedRequest: CapturedRequest<TRequest> = {
+      method: request.method(),
+      url: request.url(),
+      searchParams,
+      body,
+    };
+    captured.push(capturedRequest);
+
+    const responsePayload =
+      typeof options.payload === 'function'
+        ? (options.payload as (req: CapturedRequest<TRequest>) => TResponse)(capturedRequest)
+        : options.payload;
+
+    await route.fulfill({
+      status: options.status ?? 200,
+      contentType: 'application/json',
+      body: JSON.stringify(responsePayload ?? {}),
+    });
+  });
+
+  return captured;
+}
+
 function createJsonRouteHandler(payload: unknown) {
   return async (route: Route) => {
     if (route.request().resourceType() === 'document') {
