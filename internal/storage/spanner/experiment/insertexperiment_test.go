@@ -241,3 +241,75 @@ func TestInsertExperiment_StudyConfigRoundTripAndImmutable(t *testing.T) {
 		}
 	}
 }
+
+func TestStudyFinalizationPending_RoundTripAndUpdateStatus(t *testing.T) {
+	ctx := context.Background()
+	_, essClient := emulator.Setup(ctx, t)
+	storageClient, _ := spanner.NewStorage(essClient)
+
+	// experiments/400 is a legacy row written without StudyFinalizationPending (NULL -> false).
+	now := time.Now()
+	legacyMut := gcspanner.Insert("Experiments",
+		[]string{"Xid", "Title", "Creator", "Priority", "Urls", "Tags", "Notes", "Resources", "Status", "CreateTime", "UpdateTime"},
+		[]any{int64(400), "legacy", "test@example.com", int64(1), []*essmsgpb.Url{}, []string{}, "", []*essmsgpb.ResourceSet{}, &essmsgpb.ExperimentStatus{}, now, now})
+	if _, err := essClient.Apply(ctx, []*gcspanner.Mutation{legacyMut}); err != nil {
+		t.Fatalf("Apply(legacy experiment) failed: %v", err)
+	}
+	studyXID := int64(401)
+	study := spanner.BlankExperimentProto(studyXID)
+	study.ExperimentType = essmsgpb.Experiment_STUDY
+	study.TypeConfig = &essmsgpb.Experiment_StudyConfig{StudyConfig: experimenttest.StudyConfig()}
+	study.CreateTime, study.UpdateTime = timestamppb.New(now), timestamppb.New(now)
+	study.Status.StudyFinalizationPending = true
+	if err := storageClient.RunInTransaction(ctx, func(ctx context.Context, tx *storage.Transaction) error {
+		return tx.Experiments.InsertExperiment(ctx, study)
+	}); err != nil {
+		t.Fatalf("InsertExperiment(%d) failed: %v", studyXID, err)
+	}
+
+	legacy, err := storageClient.FetchExperiment(ctx, 400)
+	if err != nil {
+		t.Fatalf("FetchExperiment(400) failed: %v", err)
+	}
+	if legacy.GetStatus().GetStudyFinalizationPending() {
+		t.Errorf("FetchExperiment(400).StudyFinalizationPending = true, want false")
+	}
+
+	got, err := storageClient.FetchExperiment(ctx, studyXID)
+	if err != nil {
+		t.Fatalf("FetchExperiment(%d) failed: %v", studyXID, err)
+	}
+	if !got.GetStatus().GetStudyFinalizationPending() {
+		t.Errorf("FetchExperiment(%d).StudyFinalizationPending = false, want true", studyXID)
+	}
+
+	pendingList, _, err := storageClient.ListExperiments(ctx, 10, "", "study_finalization_pending = true", "xid", 0)
+	if err != nil {
+		t.Fatalf("ListExperiments(study_finalization_pending = true) failed: %v", err)
+	}
+	if len(pendingList) != 1 || pendingList[0].GetName() != study.GetName() {
+		t.Errorf("ListExperiments(true) = %v, want [%s]", pendingList, study.GetName())
+	}
+
+	nonPendingList, _, err := storageClient.ListExperiments(ctx, 10, "", "study_finalization_pending = false", "xid", 0)
+	if err != nil {
+		t.Fatalf("ListExperiments(study_finalization_pending = false) failed: %v", err)
+	}
+	if len(nonPendingList) != 1 || nonPendingList[0].GetName() != "experiments/400" {
+		t.Errorf("ListExperiments(false) = %v, want [experiments/400]", nonPendingList)
+	}
+
+	got.Status.StudyFinalizationPending = false
+	if err := storageClient.RunInTransaction(ctx, func(ctx context.Context, tx *storage.Transaction) error {
+		return tx.Experiments.UpdateExperimentStatus(ctx, got)
+	}); err != nil {
+		t.Fatalf("UpdateExperimentStatus() failed: %v", err)
+	}
+	cleared, err := storageClient.FetchExperiment(ctx, studyXID)
+	if err != nil {
+		t.Fatalf("FetchExperiment(%d) after clear failed: %v", studyXID, err)
+	}
+	if cleared.GetStatus().GetStudyFinalizationPending() {
+		t.Errorf("StudyFinalizationPending after UpdateExperimentStatus(false) = true, want false")
+	}
+}

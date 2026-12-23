@@ -30,6 +30,7 @@ func ExperimentRowToProto(row *spanner.Row) (*pb.Experiment, error) {
 	var xid int64
 	var experimentType pb.Experiment_ExperimentType
 	nullExperimentType := spanner.NullProtoEnum{ProtoEnumVal: &experimentType}
+	var nullPending spanner.NullBool
 	err := readColumns(row,
 		colDest{"Xid", &xid},
 		colDest{"Title", &experiment.Title},
@@ -41,6 +42,7 @@ func ExperimentRowToProto(row *spanner.Row) (*pb.Experiment, error) {
 		colDest{"Tags", &experiment.Tags},
 		colDest{"Resources", &experiment.Resources},
 		colDest{"Status", &experiment.Status},
+		colDest{"StudyFinalizationPending", &nullPending},
 	)
 	if err != nil {
 		return nil, err
@@ -48,6 +50,12 @@ func ExperimentRowToProto(row *spanner.Row) (*pb.Experiment, error) {
 	experiment.Name = validator.ConstructExperimentName(xid)
 	if nullExperimentType.Valid {
 		experiment.ExperimentType = experimentType
+	}
+	if nullPending.Valid {
+		if experiment.Status == nil {
+			experiment.Status = &pb.ExperimentStatus{}
+		}
+		experiment.Status.StudyFinalizationPending = nullPending.Bool
 	}
 	studyConfig, err := studyConfigFromRow(row)
 	if err != nil {
@@ -120,6 +128,7 @@ func ExperimentProtoToInsertMutation(exp *pb.Experiment) (*spanner.Mutation, err
 			completeTime,            // CompleteTime
 			exp.ExperimentType,      // ExperimentType
 			exp.GetStudyConfig(),    // StudyConfig
+			exp.GetStatus().GetStudyFinalizationPending(), // StudyFinalizationPending
 		},
 	), nil
 }
@@ -169,6 +178,7 @@ func ExperimentProtoToStatusUpdateMutation(exp *pb.Experiment) (*spanner.Mutatio
 			exp.Status,            // Status
 			updateTime,            // UpdateTime
 			completeTime,          // CompleteTime
+			exp.GetStatus().GetStudyFinalizationPending(), // StudyFinalizationPending
 		},
 	), nil
 }

@@ -54,9 +54,10 @@ func TestExperimentProtoAndRowRoundTrip(t *testing.T) {
 			},
 		},
 		Status: &essmsgpb.ExperimentStatus{
-			ActiveState: essmsgpb.ExperimentStatus_ACTIVE,
-			LaunchState: essmsgpb.ExperimentStatus_LAUNCHING,
-			UpdateTime:  timestamppb.New(testExpTime),
+			ActiveState:              essmsgpb.ExperimentStatus_ACTIVE,
+			LaunchState:              essmsgpb.ExperimentStatus_LAUNCHING,
+			UpdateTime:               timestamppb.New(testExpTime),
+			StudyFinalizationPending: true,
 		},
 		CreateTime:     timestamppb.New(testExpTime),
 		UpdateTime:     timestamppb.New(testExpTime),
@@ -92,18 +93,19 @@ func TestExperimentProtoAndRowRoundTrip(t *testing.T) {
 			name: "experiment with all fields",
 			exp:  fullExp,
 			wantRow: ExperimentRow{
-				Xid:            123,
-				Title:          "Test Experiment",
-				Creator:        "test-user",
-				Priority:       100,
-				Tags:           []string{"tag1", "tag2"},
-				Notes:          "Test notes",
-				ActiveState:    int64(essmsgpb.ExperimentStatus_ACTIVE),
-				LaunchState:    int64(essmsgpb.ExperimentStatus_LAUNCHING),
-				CreateTime:     testExpTime,
-				UpdateTime:     testExpTime,
-				CompleteTime:   pgtype.Timestamptz{Time: testExpCompleteTime, Valid: true},
-				ExperimentType: int64(essmsgpb.Experiment_STUDY),
+				Xid:                      123,
+				Title:                    "Test Experiment",
+				Creator:                  "test-user",
+				Priority:                 100,
+				Tags:                     []string{"tag1", "tag2"},
+				Notes:                    "Test notes",
+				ActiveState:              int64(essmsgpb.ExperimentStatus_ACTIVE),
+				LaunchState:              int64(essmsgpb.ExperimentStatus_LAUNCHING),
+				CreateTime:               testExpTime,
+				UpdateTime:               testExpTime,
+				CompleteTime:             pgtype.Timestamptz{Time: testExpCompleteTime, Valid: true},
+				ExperimentType:           int64(essmsgpb.Experiment_STUDY),
+				StudyFinalizationPending: true,
 			},
 			wantProto: fullExp,
 		},
@@ -188,14 +190,14 @@ func TestExperimentRowNamedArgs(t *testing.T) {
 	if !row.UpdateTime.Equal(testExpTime) {
 		t.Errorf("row.UpdateTime = %v, want %v", row.UpdateTime, testExpTime)
 	}
-	if args := row.GetInsertArgs(); len(args) != 16 || args["xid"] != int64(123) {
-		t.Errorf("GetInsertArgs() = %v, want 16 entries with xid=123", args)
+	if args := row.GetInsertArgs(); len(args) != 17 || args["xid"] != int64(123) {
+		t.Errorf("GetInsertArgs() = %v, want 17 entries with xid=123", args)
 	}
 	if args := row.GetUpdateArgs(); len(args) != 7 || args["title"] != "Title" {
 		t.Errorf("GetUpdateArgs() = %v, want 7 entries with title=Title", args)
 	}
-	if args := row.GetStatusUpdateArgs(); len(args) != 6 || args["xid"] != int64(123) {
-		t.Errorf("GetStatusUpdateArgs() = %v, want 6 entries with xid=123", args)
+	if args := row.GetStatusUpdateArgs(); len(args) != 7 || args["xid"] != int64(123) {
+		t.Errorf("GetStatusUpdateArgs() = %v, want 7 entries with xid=123", args)
 	}
 	if args := row.GetResourcesUpdateArgs(); len(args) != 3 || args["xid"] != int64(123) {
 		t.Errorf("GetResourcesUpdateArgs() = %v, want 3 entries with xid=123", args)

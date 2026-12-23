@@ -1021,3 +1021,64 @@ func TestFetchExperimentSnapshotComponents(t *testing.T) {
 		t.Errorf("FetchExperimentSnapshotComponents mismatch (-want +got):\n%s", diff)
 	}
 }
+
+func TestStudyFinalizationPending_RoundTripAndUpdateStatus(t *testing.T) {
+	ctx := context.Background()
+	_, essPool := postgrestest.Setup(ctx, t)
+	repo := NewRepository(essPool)
+
+	// experiments/400 is a legacy/default row (StudyFinalizationPending = FALSE).
+	postgrestest.SeedExperiment(ctx, t, essPool, 400)
+	study := seedExperiment(ctx, t, essPool, prototest.Modify(baseExperiment, func(e *essmsgpb.Experiment) {
+		e.Name = validator.ConstructExperimentName(401)
+		e.ExperimentType = essmsgpb.Experiment_STUDY
+		e.TypeConfig = &essmsgpb.Experiment_StudyConfig{StudyConfig: experimenttest.StudyConfig()}
+		e.Status.StudyFinalizationPending = true
+	}))
+
+	legacy, err := repo.FetchExperiment(ctx, 400)
+	if err != nil {
+		t.Fatalf("FetchExperiment(400) failed: %v", err)
+	}
+	if legacy.GetStatus().GetStudyFinalizationPending() {
+		t.Errorf("FetchExperiment(400).StudyFinalizationPending = true, want false")
+	}
+
+	got, err := repo.FetchExperiment(ctx, 401)
+	if err != nil {
+		t.Fatalf("FetchExperiment(401) failed: %v", err)
+	}
+	if !got.GetStatus().GetStudyFinalizationPending() {
+		t.Errorf("FetchExperiment(401).StudyFinalizationPending = false, want true")
+	}
+
+	pendingList, _, err := repo.ListExperiments(ctx, 10, "", "study_finalization_pending = true", "xid", 0)
+	if err != nil {
+		t.Fatalf("ListExperiments(study_finalization_pending = true) failed: %v", err)
+	}
+	if len(pendingList) != 1 || pendingList[0].GetName() != study.GetName() {
+		t.Errorf("ListExperiments(true) = %v, want [%s]", pendingList, study.GetName())
+	}
+
+	nonPendingList, _, err := repo.ListExperiments(ctx, 10, "", "study_finalization_pending = false", "xid", 0)
+	if err != nil {
+		t.Fatalf("ListExperiments(study_finalization_pending = false) failed: %v", err)
+	}
+	if len(nonPendingList) != 1 || nonPendingList[0].GetName() != "experiments/400" {
+		t.Errorf("ListExperiments(false) = %v, want [experiments/400]", nonPendingList)
+	}
+
+	got.Status.StudyFinalizationPending = false
+	if err := pgdb.RunInTx(ctx, essPool, func(ctx context.Context, tx pgx.Tx) error {
+		return NewTxRepository(tx).UpdateExperimentStatus(ctx, got)
+	}); err != nil {
+		t.Fatalf("UpdateExperimentStatus() failed: %v", err)
+	}
+	cleared, err := repo.FetchExperiment(ctx, 401)
+	if err != nil {
+		t.Fatalf("FetchExperiment(401) after clear failed: %v", err)
+	}
+	if cleared.GetStatus().GetStudyFinalizationPending() {
+		t.Errorf("StudyFinalizationPending after UpdateExperimentStatus(false) = true, want false")
+	}
+}

@@ -40,6 +40,7 @@ CREATE TABLE Experiments (
   CompleteTime TIMESTAMPTZ,
   ExperimentType BIGINT NOT NULL DEFAULT 1, -- Experiment.ExperimentType; legacy rows default to STANDARD.
   StudyConfig BYTEA, -- Experiment.study_config (cloud.xmanager.v1.StudyConfig). NULL unless the experiment is a STUDY.
+  StudyFinalizationPending BOOLEAN NOT NULL DEFAULT FALSE, -- ExperimentStatus.study_finalization_pending; legacy rows default to FALSE.
   PRIMARY KEY (Xid)
 );
 

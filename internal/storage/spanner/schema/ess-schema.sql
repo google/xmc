@@ -153,6 +153,10 @@ CREATE TABLE Experiments (
 
   -- Experiment.study_config. NULL unless the experiment is a STUDY.
   StudyConfig cloud.xmanager.v1.StudyConfig,
+
+  -- ExperimentStatus.study_finalization_pending. NULL (rows written before this column existed)
+  -- reads and filters as FALSE. No DEFAULT: see migration 024 (same invariant as 018).
+  StudyFinalizationPending BOOL,
 ) PRIMARY KEY (BitReversedXid);
 
 CREATE INDEX ExperimentsByCreator ON Experiments (Creator);

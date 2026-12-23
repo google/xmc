@@ -174,19 +174,27 @@ A study's work units are its trials, which only the study controller creates. `C
 ([`internal/workunit/createworkunit.go`](../../internal/workunit/createworkunit.go)), and rejects
 `parameters` and `trial_id` with `INVALID_ARGUMENT`.
 
-#### Completing Study Launches: `UpdateExperimentLaunchState`
+#### Completing Study Launches & Finalization: `UpdateExperimentLaunchState` and `CompleteStudyFinalization`
 
 Only the study controller may transition a `STUDY` experiment's `launch_state` to `COMPLETED`
 ([`server/updateexperimentlaunchstate.go`](server/updateexperimentlaunchstate.go),
-[`internal/experiment/updateexperimentlaunchstate.go`](../../internal/experiment/updateexperimentlaunchstate.go)):
+[`internal/experiment/updateexperimentlaunchstate.go`](../../internal/experiment/updateexperimentlaunchstate.go))
+or clear `status.study_finalization_pending`
+([`server/completestudyfinalization.go`](server/completestudyfinalization.go),
+[`internal/experiment/completestudyfinalization.go`](../../internal/experiment/completestudyfinalization.go)):
 
 - **Study controller (`parameters.studyControllerServiceAccount`)**: Bypassing XID `WRITER` ACLs and
   skipping `GetXidEntry` (returning `acls` unset, matching `GetExperiment`), the study controller may
-  call `UpdateExperimentLaunchState(COMPLETED)` on `STUDY` experiments. Retrying `COMPLETED` on an
-  already-`COMPLETED` `STUDY` returns the existing experiment idempotently without mutating storage,
-  while calling `COMPLETED` on a `FAILED` `STUDY` returns `FAILED_PRECONDITION`. Calling
+  call `UpdateExperimentLaunchState(COMPLETED)` on `STUDY` experiments (atomically setting
+  `status.study_finalization_pending = true`). Retrying `COMPLETED` on an already-`COMPLETED`
+  `STUDY` returns the existing experiment idempotently without mutating storage, while calling
+  `COMPLETED` on a `FAILED` `STUDY` returns `FAILED_PRECONDITION`. Calling
   `UpdateExperimentLaunchState` with `FAILED` or on a non-`STUDY` (`STANDARD`) experiment returns
   `PERMISSION_DENIED` even if the study controller also holds XID `WRITER` ACLs.
+  Once `active_state == INACTIVE` and `launch_state == COMPLETED`, the study controller calls
+  `CompleteStudyFinalization` to clear `status.study_finalization_pending` to `false` (idempotent on
+  repeat calls; `FAILED_PRECONDITION` while `ACTIVE` or non-`COMPLETED`, `PERMISSION_DENIED` on
+  non-`STUDY` experiments or for non-controller callers).
 - **Regular `WRITER` callers**: Calling `UpdateExperimentLaunchState(COMPLETED)` on a `STUDY`
   experiment is rejected with `FAILED_PRECONDITION`. `UpdateExperimentLaunchState(FAILED)` remains
   allowed so clients can mark a study launch failed if setup exits with an error. `STANDARD`
@@ -254,10 +262,12 @@ that ESS verifies (the `x-goog-user-email` header is not trusted), so it never m
 configured study controller, and `BatchCreateWorkUnits` fails with `PERMISSION_DENIED`. XID ACLs
 grant nothing there. Conversely, the configured `parameters.studyControllerServiceAccount` identity
 bypasses deployment admission and XID ACLs to call `GetExperiment`, `ListWorkUnits`,
-`BatchCreateWorkUnits`, and `UpdateExperimentLaunchState(COMPLETED)` on all `STUDY` experiments (on
-non-`STUDY` experiments, `GetExperiment`, `ListWorkUnits`, and `UpdateExperimentLaunchState` return
-`PERMISSION_DENIED` and `BatchCreateWorkUnits` returns `UNIMPLEMENTED`; on `STUDY` experiments,
-`UpdateExperimentLaunchState(FAILED)` also returns `PERMISSION_DENIED`).
+`BatchCreateWorkUnits`, `UpdateExperimentLaunchState(COMPLETED)`, and `CompleteStudyFinalization`
+on all `STUDY` experiments (on non-`STUDY` experiments, `GetExperiment`, `ListWorkUnits`,
+`UpdateExperimentLaunchState`, and `CompleteStudyFinalization` return `PERMISSION_DENIED` and
+`BatchCreateWorkUnits` returns `UNIMPLEMENTED`; on `STUDY` experiments,
+`UpdateExperimentLaunchState(FAILED)` also returns `PERMISSION_DENIED`). Non-controller callers
+calling `CompleteStudyFinalization` always receive `PERMISSION_DENIED` regardless of XID ACLs.
 
 The check is only as strong as control over the configured identity. These principals can pass it:
 

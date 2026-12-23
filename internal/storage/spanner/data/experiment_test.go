@@ -52,8 +52,9 @@ var (
 			},
 		},
 		Status: &pb.ExperimentStatus{
-			ActiveState: pb.ExperimentStatus_ACTIVE,
-			LaunchState: pb.ExperimentStatus_LAUNCHING,
+			ActiveState:              pb.ExperimentStatus_ACTIVE,
+			LaunchState:              pb.ExperimentStatus_LAUNCHING,
+			StudyFinalizationPending: true,
 		},
 		CreateTime:     timestamppb.New(testExpTime),
 		UpdateTime:     timestamppb.New(testExpTime),
@@ -64,7 +65,7 @@ var (
 )
 
 func TestExperimentRowToProto(t *testing.T) {
-	keys := []string{"Xid", "Title", "Creator", "Priority", "Urls", "Notes", "Tags", "Resources", "Status", "CreateTime", "UpdateTime", "CompleteTime", "ExperimentType", "StudyConfig"}
+	keys := []string{"Xid", "Title", "Creator", "Priority", "Urls", "Notes", "Tags", "Resources", "Status", "CreateTime", "UpdateTime", "CompleteTime", "ExperimentType", "StudyConfig", "StudyFinalizationPending"}
 	values := []any{
 		int64(123),
 		testExperiment.Title,
@@ -80,6 +81,7 @@ func TestExperimentRowToProto(t *testing.T) {
 		testExpCompleteTime,
 		testExperiment.ExperimentType,
 		testExperiment.GetStudyConfig(),
+		testExperiment.GetStatus().GetStudyFinalizationPending(),
 	}
 
 	row, err := spanner.NewRow(keys, values)
@@ -98,13 +100,14 @@ func TestExperimentRowToProto(t *testing.T) {
 }
 
 func TestExperimentRowToProto_NullExperimentTypeAndStudyConfig(t *testing.T) {
-	keys := []string{"Xid", "Title", "Creator", "Priority", "Urls", "Notes", "Tags", "Resources", "Status", "CreateTime", "UpdateTime", "CompleteTime", "ExperimentType", "StudyConfig"}
+	keys := []string{"Xid", "Title", "Creator", "Priority", "Urls", "Notes", "Tags", "Resources", "Status", "CreateTime", "UpdateTime", "CompleteTime", "ExperimentType", "StudyConfig", "StudyFinalizationPending"}
 	// The Spanner client encodes NULL for NullProtoEnum and NullProtoMessage as a typed nil with
 	// Valid: true; Valid: false is rejected by spanner.NewRow.
 	values := []any{
 		int64(123), "title", "creator", int64(0), []*pb.Url{}, "", []string{}, []*pb.ResourceSet{},
 		&pb.ExperimentStatus{}, testExpTime, testExpTime, spanner.NullTime{}, spanner.NullProtoEnum{ProtoEnumVal: (*pb.Experiment_ExperimentType)(nil), Valid: true},
 		spanner.NullProtoMessage{ProtoMessageVal: (*pb.StudyConfig)(nil), Valid: true},
+		spanner.NullBool{},
 	}
 	row, err := spanner.NewRow(keys, values)
 	if err != nil {
@@ -120,6 +123,9 @@ func TestExperimentRowToProto_NullExperimentTypeAndStudyConfig(t *testing.T) {
 	}
 	if got.GetStudyConfig() != nil {
 		t.Errorf("ExperimentRowToProto() study_config = %v, want nil", got.GetStudyConfig())
+	}
+	if got.GetStatus().GetStudyFinalizationPending() {
+		t.Errorf("ExperimentRowToProto() study_finalization_pending = true, want false for NULL")
 	}
 }
 
@@ -197,6 +203,7 @@ func TestExperimentProtoToInsertMutation(t *testing.T) {
 					spanner.NullTime{Time: exp.CompleteTime.AsTime(), Valid: true},
 					exp.ExperimentType,
 					exp.GetStudyConfig(),
+					exp.GetStatus().GetStudyFinalizationPending(),
 				},
 			)
 			got, err := ExperimentProtoToInsertMutation(exp)
@@ -246,6 +253,7 @@ func TestExperimentProtoToStatusUpdateMutation(t *testing.T) {
 			exp.Status,
 			exp.Status.UpdateTime.AsTime(),
 			spanner.NullTime{Time: exp.CompleteTime.AsTime(), Valid: true},
+			exp.GetStatus().GetStudyFinalizationPending(),
 		},
 	)
 	got, err := ExperimentProtoToStatusUpdateMutation(exp)
