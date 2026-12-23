@@ -164,7 +164,16 @@ slot accounting and trial dispatch on each tick:
    requests with `work_unit_id` unset, deep-cloned `trial_template.executable`, `priority`,
    `parameters`, and `trial_id`, and submits `BatchCreateWorkUnits` (which enqueues the created
    `WorkUnit`s onto `xmc-tasks-stream`).
-4. **Actuator parameter injection (`args_list`)**: When `xmc-actuator` launches a study `WorkUnit`,
+4. **ESS commit-time safety & restart guard**: Inside the `BatchCreateWorkUnits` commit transaction
+   on the locked/serializable `Experiments` row, ESS revalidates that `launch_state == LAUNCHING`
+   (`FAILED_PRECONDITION`) and that `total_trials + len(requests) <= max_trial_budget` and
+   `active_trials + len(requests) <= max_parallel_trials` (`RESOURCE_EXHAUSTED`), while the
+   `WorkUnitsByExperimentAndTrialId` unique index (Spanner `NULL_FILTERED` interleaved index;
+   PostgreSQL partial unique index `WHERE TrialId IS NOT NULL`) rejects duplicate
+   `(experiment, trial_id)` commits from stale concurrent holders or ambiguous retries with
+   `ALREADY_EXISTS`. Manual work unit restarts (`RestartWorkUnit` and `BatchRestartWorkUnits`) on
+   `STUDY` experiments are rejected with `FAILED_PRECONDITION` so trial accounting cannot drift.
+5. **Actuator parameter injection (`args_list`)**: When `xmc-actuator` launches a study `WorkUnit`,
    it injects `work_unit.parameters` into container `args_list`: if `${trial.<id>}` placeholders are
    present, they are substituted in place; otherwise, single-job executables append
    `--<id>=<value>` flags. Integral `NumberValue`s are formatted without a trailing `.0`.

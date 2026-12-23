@@ -29,15 +29,24 @@ import (
 	"xmanager_cloud/internal/workunit"
 )
 
+// errStudyWorkUnitRestart is returned when a work unit restart is attempted on a STUDY experiment.
+// Study trials are managed exclusively by the study controller and cannot be restarted manually.
+var errStudyWorkUnitRestart = fmt.Errorf("work units of a study experiment cannot be restarted: %w", grpcerr.ErrFailedPrecondition)
+
 // restartWorkUnitExecutions archives the active work unit execution for a set of work units, and
 // generates a new current work unit execution in the RESTARTING state. It returns a map of
-// work unit IDs to the newly created work unit executions.
+// work unit IDs to the newly created work unit executions. It rejects STUDY experiments with
+// errStudyWorkUnitRestart.
 func restartWorkUnitExecutions(ctx context.Context, txRunner storage.TransactionRunner, requester string, xid int64, wids []int64) (map[int64]*essmsgpb.WorkUnitExecution, error) {
 	ctx = logging.WithExperimentName(ctx, validator.ConstructExperimentName(xid))
 	logging.Info(ctx, "Restarting work unit executions", "wids", wids)
 
 	var newExecutions map[int64]*essmsgpb.WorkUnitExecution
 	err := txRunner.RunInTransaction(ctx, func(ctx context.Context, tx *storage.Transaction) error {
+		exp, err := fetchRestartExperimentInTx(ctx, tx, xid)
+		if err != nil {
+			return err
+		}
 		newExecutions = make(map[int64]*essmsgpb.WorkUnitExecution, len(wids))
 		executionDeltas := make([]*state.WorkUnitStateDelta, 0, len(wids))
 		now := time.Now()
@@ -51,7 +60,7 @@ func restartWorkUnitExecutions(ctx context.Context, txRunner storage.Transaction
 			executionDeltas = append(executionDeltas, delta)
 		}
 
-		if err := updateRestartExperimentStatus(ctx, tx, xid, executionDeltas, now); err != nil {
+		if err := updateRestartExperimentStatus(ctx, tx, exp, executionDeltas, now); err != nil {
 			return err
 		}
 		logging.Debug(ctx, "Updated experiment status with restarted execution counts", "restartedCount", len(newExecutions))
@@ -63,6 +72,22 @@ func restartWorkUnitExecutions(ctx context.Context, txRunner storage.Transaction
 
 	logging.Info(ctx, "Work unit execution restarted successfully", "newExecutions", newExecutions)
 	return newExecutions, nil
+}
+
+// fetchRestartExperimentInTx reads and locks the parent experiment inside tx and rejects STUDY
+// experiments before any work unit row is mutated.
+func fetchRestartExperimentInTx(ctx context.Context, tx *storage.Transaction, xid int64) (*essmsgpb.Experiment, error) {
+	exp, err := tx.Experiments.FetchExperiment(ctx, xid)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch experiment: %w", err)
+	}
+	if exp == nil {
+		return nil, fmt.Errorf("experiment %d not found", xid)
+	}
+	if exp.GetExperimentType() == essmsgpb.Experiment_STUDY {
+		return nil, fmt.Errorf("experiment %d is a study: %w", xid, errStudyWorkUnitRestart)
+	}
+	return exp, nil
 }
 
 // restartSingleWorkUnitExecution archives the current execution of a single work unit, stages a new
@@ -155,29 +180,22 @@ func newRestartingWorkUnitExecution(xid, wid, newEID int64, requester string, no
 func updateRestartExperimentStatus(
 	ctx context.Context,
 	tx *storage.Transaction,
-	xid int64,
+	exp *essmsgpb.Experiment,
 	executionDeltas []*state.WorkUnitStateDelta,
 	now time.Time,
 ) error {
-	// 6. Read the Experiment row.
-	exp, err := tx.Experiments.FetchExperiment(ctx, xid)
-	if err != nil {
-		return fmt.Errorf("failed to fetch experiment: %w", err)
-	}
-	if exp == nil {
-		return fmt.Errorf("experiment %d not found", xid)
-	}
 	if exp.Status == nil {
 		exp.Status = &essmsgpb.ExperimentStatus{}
 	}
 
-	// 7. Update the denormalized status fields in the Experiment row.
+	// Update the denormalized status fields in the Experiment row.
+	var err error
 	exp, err = state.DenormalizeWorkUnitStatus(ctx, exp, executionDeltas)
 	if err != nil {
 		return fmt.Errorf("failed to update experiment status: %w", err)
 	}
 
-	// 8. Update the Experiment row.
+	// Update the Experiment row.
 	exp.UpdateTime = timestamppb.New(now)
 	exp.Status.LastChildStatusUpdateTime = timestamppb.New(now)
 	exp.Status.UpdateTime = timestamppb.New(now)

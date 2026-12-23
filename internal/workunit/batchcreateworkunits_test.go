@@ -31,14 +31,18 @@ import (
 	"xmanager_cloud/internal/workunit"
 )
 
-// newBatchStorage returns a mock storage holding the STUDY experiment batchXID whose next work unit
-// ID is nextWID, and an hpo component naming studyControllerGSA.
+// newBatchStorage returns a mock storage holding the LAUNCHING STUDY experiment batchXID whose
+// next work unit ID is nextWID, and an hpo component naming studyControllerGSA.
 func newBatchStorage(nextWID int64) *storage.MockStorage {
 	return &storage.MockStorage{
 		Experiment: &essmsgpb.Experiment{
 			Name:           fmt.Sprintf("experiments/%d", batchXID),
 			ExperimentType: essmsgpb.Experiment_STUDY,
-			Status:         &essmsgpb.ExperimentStatus{},
+			Status:         &essmsgpb.ExperimentStatus{LaunchState: essmsgpb.ExperimentStatus_LAUNCHING},
+			TypeConfig: &essmsgpb.Experiment_StudyConfig{StudyConfig: &essmsgpb.StudyConfig{
+				MaxTrialBudget:    10,
+				MaxParallelTrials: 5,
+			}},
 		},
 		NextWorkUnitID:            nextWID,
 		ComponentRepository:       hpoCatalog(studyControllerGSA),
@@ -145,6 +149,31 @@ func TestBatchCreateWorkUnits_Errors(t *testing.T) {
 			st.StatusHistoryTxRepository = &storage.MockStatusHistoryTxRepository{SaveErr: errStorage}
 		}, wantErr: errStorage},
 		{name: "experiment update failure", mutate: func(st *storage.MockStorage) { st.UpdateExperimentStatusErr = errStorage }, wantErr: errStorage},
+		{name: "completed launch state rejected", mutate: func(st *storage.MockStorage) {
+			st.Experiment.Status.LaunchState = essmsgpb.ExperimentStatus_COMPLETED
+		}, wantCode: codes.FailedPrecondition, wantErr: workunit.ErrStudyNotLaunching},
+		{name: "failed launch state rejected", mutate: func(st *storage.MockStorage) {
+			st.Experiment.Status.LaunchState = essmsgpb.ExperimentStatus_FAILED
+		}, wantCode: codes.FailedPrecondition, wantErr: workunit.ErrStudyNotLaunching},
+		{name: "unspecified launch state rejected", mutate: func(st *storage.MockStorage) {
+			st.Experiment.Status.LaunchState = essmsgpb.ExperimentStatus_LAUNCH_STATE_UNSPECIFIED
+		}, wantCode: codes.FailedPrecondition, wantErr: workunit.ErrStudyNotLaunching},
+		{name: "missing study config rejected", mutate: func(st *storage.MockStorage) {
+			st.Experiment.TypeConfig = nil
+		}, wantCode: codes.FailedPrecondition, wantErr: grpcerr.ErrFailedPrecondition},
+		{name: "trial budget exceeded", mutate: func(st *storage.MockStorage) {
+			st.Experiment.GetStudyConfig().MaxTrialBudget = 3
+			st.Experiment.Status.ChildStateCounts = []*essmsgpb.ExperimentStatus_StateCount{
+				{State: essmsgpb.WorkUnitStatus_COMPLETED, Count: 3},
+			}
+		}, wantCode: codes.ResourceExhausted, wantErr: workunit.ErrStudyTrialBudgetExceeded},
+		{name: "parallel trials exceeded", mutate: func(st *storage.MockStorage) {
+			st.Experiment.GetStudyConfig().MaxParallelTrials = 2
+			st.Experiment.Status.ChildStateCounts = []*essmsgpb.ExperimentStatus_StateCount{
+				{State: essmsgpb.WorkUnitStatus_RUNNING, Count: 1},
+				{State: essmsgpb.WorkUnitStatus_SCHEDULING, Count: 1},
+			}
+		}, wantCode: codes.ResourceExhausted, wantErr: workunit.ErrStudyParallelTrialsExceeded},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -167,5 +196,26 @@ func TestBatchCreateWorkUnits_Errors(t *testing.T) {
 				t.Errorf("BatchCreateWorkUnits() code = %v, want %v", status.Code(err), tt.wantCode)
 			}
 		})
+	}
+}
+
+func TestBatchCreateWorkUnits_ExactFitWithTerminalTrialsAccepted(t *testing.T) {
+	st := newBatchStorage(6)
+	st.Experiment.GetStudyConfig().MaxTrialBudget = 7
+	st.Experiment.GetStudyConfig().MaxParallelTrials = 3
+	st.Experiment.Status.ChildStateCounts = []*essmsgpb.ExperimentStatus_StateCount{
+		{State: essmsgpb.WorkUnitStatus_COMPLETED, Count: 2},
+		{State: essmsgpb.WorkUnitStatus_FAILED, Count: 1},
+		{State: essmsgpb.WorkUnitStatus_STOPPED, Count: 1},
+		{State: essmsgpb.WorkUnitStatus_RUNNING, Count: 1},
+	}
+	wus := []*essmsgpb.WorkUnit{newTrialRequest("t6"), newTrialRequest("t7")}
+
+	created, err := workunit.BatchCreateWorkUnits(t.Context(), st, batchXID, studyControllerGSA, wus)
+	if err != nil {
+		t.Fatalf("BatchCreateWorkUnits() exact-fit failed: %v", err)
+	}
+	if len(created) != 2 {
+		t.Fatalf("BatchCreateWorkUnits() created %d work units, want 2", len(created))
 	}
 }

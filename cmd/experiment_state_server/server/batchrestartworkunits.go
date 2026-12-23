@@ -54,7 +54,13 @@ func (h *WorkUnitHandler) BatchRestartWorkUnits(ctx context.Context, req *msgpb.
 		return nil, err
 	}
 
-	// 4. Get the list of work units to restart.
+	// 4. Reject restarts on STUDY experiments and read the experiment priority.
+	experiment, err := h.fetchRestartExperiment(ctx, xid)
+	if err != nil {
+		return nil, err
+	}
+
+	// 5. Get the list of work units to restart.
 	workUnits, _, err := h.storage.ListWorkUnits(ctx, req.GetParent(), math.MaxInt32, "", req.GetFilter(), "", 0)
 	if err != nil {
 		logging.Error(ctx, "Failed to list work units", "error", err, "filter", req.GetFilter())
@@ -66,21 +72,18 @@ func (h *WorkUnitHandler) BatchRestartWorkUnits(ctx context.Context, req *msgpb.
 		return &lropb.Operation{Done: true}, nil
 	}
 
-	// 5. Get a list of all of the work unit IDs that need to be restarted.
+	// 6. Get a list of all of the work unit IDs that need to be restarted.
 	wids, multiErr := extractWorkUnitIDs(ctx, workUnits)
 
-	// 6. Restart all of the work unit executions in a single transaction.
+	// 7. Restart all of the work unit executions in a single transaction.
 	restartedExecutions, err := restartWorkUnitExecutions(ctx, h.storage, email, xid, wids)
 	if err != nil {
+		if errors.Is(err, errStudyWorkUnitRestart) {
+			logging.Warn(ctx, "BatchRestartWorkUnits rejected on a study experiment", "error", err)
+			return nil, fmt.Errorf("BatchRestartWorkUnits rejected: %w", err)
+		}
 		logging.Error(ctx, "Failed to restart work unit executions", "error", err)
 		multiErr = errors.Join(multiErr, fmt.Errorf("failed to restart work unit executions: %w: %w", grpcerr.ErrInternal, err))
-	}
-
-	// 7. Get the experiment priority for this experiment.
-	experiment, err := h.storage.FetchExperiment(ctx, xid)
-	if err != nil {
-		logging.Error(ctx, "Failed to get experiment priority", "error", err)
-		multiErr = errors.Join(multiErr, fmt.Errorf("failed to get experiment priority: %w: %w", grpcerr.ErrInternal, err))
 	}
 
 	// 8. Enqueue a task and operation for each work unit.

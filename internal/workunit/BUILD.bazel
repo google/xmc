@@ -92,6 +92,8 @@ go_test(
         "//api/protos/experiment:messages_go_proto",
         "//internal/experiment",
         "//internal/experiment/experimenttest",
+        "//internal/grpcerr",
+        "//internal/prototest",
         "//internal/storage",
         "//internal/storage/testing",
         "//internal/validator",
@@ -100,5 +102,7 @@ go_test(
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//status",
         "@org_golang_google_protobuf//testing/protocmp",
+        "@org_golang_google_protobuf//types/known/fieldmaskpb",
+        "@org_golang_google_protobuf//types/known/timestamppb",
     ],
 )

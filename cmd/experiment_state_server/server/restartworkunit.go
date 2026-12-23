@@ -15,9 +15,12 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	lropb "cloud.google.com/go/longrunning/autogen/longrunningpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	msgpb "xmanager_cloud/api/protos/experiment"
 	xidmsgpb "xmanager_cloud/api/protos/xid"
 	"xmanager_cloud/internal/grpcerr"
@@ -55,7 +58,13 @@ func (h *WorkUnitHandler) RestartWorkUnit(ctx context.Context, req *msgpb.Restar
 		return nil, fmt.Errorf("user %s is not authorized to restart work units for XID %d: %w", email, xid, grpcerr.ErrPermissionDenied)
 	}
 
-	// 4. Retrieve the work unit from the storage layer. We need this to get the executable later.
+	// 4. Reject restarts on STUDY experiments and read the experiment priority.
+	experiment, err := h.fetchRestartExperiment(ctx, xid)
+	if err != nil {
+		return nil, err
+	}
+
+	// 5. Retrieve the work unit from the storage layer. We need this to get the executable later.
 	workUnit, err := h.storage.FetchWorkUnit(ctx, xid, wid)
 	if err != nil {
 		logging.Error(ctx, "Failed to get work unit", "error", err)
@@ -63,27 +72,24 @@ func (h *WorkUnitHandler) RestartWorkUnit(ctx context.Context, req *msgpb.Restar
 	}
 	oldExecutionName := workUnit.GetCurrentWorkUnitExecution().GetName()
 
-	// 5. Restart the work unit execution.
+	// 6. Restart the work unit execution.
 	restartedExecutions, err := restartWorkUnitExecutions(ctx, h.storage, email, xid, []int64{wid})
 	if err != nil {
+		if errors.Is(err, errStudyWorkUnitRestart) {
+			logging.Warn(ctx, "RestartWorkUnit rejected on a study experiment", "error", err)
+			return nil, fmt.Errorf("RestartWorkUnit rejected: %w", err)
+		}
 		logging.Error(ctx, "Failed to restart work unit executions", "error", err)
 		return nil, fmt.Errorf("failed to restart work unit executions: %w: %w", grpcerr.ErrInternal, err)
 	}
 
-	// 5.1. Extract the restarted work unit execution and patch the work unit with it.
+	// 6.1. Extract the restarted work unit execution and patch the work unit with it.
 	restartedExecution := restartedExecutions[wid]
 	if restartedExecution == nil {
 		logging.Error(ctx, "No execution was restarted for work unit")
 		return nil, fmt.Errorf("no execution was restarted for work unit %s: %w", req.GetName(), grpcerr.ErrInternal)
 	}
 	workUnit.CurrentWorkUnitExecution = restartedExecution
-
-	// 6. Get the experiment priority for this experiment.
-	experiment, err := h.storage.FetchExperiment(ctx, xid)
-	if err != nil {
-		logging.Error(ctx, "Failed to get experiment priority", "error", err)
-		return nil, fmt.Errorf("failed to get experiment priority: %w: %w", grpcerr.ErrInternal, err)
-	}
 
 	// 7. Enqueue the restart request for the work unit.
 	operation, err := h.enqueueWorkUnitRestart(ctx, oldExecutionName, workUnit, email, experiment.GetPriority())
@@ -94,4 +100,22 @@ func (h *WorkUnitHandler) RestartWorkUnit(ctx context.Context, req *msgpb.Restar
 	// 8. Return the successful response.
 	logging.Info(ctx, "Enqueued restart request for work unit", "name", req.GetName())
 	return operation, nil
+}
+
+// fetchRestartExperiment reads experiment xid and rejects STUDY experiments with
+// errStudyWorkUnitRestart (FailedPrecondition).
+func (h *WorkUnitHandler) fetchRestartExperiment(ctx context.Context, xid int64) (*msgpb.Experiment, error) {
+	exp, err := h.storage.FetchExperiment(ctx, xid)
+	if err != nil {
+		if status.Code(err) == codes.NotFound || errors.Is(err, grpcerr.ErrNotFound) {
+			return nil, fmt.Errorf("experiment %d not found: %w", xid, grpcerr.ErrNotFound)
+		}
+		logging.Error(ctx, "Failed to fetch experiment", "error", err)
+		return nil, fmt.Errorf("failed to fetch experiment: %w: %w", grpcerr.ErrInternal, err)
+	}
+	if exp.GetExperimentType() == msgpb.Experiment_STUDY {
+		logging.Warn(ctx, "Work unit restart rejected on a study experiment", "xid", xid)
+		return nil, fmt.Errorf("experiment %d is a study: %w", xid, errStudyWorkUnitRestart)
+	}
+	return exp, nil
 }

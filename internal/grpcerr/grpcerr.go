@@ -34,4 +34,5 @@ var (
 	ErrUnavailable        = status.Error(codes.Unavailable, "unavailable")
 	ErrDeadlineExceeded   = status.Error(codes.DeadlineExceeded, "deadline exceeded")
 	ErrUnauthenticated    = status.Error(codes.Unauthenticated, "unauthenticated")
+	ErrResourceExhausted  = status.Error(codes.ResourceExhausted, "resource exhausted")
 )

@@ -206,6 +206,7 @@ func TestRestartWorkUnitExecutions_PreservesAborted(t *testing.T) {
 		{
 			name: "fetch_work_unit_aborted",
 			mockStorage: &storage.MockStorage{
+				Experiment:       &essmsgpb.Experiment{Name: "experiments/1"},
 				FetchWorkUnitErr: grpcerr.ErrAborted,
 			},
 			wantErr:  grpcerr.ErrAborted,
@@ -221,8 +222,21 @@ func TestRestartWorkUnitExecutions_PreservesAborted(t *testing.T) {
 			wantCode: codes.Aborted,
 		},
 		{
+			name: "study_experiment_rejected",
+			mockStorage: &storage.MockStorage{
+				Experiment: &essmsgpb.Experiment{
+					Name:           "experiments/1",
+					ExperimentType: essmsgpb.Experiment_STUDY,
+				},
+				WorkUnit: validWorkUnit,
+			},
+			wantErr:  grpcerr.ErrFailedPrecondition,
+			wantCode: codes.FailedPrecondition,
+		},
+		{
 			name: "invalid_current_execution_name_wraps_internal",
 			mockStorage: &storage.MockStorage{
+				Experiment: &essmsgpb.Experiment{Name: "experiments/1"},
 				WorkUnit: &essmsgpb.WorkUnit{
 					Name: "experiments/1/workUnits/1",
 					CurrentWorkUnitExecution: &essmsgpb.WorkUnitExecution{
