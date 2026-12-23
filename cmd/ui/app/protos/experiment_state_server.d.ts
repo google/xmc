@@ -12,9 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+export type ExperimentType = 'EXPERIMENT_TYPE_UNSPECIFIED' | 'STANDARD' | 'STUDY' | (string & {});
+
 export interface Experiment {
   id?: string;
   name?: string;
+  experimentType?: ExperimentType;
   [key: string]: any;
 }
 

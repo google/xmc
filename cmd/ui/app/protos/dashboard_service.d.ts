@@ -18,6 +18,7 @@ export type PlotType =
   | 'SCATTER'
   | 'BAR'
   | 'HISTOGRAM'
+  | 'PARALLEL_COORDINATES'
   | number;
 export type LayoutType =
   | 'LAYOUT_TYPE_UNSPECIFIED'
@@ -297,6 +298,18 @@ export namespace ChartData {
     [key: string]: any;
   }
 
+  export namespace ParallelCoordinatesData {
+    export type Axis = Record<string, any>;
+    export type Objective = Record<string, any>;
+    export type RunTrajectory = Record<string, any>;
+  }
+
+  export interface ParallelCoordinatesData {
+    axes?: ParallelCoordinatesData.Axis[];
+    objective?: ParallelCoordinatesData.Objective;
+    trajectories?: ParallelCoordinatesData.RunTrajectory[];
+  }
+
   export interface PlotData {
     plotId?: string;
     plot_id?: string;
@@ -307,6 +320,8 @@ export namespace ChartData {
     scatter_series?: SeriesData;
     barData?: BarData;
     bar_data?: BarData;
+    parallelCoordinatesData?: ParallelCoordinatesData;
+    parallel_coordinates_data?: ParallelCoordinatesData;
     seriesList?: SeriesData[];
     series_list?: SeriesData[];
     content?: {
@@ -316,6 +331,8 @@ export namespace ChartData {
       scatter_series?: SeriesData;
       barData?: BarData;
       bar_data?: BarData;
+      parallelCoordinatesData?: ParallelCoordinatesData;
+      parallel_coordinates_data?: ParallelCoordinatesData;
     };
     [key: string]: any;
   }
