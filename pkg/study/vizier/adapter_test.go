@@ -42,17 +42,23 @@ import (
 
 type fakeVizierServer struct {
 	vizierpb.UnimplementedVizierServiceServer
-	mu          sync.Mutex
-	studies     map[string]*vizierpb.Study
-	createReqs  []*vizierpb.CreateStudyRequest
-	getReqs     []*vizierpb.GetStudyRequest
-	suggestReqs []*vizierpb.SuggestTrialsRequest
-	getOpReqs   []*longrunningpb.GetOperationRequest
-	suggestFn   func(context.Context, *vizierpb.SuggestTrialsRequest) (*longrunningpb.Operation, error)
-	getOpFn     func(context.Context, *longrunningpb.GetOperationRequest) (*longrunningpb.Operation, error)
-	createErr   error
-	getErr      error
-	omitResName bool
+	mu           sync.Mutex
+	studies      map[string]*vizierpb.Study
+	createReqs   []*vizierpb.CreateStudyRequest
+	getReqs      []*vizierpb.GetStudyRequest
+	suggestReqs  []*vizierpb.SuggestTrialsRequest
+	getOpReqs    []*longrunningpb.GetOperationRequest
+	listReqs     []*vizierpb.ListTrialsRequest
+	completeReqs []*vizierpb.CompleteTrialRequest
+	getTrialReqs []*vizierpb.GetTrialRequest
+	suggestFn    func(context.Context, *vizierpb.SuggestTrialsRequest) (*longrunningpb.Operation, error)
+	getOpFn      func(context.Context, *longrunningpb.GetOperationRequest) (*longrunningpb.Operation, error)
+	listFn       func(context.Context, *vizierpb.ListTrialsRequest) (*vizierpb.ListTrialsResponse, error)
+	completeFn   func(context.Context, *vizierpb.CompleteTrialRequest) (*vizierpb.Trial, error)
+	getTrialFn   func(context.Context, *vizierpb.GetTrialRequest) (*vizierpb.Trial, error)
+	createErr    error
+	getErr       error
+	omitResName  bool
 }
 
 func (s *fakeVizierServer) CreateStudy(_ context.Context, req *vizierpb.CreateStudyRequest) (*vizierpb.Study, error) {
@@ -112,6 +118,39 @@ func (s *fakeVizierServer) GetOperation(ctx context.Context, req *longrunningpb.
 		return fn(ctx, req)
 	}
 	return nil, status.Error(codes.Unimplemented, "GetOperation not configured")
+}
+
+func (s *fakeVizierServer) ListTrials(ctx context.Context, req *vizierpb.ListTrialsRequest) (*vizierpb.ListTrialsResponse, error) {
+	s.mu.Lock()
+	s.listReqs = append(s.listReqs, proto.Clone(req).(*vizierpb.ListTrialsRequest))
+	fn := s.listFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
+	return &vizierpb.ListTrialsResponse{}, nil
+}
+
+func (s *fakeVizierServer) CompleteTrial(ctx context.Context, req *vizierpb.CompleteTrialRequest) (*vizierpb.Trial, error) {
+	s.mu.Lock()
+	s.completeReqs = append(s.completeReqs, proto.Clone(req).(*vizierpb.CompleteTrialRequest))
+	fn := s.completeFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
+	return &vizierpb.Trial{Name: req.GetName()}, nil
+}
+
+func (s *fakeVizierServer) GetTrial(ctx context.Context, req *vizierpb.GetTrialRequest) (*vizierpb.Trial, error) {
+	s.mu.Lock()
+	s.getTrialReqs = append(s.getTrialReqs, proto.Clone(req).(*vizierpb.GetTrialRequest))
+	fn := s.getTrialFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
+	return nil, status.Error(codes.NotFound, "trial not found")
 }
 
 func newBufconnEngine(t *testing.T, srv *fakeVizierServer) *Engine {
@@ -453,6 +492,299 @@ func TestEngine_SuggestTrials(t *testing.T) {
 		defer cancelExpired()
 		if err := waitPollDelay(expiredCtx, time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("waitPollDelay(expired) = %v, want DeadlineExceeded", err)
+		}
+	})
+}
+
+func TestEngine_ListTerminalTrialIDs(t *testing.T) {
+	t.Parallel()
+	const studyName = "owners/xmc/studies/study-42"
+
+	t.Run("input validation rejects nil engine and empty studyName", func(t *testing.T) {
+		t.Parallel()
+		var nilEngine *Engine
+		if _, err := nilEngine.ListTerminalTrialIDs(context.Background(), studyName); err == nil {
+			t.Fatal("(*Engine)(nil).ListTerminalTrialIDs() = nil, want error")
+		}
+		if _, err := (&Engine{}).ListTerminalTrialIDs(context.Background(), studyName); err == nil {
+			t.Fatal("(&Engine{}).ListTerminalTrialIDs() = nil, want error")
+		}
+		srv := &fakeVizierServer{}
+		if _, err := newBufconnEngine(t, srv).ListTerminalTrialIDs(context.Background(), ""); err == nil {
+			t.Fatal("ListTerminalTrialIDs(\"\") = nil, want error")
+		}
+		if len(srv.listReqs) != 0 {
+			t.Fatalf("ListTrials RPC calls = %d, want 0", len(srv.listReqs))
+		}
+	})
+
+	t.Run("empty, mixed states, pagination, and cycle detection", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct {
+			name    string
+			pages   map[string]*vizierpb.ListTrialsResponse
+			want    map[string]bool
+			wantErr bool
+		}{
+			{
+				name:  "empty trial list",
+				pages: map[string]*vizierpb.ListTrialsResponse{"": {}},
+				want:  map[string]bool{},
+			},
+			{
+				name: "mixed active, succeeded, infeasible, and paginated results",
+				pages: map[string]*vizierpb.ListTrialsResponse{
+					"": {
+						Trials: []*vizierpb.Trial{
+							nil,
+							{Id: "t-req", State: vizierpb.Trial_REQUESTED},
+							{Id: "t-act", State: vizierpb.Trial_ACTIVE},
+							{Id: "t-stop", State: vizierpb.Trial_STOPPING},
+							{Id: "t-succ", State: vizierpb.Trial_SUCCEEDED},
+							{Id: "bad/id", State: vizierpb.Trial_SUCCEEDED},
+						},
+						NextPageToken: "page-2",
+					},
+					"page-2": {
+						Trials: []*vizierpb.Trial{
+							{Name: studyName + "/trials/t-infeas", State: vizierpb.Trial_INFEASIBLE},
+							{State: vizierpb.Trial_STATE_UNSPECIFIED},
+						},
+					},
+				},
+				want: map[string]bool{"t-succ": true, "t-infeas": true},
+			},
+			{
+				name: "repeating next_page_token fails",
+				pages: map[string]*vizierpb.ListTrialsResponse{
+					"":    {NextPageToken: "dup"},
+					"dup": {NextPageToken: "dup"},
+				},
+				wantErr: true,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				srv := &fakeVizierServer{
+					listFn: func(_ context.Context, req *vizierpb.ListTrialsRequest) (*vizierpb.ListTrialsResponse, error) {
+						return tc.pages[req.GetPageToken()], nil
+					},
+				}
+				got, err := newBufconnEngine(t, srv).ListTerminalTrialIDs(context.Background(), studyName)
+				if tc.wantErr {
+					if err == nil {
+						t.Fatal("ListTerminalTrialIDs() = nil, want error")
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("ListTerminalTrialIDs() error = %v", err)
+				}
+				if diff := cmp.Diff(tc.want, got); diff != "" {
+					t.Fatalf("ListTerminalTrialIDs() mismatch (-want +got):\n%s", diff)
+				}
+				if len(srv.listReqs) == 0 || srv.listReqs[0].GetParent() != studyName {
+					t.Fatalf("listReqs = %+v, want parent=%q", srv.listReqs, studyName)
+				}
+			})
+		}
+	})
+
+	t.Run("RPC errors remain retryable", func(t *testing.T) {
+		t.Parallel()
+		for _, code := range []codes.Code{codes.Unavailable, codes.DeadlineExceeded, codes.Unknown} {
+			srv := &fakeVizierServer{
+				listFn: func(context.Context, *vizierpb.ListTrialsRequest) (*vizierpb.ListTrialsResponse, error) {
+					return nil, status.Error(code, "transient failure")
+				},
+			}
+			_, err := newBufconnEngine(t, srv).ListTerminalTrialIDs(context.Background(), studyName)
+			if err == nil || errors.Is(err, study.ErrInvalidStudyConfig) || status.Code(err) != code {
+				t.Fatalf("ListTerminalTrialIDs(code=%s) = %v, want retryable code %s", code, err, code)
+			}
+		}
+	})
+}
+
+func TestEngine_CompleteTrial(t *testing.T) {
+	t.Parallel()
+	const studyName = "owners/xmc/studies/study-42"
+
+	t.Run("input validation rejects invalid engines and parameters", func(t *testing.T) {
+		t.Parallel()
+		validParams := study.CompleteTrialParams{StudyName: studyName, TrialID: "1", MetricID: "accuracy"}
+		var nilEngine *Engine
+		if err := nilEngine.CompleteTrial(context.Background(), validParams); err == nil {
+			t.Fatal("(*Engine)(nil).CompleteTrial() = nil, want error")
+		}
+		if err := (&Engine{}).CompleteTrial(context.Background(), validParams); err == nil {
+			t.Fatal("(&Engine{}).CompleteTrial() = nil, want error")
+		}
+
+		srv := &fakeVizierServer{}
+		engine := newBufconnEngine(t, srv)
+		invalidCases := []struct {
+			name   string
+			params study.CompleteTrialParams
+		}{
+			{name: "empty study name", params: study.CompleteTrialParams{TrialID: "1", MetricID: "accuracy"}},
+			{name: "empty trial id", params: study.CompleteTrialParams{StudyName: studyName, MetricID: "accuracy"}},
+			{name: "slash in trial id", params: study.CompleteTrialParams{StudyName: studyName, TrialID: "1/2", MetricID: "accuracy"}},
+			{name: "empty metric id for feasible completion", params: study.CompleteTrialParams{StudyName: studyName, TrialID: "1"}},
+		}
+		for _, tc := range invalidCases {
+			if err := engine.CompleteTrial(context.Background(), tc.params); err == nil || errors.Is(err, study.ErrInvalidStudyConfig) {
+				t.Fatalf("%s: CompleteTrial() = %v, want validation error without ErrInvalidStudyConfig", tc.name, err)
+			}
+		}
+		if len(srv.completeReqs) != 0 {
+			t.Fatalf("CompleteTrial RPC calls = %d, want 0", len(srv.completeReqs))
+		}
+	})
+
+	t.Run("feasible synthetic zero FinalMeasurement and infeasible reason", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct {
+			name    string
+			params  study.CompleteTrialParams
+			wantReq *vizierpb.CompleteTrialRequest
+		}{
+			{
+				name:   "feasible completion attaches M1 synthetic zero FinalMeasurement",
+				params: study.CompleteTrialParams{StudyName: studyName, TrialID: "1", MetricID: "accuracy"},
+				wantReq: &vizierpb.CompleteTrialRequest{
+					Name: studyName + "/trials/1",
+					FinalMeasurement: &vizierpb.Measurement{
+						StepCount: 1,
+						Metrics:   []*vizierpb.Measurement_Metric{{MetricId: "accuracy", Value: 0.0}},
+					},
+				},
+			},
+			{
+				name: "infeasible completion sets TrialInfeasible and InfeasibleReason without FinalMeasurement",
+				params: study.CompleteTrialParams{
+					StudyName:        studyName,
+					TrialID:          "2",
+					Infeasible:       true,
+					InfeasibleReason: "work unit failed",
+				},
+				wantReq: &vizierpb.CompleteTrialRequest{
+					Name:             studyName + "/trials/2",
+					TrialInfeasible:  true,
+					InfeasibleReason: "work unit failed",
+				},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				srv := &fakeVizierServer{}
+				if err := newBufconnEngine(t, srv).CompleteTrial(context.Background(), tc.params); err != nil {
+					t.Fatalf("CompleteTrial() error = %v", err)
+				}
+				if len(srv.completeReqs) != 1 || len(srv.getTrialReqs) != 0 {
+					t.Fatalf("completeReqs=%d getTrialReqs=%d, want 1 and 0", len(srv.completeReqs), len(srv.getTrialReqs))
+				}
+				if diff := cmp.Diff(tc.wantReq, srv.completeReqs[0], protocmp.Transform()); diff != "" {
+					t.Fatalf("CompleteTrialRequest mismatch (-want +got):\n%s", diff)
+				}
+			})
+		}
+	})
+
+	t.Run("FailedPrecondition verifies terminal state via GetTrial", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct {
+			name       string
+			params     study.CompleteTrialParams
+			trialState vizierpb.Trial_State
+			getErr     error
+			wantErr    bool
+		}{
+			{
+				name:       "already SUCCEEDED feasible trial returns nil",
+				params:     study.CompleteTrialParams{StudyName: studyName, TrialID: "1", MetricID: "accuracy"},
+				trialState: vizierpb.Trial_SUCCEEDED,
+			},
+			{
+				name:       "already INFEASIBLE trial returns nil",
+				params:     study.CompleteTrialParams{StudyName: studyName, TrialID: "2", Infeasible: true, InfeasibleReason: "work unit stopped"},
+				trialState: vizierpb.Trial_INFEASIBLE,
+			},
+			{
+				name:       "ImmutableStudyError with ACTIVE trial propagates FailedPrecondition",
+				params:     study.CompleteTrialParams{StudyName: studyName, TrialID: "1", MetricID: "accuracy"},
+				trialState: vizierpb.Trial_ACTIVE,
+				wantErr:    true,
+			},
+			{
+				name:       "mismatched terminal state INFEASIBLE on feasible request propagates error",
+				params:     study.CompleteTrialParams{StudyName: studyName, TrialID: "1", MetricID: "accuracy"},
+				trialState: vizierpb.Trial_INFEASIBLE,
+				wantErr:    true,
+			},
+			{
+				name:       "mismatched terminal state SUCCEEDED on infeasible request propagates error",
+				params:     study.CompleteTrialParams{StudyName: studyName, TrialID: "2", Infeasible: true},
+				trialState: vizierpb.Trial_SUCCEEDED,
+				wantErr:    true,
+			},
+			{
+				name:    "GetTrial RPC error propagates FailedPrecondition",
+				params:  study.CompleteTrialParams{StudyName: studyName, TrialID: "1", MetricID: "accuracy"},
+				getErr:  status.Error(codes.Unavailable, "vizier restarting"),
+				wantErr: true,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				wantName := studyName + "/trials/" + tc.params.TrialID
+				srv := &fakeVizierServer{
+					completeFn: func(context.Context, *vizierpb.CompleteTrialRequest) (*vizierpb.Trial, error) {
+						return nil, status.Error(codes.FailedPrecondition, "immutable trial or study")
+					},
+					getTrialFn: func(_ context.Context, req *vizierpb.GetTrialRequest) (*vizierpb.Trial, error) {
+						if tc.getErr != nil {
+							return nil, tc.getErr
+						}
+						return &vizierpb.Trial{Name: req.GetName(), State: tc.trialState}, nil
+					},
+				}
+				err := newBufconnEngine(t, srv).CompleteTrial(context.Background(), tc.params)
+				if len(srv.getTrialReqs) != 1 || srv.getTrialReqs[0].GetName() != wantName {
+					t.Fatalf("getTrialReqs = %+v, want 1 call for %q", srv.getTrialReqs, wantName)
+				}
+				if !tc.wantErr && err != nil {
+					t.Fatalf("CompleteTrial() error = %v, want nil", err)
+				}
+				if tc.wantErr && (err == nil || status.Code(err) != codes.FailedPrecondition) {
+					t.Fatalf("CompleteTrial() error = %v (code=%s), want FailedPrecondition", err, status.Code(err))
+				}
+			})
+		}
+	})
+
+	t.Run("transient RPC errors remain retryable without calling GetTrial", func(t *testing.T) {
+		t.Parallel()
+		params := study.CompleteTrialParams{StudyName: studyName, TrialID: "1", MetricID: "accuracy"}
+		for _, code := range []codes.Code{codes.Unavailable, codes.DeadlineExceeded, codes.Unknown} {
+			srv := &fakeVizierServer{
+				completeFn: func(context.Context, *vizierpb.CompleteTrialRequest) (*vizierpb.Trial, error) {
+					return nil, status.Error(code, "transient error")
+				},
+			}
+			err := newBufconnEngine(t, srv).CompleteTrial(context.Background(), params)
+			if err == nil || errors.Is(err, study.ErrInvalidStudyConfig) || status.Code(err) != code {
+				t.Fatalf("CompleteTrial(code=%s) = %v, want retryable code %s", code, err, code)
+			}
+			if len(srv.getTrialReqs) != 0 {
+				t.Fatalf("GetTrial calls = %d, want 0 on code=%s", len(srv.getTrialReqs), code)
+			}
 		}
 	})
 }

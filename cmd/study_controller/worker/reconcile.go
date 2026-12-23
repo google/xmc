@@ -58,7 +58,8 @@ type StudyReconcileScheduler interface {
 
 // NewESSReconciler returns a ReconcileFunc that re-reads each ticked experiment from ESS using
 // reader, gates reconciliation on experiment_type == STUDY and status.active_state == ACTIVE,
-// schedules the next periodic reconcile tick, and idempotently registers active studies in engine.
+// schedules the next periodic reconcile tick, registers active studies in engine, reports newly
+// terminal trial work units, and dispatches suggested trials.
 func NewESSReconciler(reader ExperimentReader, engine study.StudyEngine, scheduler StudyReconcileScheduler) (ReconcileFunc, error) {
 	if reader == nil {
 		return nil, errors.New("experiment reader must not be nil")
@@ -116,6 +117,9 @@ func dispatchTrials(ctx context.Context, ess ExperimentReader, engine study.Stud
 	if err != nil {
 		return err
 	}
+	if err := reportTerminalTrials(ctx, engine, studyName, cfg, workUnits); err != nil {
+		return err
+	}
 	totalTrials, activeTrials, existingTrialIDs := summarizeWorkUnits(workUnits)
 	count := min(int(cfg.GetMaxParallelTrials())-activeTrials, int(cfg.GetMaxTrialBudget())-totalTrials, maxBatchCreateWorkUnits)
 	if count <= 0 {
@@ -135,6 +139,73 @@ func dispatchTrials(ctx context.Context, ess ExperimentReader, engine study.Stud
 		Requests: reqs,
 	})
 	return err
+}
+
+func reportTerminalTrials(ctx context.Context, engine study.StudyEngine, studyName string, cfg *spb.StudyConfig, workUnits []*spb.WorkUnit) error {
+	terminalInVizier, err := engine.ListTerminalTrialIDs(ctx, studyName)
+	if err != nil {
+		return err
+	}
+	metricID := primaryMetricID(cfg)
+	for _, wu := range workUnits {
+		params, ok := terminalTrialCompletion(studyName, metricID, wu, terminalInVizier)
+		if !ok {
+			continue
+		}
+		if err := engine.CompleteTrial(ctx, params); err != nil {
+			return err
+		}
+		if terminalInVizier == nil {
+			terminalInVizier = make(map[string]bool)
+		}
+		terminalInVizier[params.TrialID] = true
+	}
+	return nil
+}
+
+func terminalTrialCompletion(
+	studyName, metricID string,
+	wu *spb.WorkUnit,
+	terminalInVizier map[string]bool,
+) (study.CompleteTrialParams, bool) {
+	if wu == nil {
+		return study.CompleteTrialParams{}, false
+	}
+	trialID := wu.GetTrialId()
+	if trialID == "" || terminalInVizier[trialID] {
+		return study.CompleteTrialParams{}, false
+	}
+	switch wu.GetCurrentWorkUnitExecution().GetStatus().GetState() {
+	case spb.WorkUnitStatus_COMPLETED:
+		return study.CompleteTrialParams{
+			StudyName: studyName,
+			TrialID:   trialID,
+			MetricID:  metricID,
+		}, true
+	case spb.WorkUnitStatus_FAILED:
+		return study.CompleteTrialParams{
+			StudyName:        studyName,
+			TrialID:          trialID,
+			Infeasible:       true,
+			InfeasibleReason: "work unit failed",
+		}, true
+	case spb.WorkUnitStatus_STOPPED:
+		return study.CompleteTrialParams{
+			StudyName:        studyName,
+			TrialID:          trialID,
+			Infeasible:       true,
+			InfeasibleReason: "work unit stopped",
+		}, true
+	default:
+		return study.CompleteTrialParams{}, false
+	}
+}
+
+func primaryMetricID(cfg *spb.StudyConfig) string {
+	if metrics := cfg.GetMetrics(); len(metrics) > 0 {
+		return metrics[0].GetMetricId()
+	}
+	return ""
 }
 
 func summarizeWorkUnits(workUnits []*spb.WorkUnit) (totalTrials, activeTrials int, existing map[string]struct{}) {
