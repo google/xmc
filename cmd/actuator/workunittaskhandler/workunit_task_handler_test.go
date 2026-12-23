@@ -242,13 +242,6 @@ func TestNew_Validation(t *testing.T) {
 			wantErrMsg: "k8s client is required",
 		},
 		{
-			name: "missing_project_id",
-			modify: func(p *Params) {
-				p.ProjectID = ""
-			},
-			wantErrMsg: "project ID is required",
-		},
-		{
 			name: "missing_audience",
 			modify: func(p *Params) {
 				p.Audience = ""
@@ -284,6 +277,21 @@ func TestNew_Validation(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("empty_project_id_allowed", func(t *testing.T) {
+		p := validParams
+		p.ProjectID = ""
+		handler, err := New(p)
+		if err != nil {
+			t.Fatalf("New() with empty ProjectID unexpected error: %v", err)
+		}
+		if handler == nil {
+			t.Fatal("New() with empty ProjectID returned nil handler")
+		}
+		if handler.projectID != "" {
+			t.Errorf("handler.projectID = %q, want empty string", handler.projectID)
+		}
+	})
 }
 
 func TestHandleWorkUnitRedisTask_K8sClientError(t *testing.T) {

@@ -105,9 +105,6 @@ func NewProd(ctx context.Context, cfg *Config, projectID string) (_ *ProdServer,
 	if cfg == nil {
 		return nil, fmt.Errorf("config cannot be nil")
 	}
-	if projectID == "" {
-		return nil, fmt.Errorf("project ID is required")
-	}
 
 	var cleanups []func() error
 	defer func() {

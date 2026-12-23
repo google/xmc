@@ -38,10 +38,10 @@ data:
   {{- if .Values.redisReadBatchSize }}
   redis_read_batch_size: {{ .Values.redisReadBatchSize | quote }}
   {{- end }}
+  {{- with (include "xmanager-cloud.clusterMetadataConfigData" .) }}
+  {{- . | nindent 2 }}
+  {{- end }}
   {{- if .Values.isDevEnvironment }}
-  XMC_PROJECT_ID: {{ .Values.projectId | quote }}
-  XMC_CLUSTER_NAME: {{ .Values.clusterName | default (printf "xmc-%s" .Values.environment) | quote }}
-  XMC_CLUSTER_LOCATION: {{ .Values.clusterLocation | default "local" | quote }}
   CLIENT_ID: {{ with .Values.auth }}{{ .clientId | default "" | quote }}{{ else }}""{{ end }}
   OIDC_USERNAME: {{ with .Values.auth }}{{ .username | default "" | quote }}{{ else }}""{{ end }}
   {{- end }}

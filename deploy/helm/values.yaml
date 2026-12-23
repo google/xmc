@@ -18,6 +18,14 @@
 projectId: "YOUR_GCP_PROJECT_ID"
 environment: "YOUR_ENVIRONMENT_NAME"
 domainSuffix: "YOUR_DOMAIN_SUFFIX"
+# Optional cluster identity injected as XMC_CLUSTER_NAME / XMC_CLUSTER_LOCATION into actuator and
+# reconciler. Leave empty on GKE to auto-detect from GCE metadata; distinct from
+# componentsDeployment.clusterName (the CMS ownership fence label used by xmc-bridge).
+# In non-dev mode, XMC_PROJECT_ID is only emitted alongside both clusterName and clusterLocation
+# (when projectId is non-empty and not "YOUR_GCP_PROJECT_ID"); setting projectId alone or with only
+# one cluster field omits XMC_PROJECT_ID to preserve GKE / CTK v2 GCE metadata auto-detection.
+clusterName: ""
+clusterLocation: ""
 # Top-level URL for the XMC deployment. If set, this automatically configures
 # gateway.uiHostname, gateway.apiHostname, gateway.grpcHostname, and ui.apiUrl.
 xmcUrl: ""

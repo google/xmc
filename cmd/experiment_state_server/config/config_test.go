@@ -16,6 +16,7 @@ package config
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -63,6 +64,64 @@ func TestConfig_RegisterConfigs(t *testing.T) {
 			}
 			if c.QuotaProjectID != tc.wantQuotaProjectID {
 				t.Errorf("c.QuotaProjectID = %q, want %q", c.QuotaProjectID, tc.wantQuotaProjectID)
+			}
+		})
+	}
+}
+
+func TestValidate(t *testing.T) {
+	tests := []struct {
+		name       string
+		cfg        Config
+		wantErrMsg string
+	}{
+		{
+			name: "valid_with_project_id_and_redis_addr",
+			cfg: Config{
+				ProjectID: "my-gcp-project",
+				RedisAddr: "redis:6379",
+			},
+		},
+		{
+			name: "valid_with_empty_project_id",
+			cfg: Config{
+				ProjectID: "",
+				RedisAddr: "redis:6379",
+			},
+		},
+		{
+			name: "missing_redis_addr_returns_error",
+			cfg: Config{
+				ProjectID: "my-gcp-project",
+				RedisAddr: "",
+			},
+			wantErrMsg: "-redis_addr must be provided",
+		},
+		{
+			name:       "empty_project_id_and_missing_redis_addr_returns_redis_error",
+			cfg:        Config{},
+			wantErrMsg: "-redis_addr must be provided",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			origCfg := cfg
+			t.Cleanup(func() { cfg = origCfg })
+			cfg = tc.cfg
+
+			err := validate()
+			if tc.wantErrMsg == "" {
+				if err != nil {
+					t.Fatalf("validate() unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("validate() expected error containing %q, got nil", tc.wantErrMsg)
+			}
+			if !strings.Contains(err.Error(), tc.wantErrMsg) {
+				t.Errorf("validate() error = %q, want substring %q", err.Error(), tc.wantErrMsg)
 			}
 		})
 	}

@@ -28,8 +28,6 @@ data:
   kube_api_burst: "200"
   metrics_port: {{ .Values.reconciler | default dict | dig "monitoring" "port" 8082 | quote }}
   reconciliation_timeout: "2m"
-  {{- if .Values.isDevEnvironment }}
-  XMC_PROJECT_ID: {{ .Values.projectId | quote }}
-  XMC_CLUSTER_NAME: {{ .Values.clusterName | default (printf "xmc-%s" .Values.environment) | quote }}
-  XMC_CLUSTER_LOCATION: {{ .Values.clusterLocation | default "local" | quote }}
+  {{- with (include "xmanager-cloud.clusterMetadataConfigData" .) }}
+  {{- . | nindent 2 }}
   {{- end }}
