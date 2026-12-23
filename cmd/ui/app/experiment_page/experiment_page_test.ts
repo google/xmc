@@ -21,9 +21,7 @@ import { ConfirmDialogService } from 'app/common/components/confirmation_dialog/
 import { Experiment } from 'app/protos/experiment_state_server';
 import { ArtifactService } from 'app/service/artifact_service';
 import { AUTO_REFRESH_INTERVAL_MS, DEFAULT_REFRESH_INTERVAL_MS } from 'app/service/constants';
-import { DashboardService } from 'app/service/dashboard_service';
 import { ExperimentService } from 'app/service/experiment_service';
-import { FeatureFlagService } from 'app/service/feature_flag_service';
 import { SnackbarService } from 'app/service/snackbar_service';
 import { StatusMessageService } from 'app/service/status_message_service';
 import { WorkUnitsService } from 'app/service/work_units_service';
@@ -72,12 +70,6 @@ describe('ExperimentPage Component', () => {
     const statusMessageService = {
       listStatusMessages: vi.fn().mockName('StatusMessageService.listStatusMessages'),
     };
-    const dashboardService = {
-      getChartData: vi.fn().mockName('DashboardService.getChartData'),
-    };
-    const featureFlagService = {
-      isPerformanceDashboardEnabled: true,
-    };
     const autoReloadServiceMock = {
       createReloader: () => ({
         reloader$: NEVER,
@@ -90,7 +82,6 @@ describe('ExperimentPage Component', () => {
     workUnitsService.searchWorkUnits.mockReturnValue(of({ workUnits: [] }));
     artifactService.listArtifacts.mockReturnValue(of({ artifacts: [] }));
     statusMessageService.listStatusMessages.mockReturnValue(of({ statusMessages: [] }));
-    dashboardService.getChartData.mockReturnValue(of({ plotsData: [] }));
 
     const paramMap = new BehaviorSubject<ParamMap>(convertToParamMap({ xid: '123' }));
     const mockActivatedRoute = {
@@ -116,8 +107,6 @@ describe('ExperimentPage Component', () => {
         { provide: ActivatedRoute, useValue: mockActivatedRoute },
         { provide: ArtifactService, useValue: artifactService },
         { provide: StatusMessageService, useValue: statusMessageService },
-        { provide: DashboardService, useValue: dashboardService },
-        { provide: FeatureFlagService, useValue: featureFlagService },
         { provide: AutoReloadService, useValue: autoReloadServiceMock },
       ],
     });
@@ -131,7 +120,6 @@ describe('ExperimentPage Component', () => {
       mockActivatedRoute,
       paramMap,
       artifactService,
-      dashboardService,
     };
   }, beforeEach);
 
@@ -214,23 +202,5 @@ describe('ExperimentPage Component', () => {
     const harness = await getHarness(ExperimentPageHarness);
 
     expect(await harness.hasStatusHistoryTab()).toBe(true);
-  });
-
-  it('should render WorkUnitsTable for STANDARD experiments and ParallelCoordinatesDashboard for STUDY', async () => {
-    bootstrap(ExperimentPage);
-    const standardHarness = await getHarness(ExperimentPageHarness);
-    expect(await standardHarness.hasWorkUnitsTable()).toBe(true);
-    expect(await standardHarness.hasParallelCoordinatesDashboard()).toBe(false);
-
-    state.experimentService.getExperiment.mockReturnValue(
-      of({ ...MOCK_EXPERIMENT, experimentType: 'STUDY' }),
-    );
-    const comp = bootstrap(ExperimentPage);
-    const studyHarness = await getHarness(ExperimentPageHarness);
-    expect(await studyHarness.hasParallelCoordinatesDashboard()).toBe(true);
-    expect(await studyHarness.hasWorkUnitsTable()).toBe(false);
-
-    comp.refresh();
-    expect(state.dashboardService.getChartData).toHaveBeenCalledTimes(2);
   });
 });

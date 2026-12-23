@@ -48,7 +48,6 @@ import { WorkUnitsService } from 'app/service/work_units_service';
 import { EditExperimentFormData } from 'app/side_panel/contents/edit_experiment_form/edit_experiment_form';
 import { SidePanelService } from 'app/side_panel/side_panel_service';
 
-import { ParallelCoordinatesDashboard } from './parallel_coordinates_dashboard/parallel_coordinates_dashboard';
 import { WorkUnitsTable } from './work_units_table/work_units_table';
 
 /**
@@ -66,7 +65,6 @@ import { WorkUnitsTable } from './work_units_table/work_units_table';
     MatChipsModule,
     MatDividerModule,
     LoadingBar,
-    ParallelCoordinatesDashboard,
     WorkUnitsTable,
     PriorityChip,
     ArtifactsList,
@@ -85,7 +83,6 @@ import { WorkUnitsTable } from './work_units_table/work_units_table';
 })
 export class ExperimentPage {
   readonly workUnitsTable = viewChild(WorkUnitsTable);
-  readonly parallelCoordinatesDashboard = viewChild(ParallelCoordinatesDashboard);
   protected xid$: Observable<string>;
   protected experiment$: Observable<Experiment>;
   protected isExperimentLoading$ = new BehaviorSubject<boolean>(false);
@@ -126,7 +123,6 @@ export class ExperimentPage {
   refresh() {
     this.refreshTrigger.next();
     this.workUnitsTable()?.refresh();
-    this.parallelCoordinatesDashboard()?.refresh();
   }
 
   stopExperiment() {

@@ -140,12 +140,8 @@ limitations under the License.
   <mat-card class="experiment-tabs-section">
     <mat-tab-group mat-stretch-tabs="false" mat-align-tabs="start">
       <mat-tab label="Work Units">
-        @if (experiment.experimentType === 'STUDY') {
-          <xmc-parallel-coordinates-dashboard [xid]="xid" />
-        } @else {
-          <xmc-work-units-table [xid]="xid" />
-        }
-      </mat-tab>
+        <xmc-work-units-table [xid]="xid"> </xmc-work-units-table
+      ></mat-tab>
       <mat-tab label="Artifacts">
         <xmc-artifacts-list [parentName]="'experiments/' + xid"> </xmc-artifacts-list>
       </mat-tab>
