@@ -28,7 +28,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from tools.nightly_tests.examples_verification import simple_job_ui_test
 from tools.nightly_tests.verification import (
+    ui_entities_validator,
     verifier_cli,
     workload_verification,
     xmc_entities_validator,
@@ -87,6 +89,11 @@ def assert_all_work_unit_specs(stub: Any, xid: str) -> None:
     for raw_wu in raw_work_units:
         worker_name = xmc_entities_validator.extract_worker_name(raw_wu)
         _assert_work_unit_spec(raw_wu, worker_name, expected_queue)
+    if verifier_cli.get_flag(verifier_cli.FLAGS, "verify_ui", False):
+        with ui_entities_validator.XMCUIBrowserSession.from_flags() as session:
+            simple_job_ui_test.verify_simple_job_ui_with_session(
+                session, xid, expected_work_units=expected_work_units
+            )
 
 
 def main(argv: Sequence[str]) -> None:

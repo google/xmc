@@ -103,6 +103,7 @@ class XMCUIBrowserSession:
         self._page: Any = None
         self.page_errors: list[str] = []
         self.http_errors: list[str] = []
+        self.console_errors: list[str] = []
 
     def __enter__(self) -> XMCUIBrowserSession:
         """Starts the Playwright session upon entering the context manager."""
@@ -171,7 +172,14 @@ class XMCUIBrowserSession:
 
             self._page.route("**/*", _handle_route)
 
-        self._page.on("console", lambda m: print(f"  [Browser Console] {m.type.upper()}: {m.text}"))
+        def _log_console(msg: Any) -> None:
+            msg_type = str(getattr(msg, "type", "") or "")
+            msg_text = str(getattr(msg, "text", "") or "")
+            print(f"  [Browser Console] {msg_type.upper()}: {msg_text}")
+            if msg_type.lower() == "error":
+                self.console_errors.append(msg_text)
+
+        self._page.on("console", _log_console)
         self._page.on("pageerror", lambda err: self.page_errors.append(str(err)))
 
         def _log_response(response: Any) -> None:
@@ -274,11 +282,12 @@ class XMCUIBrowserSession:
         """Waits for a selector on initial landing, reloading once on cold-start failure."""
         try:
             self.page.wait_for_selector(selector, timeout=timeout_ms)
-            if self.http_errors or self.page_errors:
+            if self.http_errors or self.page_errors or self.console_errors:
                 raise UIVerificationError("Cold-start error recorded during initial load.")
         except Exception:
             self.http_errors.clear()
             self.page_errors.clear()
+            self.console_errors.clear()
             self.page.reload(wait_until="networkidle", timeout=timeout_ms)
             self.page.wait_for_selector(selector, timeout=timeout_ms)
         self.settle_and_wait_fonts()
@@ -337,16 +346,28 @@ class XMCUIBrowserSession:
             )
 
     def assert_no_runtime_errors(
-        self, context_label: str, ignored_http_substrings: Sequence[str] = ()
+        self,
+        context_label: str,
+        ignored_http_substrings: Sequence[str] = (),
+        ignored_console_substrings: Sequence[str] = (),
     ) -> None:
-        """Asserts zero uncaught page errors, same-origin HTTP >= 400 responses, or error banners."""
+        """Asserts zero uncaught page errors, console errors, same-origin HTTP >= 400, or error banners.
+
+        Args:
+            context_label: Label used in diagnostic failure screenshot filenames.
+            ignored_http_substrings: Substrings of same-origin HTTP error strings to ignore.
+            ignored_console_substrings: Substrings of browser console.error messages to ignore.
+        """
         b_loc = self.page.locator('[data-testid="error-banner"]')
         banner = (b_loc.first.text_content() or "").strip() if b_loc.count() > 0 else ""
         errs = [e for e in self.http_errors if not any(s in e for s in ignored_http_substrings)]
-        if self.page_errors or errs or banner:
+        console_errs = [
+            e for e in self.console_errors if not any(s in e for s in ignored_console_substrings)
+        ]
+        if self.page_errors or errs or console_errs or banner:
             shot = self.take_screenshot(f"ui_RUNTIME_ERROR_{context_label}.png")
             raise UIVerificationError(
-                f"❌ RUNTIME ERROR: {self.page_errors} {errs} '{banner}' -> {shot}"
+                f"❌ RUNTIME ERROR: {self.page_errors} {errs} {console_errs} '{banner}' -> {shot}"
             )
 
     def navigate_to_experiment(self, xid: str | int, timeout_ms: int = 60000) -> None:

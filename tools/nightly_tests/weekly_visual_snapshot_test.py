@@ -61,9 +61,12 @@ class WeeklyVisualSnapshotTest(unittest.TestCase):
         return full_path
 
     def _mock_session(self) -> mock.MagicMock:
-        session = mock.MagicMock()
+        session = mock.MagicMock(
+            spec=weekly_visual_snapshot.ui_entities_validator.XMCUIBrowserSession
+        )
         session.__enter__.return_value = session
         session.ui_base_url = "https://xmc.example.com"
+        session.page = mock.MagicMock()
         session.page.screenshot.side_effect = lambda path, full_page=True: self._write_file(
             os.path.relpath(path, self.out_dir), b"PNG"
         )
@@ -76,15 +79,27 @@ class WeeklyVisualSnapshotTest(unittest.TestCase):
             [
                 "01_experiments_list",
                 "03_experiment_workunits",
+                "03b_experiment_artifacts",
+                "03c_experiment_status_history",
                 "05_workunit_details",
+                "05b_workunit_artifacts",
+                "05c_workunit_status_history",
                 "06_resource_dashboard",
+                "07_dashboards_list",
+                "08_dashboard_detail",
+                "09_admin_panel",
             ],
         )
         self.assertEqual(weekly_visual_snapshot.GOLDEN_ROUTES[0].route, "/experiments")
         self.assertEqual(
-            weekly_visual_snapshot.GOLDEN_ROUTES[2].route,
+            weekly_visual_snapshot.GOLDEN_ROUTES[4].route,
             "/experiments/{xid}/workUnits/{wid}",
         )
+        self.assertEqual(
+            weekly_visual_snapshot.GOLDEN_ROUTES[9].route,
+            "/dashboards/{dashboard_id}",
+        )
+        self.assertEqual(weekly_visual_snapshot.GOLDEN_ROUTES[10].route, "/admin")
 
     def test_discover_xid_from_page_skips_no_work_units_rows(self) -> None:
         empty_loc = mock.MagicMock(count=mock.MagicMock(return_value=0))
@@ -135,20 +150,70 @@ class WeeklyVisualSnapshotTest(unittest.TestCase):
         page_empty.locator.return_value = empty_loc
         self.assertEqual(weekly_visual_snapshot.discover_wid_from_page(page_empty), "")
 
+    def test_discover_dashboard_id_from_page(self) -> None:
+        empty_loc = mock.MagicMock(count=mock.MagicMock(return_value=0))
+        scoped_links = _mock_link("/dashboards/exp_42_overview")
+        fallback_links = _mock_link("/dashboards/custom_dash_9")
+
+        page_scoped = mock.MagicMock()
+        page_scoped.locator.side_effect = lambda sel: (
+            scoped_links if 'data-testid="dashboard-link"' in sel else fallback_links
+        )
+        self.assertEqual(
+            weekly_visual_snapshot.discover_dashboard_id_from_page(page_scoped),
+            "exp_42_overview",
+        )
+
+        page_fallback = mock.MagicMock()
+        page_fallback.locator.side_effect = lambda sel: (
+            empty_loc if 'data-testid="dashboard-link"' in sel else fallback_links
+        )
+        self.assertEqual(
+            weekly_visual_snapshot.discover_dashboard_id_from_page(page_fallback),
+            "custom_dash_9",
+        )
+
+        page_empty = mock.MagicMock()
+        page_empty.wait_for_selector.side_effect = RuntimeError("timeout")
+        page_empty.locator.return_value = empty_loc
+        self.assertEqual(weekly_visual_snapshot.discover_dashboard_id_from_page(page_empty), "")
+        page_scoped.wait_for_selector.assert_called_once_with(
+            f"{weekly_visual_snapshot.sel.DASHBOARD_LINK_SEL}, "
+            f"{weekly_visual_snapshot.sel.DASHBOARD_EMPTY_STATE_SEL}",
+            state="attached",
+            timeout=5000,
+        )
+
     def test_capture_all_routes_saves_screenshots(self) -> None:
         session = self._mock_session()
-        with mock.patch.object(weekly_visual_snapshot, "discover_wid_from_page", return_value="7"):
+        with (
+            mock.patch.object(weekly_visual_snapshot, "discover_wid_from_page", return_value="7"),
+            mock.patch.object(
+                weekly_visual_snapshot,
+                "discover_dashboard_id_from_page",
+                return_value="exp_42_overview",
+            ),
+        ):
             caps = weekly_visual_snapshot.capture_all_routes(
                 session, output_dir=self.out_dir, xid=42
             )
-        self.assertEqual(len(caps), 4)
+        self.assertEqual(len(caps), 11)
         for cap in caps:
             self.assertTrue(
                 os.path.isfile(os.path.join(self.out_dir, "screenshots", cap["filename"]))
             )
         self.assertEqual(caps[1]["route"], "/experiments/42")
-        self.assertEqual(caps[2]["route"], "/experiments/42/workUnits/7")
-        session.switch_tab.assert_called_once_with("Work Units", timeout_ms=60000)
+        self.assertEqual(caps[4]["route"], "/experiments/42/workUnits/7")
+        self.assertEqual(caps[9]["route"], "/dashboards/exp_42_overview")
+        self.assertEqual(caps[10]["route"], "/admin")
+        self.assertEqual(
+            [c[0][0] for c in session.assert_no_runtime_errors.call_args_list],
+            [f"weekly_visual_snapshot_{r.id}" for r in weekly_visual_snapshot.GOLDEN_ROUTES],
+        )
+        self.assertEqual(
+            [c[0][0] for c in session.switch_tab.call_args_list],
+            ["Work Units", "Artifacts", "Status History", "Artifacts", "Status History"],
+        )
 
     def test_capture_single_route_normalizes_trailing_slash_and_relative_route(self) -> None:
         session = self._mock_session()
@@ -174,32 +239,84 @@ class WeeklyVisualSnapshotTest(unittest.TestCase):
         with (
             mock.patch.object(weekly_visual_snapshot, "discover_xid_from_page", return_value="88"),
             mock.patch.object(weekly_visual_snapshot, "discover_wid_from_page", return_value="3"),
+            mock.patch.object(
+                weekly_visual_snapshot, "discover_dashboard_id_from_page", return_value="dash_1"
+            ),
         ):
             caps_found = weekly_visual_snapshot.capture_all_routes(
                 session, output_dir=self.out_dir, xid=""
             )
         self.assertEqual(caps_found[1]["route"], "/experiments/88")
-        self.assertEqual(caps_found[2]["route"], "/experiments/88/workUnits/3")
+        self.assertEqual(caps_found[4]["route"], "/experiments/88/workUnits/3")
+        self.assertEqual(caps_found[9]["route"], "/dashboards/dash_1")
 
         with (
             mock.patch.object(weekly_visual_snapshot, "discover_xid_from_page", return_value="88"),
             mock.patch.object(weekly_visual_snapshot, "discover_wid_from_page", return_value=""),
+            mock.patch.object(
+                weekly_visual_snapshot, "discover_dashboard_id_from_page", return_value=""
+            ),
         ):
-            caps_no_wid = weekly_visual_snapshot.capture_all_routes(
+            caps_no_wid_or_dash = weekly_visual_snapshot.capture_all_routes(
                 session, output_dir=self.out_dir, xid=""
             )
         self.assertEqual(
-            [c["id"] for c in caps_no_wid],
-            ["01_experiments_list", "03_experiment_workunits", "06_resource_dashboard"],
+            [c["id"] for c in caps_no_wid_or_dash],
+            [
+                "01_experiments_list",
+                "03_experiment_workunits",
+                "03b_experiment_artifacts",
+                "03c_experiment_status_history",
+                "06_resource_dashboard",
+                "07_dashboards_list",
+                "09_admin_panel",
+            ],
         )
 
-        with mock.patch.object(weekly_visual_snapshot, "discover_xid_from_page", return_value=""):
+        with (
+            mock.patch.object(weekly_visual_snapshot, "discover_xid_from_page", return_value=""),
+            mock.patch.object(
+                weekly_visual_snapshot, "discover_dashboard_id_from_page", return_value=""
+            ),
+        ):
             caps_skipped = weekly_visual_snapshot.capture_all_routes(
                 session, output_dir=self.out_dir, xid=""
             )
         self.assertEqual(
-            [c["id"] for c in caps_skipped], ["01_experiments_list", "06_resource_dashboard"]
+            [c["id"] for c in caps_skipped],
+            [
+                "01_experiments_list",
+                "06_resource_dashboard",
+                "07_dashboards_list",
+                "09_admin_panel",
+            ],
         )
+
+    def test_capture_all_routes_raises_on_runtime_errors(self) -> None:
+        session = self._mock_session()
+        session.assert_no_runtime_errors.side_effect = (
+            weekly_visual_snapshot.ui_entities_validator.UIVerificationError("console error")
+        )
+        with (
+            mock.patch.object(weekly_visual_snapshot, "discover_xid_from_page", return_value=""),
+            mock.patch.object(
+                weekly_visual_snapshot, "discover_dashboard_id_from_page", return_value=""
+            ),
+            self.assertRaisesRegex(
+                weekly_visual_snapshot.ui_entities_validator.UIVerificationError,
+                "console error",
+            ),
+        ):
+            weekly_visual_snapshot.capture_all_routes(session, output_dir=self.out_dir, xid="")
+
+        empty_session = self._mock_session()
+        self.assertEqual(
+            weekly_visual_snapshot.capture_all_routes(
+                empty_session, output_dir=self.out_dir, routes=()
+            ),
+            [],
+        )
+        empty_session.assert_no_runtime_errors.assert_called_once_with("weekly_visual_snapshot")
 
     def test_build_manifest_and_write_gallery_artifacts(self) -> None:
         captures = [
@@ -269,7 +386,7 @@ class WeeklyVisualSnapshotTest(unittest.TestCase):
             screenshots_dir=os.path.join(self.out_dir, "screenshots"),
         )
         self.assertEqual(manifest["ui_base_url"], "https://xmc.example.com")
-        self.assertEqual(manifest["captures"][2]["route"], "/experiments/55/workUnits/2")
+        self.assertEqual(manifest["captures"][4]["route"], "/experiments/55/workUnits/2")
         goto_calls = session.page.goto.call_args_list
         self.assertTrue(goto_calls)
         for call_args in goto_calls:
@@ -300,7 +417,7 @@ class WeeklyVisualSnapshotTest(unittest.TestCase):
         with open(os.path.join(self.out_dir, "manifest.json"), encoding="utf-8") as f_man:
             manifest = json.load(f_man)
         self.assertEqual(manifest["xid"], "77")
-        self.assertEqual(manifest["captures"][2]["route"], "/experiments/77/workUnits/4")
+        self.assertEqual(manifest["captures"][4]["route"], "/experiments/77/workUnits/4")
         self.assertTrue(os.path.isfile(os.path.join(self.out_dir, "index.html")))
 
     def test_main_with_explicit_xid_flag(self) -> None:
@@ -328,7 +445,7 @@ class WeeklyVisualSnapshotTest(unittest.TestCase):
         with open(os.path.join(self.out_dir, "manifest.json"), encoding="utf-8") as f_man:
             manifest = json.load(f_man)
         self.assertEqual(manifest["xid"], "999")
-        self.assertEqual(manifest["captures"][2]["route"], "/experiments/999/workUnits/8")
+        self.assertEqual(manifest["captures"][4]["route"], "/experiments/999/workUnits/8")
 
     def test_load_gallery_template(self) -> None:
         template = weekly_visual_snapshot.load_gallery_template()

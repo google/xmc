@@ -40,10 +40,24 @@ exports_files([
 ])
 
 py_library(
+    name = "simple_job_ui_test_lib",
+    srcs = ["simple_job_ui_test.py"],
+    imports = ["../../.."],
+    deps = [
+        "//tools/nightly_tests/verification:ess_session",
+        "//tools/nightly_tests/verification:ui_entities_validator_lib",
+        "//tools/nightly_tests/verification:verification_report",
+        "//tools/nightly_tests/verification:verifier_cli",
+    ],
+)
+
+py_library(
     name = "simple_job_test_lib",
     srcs = ["simple_job_test.py"],
     imports = ["../../.."],
     deps = [
+        ":simple_job_ui_test_lib",
+        "//tools/nightly_tests/verification:ui_entities_validator_lib",
         "//tools/nightly_tests/verification:verifier_cli",
         "//tools/nightly_tests/verification:workload_verification",
         "//tools/nightly_tests/verification:xmc_entities_validator_lib",
@@ -72,11 +86,7 @@ py_binary(
     srcs = ["simple_job_ui_test.py"],
     imports = ["../../.."],
     deps = [
-        "//tools/nightly_tests/verification:endpoint_resolution",
-        "//tools/nightly_tests/verification:ess_session",
-        "//tools/nightly_tests/verification:ui_entities_validator_lib",
-        "//tools/nightly_tests/verification:verification_report",
-        "//tools/nightly_tests/verification:verifier_cli",
+        ":simple_job_ui_test_lib",
     ],
 )
 
