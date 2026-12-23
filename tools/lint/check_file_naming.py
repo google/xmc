@@ -45,7 +45,6 @@ LEGACY_UNPAIRED_ALLOWLIST: frozenset[str] = frozenset(
         "api/filter/go/filtervisitor/visitor.go",
         "cmd/actuator/metadata.go",
         "cmd/log_monitor/database.go",
-        "cmd/reconciler/config.go",
         "cmd/reconciler/metadata.go",
         "cmd/ui/app/common/components/artifact_card/artifact_card.ts",
         "cmd/ui/app/common/components/artifacts_list/artifacts_column/artifacts_column.ts",

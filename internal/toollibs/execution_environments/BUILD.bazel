@@ -19,6 +19,7 @@ go_library(
     srcs = [
         "environment.go",
         "gke.go",
+        "kubernetes.go",
     ],
     importpath = "xmanager_cloud/internal/toollibs/execution_environments",
     visibility = ["//:__subpackages__"],
@@ -39,6 +40,7 @@ go_test(
     srcs = [
         "environment_test.go",
         "gke_test.go",
+        "kubernetes_test.go",
     ],
     embed = [":execution_environments"],
     deps = [

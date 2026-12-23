@@ -20,6 +20,7 @@ metadata:
     app: actuator
 data:
   port: "8080"
+  default_execution_environment: {{ include "xmanager-cloud.executionEnvironment" . | quote }}
   components_namespace: {{ .Release.Namespace | default "xmc" | quote }}
   redis_addr: {{ .Values.redisAddr | quote }}
   xmanager_service_account: {{ required "gcpServiceAccount is required" .Values.gcpServiceAccount | quote }}

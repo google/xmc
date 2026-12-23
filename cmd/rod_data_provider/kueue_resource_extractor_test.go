@@ -207,6 +207,13 @@ func TestResolveResourceType(t *testing.T) {
 			want:         "gpu: h100",
 		},
 		{
+			name:         "Multi-label nvidia.com/gpu.product",
+			resourceName: "nvidia.com/gpu",
+			flavorName:   "flavor-eks-h100",
+			rfMap:        testFlavorMap("flavor-eks-h100", "nvidia.com/gpu.product", "NVIDIA-H100-80GB-HBM3"),
+			want:         "nvidia.com/gpu: NVIDIA-H100-80GB-HBM3",
+		},
+		{
 			name:         "Fallback to flavorName when specific accelerator flavor name without node labels",
 			resourceName: "nvidia.com/gpu",
 			flavorName:   "nvidia-tesla-h100",

@@ -68,6 +68,7 @@ go_library(
 go_test(
     name = "reconciler_test",
     srcs = [
+        "config_test.go",
         "controllers_test.go",
         "health_test.go",
         "main_test.go",

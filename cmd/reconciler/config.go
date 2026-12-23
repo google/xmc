@@ -80,6 +80,7 @@ func init() {
 // registerConfigs loads ConfigMap managed values using configutil.
 func registerConfigs() {
 	configutil.StringEnv(&quotaProjectID, "quota_project_id", "")
+	configutil.StringEnv(&defaultExecutionEnvironment, "default_execution_environment", "gke")
 	configutil.DurationEnv(&batcherTickDuration, "batcher_tick_duration", 250*time.Millisecond)
 	configutil.DurationEnv(&kueueSyncTickDuration, "kueue_sync_tick_duration", 60*time.Second)
 	configutil.IntEnv(&maxConcurrentKueueSyncReconciles, "max_concurrent_kueue_sync_reconciles", 1000)

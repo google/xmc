@@ -745,3 +745,20 @@ XMC_CLUSTER_LOCATION: {{ $clusterLocation | default "local" | quote }}
 {{- join "\n" $lines -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Execution environment for ESS, actuator, and reconciler.
+Defaults unset, null, or whitespace-only values to "gke" and fails closed on any value outside
+("gke", "kubernetes").
+*/}}
+{{- define "xmanager-cloud.executionEnvironment" -}}
+{{- $env := "" -}}
+{{- if and (hasKey .Values "executionEnvironment") (not (kindIs "invalid" .Values.executionEnvironment)) -}}
+{{- $env = toString .Values.executionEnvironment | trim -}}
+{{- end -}}
+{{- $env = default "gke" $env -}}
+{{- if not (has $env (list "gke" "kubernetes")) -}}
+{{- fail (printf `invalid executionEnvironment %q: must be one of "gke" or "kubernetes"` $env) -}}
+{{- end -}}
+{{- $env -}}
+{{- end -}}
