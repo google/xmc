@@ -28,7 +28,6 @@ import (
 	commonhealth "xmanager_cloud/internal/common/health"
 	"xmanager_cloud/internal/storage/dbconfig"
 	dbfactory "xmanager_cloud/internal/storage/factory"
-	"xmanager_cloud/pkg/auth/jwks"
 	oauth "xmanager_cloud/pkg/auth/oauth2"
 )
 
@@ -97,13 +96,7 @@ func initAuth(ctx context.Context, cfg *config.Config, oauthCfg *oauth.Config, a
 	if err != nil {
 		return nil, fmt.Errorf("failed to create authorizer: %w", err)
 	}
-	if cfg.JWKSURL != "" {
-		auth.SetJWKSValidator(jwks.NewValidator(jwks.ValidatorConfig{
-			JWKSURL:          cfg.JWKSURL,
-			AllowedAudiences: audiences,
-			ExpectedIssuer:   cfg.IAPIssuer,
-		}))
-	}
+	auth.ConfigureJWKSValidator(ctx, cfg.JWKSURL, cfg.IAPIssuer, audiences)
 	return auth, nil
 }
 

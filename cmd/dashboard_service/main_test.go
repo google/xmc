@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1054,20 +1055,41 @@ func TestInitAuthorizer_SecretlessAndJWKS(t *testing.T) {
 		}
 	})
 
-	t.Run("wires custom IAPIssuer and JWKS validator", func(t *testing.T) {
-		privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa.GenerateKey() failed: %v", err)
+	}
+	const kid = "test-kid"
+	jwk := jwks.JWK{
+		Kty: "RSA",
+		Alg: "RS256",
+		Use: "sig",
+		Kid: kid,
+		N:   base64.RawURLEncoding.EncodeToString(privKey.PublicKey.N.Bytes()),
+		E:   base64.RawURLEncoding.EncodeToString([]byte{1, 0, 1}),
+	}
+	signToken := func(t *testing.T, issuer, aud string) string {
+		t.Helper()
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, &jwks.Claims{
+			Email:         "dex-user@example.com",
+			EmailVerified: true,
+			RegisteredClaims: jwt.RegisteredClaims{
+				Issuer:    issuer,
+				Audience:  jwt.ClaimStrings{aud},
+				Subject:   "dex-sub",
+				ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+				IssuedAt:  jwt.NewNumericDate(time.Now().Add(-time.Minute)),
+			},
+		})
+		tok.Header["kid"] = kid
+		signed, err := tok.SignedString(privKey)
 		if err != nil {
-			t.Fatalf("rsa.GenerateKey() failed: %v", err)
+			t.Fatalf("SignedString() failed: %v", err)
 		}
-		const kid = "test-kid"
-		jwk := jwks.JWK{
-			Kty: "RSA",
-			Alg: "RS256",
-			Use: "sig",
-			Kid: kid,
-			N:   base64.RawURLEncoding.EncodeToString(privKey.PublicKey.N.Bytes()),
-			E:   base64.RawURLEncoding.EncodeToString([]byte{1, 0, 1}),
-		}
+		return signed
+	}
+
+	t.Run("wires custom IAPIssuer and JWKS validator", func(t *testing.T) {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/keys", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -1078,48 +1100,40 @@ func TestInitAuthorizer_SecretlessAndJWKS(t *testing.T) {
 
 		issuer := srv.URL
 		const clientID = "dex-client-id"
-		authorizer, err := initAuthorizer(t.Context(), &server.Config{
-			IAPIssuer: issuer,
-			JWKSURL:   issuer + "/keys",
-		}, &oauth2.Config{
-			ClientID:      clientID,
-			OIDCIssuerURL: issuer,
-		}, auth.AdmitAll())
-		if err != nil {
-			t.Fatalf("initAuthorizer() unexpected error: %v", err)
-		}
-
-		claims := &jwks.Claims{
-			Email:         "dex-user@example.com",
-			EmailVerified: true,
-			RegisteredClaims: jwt.RegisteredClaims{
-				Issuer:    issuer,
-				Audience:  jwt.ClaimStrings{clientID},
-				Subject:   "dex-sub",
-				ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
-				IssuedAt:  jwt.NewNumericDate(time.Now().Add(-time.Minute)),
-			},
-		}
-		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-		tok.Header["kid"] = kid
-		signed, err := tok.SignedString(privKey)
-		if err != nil {
-			t.Fatalf("SignedString() failed: %v", err)
-		}
-
-		ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+signed))
-		email, _, err := authorizer.AuthenticateUserFromContext(ctx)
-		if err != nil {
-			t.Fatalf("AuthenticateUserFromContext() error = %v, want nil", err)
-		}
-		if email != "dex-user@example.com" {
-			t.Errorf("AuthenticateUserFromContext() email = %q, want %q", email, "dex-user@example.com")
+		for _, tc := range []struct {
+			name    string
+			jwksURL string
+		}{
+			{name: "explicit JWKSURL", jwksURL: issuer + "/keys"},
+			{name: "OIDCIssuerURL fallback", jwksURL: ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				authorizer, err := initAuthorizer(t.Context(), &server.Config{
+					IAPIssuer: issuer,
+					JWKSURL:   tc.jwksURL,
+				}, &oauth2.Config{
+					ClientID:      clientID,
+					OIDCIssuerURL: issuer + "/",
+				}, auth.AdmitAll())
+				if err != nil {
+					t.Fatalf("initAuthorizer() unexpected error: %v", err)
+				}
+				ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+signToken(t, issuer, clientID)))
+				email, _, err := authorizer.AuthenticateUserFromContext(ctx)
+				if err != nil {
+					t.Fatalf("AuthenticateUserFromContext() error = %v, want nil", err)
+				}
+				if email != "dex-user@example.com" {
+					t.Errorf("AuthenticateUserFromContext() email = %q, want %q", email, "dex-user@example.com")
+				}
+			})
 		}
 	})
 
 	t.Run("skips JWKS validator when no allowed audiences are configured", func(t *testing.T) {
+		var fetched atomic.Bool
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			t.Errorf("unexpected JWKS fetch to %s when no audiences are configured", r.URL.Path)
+			fetched.Store(true)
 			w.WriteHeader(http.StatusInternalServerError)
 		}))
 		defer srv.Close()
@@ -1134,9 +1148,12 @@ func TestInitAuthorizer_SecretlessAndJWKS(t *testing.T) {
 		if err != nil {
 			t.Fatalf("initAuthorizer() unexpected error: %v", err)
 		}
-		ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("authorization", "Bearer not-a-valid-token"))
+		ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+signToken(t, srv.URL, "some-client")))
 		if _, _, err := authorizer.AuthenticateUserFromContext(ctx); err == nil {
 			t.Fatal("AuthenticateUserFromContext() expected error with no JWKS validator, got nil")
+		}
+		if fetched.Load() {
+			t.Error("unexpected JWKS fetch when no allowed audiences are configured")
 		}
 	})
 }

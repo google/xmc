@@ -33,7 +33,6 @@ type Config struct {
 	XidServiceAddr      string
 	MetricsStore        string
 	ComponentsNamespace string
-	IAPIssuer           string
 	JWKSURL             string
 }
 

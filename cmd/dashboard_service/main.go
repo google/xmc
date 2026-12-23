@@ -46,7 +46,6 @@ import (
 	"xmanager_cloud/internal/logging"
 	"xmanager_cloud/internal/storage/dbconfig"
 	dbfactory "xmanager_cloud/internal/storage/factory"
-	"xmanager_cloud/pkg/auth/jwks"
 	"xmanager_cloud/pkg/auth/oauth2"
 	xmcbigquery "xmanager_cloud/pkg/bigquery"
 	bqconfig "xmanager_cloud/pkg/bigquery/componentconfig"
@@ -419,17 +418,7 @@ func initAuthorizer(ctx context.Context, cfg *server.Config, oauthCfg *oauth2.Co
 	if err != nil {
 		return nil, fmt.Errorf("failed to create authorizer: %w", err)
 	}
-	if jwksURL != "" {
-		if len(audiences) == 0 {
-			logging.Warn(ctx, "JWKS URL configured without allowed audiences; skipping JWKS validator", "jwks_url", jwksURL)
-		} else {
-			authorizer.SetJWKSValidator(jwks.NewValidator(jwks.ValidatorConfig{
-				JWKSURL:          jwksURL,
-				AllowedAudiences: audiences,
-				ExpectedIssuer:   issuer,
-			}))
-		}
-	}
+	authorizer.ConfigureJWKSValidator(ctx, jwksURL, issuer, audiences)
 	return authorizer, nil
 }
 

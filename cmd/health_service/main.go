@@ -35,7 +35,6 @@ import (
 	"xmanager_cloud/internal/logging"
 	"xmanager_cloud/internal/security/tlsutil"
 	"xmanager_cloud/internal/task_queue_redis/redisclient"
-	"xmanager_cloud/pkg/auth/jwks"
 	"xmanager_cloud/pkg/auth/oauth2"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -301,17 +300,7 @@ func initAuthorizer(ctx context.Context, cfg *Config, oauthCfg oauth2.Config, ad
 	if err != nil {
 		return nil, fmt.Errorf("failed to create authorizer: %w", err)
 	}
-	if jwksURL != "" {
-		if len(audiences) == 0 {
-			logging.Warn(ctx, "JWKS URL configured without allowed audiences; skipping JWKS validator", "jwks_url", jwksURL)
-		} else {
-			authorizer.SetJWKSValidator(jwks.NewValidator(jwks.ValidatorConfig{
-				JWKSURL:          jwksURL,
-				AllowedAudiences: audiences,
-				ExpectedIssuer:   issuer,
-			}))
-		}
-	}
+	authorizer.ConfigureJWKSValidator(ctx, jwksURL, issuer, audiences)
 
 	return authorizer, nil
 }

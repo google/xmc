@@ -114,6 +114,25 @@ func (a *Authorizer) SetJWKSValidator(v TokenValidator) {
 	a.jwksValidator = v
 }
 
+// ConfigureJWKSValidator installs a JWKS token validator when jwksURL is non-empty and at least
+// one allowed audience is configured. When jwksURL is set without any audiences, it logs a warning
+// and leaves the validator unset so callers avoid unnecessary outbound JWKS fetches while keeping
+// token validation fail-closed.
+func (a *Authorizer) ConfigureJWKSValidator(ctx context.Context, jwksURL, issuer string, audiences []string) {
+	if jwksURL == "" {
+		return
+	}
+	if len(audiences) == 0 {
+		logging.Warn(ctx, "JWKS URL configured without allowed audiences; skipping JWKS validator", "jwks_url", jwksURL)
+		return
+	}
+	a.SetJWKSValidator(jwks.NewValidator(jwks.ValidatorConfig{
+		JWKSURL:          jwksURL,
+		AllowedAudiences: audiences,
+		ExpectedIssuer:   issuer,
+	}))
+}
+
 // NewCloudIdentityService initializes a Cloud Identity client. When optional is true (e.g.,
 // non-production or local auth modes without GCP credentials), initialization failures log a
 // warning and return (nil, nil) so callers can start without group-based ACL resolution.

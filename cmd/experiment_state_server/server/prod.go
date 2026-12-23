@@ -41,7 +41,6 @@ import (
 	dbfactory "xmanager_cloud/internal/storage/factory"
 	tq "xmanager_cloud/internal/task_queue"
 	"xmanager_cloud/internal/task_queue_redis/redisclient"
-	"xmanager_cloud/pkg/auth/jwks"
 	oauth "xmanager_cloud/pkg/auth/oauth2"
 )
 
@@ -166,13 +165,7 @@ func NewGRPCAuthorizer(ctx context.Context, cfg *config.Config, oauthCfg *oauth.
 	if err != nil {
 		return nil, fmt.Errorf("failed to create authorizer: %w", err)
 	}
-	if cfg.JWKSURL != "" {
-		auth.SetJWKSValidator(jwks.NewValidator(jwks.ValidatorConfig{
-			JWKSURL:          cfg.JWKSURL,
-			AllowedAudiences: audiences,
-			ExpectedIssuer:   cfg.IAPIssuer,
-		}))
-	}
+	auth.ConfigureJWKSValidator(ctx, cfg.JWKSURL, cfg.IAPIssuer, audiences)
 	return auth, nil
 }
 

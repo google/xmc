@@ -15,12 +15,23 @@
 package auth
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"google.golang.org/api/option"
+	"google.golang.org/grpc/metadata"
+
+	"xmanager_cloud/pkg/auth/jwks"
 )
 
 func TestNewAuthorizer(t *testing.T) {
@@ -92,6 +103,90 @@ func TestNewCloudIdentityService(t *testing.T) {
 			}
 			if svc != nil {
 				t.Errorf("NewCloudIdentityService() = %v, want nil", svc)
+			}
+		})
+	}
+}
+
+func TestAuthorizer_ConfigureJWKSValidator(t *testing.T) {
+	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa.GenerateKey() failed: %v", err)
+	}
+	const kid = "test-kid"
+	jwk := jwks.JWK{
+		Kty: "RSA",
+		Alg: "RS256",
+		Use: "sig",
+		Kid: kid,
+		N:   base64.RawURLEncoding.EncodeToString(privKey.PublicKey.N.Bytes()),
+		E:   base64.RawURLEncoding.EncodeToString([]byte{1, 0, 1}),
+	}
+	signToken := func(issuer, aud string) string {
+		t.Helper()
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, &jwks.Claims{
+			Email:         "user@example.com",
+			EmailVerified: true,
+			RegisteredClaims: jwt.RegisteredClaims{
+				Issuer:    issuer,
+				Audience:  jwt.ClaimStrings{aud},
+				Subject:   "sub-1",
+				ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+				IssuedAt:  jwt.NewNumericDate(time.Now().Add(-time.Minute)),
+			},
+		})
+		tok.Header["kid"] = kid
+		signed, err := tok.SignedString(privKey)
+		if err != nil {
+			t.Fatalf("SignedString() failed: %v", err)
+		}
+		return signed
+	}
+
+	var fetched atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetched.Store(true)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(jwks.JWKS{Keys: []jwks.JWK{jwk}})
+	}))
+	defer srv.Close()
+
+	tests := []struct {
+		name      string
+		jwksURL   string
+		audiences []string
+		wantSet   bool
+		wantFetch bool
+		wantErr   bool
+	}{
+		{name: "empty jwksURL leaves validator unset", jwksURL: "", audiences: []string{"aud-1"}, wantErr: true},
+		{name: "empty audiences skips validator and avoids JWKS fetch", jwksURL: srv.URL + "/keys", audiences: nil, wantErr: true},
+		{name: "valid jwksURL and audiences validates signed JWT", jwksURL: srv.URL + "/keys", audiences: []string{"aud-1"}, wantSet: true, wantFetch: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fetched.Store(false)
+			a, err := NewAuthorizer(AuthorizerParams{
+				CacheTTL:      time.Minute,
+				CacheErrorTTL: time.Minute,
+				IAPAudiences:  tt.audiences,
+				IAPIssuer:     srv.URL,
+				Admission:     AdmitAll(),
+			})
+			if err != nil {
+				t.Fatalf("NewAuthorizer() error = %v", err)
+			}
+			a.ConfigureJWKSValidator(t.Context(), tt.jwksURL, srv.URL, tt.audiences)
+			if (a.jwksValidator != nil) != tt.wantSet {
+				t.Fatalf("jwksValidator set = %v, want %v", a.jwksValidator != nil, tt.wantSet)
+			}
+			ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+signToken(srv.URL, "aud-1")))
+			_, _, err = a.AuthenticateUserFromContext(ctx)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("AuthenticateUserFromContext() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if fetched.Load() != tt.wantFetch {
+				t.Errorf("JWKS endpoint fetched = %v, want %v", fetched.Load(), tt.wantFetch)
 			}
 		})
 	}
