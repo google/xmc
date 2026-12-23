@@ -779,10 +779,21 @@ Reports whether Redis TLS is enabled ("true") or disabled (""). Fails closed on 
 {{- end -}}
 
 {{/*
-Validates Redis Secret and TLS configuration fail-closed.
+Validates Redis address, Secret, and TLS configuration fail-closed.
 */}}
 {{- define "xmanager-cloud.validateRedisConfig" -}}
+{{- $addr := "" -}}
+{{- if and (hasKey .Values "redisAddr") (not (kindIs "invalid" .Values.redisAddr)) -}}{{- $addr = toString .Values.redisAddr -}}{{- end -}}
+{{- if or (contains "://" $addr) (contains "@" $addr) (contains "/" $addr) -}}
+{{- fail "invalid redisAddr: must be host:port without a URL scheme, path, or embedded credentials; configure TLS via redis.tls.enabled and credentials via redisPassword or redis.existingSecret" -}}
+{{- end -}}
+{{- if and (hasKey .Values "redis") (not (kindIs "invalid" .Values.redis)) (not (kindIs "map" .Values.redis)) -}}
+{{- fail "invalid redis value: must be a map" -}}
+{{- end -}}
 {{- $redis := ternary .Values.redis (dict) (kindIs "map" .Values.redis) -}}
+{{- if and (hasKey $redis "tls") (not (kindIs "invalid" $redis.tls)) (not (kindIs "map" $redis.tls)) -}}
+{{- fail "invalid redis.tls value: must be a map (use redis.tls.enabled: true to enable TLS)" -}}
+{{- end -}}
 {{- $tls := ternary $redis.tls (dict) (kindIs "map" $redis.tls) -}}
 {{- $tlsEnabled := include "xmanager-cloud.redisTlsEnabled" . -}}
 {{- $existing := include "xmanager-cloud.redisField" (dict "m" $redis "k" "existingSecret") -}}

@@ -225,6 +225,24 @@ class RedisConfigChartTest(unittest.TestCase):
                 None,
                 "caCertKey must be non-empty",
             ),
+            (
+                "non-map redis scalar",
+                {"redis": "my-secret"},
+                None,
+                "invalid redis value: must be a map",
+            ),
+            (
+                "non-map redis.tls bool",
+                {"redis.tls": "true"},
+                None,
+                "invalid redis.tls value: must be a map",
+            ),
+            (
+                "redisAddr URL with embedded credentials",
+                {"redisAddr": "rediss://acluser:topsecret@redis.example.com:6380"},
+                None,
+                "invalid redisAddr: must be host:port",
+            ),
         )
 
         for label, values, string_values, want_err in cases:
@@ -232,7 +250,9 @@ class RedisConfigChartTest(unittest.TestCase):
                 with self.subTest(case=label, template=template):
                     with self.assertRaises(RuntimeError) as ctx:
                         render_template(template, values, string_values=string_values)
-                    self.assertIn(want_err, str(ctx.exception))
+                    err_msg = str(ctx.exception)
+                    self.assertIn(want_err, err_msg)
+                    self.assertNotIn("topsecret", err_msg.split("stderr:", 1)[-1])
 
 
 if __name__ == "__main__":
