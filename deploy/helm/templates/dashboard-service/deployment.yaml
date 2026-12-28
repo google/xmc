@@ -36,6 +36,10 @@ spec:
         app: dashboard-service
     spec:
       serviceAccountName: dashboard-service-account
+      {{- with (include "xmanager-cloud.imagePullSecrets" .) }}
+      imagePullSecrets:
+      {{- . | nindent 6 }}
+      {{- end }}
       securityContext:
         seccompProfile:
           type: RuntimeDefault
@@ -45,7 +49,7 @@ spec:
       containers:
       - name: dashboard-service
         image: {{ .Values.dashboard_service_custom_image | quote }}
-        imagePullPolicy: Always
+        imagePullPolicy: {{ include "xmanager-cloud.imagePullPolicy" . }}
         securityContext:
           allowPrivilegeEscalation: false
           privileged: false

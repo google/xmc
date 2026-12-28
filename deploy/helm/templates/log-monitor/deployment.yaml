@@ -34,13 +34,17 @@ spec:
         app: log-monitor
     spec:
       serviceAccountName: log-monitor-service-account
+      {{- with (include "xmanager-cloud.imagePullSecrets" .) }}
+      imagePullSecrets:
+      {{- . | nindent 6 }}
+      {{- end }}
       securityContext:
         seccompProfile:
           type: RuntimeDefault
       containers:
       - name: log-monitor
         image: {{ .Values.log_monitor_custom_image | quote }}
-        imagePullPolicy: Always
+        imagePullPolicy: {{ include "xmanager-cloud.imagePullPolicy" . }}
         securityContext:
           allowPrivilegeEscalation: false
           privileged: false

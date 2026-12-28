@@ -49,7 +49,7 @@ data:
   REDIS_ADDR: {{ .Values.redisAddr | default "" | quote }}
   DEFAULT_INGESTION_GATEWAY_IMAGE: {{ .Values.ingestion_gateway_custom_image | default "" | quote }}
   DEFAULT_HPO_IMAGE: {{ .Values.hpo_custom_image | default "" | quote }}
-  DEFAULT_IMAGE_PULL_POLICY: {{ $comp.defaultImagePullPolicy | default "" | quote }}
+  DEFAULT_IMAGE_PULL_POLICY: {{ include "xmanager-cloud.bridgeDefaultImagePullPolicy" . | quote }}
   PROBE_INTERVAL: {{ $comp.probeInterval | default "5s" | quote }}
   PROBE_TIMEOUT: {{ $comp.probeTimeout | default "2s" | quote }}
   RECONCILE_TIMEOUT: {{ $comp.reconcileTimeout | default "60s" | quote }}

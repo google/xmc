@@ -42,6 +42,10 @@ spec:
       # Longer than the bridge's 25s graceful shutdown, in which a stopping leader finishes or
       # cancels its reconciles and Helm upgrades before it releases the xmc-bridge Lease.
       terminationGracePeriodSeconds: 45
+      {{- with (include "xmanager-cloud.imagePullSecrets" .) }}
+      imagePullSecrets:
+      {{- . | nindent 6 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -51,7 +55,7 @@ spec:
       containers:
       - name: xmc-bridge
         image: {{ .Values.xmc_bridge_custom_image | default (printf "us-docker.pkg.dev/%s/xmc/xmc-bridge-%s:%s" .Values.projectId .Values.environment (.Values.imageTag | default "latest")) | quote }}
-        imagePullPolicy: Always
+        imagePullPolicy: {{ include "xmanager-cloud.imagePullPolicy" . }}
         securityContext:
           allowPrivilegeEscalation: false
           privileged: false

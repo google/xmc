@@ -34,13 +34,17 @@ spec:
         app: actuator
     spec:
       serviceAccountName: actuator-service-account
+      {{- with (include "xmanager-cloud.imagePullSecrets" .) }}
+      imagePullSecrets:
+      {{- . | nindent 6 }}
+      {{- end }}
       securityContext:
         seccompProfile:
           type: RuntimeDefault
       containers:
       - name: actuator
         image: {{ .Values.actuator_custom_image | quote }}
-        imagePullPolicy: Always
+        imagePullPolicy: {{ include "xmanager-cloud.imagePullPolicy" . }}
         securityContext:
           allowPrivilegeEscalation: false
           privileged: false

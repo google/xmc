@@ -745,3 +745,83 @@ XMC_CLUSTER_LOCATION: {{ $clusterLocation | default "local" | quote }}
 {{- join "\n" $lines -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Validated container imagePullPolicy for XMC control-plane workloads.
+Defaults unset, null, or empty values to "Always"; fails closed for any value outside the
+case-sensitive Kubernetes enum ("Always", "IfNotPresent", "Never").
+*/}}
+{{- define "xmanager-cloud.imagePullPolicy" -}}
+{{- $policy := "Always" -}}
+{{- if and (hasKey .Values "imagePullPolicy") (not (kindIs "invalid" .Values.imagePullPolicy)) -}}
+{{- if not (kindIs "string" .Values.imagePullPolicy) -}}
+{{- fail (printf `invalid imagePullPolicy (%s): must be one of "Always", "IfNotPresent", or "Never"` (kindOf .Values.imagePullPolicy)) -}}
+{{- end -}}
+{{- $trimmed := trim .Values.imagePullPolicy -}}
+{{- if ne $trimmed "" -}}
+{{- $policy = $trimmed -}}
+{{- end -}}
+{{- end -}}
+{{- if not (has $policy (list "Always" "IfNotPresent" "Never")) -}}
+{{- fail (printf `invalid imagePullPolicy %q: must be one of "Always", "IfNotPresent", or "Never"` $policy) -}}
+{{- end -}}
+{{- $policy -}}
+{{- end -}}
+
+{{/*
+Effective DEFAULT_IMAGE_PULL_POLICY for xmc-bridge-config.
+Uses componentsDeployment.defaultImagePullPolicy when non-empty (explicit 1P override wins);
+otherwise forwards the validated top-level imagePullPolicy when it is not "Always" ("IfNotPresent"
+or "Never"), or emits "" for the default "Always" so default GKE manifests stay byte-identical and
+actuated 1P charts retain their defaults.
+*/}}
+{{- define "xmanager-cloud.bridgeDefaultImagePullPolicy" -}}
+{{- $comp := ternary .Values.componentsDeployment (dict) (kindIs "map" .Values.componentsDeployment) -}}
+{{- $override := "" -}}
+{{- if and (hasKey $comp "defaultImagePullPolicy") (not (kindIs "invalid" $comp.defaultImagePullPolicy)) -}}
+{{- $override = toString $comp.defaultImagePullPolicy | trim -}}
+{{- end -}}
+{{- if ne $override "" -}}
+{{- $override -}}
+{{- else -}}
+{{- $policy := include "xmanager-cloud.imagePullPolicy" . -}}
+{{- if ne $policy "Always" -}}
+{{- $policy -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Validated PodSpec imagePullSecrets list for XMC control-plane workloads.
+Emits nothing when unset, null, or empty so callers using `{{- with ... }}` omit the field
+entirely. Fails closed if imagePullSecrets is not a list or if any entry is not a map containing
+only a non-empty trimmed string "name" field (catching accidental ["my-secret"] string-list typos
+and unsupported LocalObjectReference keys).
+*/}}
+{{- define "xmanager-cloud.imagePullSecrets" -}}
+{{- if and (hasKey .Values "imagePullSecrets") (not (kindIs "invalid" .Values.imagePullSecrets)) -}}
+{{- if not (kindIs "slice" .Values.imagePullSecrets) -}}
+{{- fail (printf `invalid imagePullSecrets (%s): must be a list of {name: "<secret-name>"} objects` (kindOf .Values.imagePullSecrets)) -}}
+{{- end -}}
+{{- $normalized := list -}}
+{{- range $index, $entry := .Values.imagePullSecrets -}}
+{{- if not (kindIs "map" $entry) -}}
+{{- fail (printf `invalid imagePullSecrets[%d] (%s): each entry must be an object with a non-empty string "name" field (e.g., {name: "my-regcred"})` $index (kindOf $entry)) -}}
+{{- end -}}
+{{- if or (not (hasKey $entry "name")) (not (kindIs "string" $entry.name)) -}}
+{{- fail (printf `invalid imagePullSecrets[%d]: missing or non-string "name" field` $index) -}}
+{{- end -}}
+{{- if gt (len $entry) 1 -}}
+{{- fail (printf `invalid imagePullSecrets[%d]: only the "name" field is supported` $index) -}}
+{{- end -}}
+{{- $name := trim $entry.name -}}
+{{- if eq $name "" -}}
+{{- fail (printf `invalid imagePullSecrets[%d].name: must be a non-empty string` $index) -}}
+{{- end -}}
+{{- $normalized = append $normalized (dict "name" $name) -}}
+{{- end -}}
+{{- if gt (len $normalized) 0 -}}
+{{- toYaml $normalized -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
