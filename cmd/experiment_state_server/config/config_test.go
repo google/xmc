@@ -26,27 +26,31 @@ func TestConfig_RegisterConfigs(t *testing.T) {
 		env                map[string]string
 		wantProjectID      string
 		wantQuotaProjectID string
+		wantExecutionEnv   string
 	}{
 		{
-			name:               "defaults to empty when env vars are unset",
+			name:               "defaults when env vars are unset",
 			env:                nil,
 			wantProjectID:      "",
 			wantQuotaProjectID: "",
+			wantExecutionEnv:   "gke",
 		},
 		{
 			name: "loads explicit environment overrides",
 			env: map[string]string{
-				"ess_gcp_project_id":   "custom-proj",
-				"ess_quota_project_id": "custom-quota-proj",
+				"ess_gcp_project_id":                "custom-proj",
+				"ess_quota_project_id":              "custom-quota-proj",
+				"ess_default_execution_environment": "kubernetes",
 			},
 			wantProjectID:      "custom-proj",
 			wantQuotaProjectID: "custom-quota-proj",
+			wantExecutionEnv:   "kubernetes",
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, k := range []string{"ess_gcp_project_id", "ess_quota_project_id"} {
+			for _, k := range []string{"ess_gcp_project_id", "ess_quota_project_id", "ess_default_execution_environment"} {
 				t.Setenv(k, "")
 				if err := os.Unsetenv(k); err != nil {
 					t.Fatalf("os.Unsetenv(%q) failed: %v", k, err)
@@ -64,6 +68,9 @@ func TestConfig_RegisterConfigs(t *testing.T) {
 			}
 			if c.QuotaProjectID != tc.wantQuotaProjectID {
 				t.Errorf("c.QuotaProjectID = %q, want %q", c.QuotaProjectID, tc.wantQuotaProjectID)
+			}
+			if c.DefaultExecutionEnvironment != tc.wantExecutionEnv {
+				t.Errorf("c.DefaultExecutionEnvironment = %q, want %q", c.DefaultExecutionEnvironment, tc.wantExecutionEnv)
 			}
 		})
 	}

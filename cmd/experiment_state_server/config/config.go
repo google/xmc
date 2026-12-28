@@ -83,6 +83,7 @@ func (c *Config) registerConfigs() {
 	configutil.StringEnv(&c.RedisAddr, "redis_addr", "")
 	configutil.StringEnv(&c.DashboardServiceAddr, "ess_dashboard_service_addr", "")
 	configutil.StringEnv(&c.JWKSURL, "ess_jwks_url", "")
+	configutil.StringEnv(&c.DefaultExecutionEnvironment, "ess_default_execution_environment", "gke")
 	c.FeatureFlags = featureflags.Load()
 }
 

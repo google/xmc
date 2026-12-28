@@ -30,5 +30,6 @@ data:
   ess_signature_ttl_seconds: {{ .Values.taskSignatureTtlSeconds | quote }}
   ess_allowed_origins: {{ .Values.auth.allowedOrigins | quote }}
   ess_jwks_url: {{ if and .Values.auth .Values.auth.jwksUrl }}{{ .Values.auth.jwksUrl | quote }}{{ else if and .Values.auth .Values.auth.issuerUrl }}{{ printf "%s/keys" (.Values.auth.issuerUrl | trimSuffix "/") | quote }}{{ else }}""{{ end }}
+  ess_default_execution_environment: {{ include "xmanager-cloud.executionEnvironment" . | quote }}
   redis_addr: {{ .Values.redisAddr | quote }}
 {{- end }}

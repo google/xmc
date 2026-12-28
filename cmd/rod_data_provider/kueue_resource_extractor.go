@@ -26,6 +26,7 @@ var acceleratorLabelKeys = []string{
 	"cloud.google.com/gke-tpu-accelerator",
 	"kueue.x-k8s.io/gpack-gpu",
 	"gpu.nvidia.com/class",
+	"nvidia.com/gpu.product",
 }
 
 // resolveResourceType resolves generic resource names like "nvidia.com/gpu" to compound accelerator names

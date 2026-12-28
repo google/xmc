@@ -26,6 +26,13 @@ domainSuffix: "YOUR_DOMAIN_SUFFIX"
 # one cluster field omits XMC_PROJECT_ID to preserve GKE / CTK v2 GCE metadata auto-detection.
 clusterName: ""
 clusterLocation: ""
+# Execution environment for ESS, actuator, and reconciler:
+# - "gke" (default): Google Kubernetes Engine (injects cloud.google.com/gke-accelerator nodeSelectors,
+#   gke-gcsfuse/volumes annotations, TPU scheduling, and GCP Console links).
+# - "kubernetes": cloud-agnostic Kubernetes (EKS, AKS, bare-metal, vanilla K8s) using Kueue
+#   ResourceFlavors for GPU placement without GKE nodeSelectors or GCP Console links; rejects TPUs
+#   and GCS FUSE volumes upfront.
+executionEnvironment: "gke"
 # Top-level URL for the XMC deployment. If set, this automatically configures
 # gateway.uiHostname, gateway.apiHostname, gateway.grpcHostname, and ui.apiUrl.
 xmcUrl: ""

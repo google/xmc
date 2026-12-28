@@ -15,6 +15,7 @@
 package main
 
 import (
+	"os"
 	"testing"
 
 	"xmanager_cloud/internal/kubernetes/common/constants"
@@ -96,5 +97,62 @@ func TestLoad_ComponentsNamespace(t *testing.T) {
 	cfg := Load()
 	if got := cfg.RuntimeConfig.ComponentsNamespace; got != "custom-release-ns" {
 		t.Errorf("Load().RuntimeConfig.ComponentsNamespace = %q, want %q", got, "custom-release-ns")
+	}
+}
+
+func TestLoad_DefaultExecutionEnvironment(t *testing.T) {
+	tests := []struct {
+		name   string
+		setEnv bool
+		envVal string
+		want   string
+	}{
+		{
+			name:   "defaults to gke when unset",
+			setEnv: false,
+			want:   "gke",
+		},
+		{
+			name:   "loads kubernetes from env",
+			setEnv: true,
+			envVal: "kubernetes",
+			want:   "kubernetes",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			origPort := port
+			origSA := xmanagerServiceAccount
+			origRedis := redisAddr
+			origAudience := audience
+			origEnv := defaultExecutionEnvironment
+			t.Cleanup(func() {
+				port = origPort
+				xmanagerServiceAccount = origSA
+				redisAddr = origRedis
+				audience = origAudience
+				defaultExecutionEnvironment = origEnv
+			})
+
+			t.Setenv("port", "8080")
+			t.Setenv("xmanager_service_account", "actuator@test-proj.iam.gserviceaccount.com")
+			t.Setenv("redis_addr", "redis:6379")
+			t.Setenv("audience", "https://actuator.example.com/actuate")
+			t.Setenv("default_execution_environment", "")
+			if !tt.setEnv {
+				if err := os.Unsetenv("default_execution_environment"); err != nil {
+					t.Fatalf("os.Unsetenv failed: %v", err)
+				}
+			} else {
+				t.Setenv("default_execution_environment", tt.envVal)
+			}
+
+			registerConfigs()
+			cfg := Load()
+			if got := cfg.RuntimeConfig.DefaultExecutionEnvironment; got != tt.want {
+				t.Errorf("Load().RuntimeConfig.DefaultExecutionEnvironment = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

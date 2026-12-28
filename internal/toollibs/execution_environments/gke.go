@@ -300,15 +300,15 @@ func ensureJobSetNetworkConfigured(jobSet *jobsetv1alpha2.JobSet) {
 	}
 }
 
-// InjectOnJobSetCreation annotates the given job requirements with the execution environment's
-// specific resources.
-func (g *GKE) InjectOnJobSetCreation(ctx context.Context, workUnit *epb.WorkUnit, jobSet *jobsetv1alpha2.JobSet) (*jobsetv1alpha2.JobSet, error) {
+type jobInjector func(jobSet *jobsetv1alpha2.JobSet, replicatedJob *jobsetv1alpha2.ReplicatedJob, job *epb.KubernetesJob) error
+
+func injectJobSet(workUnit *epb.WorkUnit, jobSet *jobsetv1alpha2.JobSet, injectJob jobInjector) (*jobsetv1alpha2.JobSet, error) {
 	if workUnit.GetExecutable().GetJobset() == nil {
 		return nil, fmt.Errorf("work unit does not contain a jobset")
 	}
 
 	jobSet = jobSet.DeepCopy()
-	replicatedJobsMap := make(map[string]*jobsetv1alpha2.ReplicatedJob)
+	replicatedJobsMap := make(map[string]*jobsetv1alpha2.ReplicatedJob, len(jobSet.Spec.ReplicatedJobs))
 	for i := range jobSet.Spec.ReplicatedJobs {
 		replicatedJobsMap[jobSet.Spec.ReplicatedJobs[i].Name] = &jobSet.Spec.ReplicatedJobs[i]
 	}
@@ -319,7 +319,7 @@ func (g *GKE) InjectOnJobSetCreation(ctx context.Context, workUnit *epb.WorkUnit
 			return nil, fmt.Errorf("job %s not found in jobset", job.Name)
 		}
 
-		if job.Spec.Resources == nil {
+		if job.GetSpec().GetResources() == nil {
 			return nil, fmt.Errorf("no resources found to annotate for job %s", job.Name)
 		}
 
@@ -329,18 +329,26 @@ func (g *GKE) InjectOnJobSetCreation(ctx context.Context, workUnit *epb.WorkUnit
 		if err := annotateContainers(replicatedJob, job); err != nil {
 			return nil, err
 		}
-		annotateGCSVolumes(replicatedJob, job)
-
-		if err := updateNodeSelector(job.Spec.Resources, &replicatedJob.Template.Spec.Template.Spec); err != nil {
-			return nil, err
-		}
-
-		if err := configureJobResources(jobSet, replicatedJob, job.Spec.Resources); err != nil {
+		if err := injectJob(jobSet, replicatedJob, job); err != nil {
 			return nil, err
 		}
 	}
 
 	return jobSet, nil
+}
+
+// InjectOnJobSetCreation annotates the given job requirements with the execution environment's
+// specific resources.
+func (g *GKE) InjectOnJobSetCreation(ctx context.Context, workUnit *epb.WorkUnit, jobSet *jobsetv1alpha2.JobSet) (*jobsetv1alpha2.JobSet, error) {
+	return injectJobSet(workUnit, jobSet, injectGKEJob)
+}
+
+func injectGKEJob(jobSet *jobsetv1alpha2.JobSet, replicatedJob *jobsetv1alpha2.ReplicatedJob, job *epb.KubernetesJob) error {
+	annotateGCSVolumes(replicatedJob, job)
+	if err := updateNodeSelector(job.Spec.Resources, &replicatedJob.Template.Spec.Template.Spec); err != nil {
+		return err
+	}
+	return configureJobResources(jobSet, replicatedJob, job.Spec.Resources)
 }
 
 func configureJobResources(jobSet *jobsetv1alpha2.JobSet, replicatedJob *jobsetv1alpha2.ReplicatedJob, res *epb.ResourceSet) error {

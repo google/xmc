@@ -20,6 +20,7 @@ metadata:
     app: reconciler
 data:
   quota_project_id: {{ .Values.projectId | quote }}
+  default_execution_environment: {{ include "xmanager-cloud.executionEnvironment" . | quote }}
   batcher_tick_duration: "250ms"
   kueue_sync_tick_duration: "60s"
   max_concurrent_kueue_sync_reconciles: "1000"
