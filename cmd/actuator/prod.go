@@ -69,8 +69,8 @@ func (p *ProdServer) Close() error {
 	return p.cleanup()
 }
 
-func initActuatorRedisConsumer(ctx context.Context, cfg *Config) *redisclient.ConsumerClient {
-	redisConsumer := redisclient.NewConsumer(
+func initActuatorRedisConsumer(ctx context.Context, cfg *Config) (*redisclient.ConsumerClient, error) {
+	redisConsumer, err := redisclient.NewConsumer(
 		redisclient.Config{Addr: cfg.RedisConfig.RedisAddr},
 		constants.RedisStream,
 		constants.RedisGroup,
@@ -80,11 +80,14 @@ func initActuatorRedisConsumer(ctx context.Context, cfg *Config) *redisclient.Co
 		cfg.RedisConfig.RedisAbandonedMessageTimeout,
 		cfg.RedisConfig.RedisReadBatchSize,
 	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create actuator redis consumer: %w", err)
+	}
 	redisConsumer.InitializeClient(ctx)
 	cleanupWorkerID := actuatorCleanupWorkerID(ctx)
 	go redisConsumer.RunCleanup(ctx, cleanupWorkerID)
 	logging.Info(ctx, "Initialized Redis task queue and started cleanup worker", "addr", cfg.RedisConfig.RedisAddr, "cleanup_worker_id", cleanupWorkerID)
-	return redisConsumer
+	return redisConsumer, nil
 }
 
 func runCleanups(cleanups []func() error) error {
@@ -129,7 +132,10 @@ func NewProd(ctx context.Context, cfg *Config, projectID string) (_ *ProdServer,
 	}
 
 	// TODO: fix data race between RunCleanup goroutine reading c.TaskHandler and SetTaskHandler, plus goroutine leak on NewProd error and unguarded Close().
-	redisConsumer := initActuatorRedisConsumer(ctx, cfg)
+	redisConsumer, err := initActuatorRedisConsumer(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
 	cleanups = append(cleanups, func() error { return redisConsumer.Close(context.Background()) })
 
 	pauseCache := pausescheduling.NewCache()
@@ -222,9 +228,12 @@ func initPauseListener(ctx context.Context, cfg *Config, cache pausescheduling.C
 		return nil, fmt.Errorf("cannot enable pause scheduling listener without spanner storage client")
 	}
 
-	redisClient := redisclient.NewClient(redisclient.Config{
+	redisClient, err := redisclient.NewClient(redisclient.Config{
 		Addr: cfg.RedisConfig.RedisAddr,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create pause listener redis client: %w", err)
+	}
 	consumer := broadcast.NewConsumer(redisClient, constants.RedisPauseStream)
 
 	listener, err := pausescheduling.New(pausescheduling.Params{

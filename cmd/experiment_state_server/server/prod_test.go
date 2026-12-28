@@ -112,7 +112,10 @@ func TestInitObservers_EmptyAddr(t *testing.T) {
 
 func TestInitStudyReconcilePublisher(t *testing.T) {
 	t.Parallel()
-	publisher, cleanup := initStudyReconcilePublisher(&config.Config{RedisAddr: "redis-service:6379"})
+	publisher, cleanup, err := initStudyReconcilePublisher(&config.Config{RedisAddr: "redis-service:6379"})
+	if err != nil {
+		t.Fatalf("initStudyReconcilePublisher() error = %v", err)
+	}
 
 	if publisher.StreamName != "xmc-study-reconcile-stream" {
 		t.Errorf("publisher stream = %q, want %q", publisher.StreamName, "xmc-study-reconcile-stream")
@@ -122,6 +125,9 @@ func TestInitStudyReconcilePublisher(t *testing.T) {
 	}
 	if err := cleanup(); err == nil {
 		t.Error("second cleanup() = nil, want the error of closing a closed publisher")
+	}
+	if _, _, err := initStudyReconcilePublisher(&config.Config{RedisAddr: "rediss://u:p@redis:6380"}); err == nil {
+		t.Error("initStudyReconcilePublisher(invalid URL addr) = nil error, want error")
 	}
 }
 

@@ -202,7 +202,10 @@ func startSilentRedis(t *testing.T) string {
 // TestCreateExperiment_HungRedisBoundedByPublishTimeout uses the production publisher settings
 // against a Redis server that never replies.
 func TestCreateExperiment_HungRedisBoundedByPublishTimeout(t *testing.T) {
-	publisher, cleanup := initStudyReconcilePublisher(&config.Config{RedisAddr: startSilentRedis(t)})
+	publisher, cleanup, err := initStudyReconcilePublisher(&config.Config{RedisAddr: startSilentRedis(t)})
+	if err != nil {
+		t.Fatalf("initStudyReconcilePublisher() error = %v", err)
+	}
 	defer cleanup()
 	before := testutil.ToFloat64(studyReconcileEnqueueFailuresTotal)
 

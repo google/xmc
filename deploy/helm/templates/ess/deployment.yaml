@@ -33,6 +33,9 @@ spec:
         {{- with (include "xmanager-cloud.postgresSecretChecksumAnnotation" .) }}
         {{ . }}
         {{- end }}
+        {{- with (include "xmanager-cloud.redisSecretChecksumAnnotation" .) }}
+        {{ . }}
+        {{- end }}
       labels:
         app: experiment-state-server
     spec:
@@ -49,6 +52,7 @@ spec:
               path: tls.key
         {{- include "xmanager-cloud.gcpSecretsVolume" . | nindent 8 }}
         {{- include "xmanager-cloud.postgresCaVolume" . | nindent 8 }}
+        {{- include "xmanager-cloud.redisCaVolume" . | nindent 8 }}
       containers:
       - name: experiment-state-server
         image: {{ .Values.ess_custom_image | quote }}
@@ -70,6 +74,7 @@ spec:
             mountPath: /etc/gcp-secrets
             readOnly: true
           {{- include "xmanager-cloud.postgresCaVolumeMount" . | nindent 10 }}
+          {{- include "xmanager-cloud.redisCaVolumeMount" . | nindent 10 }}
         ports:
         - containerPort: 50051
           name: grpc-port
@@ -103,11 +108,7 @@ spec:
           value: {{ .Values.experimentStateServer.iap.httpAudience | quote }}
         - name: IAP_EXPECTED_GRPC_AUDIENCE
           value: {{ .Values.experimentStateServer.iap.grpcAudience | quote }}
-        - name: REDIS_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: redis-secret
-              key: redis-password
+        {{- include "xmanager-cloud.redisEnv" . | nindent 8 }}
         {{- include "xmanager-cloud.oauthEnv" . | nindent 8 }}
         {{- include "xmanager-cloud.postgresEnv" . | nindent 8 }}
         args:

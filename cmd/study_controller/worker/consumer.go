@@ -30,10 +30,10 @@ import (
 const defaultDrainTimeout = redisclient.SettleTimeout + defaultReleaseTimeout + 3*time.Second
 
 // NewRedisConsumer returns a Redis consumer of the study reconcile stream for the Redis server at
-// addr. It reads the password from REDIS_PASSWORD and connects lazily. Context deadlines bound its
-// socket I/O, so a readiness ping on a Redis server that never replies fails at the ping's
-// deadline rather than after the client's longer read timeout.
-func NewRedisConsumer(addr string) *redisclient.ConsumerClient {
+// addr. It reads credentials and TLS settings from REDIS_* environment variables and connects
+// lazily. Context deadlines bound its socket I/O, so a readiness ping on a Redis server that never
+// replies fails at the ping's deadline rather than after the client's longer read timeout.
+func NewRedisConsumer(addr string) (*redisclient.ConsumerClient, error) {
 	return redisclient.NewConsumer(
 		redisclient.Config{Addr: addr, ContextTimeoutEnabled: true},
 		constants.RedisStudyReconcileStream,

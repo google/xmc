@@ -30,6 +30,9 @@ spec:
         {{- with (include "xmanager-cloud.postgresSecretChecksumAnnotation" .) }}
         {{ . }}
         {{- end }}
+        {{- with (include "xmanager-cloud.redisSecretChecksumAnnotation" .) }}
+        {{ . }}
+        {{- end }}
       labels:
         app: actuator
     spec:
@@ -61,11 +64,7 @@ spec:
         - configMapRef:
             name: db-config
         env:
-        - name: REDIS_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: redis-secret
-              key: redis-password
+        {{- include "xmanager-cloud.redisEnv" . | nindent 8 }}
         {{- $auth := default (dict) .Values.auth }}
         {{- $gac := default .Values.googleApplicationCredentials $auth.googleApplicationCredentials }}
         {{- if $gac }}
@@ -119,6 +118,7 @@ spec:
           readOnly: true
         {{- end }}
         {{- include "xmanager-cloud.postgresCaVolumeMount" . | nindent 8 }}
+        {{- include "xmanager-cloud.redisCaVolumeMount" . | nindent 8 }}
       volumes:
       - name: validation-public-key-volume
         secret:
@@ -143,3 +143,4 @@ spec:
             path: kubeconfig
       {{- end }}
       {{- include "xmanager-cloud.postgresCaVolume" . | nindent 6 }}
+      {{- include "xmanager-cloud.redisCaVolume" . | nindent 6 }}

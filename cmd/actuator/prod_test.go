@@ -317,3 +317,9 @@ func TestInitPauseListener(t *testing.T) {
 		}
 	})
 }
+
+func TestInitActuatorRedisConsumer_InvalidAddr(t *testing.T) {
+	if _, err := initActuatorRedisConsumer(context.Background(), &Config{RedisConfig: RedisConfig{RedisAddr: "rediss://user:pass@redis:6380"}}); err == nil {
+		t.Fatal("initActuatorRedisConsumer() with URL addr = nil error, want error")
+	}
+}

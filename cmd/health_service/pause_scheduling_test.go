@@ -967,3 +967,14 @@ func TestPauseScheduler_Metrics(t *testing.T) {
 		}
 	})
 }
+
+func TestInitPauseScheduler(t *testing.T) {
+	s, err := initPauseScheduler(&Config{RedisAddr: "127.0.0.1:6379"}, nil, nil)
+	if err != nil {
+		t.Fatalf("initPauseScheduler(valid) error = %v", err)
+	}
+	_ = s.Close()
+	if _, err := initPauseScheduler(&Config{RedisAddr: "rediss://u:p@redis:6380"}, nil, nil); err == nil {
+		t.Fatal("initPauseScheduler(invalid URL addr) = nil error, want error")
+	}
+}

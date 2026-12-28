@@ -142,7 +142,10 @@ func TestNewHandler_ValidationAndRedisWiring(t *testing.T) {
 	}
 
 	var nonLockConsumer redisclient.ConsumerClient
-	typedNilConsumer := NewRedisConsumer("127.0.0.1:6379")
+	typedNilConsumer, err := NewRedisConsumer("127.0.0.1:6379")
+	if err != nil {
+		t.Fatalf("NewRedisConsumer() error = %v", err)
+	}
 	_ = typedNilConsumer.Close(context.Background())
 	typedNilConsumer.Client = (*redis.Client)(nil)
 	for _, bad := range []*redisclient.ConsumerClient{nil, &nonLockConsumer, typedNilConsumer} {
@@ -151,7 +154,10 @@ func TestNewHandler_ValidationAndRedisWiring(t *testing.T) {
 		}
 	}
 
-	okConsumer := NewRedisConsumer("127.0.0.1:6379")
+	okConsumer, err := NewRedisConsumer("127.0.0.1:6379")
+	if err != nil {
+		t.Fatalf("NewRedisConsumer() error = %v", err)
+	}
 	_ = okConsumer.Close(context.Background())
 	okClient := &stubLockClient{}
 	okConsumer.Client = okClient

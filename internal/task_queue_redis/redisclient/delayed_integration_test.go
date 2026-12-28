@@ -188,7 +188,10 @@ func TestRealRedis_ConsumerRoundTrip(t *testing.T) {
 
 	group := "test-group"
 	dlq := stream + "-dlq"
-	consumer := NewConsumer(Config{Addr: addr, ContextTimeoutEnabled: true}, stream, group, dlq, 3, 5*time.Second, 10*time.Second, 10)
+	consumer, err := NewConsumer(Config{Addr: addr, ContextTimeoutEnabled: true}, stream, group, dlq, 3, 5*time.Second, 10*time.Second, 10)
+	if err != nil {
+		t.Fatalf("NewConsumer() error = %v", err)
+	}
 	consumer.InitializeClient(ctx)
 
 	received := make(chan string, 1)

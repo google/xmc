@@ -333,6 +333,40 @@ When ClickHouse CSI mode is inactive (`secrets.csi.enabled: false` or `secrets.c
 - **Zero-restart credential rotation**: Unlike PostgreSQL (`secretKeyRef` environment variables), `dashboard-service` reads the ClickHouse Secret dynamically via the Kubernetes API on its `/readyz` probe (`OptionsFingerprint`) and hot-swaps connections with fail-safe fallback. ClickHouse Secret rotations—both chart-managed and `existingSecret`—are picked up automatically without pod restarts.
 - **GCP Secret Manager CSI**: When both `secrets.csi.enabled: true` and `secrets.csi.clickhousePasswordSecretName` are set, the password is mounted via CSI (`/etc/gcp-secrets/clickhouse-password`) and both `metrics.clickhouse.existingSecret` and `metrics.clickhouse.password` are ignored.
 
+### Redis Credentials & TLS (`redis.existingSecret`, `redis.tls.*`)
+
+XMC requires a **non-cluster Redis >= 6.2** instance (standalone or managed Redis with **Cluster Mode Disabled**, such as Memorystore for Redis, AWS ElastiCache with Cluster Mode Disabled, or Azure Cache for Redis). Redis Cluster Mode Enabled is not supported because XMC's delayed task queue relies on multi-key Lua scripts.
+
+Keep `redisAddr` strictly in `host:port` form (never embed URL schemes or credentials such as `rediss://user:pass@host:port`, which `redisclient` rejects fail-closed and ConfigMaps such as `health-config` expose via `ListConfigs`).
+
+- **Chart-managed Secret (default)**: Leave `redis.existingSecret: ""` to let Helm render [`templates/ess/redis.yaml`](templates/ess/redis.yaml) (`Secret/redis-secret` with key `redis-password` populated from `redisPassword`). All three core Redis workloads (`ess`, `actuator`, `health-service`) carry a `checksum/redis-secret` pod annotation derived from `templates/ess/redis.yaml`, so rotating `redisPassword` in Helm triggers a rolling restart automatically.
+- **Externally managed Secret (`redis.existingSecret`)**: For credentials synced by External Secrets Operator, AWS Secrets Manager, Azure Key Vault, Vault, Sealed Secrets, or `kubectl create secret`, set `redis.existingSecret` to the pre-existing Secret name in the release namespace and leave `redisPassword` unset (`""`) or at its default placeholder (`"YOUR_REDIS_PASSWORD"`):
+  - The chart skips rendering `templates/ess/redis.yaml` and omits `checksum/redis-secret` (out-of-band Secret rotations require `kubectl rollout restart` or a controller such as Reloader).
+  - Setting `redis.existingSecret` alongside a non-empty, non-placeholder `redisPassword` fails template rendering.
+  - Customize the password key with `redis.existingSecretPasswordKey` (default `"redis-password"`, must be non-empty when `existingSecret` is set).
+  - For Redis 6+ ACL users (for example AWS ElastiCache RBAC or Memorystore ACLs), set either `redis.existingSecretUsernameKey` (reading `REDIS_USERNAME` from the same `existingSecret`) or `redis.username` (mutually exclusive).
+  - **Migrating an existing release in place**: `templates/ess/redis.yaml` does not carry `helm.sh/resource-policy: keep`, so switching an existing release from chart-managed `redis-secret` to `redis.existingSecret: "redis-secret"` causes `helm upgrade` to prune the old `redis-secret` Secret. Create a differently named Secret first (recommended) or annotate the existing Secret with `helm.sh/resource-policy: keep` before running `helm upgrade`.
+- **TLS 1.2+ & Custom CA Bundle (`redis.tls.*`)**:
+  - Set `redis.tls.enabled: true` to inject `REDIS_TLS_ENABLED="true"` and enforce TLS 1.2+ using system root CAs (suitable for Azure Cache for Redis on port `6380` or AWS ElastiCache with in-transit encryption).
+  - For private/custom CAs (such as Memorystore `SERVER_AUTHENTICATION`), create a ConfigMap holding the PEM CA bundle in the release namespace before `helm upgrade`, and set `redis.tls.caCertConfigMap` (and optionally `redis.tls.caCertKey`, default `"ca.crt"`). The chart mounts the projected `ca.crt` read-only at `/etc/redis-ca` and sets `REDIS_TLS_CA_CERT_FILE="/etc/redis-ca/ca.crt"`.
+  - For IP-addressed TLS endpoints whose server certificate uses a DNS SAN, set `redis.tls.serverName` to inject `REDIS_TLS_SERVER_NAME`.
+  - Setting `redis.tls.caCertConfigMap` or `redis.tls.serverName` while `redis.tls.enabled` is `false`, or leaving `redis.tls.caCertKey` empty when `caCertConfigMap` is set, fails Helm rendering.
+- **Scope note**: These `redis.*` settings apply to the core umbrella workloads (`ess`, `actuator`, `health-service`). Propagating Redis `existingSecret` and TLS configuration through `xmc-bridge` into the opt-in preview `stable-2026b/hpo` profile is tracked separately.
+
+```yaml
+redisAddr: "my-redis.example.com:6380"
+redisPassword: ""
+redis:
+  existingSecret: "my-redis-credentials"
+  existingSecretPasswordKey: "redis-password"
+  existingSecretUsernameKey: "redis-username" # optional Redis 6+ ACL user
+  tls:
+    enabled: true
+    caCertConfigMap: "redis-ca"               # optional custom PEM CA bundle
+    caCertKey: "ca.crt"
+    serverName: ""                            # optional SNI override for IP endpoints
+```
+
 ---
 
 ## Certificates, BYO TLS & Zero-`cert-manager` Deployments
