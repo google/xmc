@@ -206,7 +206,7 @@ python3 test/e2e/runner.py --hpo-chart --allow-preview-profile --db-backend post
   7. **Work unit link navigation:** navigating from a trial/work unit link to the work unit detail view.
   8. **Artifacts -> Work Units tab link:** switching from the Artifacts view back to the Work Units tab via its link.
   9. **`STANDARD` regression:** opening the seeded `STANDARD` experiment verifies standard experiments and their work unit views remain unaffected.
-  - On failure, the suite captures a browser screenshot into the run's `--screenshots-dir` attempt directory before teardown.
+- **Failure screenshots:** on failure, the suite captures a browser screenshot into the run's `--screenshots-dir` attempt directory before teardown.
 - **Scenario assumptions & scope boundaries:**
   - Exercises preview profile `stable-2026b` with `hpo` and `vizier` enabled and acknowledged, the in-KinD `postgres` database backend, and the lightweight ClickHouse metrics store.
   - Does **not** cover Cloud Spanner, BigQuery, or a live GKE slot.
