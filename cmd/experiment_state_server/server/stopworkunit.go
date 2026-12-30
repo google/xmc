@@ -77,21 +77,32 @@ func (h *WorkUnitHandler) StopWorkUnit(ctx context.Context, req *msgpb.StopWorkU
 		return &lropb.Operation{Done: true}, nil
 	}
 
-	// 5. Enqueue the stop request for the work unit.
-	res, err := h.enqueueWorkUnitStop(ctx, workUnit, email)
+	// 5. Prepare the stop operation and STOPPING update.
+	res, err := h.prepareWorkUnitStop(ctx, workUnit, email)
 	if err != nil {
 		return nil, h.handleEnqueueActionError(ctx, "stop", workUnit, xid, wid, msgpb.StructuredMessage_ERROR, err)
 	}
-	operation, execUpdate := res.Operation, res.ExecutionUpdate
 
-	// 6. Update the work unit execution status to STOPPING.
-	_, err = h.workUnitUpdater.UpdateWorkUnitExecutions(ctx, xid, []*storage.WorkUnitExecutionUpdate{execUpdate})
-	if err != nil {
+	// 6. Commit STOPPING before enqueueing the Delete task. The actuator
+	// CREATE guard reads this state; enqueueing first let a Delete be
+	// processed and acked while storage still showed the execution as
+	// active, after which a delayed CREATE created an orphan JobSet that
+	// nothing would delete again.
+	if _, err := h.workUnitUpdater.UpdateWorkUnitExecutions(ctx, xid, []*storage.WorkUnitExecutionUpdate{res.ExecutionUpdate}); err != nil {
 		logging.Error(ctx, "Failed to update work unit execution statuses", "error", err)
+		h.stopOperationOnError(ctx, res.Operation, err)
 		return nil, fmt.Errorf("failed to update work unit execution statuses: %w (%v)", grpcerr.ErrInternal, err)
 	}
 
-	// 7. Return the successful response.
+	// 7. Enqueue the Delete task. If this fails the execution stays in
+	// STOPPING and stopping it again re-enqueues the Delete.
+	if err := h.enqueueWorkUnitStop(ctx, res); err != nil {
+		h.stopOperationOnError(ctx, res.Operation, err)
+		return nil, h.handleEnqueueActionError(ctx, "stop", workUnit, xid, wid, msgpb.StructuredMessage_ERROR, err)
+	}
+	operation := res.Operation
+
+	// 8. Return the successful response.
 	logging.Info(ctx, "Enqueued stop work unit", "name", req.GetName())
 	return operation, nil
 }

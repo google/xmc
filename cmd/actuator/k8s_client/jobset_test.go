@@ -440,7 +440,7 @@ func TestRestartJobSet(t *testing.T) {
 		t.Fatalf("Expected 1 jobset to be created, but got %d", len(jobsets.Items))
 	}
 
-	if err := client.restartJobSet(ctx, workUnit, testTarget, "test-author", testTime, Priorities{}); err != nil {
+	if _, err := client.restartJobSet(ctx, workUnit, testTarget, "test-author", testTime, Priorities{}); err != nil {
 		t.Fatalf("restartJobSet(%v, %q) returned unexpected error: %v", workUnit, testTarget, err)
 	}
 
@@ -465,12 +465,12 @@ func TestRestartJobSet_DeletionFails(t *testing.T) {
 		return true, nil, fmt.Errorf("simulated deletion failure")
 	})
 
-	err := client.restartJobSet(ctx, workUnit, testTarget, "test-author", testTime, Priorities{})
+	_, err := client.restartJobSet(ctx, workUnit, testTarget, "test-author", testTime, Priorities{})
 	if err == nil {
 		t.Fatalf("restartJobSet(%v, %q) succeeded, want error", workUnit, testTarget)
 	}
 
-	wantErrMsg := "failed to create JobSet \"xmc-operation-123-456\" in Kubernetes during restart: failed to create JobSet \"xmc-operation-123-456\" in Kubernetes: jobsets.jobset.x-k8s.io \"xmc-operation-123-456\" already exists"
+	wantErrMsg := "naming conflict: JobSet for target \"experiments/123/workUnits/456/executions/2\" execution ID does not match"
 	if err.Error() != wantErrMsg {
 		t.Errorf("restartJobSet(%v, %q) returned error %q, want %q", workUnit, testTarget, err.Error(), wantErrMsg)
 	}
@@ -489,7 +489,7 @@ func TestRestartJobSet_RecreationFails(t *testing.T) {
 		return true, nil, fmt.Errorf("simulated creation failure")
 	})
 
-	err := client.restartJobSet(ctx, workUnit, testTarget, "test-author", testTime, Priorities{})
+	_, err := client.restartJobSet(ctx, workUnit, testTarget, "test-author", testTime, Priorities{})
 	if err == nil {
 		t.Fatalf("restartJobSet(%v, %q) succeeded, want error", workUnit, testTarget)
 	}
@@ -511,7 +511,7 @@ func TestRestartJobSet_PopulatesLastEdit(t *testing.T) {
 	workUnit := createTestWorkUnit(namespace)
 	workUnit.CurrentWorkUnitExecution = &esspb.WorkUnitExecution{Name: newTarget}
 
-	if err := client.restartJobSet(ctx, workUnit, target, "test-author", now, Priorities{}); err != nil {
+	if _, err := client.restartJobSet(ctx, workUnit, target, "test-author", now, Priorities{}); err != nil {
 		t.Fatalf("restartJobSet(%v) returned unexpected error: %v", target, err)
 	}
 
@@ -541,7 +541,7 @@ func TestRestartJobSet_PopulatesPriority(t *testing.T) {
 		WorkUnitPriority:   esspb.Priority_HIGH,
 		ExperimentPriority: esspb.Priority_NORMAL,
 	}
-	if err := client.restartJobSet(ctx, workUnit, target, "test-author", now, priorities); err != nil {
+	if _, err := client.restartJobSet(ctx, workUnit, target, "test-author", now, priorities); err != nil {
 		t.Fatalf("restartJobSet(%v) returned unexpected error: %v", target, err)
 	}
 
@@ -602,7 +602,7 @@ func TestRestartJobSet_whenValidatorRejectsTheRequest_ShouldDiscard(t *testing.T
 		t.Fatalf("Expected 1 jobset to be created, but got %d", len(jobsets.Items))
 	}
 
-	if err := client.restartJobSet(ctx, workUnit, testTarget, "test-author", testTime, Priorities{}); err != nil {
+	if _, err := client.restartJobSet(ctx, workUnit, testTarget, "test-author", testTime, Priorities{}); err != nil {
 		t.Fatalf("restartJobSet(%v, %q) returned unexpected error: %v", workUnit, testTarget, err)
 	}
 
@@ -629,7 +629,7 @@ func TestRestartJobSet_NamespaceFallback(t *testing.T) {
 	workUnit.Executable.SchedulingConstraints = nil
 	workUnit.CurrentWorkUnitExecution = &esspb.WorkUnitExecution{Name: newTarget}
 
-	if err := client.restartJobSet(ctx, workUnit, target, "test-author", now, Priorities{}); err != nil {
+	if _, err := client.restartJobSet(ctx, workUnit, target, "test-author", now, Priorities{}); err != nil {
 		t.Fatalf("restartJobSet(%v) returned unexpected error: %v", target, err)
 	}
 

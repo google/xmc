@@ -32,8 +32,9 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
-// ErrCreateSkipped indicates a WorkUnit CREATE task was skipped because storage state
-// shows the work unit is missing, stopped/terminal, or superseded by a newer execution.
+// ErrCreateSkipped indicates a WorkUnit CREATE or RESTART task was skipped because
+// storage state shows the execution it would create a JobSet for is missing,
+// stopped/terminal, or superseded by a newer execution.
 var ErrCreateSkipped = errors.New("work unit create skipped")
 
 type createSkippedError struct {

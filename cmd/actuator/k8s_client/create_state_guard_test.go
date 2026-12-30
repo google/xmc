@@ -379,3 +379,199 @@ func TestCreateWorkUnit_StateGuard_CreateBehindDeleteAndDuplicateCreate(t *testi
 		assertOperationState(f.ctx, t, f.storage, f.opName, true, false)
 	})
 }
+
+func TestRestartWorkUnit_StateGuard(t *testing.T) {
+	const newExec = "experiments/123/workUnits/456/executions/2"
+
+	t.Run("stopped_or_superseded_new_execution_is_skipped", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, execName string
+			state          esspb.WorkUnitStatus_WorkUnitState
+		}{
+			{"stopping", newExec, esspb.WorkUnitStatus_STOPPING},
+			{"stopped", newExec, esspb.WorkUnitStatus_STOPPED},
+			{"completed", newExec, esspb.WorkUnitStatus_COMPLETED},
+			{"failed", newExec, esspb.WorkUnitStatus_FAILED},
+			{"superseded_by_eid3", "experiments/123/workUnits/456/executions/3", esspb.WorkUnitStatus_RUNNING},
+			{"restart_never_recorded", testTarget, esspb.WorkUnitStatus_RUNNING},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx, client, dc := setupTestClient(true, &alwaysPassingPreconditionsValidator{})
+				client.storage = &storage.MockStorage{WorkUnitExecution: wueWithState(tc.execName, tc.state)}
+				err := client.RestartWorkUnit(ctx, restartPayload)
+				if !errors.Is(err, actuationerrors.ErrCreateSkipped) || actuationerrors.IsRetryable(err) {
+					t.Fatalf("RestartWorkUnit() = %v, want non-retryable ErrCreateSkipped", err)
+				}
+				assertJobSetCount(ctx, t, dc, 0)
+			})
+		}
+	})
+
+	t.Run("restarting_creates_and_duplicate_delivery_succeeds", func(t *testing.T) {
+		ctx, client, dc := setupTestClient(true, &alwaysPassingPreconditionsValidator{})
+		setRestartStorage(client)
+		if err := client.RestartWorkUnit(ctx, restartPayload); err != nil {
+			t.Fatalf("first RestartWorkUnit() failed: %v", err)
+		}
+		if err := client.RestartWorkUnit(ctx, restartPayload); err != nil {
+			t.Fatalf("duplicate RestartWorkUnit() failed: %v", err)
+		}
+		assertJobSetCount(ctx, t, dc, 1)
+	})
+
+	t.Run("stop_between_create_and_recheck_deletes_new_jobset", func(t *testing.T) {
+		ctx, client, dc := setupTestClient(true, &alwaysPassingPreconditionsValidator{})
+		client.storage = &sequencedFetchStorage{
+			MockStorage: &storage.MockStorage{},
+			fetchFn: func(ctx context.Context, xid, wid int64, call int) (*esspb.WorkUnitExecution, error) {
+				if call == 1 {
+					return wueWithState(newExec, esspb.WorkUnitStatus_RESTARTING), nil
+				}
+				return wueWithState(newExec, esspb.WorkUnitStatus_STOPPED), nil
+			},
+		}
+		if err := client.RestartWorkUnit(ctx, restartPayload); !errors.Is(err, actuationerrors.ErrCreateSkipped) {
+			t.Fatalf("RestartWorkUnit() = %v, want ErrCreateSkipped", err)
+		}
+		assertJobSetCount(ctx, t, dc, 0)
+	})
+
+	t.Run("storage_read_error_is_retryable_and_creates_nothing", func(t *testing.T) {
+		ctx, client, dc := setupTestClient(true, &alwaysPassingPreconditionsValidator{})
+		client.storage = &sequencedFetchStorage{
+			MockStorage: &storage.MockStorage{},
+			fetchFn: func(ctx context.Context, xid, wid int64, call int) (*esspb.WorkUnitExecution, error) {
+				return nil, errors.New("transient read failure")
+			},
+		}
+		if err := client.RestartWorkUnit(ctx, restartPayload); err == nil || !actuationerrors.IsRetryable(err) {
+			t.Fatalf("RestartWorkUnit() = %v, want retryable error", err)
+		}
+		assertJobSetCount(ctx, t, dc, 0)
+	})
+}
+
+func TestCreateWorkUnit_StateGuard_CleanupSafety(t *testing.T) {
+	t.Run("duplicate_create_after_completion_keeps_finished_jobset", func(t *testing.T) {
+		for _, state := range []esspb.WorkUnitStatus_WorkUnitState{esspb.WorkUnitStatus_COMPLETED, esspb.WorkUnitStatus_FAILED} {
+			ctx, client, dc := setupTestClient(true, &alwaysPassingPreconditionsValidator{})
+			createTestJobSet(ctx, t, client, testNamespace, testTarget, map[string]string{
+				constants.ManagedByLabel: constants.XmcLabelValue, constants.ExecutionIDLabel: "1",
+			})
+			client.storage = &storage.MockStorage{WorkUnitExecution: wueWithState(testTarget, state)}
+			if err := client.CreateWorkUnit(ctx, createPayload); !errors.Is(err, actuationerrors.ErrCreateSkipped) {
+				t.Fatalf("state %v: CreateWorkUnit() = %v, want ErrCreateSkipped", state, err)
+			}
+			// The finished JobSet stays for its TTL; it is not an orphan.
+			assertJobSetCount(ctx, t, dc, 1)
+		}
+	})
+
+	t.Run("stopped_orphan_is_still_cleaned_up", func(t *testing.T) {
+		ctx, client, dc := setupTestClient(true, &alwaysPassingPreconditionsValidator{})
+		createTestJobSet(ctx, t, client, testNamespace, testTarget, map[string]string{
+			constants.ManagedByLabel: constants.XmcLabelValue, constants.ExecutionIDLabel: "1",
+		})
+		client.storage = &storage.MockStorage{WorkUnitExecution: wueWithState(testTarget, esspb.WorkUnitStatus_STOPPED)}
+		if err := client.CreateWorkUnit(ctx, createPayload); !errors.Is(err, actuationerrors.ErrCreateSkipped) {
+			t.Fatalf("CreateWorkUnit() = %v, want ErrCreateSkipped", err)
+		}
+		assertJobSetCount(ctx, t, dc, 0)
+	})
+
+	t.Run("same_name_in_other_namespace_does_not_block_or_get_deleted", func(t *testing.T) {
+		ctx, client, dc := setupTestClient(true, &alwaysPassingPreconditionsValidator{})
+		client.storage = &storage.MockStorage{WorkUnitExecution: wueWithState(testTarget, esspb.WorkUnitStatus_STOPPED)}
+		createTestJobSet(ctx, t, client, testNamespace, testTarget, map[string]string{
+			constants.ManagedByLabel: constants.XmcLabelValue, constants.ExecutionIDLabel: "1",
+		})
+		// Same JobSet name, different experiment/work unit labels.
+		createTestJobSet(ctx, t, client, "other-ns", testTarget, map[string]string{
+			constants.ManagedByLabel: constants.XmcLabelValue, constants.ExecutionIDLabel: "1",
+			constants.ExperimentIDLabel: "999", constants.WorkUnitIDLabel: "999",
+		})
+		noQueue := proto.Clone(createPayload).(*actuatortaskpb.ActuatorPayload)
+		noQueue.WorkUnit = &esspb.WorkUnit{Name: "work-unit-1"}
+		if err := client.CreateWorkUnit(ctx, noQueue); !errors.Is(err, actuationerrors.ErrCreateSkipped) {
+			t.Fatalf("CreateWorkUnit() = %v, want ErrCreateSkipped (not a retryable cleanup error)", err)
+		}
+		assertJobSetCount(ctx, t, dc, 0)
+		other, err := dc.Resource(JobSetGVR).Namespace("other-ns").List(ctx, metav1.ListOptions{})
+		if err != nil || len(other.Items) != 1 {
+			t.Errorf("other-namespace JobSets = %d (err=%v), want the unrelated one kept", len(other.Items), err)
+		}
+	})
+
+	t.Run("mismatched_identity_labels_are_never_deleted", func(t *testing.T) {
+		ctx, client, dc := setupTestClient(true, &alwaysPassingPreconditionsValidator{})
+		client.storage = &storage.MockStorage{WorkUnitExecution: wueWithState(testTarget, esspb.WorkUnitStatus_STOPPED)}
+		createTestJobSet(ctx, t, client, "other-ns", testTarget, map[string]string{
+			constants.ManagedByLabel: constants.XmcLabelValue, constants.ExecutionIDLabel: "1",
+			constants.ExperimentIDLabel: "999", constants.WorkUnitIDLabel: "999",
+		})
+		noQueue := proto.Clone(createPayload).(*actuatortaskpb.ActuatorPayload)
+		noQueue.WorkUnit = &esspb.WorkUnit{Name: "work-unit-1"}
+		if err := client.CreateWorkUnit(ctx, noQueue); !errors.Is(err, actuationerrors.ErrCreateSkipped) {
+			t.Fatalf("CreateWorkUnit() = %v, want ErrCreateSkipped", err)
+		}
+		other, err := dc.Resource(JobSetGVR).Namespace("other-ns").List(ctx, metav1.ListOptions{})
+		if err != nil || len(other.Items) != 1 {
+			t.Errorf("other-namespace JobSets = %d (err=%v), want 1 kept", len(other.Items), err)
+		}
+	})
+}
+
+func TestCreateWorkUnit_StateGuard_FailClosedStates(t *testing.T) {
+	t.Run("unknown_and_terminal_states_are_skipped", func(t *testing.T) {
+		for _, state := range []esspb.WorkUnitStatus_WorkUnitState{
+			esspb.WorkUnitStatus_WORK_UNIT_STATE_UNSPECIFIED,
+			esspb.WorkUnitStatus_WorkUnitState(99),
+			esspb.WorkUnitStatus_PARTIALLY_FAILED,
+			esspb.WorkUnitStatus_DESCHEDULING,
+			esspb.WorkUnitStatus_SCHEDULING_PAUSED,
+		} {
+			ctx, client, dc := setupTestClient(true, &alwaysPassingPreconditionsValidator{})
+			client.storage = &storage.MockStorage{WorkUnitExecution: wueWithState(testTarget, state)}
+			if err := client.CreateWorkUnit(ctx, createPayload); !errors.Is(err, actuationerrors.ErrCreateSkipped) {
+				t.Errorf("state %v: CreateWorkUnit() = %v, want ErrCreateSkipped", state, err)
+			}
+			assertJobSetCount(ctx, t, dc, 0)
+		}
+		// Missing status reads as UNSPECIFIED and is skipped too.
+		ctx, client, dc := setupTestClient(true, &alwaysPassingPreconditionsValidator{})
+		client.storage = &storage.MockStorage{WorkUnitExecution: &esspb.WorkUnitExecution{Name: testTarget}}
+		if err := client.CreateWorkUnit(ctx, createPayload); !errors.Is(err, actuationerrors.ErrCreateSkipped) {
+			t.Errorf("nil status: CreateWorkUnit() = %v, want ErrCreateSkipped", err)
+		}
+		assertJobSetCount(ctx, t, dc, 0)
+	})
+
+	t.Run("active_states_still_create", func(t *testing.T) {
+		for _, state := range []esspb.WorkUnitStatus_WorkUnitState{
+			esspb.WorkUnitStatus_INITIALIZING,
+			esspb.WorkUnitStatus_SCHEDULING,
+			esspb.WorkUnitStatus_STARTING,
+			esspb.WorkUnitStatus_RUNNING,
+			esspb.WorkUnitStatus_RESTARTING,
+		} {
+			ctx, client, dc := setupTestClient(true, &alwaysPassingPreconditionsValidator{})
+			client.storage = &storage.MockStorage{WorkUnitExecution: wueWithState(testTarget, state)}
+			if err := client.CreateWorkUnit(ctx, createPayload); err != nil {
+				t.Errorf("state %v: CreateWorkUnit() = %v, want success", state, err)
+			}
+			assertJobSetCount(ctx, t, dc, 1)
+		}
+	})
+
+	t.Run("operation_update_failure_does_not_mask_skipped", func(t *testing.T) {
+		ctx, client, _ := setupTestClient(true, &alwaysPassingPreconditionsValidator{})
+		client.storage = &storage.MockStorage{
+			WorkUnitExecution:          wueWithState(testTarget, esspb.WorkUnitStatus_STOPPED),
+			UpdateWorkUnitOperationErr: errors.New("operation store blip"),
+		}
+		err := client.CreateWorkUnit(ctx, createPayload)
+		if !errors.Is(err, actuationerrors.ErrCreateSkipped) || actuationerrors.IsRetryable(err) {
+			t.Fatalf("CreateWorkUnit() = %v, want non-retryable ErrCreateSkipped so the task is acked", err)
+		}
+	})
+}

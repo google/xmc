@@ -180,6 +180,13 @@ func (c *Client) executeWorkUnitAction(ctx context.Context, payload *actuatortas
 	}
 
 	if uErr := c.updateOperation(ctx, payload, err); uErr != nil {
+		if err != nil {
+			// Keep the original error's identity. Returning only the LRO
+			// failure turned an ErrCreateSkipped (ack, no retry) into an
+			// unclassified error that the task handler retried to the DLQ.
+			logging.Warn(ctx, "Failed to update work unit operation", "target", payload.GetTarget(), "error", uErr)
+			return fmt.Errorf("failed to %s JobSet for target %q: %w (also failed to update operation: %v)", actionName, payload.GetTarget(), err, uErr)
+		}
 		return uErr
 	}
 
@@ -247,12 +254,7 @@ func (c *Client) DeleteWorkUnit(ctx context.Context, payload *actuatortaskpb.Act
 // RestartWorkUnit restarts a WorkUnit in Kubernetes.
 func (c *Client) RestartWorkUnit(ctx context.Context, payload *actuatortaskpb.ActuatorPayload) error {
 	return c.executeWorkUnitAction(ctx, payload, "restart", func(ctx context.Context) error {
-		act := payload.GetAction().GetRestart()
-		priorities := Priorities{
-			WorkUnitPriority:   payload.GetWorkUnit().GetPriority(),
-			ExperimentPriority: act.GetExperimentPriority(),
-		}
-		return c.restartJobSet(ctx, payload.GetWorkUnit(), payload.GetTarget(), act.GetAuthor(), payload.GetCreateTime().AsTime(), priorities)
+		return c.restartWorkUnitWithStateGuard(ctx, payload)
 	})
 }
 

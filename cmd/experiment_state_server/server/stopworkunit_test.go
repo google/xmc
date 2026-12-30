@@ -30,6 +30,7 @@ import (
 	"xmanager_cloud/internal/validator"
 
 	apipb "xmanager_cloud/api/protos/experiment"
+	actuatortaskpb "xmanager_cloud/api/protos/task_queue"
 	xidapipb "xmanager_cloud/api/protos/xid"
 )
 
@@ -488,4 +489,52 @@ func TestStopWorkUnit_SkippedStateDoesNotAddOperation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// STOPPING must be committed before the Delete task is enqueued. Otherwise the
+// Delete can be processed and acked while storage still shows the execution as
+// active, and a delayed CREATE then creates a JobSet nothing deletes again.
+func TestStopWorkUnit_CommitsStoppingBeforeEnqueue(t *testing.T) {
+	ctx := context.Background()
+	workUnit := &apipb.WorkUnit{
+		Name:                     "experiments/123/workUnits/456",
+		WorkUnitType:             apipb.WorkUnit_STANDARD,
+		Executable:               testExecutable,
+		CurrentWorkUnitExecution: &apipb.WorkUnitExecution{Name: "experiments/123/workUnits/456/executions/1"},
+	}
+	xidClient := &mockXidClient{
+		checkUserAuthorizationResp: &xidapipb.CheckUserAuthorizationResponse{Authorized: proto.Bool(true)},
+	}
+
+	t.Run("state_at_enqueue_is_stopping", func(t *testing.T) {
+		mockStorage := &storage.MockStorage{WorkUnit: workUnit, Experiment: &apipb.Experiment{Name: "experiments/123"}}
+		var stateAtEnqueue apipb.WorkUnitStatus_WorkUnitState
+		taskQueueClient := &tq.FakeClient{EnqueueFunc: func(ctx context.Context, target string, wu *apipb.WorkUnit, action *actuatortaskpb.Action, operationName string) error {
+			stateAtEnqueue = mockStorage.UpdatedWorkUnitExecutions[456].GetStatus().GetState()
+			return nil
+		}}
+		server := newTestServer(t, withStorage(mockStorage), withXidClient(xidClient), withWorkUnitActuator(taskQueueClient))
+		if _, err := server.StopWorkUnit(ctx, &apipb.StopWorkUnitRequest{Name: workUnit.GetName()}); err != nil {
+			t.Fatalf("StopWorkUnit() returned unexpected error: %v", err)
+		}
+		if stateAtEnqueue != apipb.WorkUnitStatus_STOPPING {
+			t.Errorf("state committed at enqueue time = %v, want STOPPING", stateAtEnqueue)
+		}
+	})
+
+	t.Run("update_failure_enqueues_nothing", func(t *testing.T) {
+		mockStorage := &storage.MockStorage{
+			WorkUnit:                          workUnit,
+			Experiment:                        &apipb.Experiment{Name: "experiments/123"},
+			UpdateCurrentWorkUnitExecutionErr: fmt.Errorf("storage update failed"),
+		}
+		taskQueueClient := &tq.FakeClient{}
+		server := newTestServer(t, withStorage(mockStorage), withXidClient(xidClient), withWorkUnitActuator(taskQueueClient))
+		if _, err := server.StopWorkUnit(ctx, &apipb.StopWorkUnitRequest{Name: workUnit.GetName()}); !errors.Is(err, grpcerr.ErrInternal) {
+			t.Fatalf("StopWorkUnit() error = %v, want ErrInternal", err)
+		}
+		if got := len(taskQueueClient.EnqueuedTasks); got != 0 {
+			t.Errorf("enqueued %d Delete tasks after failed STOPPING commit, want 0", got)
+		}
+	})
 }

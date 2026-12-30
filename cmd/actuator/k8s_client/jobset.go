@@ -31,6 +31,7 @@ import (
 	jobsetv1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
 
 	esspb "xmanager_cloud/api/protos/experiment"
+	actuatortaskpb "xmanager_cloud/api/protos/task_queue"
 )
 
 const (
@@ -201,35 +202,54 @@ func (c *Client) waitForJobSetDeletion(ctx context.Context, namespace, jobSetNam
 	return nil
 }
 
-func (c *Client) restartJobSet(ctx context.Context, workUnit *esspb.WorkUnit, target, author string, operationTime time.Time, priorities Priorities) error {
+// restartJobSet deletes the old execution's JobSet and creates one for the
+// new execution (workUnit's current execution). It returns the created (or,
+// on a duplicate delivery, the already existing) JobSet, or nil when the
+// restart request was discarded by the preconditions validator.
+func (c *Client) restartJobSet(ctx context.Context, workUnit *esspb.WorkUnit, target, author string, operationTime time.Time, priorities Priorities) (*unstructured.Unstructured, error) {
 	ctx = logging.WithWorkUnitExecutionName(ctx, target)
 
 	logging.Info(ctx, "Restart JobSet", "target", target)
 	namespace, err := c.getNamespaceFromWorkUnitWithFallback(ctx, workUnit, target)
 	if err != nil {
 		logging.Warn(ctx, "Failed to get namespace for target", "target", target, "error", err)
-		return fmt.Errorf("failed to get namespace for target %q: %w", target, err)
+		return nil, fmt.Errorf("failed to get namespace for target %q: %w", target, err)
 	}
 
 	jobSetUnstructured, err := c.getJobSetByTargetAndNamespace(ctx, target, namespace)
 	if err == nil && jobSetUnstructured != nil {
 		shouldCreate, err := c.validateAndDeleteJobSetForRestart(ctx, jobSetUnstructured, target, namespace, operationTime)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !shouldCreate {
-			return nil
+			return nil, nil
 		}
 	}
 
 	newTarget := workUnit.GetCurrentWorkUnitExecution().GetName()
 	ensureQueueName(workUnit, namespace)
 
-	if _, err := c.createJobSet(ctx, workUnit, newTarget, author, operationTime, priorities); err != nil {
-		return fmt.Errorf("failed to create JobSet %q in Kubernetes during restart: %w", buildJobSetName(target), err)
+	created, err := c.createJobSet(ctx, workUnit, newTarget, author, operationTime, priorities)
+	if err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			// A redelivered RESTART whose first delivery already created the
+			// new JobSet: accept it if it really is this execution's JobSet,
+			// the same check duplicate CREATE deliveries get.
+			existing, vErr := c.verifyDuplicateJobSet(ctx, &actuatortaskpb.ActuatorPayload{
+				Target:   &newTarget,
+				WorkUnit: workUnit,
+			})
+			if vErr != nil {
+				return nil, vErr
+			}
+			logging.Info(ctx, "JobSet already exists for restarted execution, treating as duplicate success", "target", newTarget)
+			return existing, nil
+		}
+		return nil, fmt.Errorf("failed to create JobSet %q in Kubernetes during restart: %w", buildJobSetName(target), err)
 	}
 	logging.Info(ctx, "Restarted JobSet", "target", target)
-	return nil
+	return created, nil
 }
 
 func (c *Client) validateAndDeleteJobSetForRestart(ctx context.Context, jobSetUnstructured *unstructured.Unstructured, target, namespace string, operationTime time.Time) (bool, error) {

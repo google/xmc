@@ -76,33 +76,53 @@ func (h *WorkUnitHandler) BatchStopWorkUnits(ctx context.Context, req *msgpb.Bat
 		return &lropb.Operation{Done: true}, nil
 	}
 
-	// 5. Enqueue the stop requests for the work units and collect any errors.
+	// 5. Prepare a stop operation and STOPPING update for each work unit, but do
+	// not enqueue anything yet.
 	var multiErr error
-	var successfulOperations []*lropb.Operation
+	var prepared []WorkUnitStopEnqueueResult
 	var execUpdates []*storage.WorkUnitExecutionUpdate
 	for _, workUnit := range workUnits {
 		ctx := logging.WithWorkUnitName(ctx, workUnit.GetName())
 
-		res, err := h.enqueueWorkUnitStop(ctx, workUnit, email)
+		res, err := h.prepareWorkUnitStop(ctx, workUnit, email)
 		if err != nil {
 			multiErr = errors.Join(multiErr, err)
 			continue
 		}
-
-		successfulOperations = append(successfulOperations, res.Operation)
+		prepared = append(prepared, res)
 		execUpdates = append(execUpdates, res.ExecutionUpdate)
 	}
 
-	// 6. Update the work unit execution statuses to STOPPING for all work units that were
-	// successfully processed.
+	// 6. Commit STOPPING before enqueueing any Delete task. The actuator CREATE
+	// guard reads this state, so a Delete that is processed (and acked) before a
+	// delayed CREATE can no longer leave that CREATE looking allowed. If this
+	// update fails, no Delete is enqueued at all.
 	if len(execUpdates) > 0 {
 		if _, err := h.workUnitUpdater.UpdateWorkUnitExecutions(ctx, xid, execUpdates); err != nil {
 			logging.Error(ctx, "Failed to batch update work unit statuses", "error", err)
+			for _, res := range prepared {
+				h.stopOperationOnError(ctx, res.Operation, err)
+			}
+			prepared = nil
 			multiErr = errors.Join(multiErr, fmt.Errorf("failed to batch update work unit statuses: %w (%v)", grpcerr.ErrInternal, err))
 		}
 	}
 
-	// 7. Return all of the successful operations. If any errors occurred, also return them. This
+	// 7. Enqueue the Delete tasks. A work unit whose enqueue fails stays in
+	// STOPPING; stopping it again is the recovery path (STOPPING is not a
+	// skipped state), and the CREATE guard keeps blocking new JobSets meanwhile.
+	var successfulOperations []*lropb.Operation
+	for _, res := range prepared {
+		ctx := logging.WithWorkUnitName(ctx, res.WorkUnit.GetName())
+		if err := h.enqueueWorkUnitStop(ctx, res); err != nil {
+			h.stopOperationOnError(ctx, res.Operation, err)
+			multiErr = errors.Join(multiErr, h.handleEnqueueActionError(ctx, "stop", res.WorkUnit, res.XID, res.WID, msgpb.StructuredMessage_ERROR, err))
+			continue
+		}
+		successfulOperations = append(successfulOperations, res.Operation)
+	}
+
+	// 8. Return all of the successful operations. If any errors occurred, also return them. This
 	// breaks the error handling contract of Golang, but I think it's the best we can do in this case.
 	if len(successfulOperations) == 0 {
 		multiErr = errors.Join(multiErr, fmt.Errorf("no work units were successfully processed: %w", grpcerr.ErrNotFound))
@@ -113,10 +133,15 @@ func (h *WorkUnitHandler) BatchStopWorkUnits(ctx context.Context, req *msgpb.Bat
 	return successfulOperations[len(successfulOperations)-1], multiErr
 }
 
-// WorkUnitStopEnqueueResult contains the operation and execution update for an enqueued stop request.
+// WorkUnitStopEnqueueResult contains everything needed to stop one work unit:
+// the operation, the STOPPING update to commit first, and the work unit whose
+// Delete task is enqueued only after that commit.
 type WorkUnitStopEnqueueResult struct {
 	Operation       *lropb.Operation
 	ExecutionUpdate *storage.WorkUnitExecutionUpdate
+	WorkUnit        *msgpb.WorkUnit
+	XID             int64
+	WID             int64
 }
 
 // stopSkippedStates lists states where no live JobSet can remain, so a Delete would be a no-op.
@@ -152,8 +177,10 @@ func isWorkUnitStoppable(workUnit *msgpb.WorkUnit) bool {
 	return !slices.Contains(stopSkippedStates, currentState)
 }
 
-// enqueueWorkUnitStop handles the stopping process for a single work unit.
-func (h *WorkUnitHandler) enqueueWorkUnitStop(ctx context.Context, workUnit *msgpb.WorkUnit, email string) (WorkUnitStopEnqueueResult, error) {
+// prepareWorkUnitStop creates the stop operation and the STOPPING execution
+// update for a single work unit. It does not enqueue the Delete task: callers
+// commit the update first, then call enqueueWorkUnitStop.
+func (h *WorkUnitHandler) prepareWorkUnitStop(ctx context.Context, workUnit *msgpb.WorkUnit, email string) (WorkUnitStopEnqueueResult, error) {
 	xid, wid, eid, err := validator.ValidateWorkUnitExecutionName(workUnit.GetCurrentWorkUnitExecution().GetName())
 	if err != nil {
 		logging.Warn(ctx, "Failed to validate work unit name", "name", workUnit.GetName(), "error", err)
@@ -173,18 +200,8 @@ func (h *WorkUnitHandler) enqueueWorkUnitStop(ctx context.Context, workUnit *msg
 		return WorkUnitStopEnqueueResult{}, fmt.Errorf("failed to add work unit operation: %w (%v)", grpcerr.ErrInternal, err)
 	}
 
-	// 1.1. Ensure that the operation is marked as done if an error is returned from now on.
-	defer func() {
-		h.stopOperationOnError(ctx, operation, err)
-	}()
-
-	// 2. Enqueue the work unit for stopping.
-	logging.Info(ctx, "Add stop request for work unit to the queue")
-	if err = h.actuator.EnqueueWorkUnitTask(ctx, workUnit.GetCurrentWorkUnitExecution().GetName(), workUnit, client.DeleteAction(), operation.GetName()); err != nil {
-		return WorkUnitStopEnqueueResult{}, h.handleEnqueueActionError(ctx, "stop", workUnit, xid, wid, msgpb.StructuredMessage_ERROR, err)
-	}
-
-	// 3. Update the work unit's status to STOPPING (or directly to STOPPED if transitioning from SCHEDULING_PAUSED,
+	// 2. Build the STOPPING update. The caller commits it before enqueueing.
+	// Update the work unit's status to STOPPING (or directly to STOPPED if transitioning from SCHEDULING_PAUSED,
 	// since no JobSet exists on GKE to emit a deletion watch event for the reconciler).
 	targetState := msgpb.WorkUnitStatus_STOPPING
 	if workUnit.GetCurrentWorkUnitExecution().GetStatus().GetState() == msgpb.WorkUnitStatus_SCHEDULING_PAUSED {
@@ -207,10 +224,22 @@ func (h *WorkUnitHandler) enqueueWorkUnitStop(ctx context.Context, workUnit *msg
 		UpdateMask: &fmpb.FieldMask{Paths: []string{"status.state"}},
 	}
 
-	// 4. Return the successful response.
-	logging.Info(ctx, "Added stop request for work unit to the queue", "operation", operation.GetName())
 	return WorkUnitStopEnqueueResult{
 		Operation:       operation,
 		ExecutionUpdate: execUpdate,
+		WorkUnit:        workUnit,
+		XID:             xid,
+		WID:             wid,
 	}, nil
+}
+
+// enqueueWorkUnitStop enqueues the Delete task for a prepared stop. Call it
+// only after the STOPPING update has been committed.
+func (h *WorkUnitHandler) enqueueWorkUnitStop(ctx context.Context, res WorkUnitStopEnqueueResult) error {
+	logging.Info(ctx, "Add stop request for work unit to the queue")
+	if err := h.actuator.EnqueueWorkUnitTask(ctx, res.WorkUnit.GetCurrentWorkUnitExecution().GetName(), res.WorkUnit, client.DeleteAction(), res.Operation.GetName()); err != nil {
+		return err
+	}
+	logging.Info(ctx, "Added stop request for work unit to the queue", "operation", res.Operation.GetName())
+	return nil
 }

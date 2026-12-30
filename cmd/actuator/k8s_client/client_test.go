@@ -38,6 +38,7 @@ import (
 	// TODO - (internal issue): Consider using a mock instead of the emulator.
 	actuatortaskpb "xmanager_cloud/api/protos/task_queue"
 	constants "xmanager_cloud/internal/kubernetes/common/constants"
+	"xmanager_cloud/internal/storage"
 	spanner_lib "xmanager_cloud/internal/storage/spanner"
 	"xmanager_cloud/internal/storage/spanner/emulator"
 	"xmanager_cloud/internal/validator"
@@ -411,8 +412,15 @@ func TestDeleteWorkUnit_DeleteFails(t *testing.T) {
 	}
 }
 
+// setRestartStorage puts storage in the state ESS leaves behind when it
+// enqueues a RESTART: the new execution (eid 2) is current and RESTARTING.
+func setRestartStorage(client *Client) {
+	client.storage = &storage.MockStorage{WorkUnitExecution: wueWithState("experiments/123/workUnits/456/executions/2", esspb.WorkUnitStatus_RESTARTING)}
+}
+
 func TestRestartWorkUnit(t *testing.T) {
 	ctx, client, dynamicClient := setupTestClient(true /* createNewNamespaces */, &alwaysPassingPreconditionsValidator{})
+	setRestartStorage(client)
 
 	createTestJobSet(ctx, t, client, testNamespace, testTarget, nil)
 
@@ -439,6 +447,7 @@ func TestRestartWorkUnit(t *testing.T) {
 
 func TestRestartWorkUnit_JobSetNotFoundCreatesJobSet(t *testing.T) {
 	ctx, client, dynamicClient := setupTestClient(true /* createNewNamespaces */, &alwaysPassingPreconditionsValidator{})
+	setRestartStorage(client)
 
 	jobsets, err := dynamicClient.Resource(JobSetGVR).Namespace(testNamespace).List(ctx, v1.ListOptions{})
 	if err != nil {
@@ -463,6 +472,7 @@ func TestRestartWorkUnit_JobSetNotFoundCreatesJobSet(t *testing.T) {
 
 func TestRestartWorkUnit_DeletionFails(t *testing.T) {
 	ctx, client, dynamicClient := setupTestClient(true /* createNewNamespaces */, &alwaysPassingPreconditionsValidator{})
+	setRestartStorage(client)
 
 	createTestJobSet(ctx, t, client, testNamespace, testTarget, nil)
 
@@ -475,7 +485,9 @@ func TestRestartWorkUnit_DeletionFails(t *testing.T) {
 		t.Fatalf("RestartWorkUnit(%v) succeeded, want error", restartPayload)
 	}
 
-	wantErrMsg := "failed to restart JobSet for target \"experiments/123/workUnits/456/executions/1\": failed to create JobSet \"xmc-operation-123-456\" in Kubernetes during restart: failed to create JobSet \"xmc-operation-123-456\" in Kubernetes: jobsets.jobset.x-k8s.io \"xmc-operation-123-456\" already exists"
+	// The old execution's JobSet is still there, so creation conflicts and the
+	// duplicate check rejects it: its execution ID is 1, not the new 2.
+	wantErrMsg := "failed to restart JobSet for target \"experiments/123/workUnits/456/executions/1\": naming conflict: JobSet for target \"experiments/123/workUnits/456/executions/2\" execution ID does not match"
 	if err.Error() != wantErrMsg {
 		t.Errorf("RestartWorkUnit(%v) returned error %q, want %q", restartPayload, err.Error(), wantErrMsg)
 	}
@@ -483,6 +495,7 @@ func TestRestartWorkUnit_DeletionFails(t *testing.T) {
 
 func TestRestartWorkUnit_RecreationFails(t *testing.T) {
 	ctx, client, dynamicClient := setupTestClient(true /* createNewNamespaces */, &alwaysPassingPreconditionsValidator{})
+	setRestartStorage(client)
 
 	createTestJobSet(ctx, t, client, testNamespace, testTarget, nil)
 
@@ -553,6 +566,9 @@ func TestWorkUnitOperations_UpdateOperationOnSuccess(t *testing.T) {
 			actuatorClient.storage = storageClient
 
 			opName := addTestResourcesToStorage(ctx, t, storageClient)
+			if tc.name == "RestartWorkUnit" {
+				updateExecutionState(ctx, t, storageClient, 2, "experiments/123/workUnits/456/executions/2", esspb.WorkUnitStatus_RESTARTING)
+			}
 
 			if tc.needsJobSet {
 				createTestJobSet(ctx, t, actuatorClient, testWorkUnitWithJob.GetExecutable().GetSchedulingConstraints().GetQueueName(), testTarget, nil)
@@ -651,6 +667,9 @@ func TestWorkUnitOperations_UpdateOperationOnError(t *testing.T) {
 			actuatorClient.storage = storageClient
 
 			opName := addTestResourcesToStorage(ctx, t, storageClient)
+			if tc.name == "RestartWorkUnit" {
+				updateExecutionState(ctx, t, storageClient, 2, "experiments/123/workUnits/456/executions/2", esspb.WorkUnitStatus_RESTARTING)
+			}
 
 			if tc.needsJobSet {
 				createTestJobSet(ctx, t, actuatorClient, testWorkUnitWithJob.GetExecutable().GetSchedulingConstraints().GetQueueName(), testTarget, nil)

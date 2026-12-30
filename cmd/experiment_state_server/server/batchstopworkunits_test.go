@@ -432,15 +432,13 @@ func TestBatchStopWorkUnits_PartialFailure(t *testing.T) {
 		t.Fatalf("FetchCurrentWorkUnitExecution() for work unit 2 returned an unexpected error: %v", err)
 	}
 
-	// If work unit 1 was processed first, it should be enqueued and its status updated to STOPPING.
-	// If work unit 2 was processed first, it should be enqueued and its status updated to STOPPING.
-	// The other work unit should fail to enqueue and its status should remain INITIALIZING.
-	// Since we can't guarantee order, we check that one is STOPPING and one is INITIALIZING.
-	states := map[msgpb.WorkUnitStatus_WorkUnitState]int{}
-	states[wu1Exec.GetStatus().GetState()]++
-	states[wu2Exec.GetStatus().GetState()]++
-	if states[msgpb.WorkUnitStatus_INITIALIZING] != 1 || states[msgpb.WorkUnitStatus_STOPPING] != 1 {
-		t.Errorf("Work unit execution states got %v and %v, want one INITIALIZING and one STOPPING", wu1Exec.GetStatus().GetState(), wu2Exec.GetStatus().GetState())
+	// STOPPING is committed for both work units before either Delete is
+	// enqueued, so the work unit whose enqueue failed is STOPPING too, not
+	// INITIALIZING. That is deliberate: the CREATE guard must already see
+	// STOPPING before any Delete can be processed, and re-stopping the
+	// failed work unit re-enqueues its Delete.
+	if wu1Exec.GetStatus().GetState() != msgpb.WorkUnitStatus_STOPPING || wu2Exec.GetStatus().GetState() != msgpb.WorkUnitStatus_STOPPING {
+		t.Errorf("Work unit execution states got %v and %v, want both STOPPING", wu1Exec.GetStatus().GetState(), wu2Exec.GetStatus().GetState())
 	}
 
 	// Verify only the failed enqueue closed its operation and recorded an ERROR status message.
