@@ -31,6 +31,7 @@ import (
 	"xmanager_cloud/cmd/experiment_state_server/config"
 	authz "xmanager_cloud/internal/auth"
 	"xmanager_cloud/internal/storage"
+	tq "xmanager_cloud/internal/task_queue"
 	"xmanager_cloud/internal/task_queue_redis/redisclient"
 	oauth "xmanager_cloud/pkg/auth/oauth2"
 )
@@ -314,4 +315,21 @@ func (s *rollbackTrackingStorage) DeleteExpiredRows(ctx context.Context, _ int) 
 	<-ctx.Done()
 	s.once.Do(func() { close(s.canceled) })
 	return 0, ctx.Err()
+}
+
+func TestStartBackgroundWorkers_ActuationSweeper(t *testing.T) {
+	t.Parallel()
+	tqClient, err := tq.New(t.Context(), "proj", "sa", "https://actuator", "", nil, 3600, "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("tq.New() error = %v", err)
+	}
+	defer func() { _ = tqClient.Close() }()
+	cleanups, err := startBackgroundWorkers(t.Context(), &config.Config{}, tqClient, &storage.MockStorage{}, nil)
+	if err != nil {
+		t.Fatalf("startBackgroundWorkers(with taskQueue) error = %v", err)
+	}
+	defer func() { _ = runCleanups(cleanups) }()
+	if len(cleanups) != 2 {
+		t.Errorf("cleanups len = %d, want 2 (retentionsweep + actuationsweep)", len(cleanups))
+	}
 }

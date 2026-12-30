@@ -169,7 +169,10 @@ func TestTxRepository_TouchWorkUnitOperation_RejectsDoneAndInvalid(t *testing.T)
 	if err != nil {
 		t.Fatalf("AddWorkUnitOperation failed: %v", err)
 	}
-	_, _, oid, _ := validator.ValidateOperationName(op.GetName())
+	_, _, oid, err := validator.ValidateOperationName(op.GetName())
+	if err != nil {
+		t.Fatalf("ValidateOperationName() failed: %v", err)
+	}
 	if _, err := s.UpdateWorkUnitOperation(ctx, &storage.OperationUpdate{
 		XID: 124, WID: 1, OID: oid,
 		Operation: &lropb.Operation{Done: true}, UpdateMask: &fmpb.FieldMask{Paths: []string{"done"}},

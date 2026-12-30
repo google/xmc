@@ -102,7 +102,10 @@ func TestTxRepository_ListWorkUnitOperations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddWorkUnitOperation(2) failed: %v", err)
 	}
-	_, _, oid2, _ := validator.ValidateOperationName(op2.GetName())
+	_, _, oid2, err := validator.ValidateOperationName(op2.GetName())
+	if err != nil {
+		t.Fatalf("ValidateOperationName() failed: %v", err)
+	}
 	older := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 
 	var records []storage.WorkUnitOperationRecord

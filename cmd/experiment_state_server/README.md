@@ -14,6 +14,7 @@ The **Experiment State Server (ESS)** is the central control plane service in XM
 - **Paused Task Resumption (`resumption/`)**: When `XMC_PAUSE_SCHEDULING_ENABLED` is enabled, runs a background consumer on `xmc-scheduling-resume-stream` (`ess-group`) that claims resumption triggers from the Health Service, fences concurrent workers via `PauseSchedulingState.ResumptionWorkerId`, filters obsolete/terminal tasks, and replays buffered `PausedTasks` back to `xmc-tasks-stream` with backlog throttling.
 - **Expired Row Sweeping (`retentionsweep/`)**: Every replica calls `storage.ExpiredRowStore.DeleteExpiredRows` at startup and then every 12 hours to delete expired status messages, status history, processed paused tasks, and CLI login codes. On PostgreSQL an advisory lock lets only one replica sweep at a time; on Cloud Spanner the call is a no-op because `ROW DELETION POLICY` deletes these rows (see [Expired Rows](../../internal/storage/README.md#expired-rows-expiredrowstore)).
 - **Study Liveness Sweeping (`studysweep/`)**: Every replica runs a periodic background sweeper (default every `15s`) that queries `ListStaleStudies` for `STUDY` experiments that are `ACTIVE` or have `study_finalization_pending = true` with `COALESCE(LastReconcileTime, CreateTime) < now - 5m`, skips studies whose `xmc:study-reconcile-lock:{xid}` Redis lease is held, and enqueues a deduplicated `delay == 0` recovery tick onto the Study Controller's delayed reconcile queue (see [Study Liveness Sweeper](#study-liveness-sweeper)).
+- **Actuation Sweeping (`actuationsweep/`)**: Every replica runs a periodic background sweeper (default every `1m`) that queries `ListStaleInitializingWorkUnits` via `WorkUnitsByQueueAndPosition` for `INITIALIZING` work units (both `STANDARD` and `STUDY`) whose current execution was created strictly before `now - 10m`, skips when scheduling is paused or queue backlog reaches `500`, claims each candidate transactionally with stateless exponential backoff (`5m`–`1h` cap) by touching its pending `CREATE` operation or inserting a fresh one (never overwriting a `Done` operation), and enqueues a fresh `CREATE` task.
 - **Authentication & Authorization**: Integrates OAuth2/OIDC token verification and Google Cloud IAM validation (`auth_dev.go` / `auth_prod.go`).
 
 ---
@@ -23,6 +24,7 @@ The **Experiment State Server (ESS)** is the central control plane service in XM
 ```
 cmd/experiment_state_server/
 ├── main.go                     # Service entrypoint, flag parsing, and gRPC/HTTP server bootstrap
+├── actuationsweep/             # Periodic sweeper replaying missing CREATE tasks for stale INITIALIZING work units
 ├── auth_dev.go / auth_prod.go  # Environment-specific authentication interceptors
 ├── health.go                   # Health check probe handlers (liveness and readiness)
 ├── resumption/                 # Pause scheduling resumption stream consumer, worker, and task filter
@@ -329,6 +331,25 @@ publisher is `nil`):
   `DelayedPromoter` promotes the `delay == 0` entry within `1s`.
 - **Prometheus metrics**: Exports `xmc_ess_study_liveness_sweeps_total{status="ok"|"error"}` and
   `xmc_ess_study_liveness_studies_total{outcome="enqueued"|"deduplicated"|"locked"|"error"}`.
+
+#### Actuation Sweeper
+
+Every ESS replica runs a background actuation sweeper ([`actuationsweep/sweeper.go`](actuationsweep/sweeper.go))
+wired in [`server/prod.go`](server/prod.go) when `taskQueue` is non-nil:
+
+- **Stale-`INITIALIZING` query**: Every `1m`, queries `WorkUnitStore.ListStaleInitializingWorkUnits`
+  with `cutoff = now - 10m` (strict `<` on `ExecutionCreateTime`, longer than the `2m` processing
+  timeout and `5m` abandoned-message reclaim), scanning active rows via `WorkUnitsByQueueAndPosition`.
+- **Pause and backlog guards**: Skips the sweep when `PauseState().Get` reports scheduling is
+  paused, and defers when `TaskQueue.CalculateBacklogLength` reaches `500` (using backlog only as a
+  throttle).
+- **Transactional claim and replay**: Locks the work unit row, confirms `INITIALIZING` on the same
+  execution before `cutoff`, checks the latest `CREATE` operation against stateless exponential
+  backoff (`5m` floor, `1h` cap), touches the pending operation or inserts a new one (never
+  overwriting a `Done` operation), and enqueues a fresh `CREATE` task with the experiment's priority
+  and original requester (or experiment creator fallback).
+- **Prometheus metrics**: Exports
+  `xmc_ess_actuation_sweep_work_units_total{outcome="replayed"|"skipped"|"error"}`.
 
 #### Rejecting Manual Study Trial Restarts
 

@@ -512,8 +512,11 @@ func TestTxRepository_ListAndTouchWorkUnitOperations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddWorkUnitOperation(2) failed: %v", err)
 	}
-	_, _, oid1, _ := validator.ValidateOperationName(op1.GetName())
-	_, _, oid2, _ := validator.ValidateOperationName(op2.GetName())
+	_, _, oid1, err1 := validator.ValidateOperationName(op1.GetName())
+	_, _, oid2, err2 := validator.ValidateOperationName(op2.GetName())
+	if err1 != nil || err2 != nil {
+		t.Fatalf("ValidateOperationName() failed: %v, %v", err1, err2)
+	}
 	if _, err := repo.UpdateWorkUnitOperation(ctx, &storage.OperationUpdate{
 		XID: testXID, WID: testWID, OID: oid2,
 		Operation: &longrunningpb.Operation{Done: true}, UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"done"}},

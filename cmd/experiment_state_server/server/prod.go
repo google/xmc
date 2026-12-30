@@ -27,6 +27,7 @@ import (
 	dashboard_pb "xmanager_cloud/api/protos/dashboard"
 	apipb "xmanager_cloud/api/protos/experiment"
 	xidgrpcpb "xmanager_cloud/api/protos/xid"
+	"xmanager_cloud/cmd/experiment_state_server/actuationsweep"
 	"xmanager_cloud/cmd/experiment_state_server/config"
 	"xmanager_cloud/cmd/experiment_state_server/resumption"
 	"xmanager_cloud/cmd/experiment_state_server/retentionsweep"
@@ -300,10 +301,16 @@ func NewProd(ctx context.Context, cfg *config.Config, oauthCfg *oauth.Config, ad
 	}, nil
 }
 
+type backgroundTaskQueue interface {
+	resumption.TaskQueue
+	actuationsweep.TaskQueue
+}
+
 // startBackgroundWorkers starts the resumption consumer (when pause scheduling is enabled), the
-// expired row sweeper, and the study liveness sweeper (when studyReconcilePublisher is non-nil),
-// and returns their cleanups in start order. On error it stops whatever it already started.
-func startBackgroundWorkers(ctx context.Context, cfg *config.Config, taskQueue resumption.TaskQueue, storageClient storage.Storage, studyReconcilePublisher *redisclient.PublisherClient) ([]func() error, error) {
+// expired row sweeper, the study liveness sweeper (when studyReconcilePublisher is non-nil), and
+// the actuation sweeper (when taskQueue is non-nil), and returns their cleanups in start order.
+// On error it stops whatever it already started.
+func startBackgroundWorkers(ctx context.Context, cfg *config.Config, taskQueue backgroundTaskQueue, storageClient storage.Storage, studyReconcilePublisher *redisclient.PublisherClient) ([]func() error, error) {
 	var cleanups []func() error
 	if cfg.FeatureFlags.PauseSchedulingEnabled {
 		consumer, err := startResumptionConsumer(ctx, cfg, taskQueue, storageClient)
@@ -331,6 +338,18 @@ func startBackgroundWorkers(ctx context.Context, cfg *config.Config, taskQueue r
 		if studySweeper != nil {
 			cleanups = append(cleanups, studySweeper.Close)
 		}
+	}
+
+	if taskQueue != nil {
+		actuationSweeper, err := actuationsweep.Start(ctx, actuationsweep.Params{
+			Store:     storageClient,
+			TaskQueue: taskQueue,
+		})
+		if err != nil {
+			_ = runCleanups(cleanups)
+			return nil, fmt.Errorf("failed to start actuation sweeper: %w", err)
+		}
+		cleanups = append(cleanups, actuationSweeper.Close)
 	}
 	return cleanups, nil
 }

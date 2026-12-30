@@ -58,6 +58,7 @@ type batchStorage struct {
 }
 
 type batchOpsTx struct {
+	storage.OperationTxRepository
 	s *batchStorage
 }
 
