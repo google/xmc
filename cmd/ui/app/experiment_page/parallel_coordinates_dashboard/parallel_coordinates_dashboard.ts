@@ -39,35 +39,15 @@ import { buildParallelCoordinatesOption } from 'app/common/components/dashboard/
 import { ErrorBannerComponent } from 'app/common/components/error_banner/error_banner';
 import { LoadingBar } from 'app/common/components/loading_bar/loading_bar';
 import { PageSizeSelector } from 'app/common/components/page_size_selector/page_size_selector';
-import { StatusChip, StatusOption } from 'app/common/components/status_chip/status_chip';
-import {
-  ChartData,
-  ParallelCoordinatesData,
-  PlotType,
-  TrajectoryWorkUnitState,
-} from 'app/service/dashboard_models';
+import { StatusChip } from 'app/common/components/status_chip/status_chip';
+import { mapWorkUnitStateToStatusOption } from 'app/common/components/status_chip/work_unit_status_chip';
+import { ChartData, ParallelCoordinatesData, PlotType } from 'app/service/dashboard_models';
 import { buildStudyChartName } from 'app/service/dashboard_normalizer';
 import { DashboardService } from 'app/service/dashboard_service';
 import { FeatureFlagService } from 'app/service/feature_flag_service';
 
 import { WorkUnitsTable } from '../work_units_table/work_units_table';
 import { formatBrushSummary, StudyTrajectoryState } from './trajectory_filter_sort';
-
-const TRAJECTORY_STATUS_MAP: Readonly<Record<TrajectoryWorkUnitState, StatusOption>> = {
-  WORK_UNIT_STATE_UNSPECIFIED: StatusOption.UNKNOWN,
-  INITIALIZING: StatusOption.INITIALIZING,
-  SCHEDULING: StatusOption.SCHEDULING,
-  STARTING: StatusOption.STARTING,
-  RUNNING: StatusOption.RUNNING,
-  PARTIALLY_FAILED: StatusOption.FAILED,
-  STOPPING: StatusOption.STOPPING,
-  RESTARTING: StatusOption.RESTARTING,
-  STOPPED: StatusOption.STOPPED,
-  DESCHEDULING: StatusOption.DESCHEDULING,
-  COMPLETED: StatusOption.COMPLETED,
-  FAILED: StatusOption.FAILED,
-  SCHEDULING_PAUSED: StatusOption.SCHEDULING_PAUSED,
-};
 
 /** Study-level parallel coordinates chart and single-RPC trajectories table. */
 @Component({
@@ -227,8 +207,7 @@ export class ParallelCoordinatesDashboard implements OnDestroy {
   }
 
   protected clearBrush = (dim?: number): void => this.view.clear(this.chartInstance, dim);
-  protected getStatusOption = (state: TrajectoryWorkUnitState): StatusOption =>
-    TRAJECTORY_STATUS_MAP[state] ?? StatusOption.UNKNOWN;
+  protected readonly getStatusOption = mapWorkUnitStateToStatusOption;
 
   private fetchStudyChartData(xid: string) {
     if (!this.isDashboardEnabled || !xid) {
