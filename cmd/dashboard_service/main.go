@@ -549,7 +549,7 @@ func run() int {
 	}
 	defer storage.Close()
 
-	de := initDataEngine(ctx, cfg, dataengine.WithStudyReader(storage))
+	de := initDataEngine(ctx, cfg, dataengine.WithStudyReader(storage), dataengine.WithWorkUnitReader(storage))
 	if de != nil {
 		defer de.Close()
 	}

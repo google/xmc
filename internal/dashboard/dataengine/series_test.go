@@ -15,18 +15,27 @@
 package dataengine
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/google/go-cmp/cmp"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/testing/protocmp"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	dpb "xmanager_cloud/api/protos/dashboard"
+	essmsgpb "xmanager_cloud/api/protos/experiment"
+	"xmanager_cloud/internal/grpcerr"
+	"xmanager_cloud/internal/logging"
+	xmcbigquery "xmanager_cloud/pkg/bigquery"
 )
 
 func TestCalculateBucketSize(t *testing.T) {
@@ -375,4 +384,168 @@ func TestFetchSeriesData(t *testing.T) {
 			}
 		})
 	}
+}
+
+type fakeWorkUnitReader struct {
+	existing map[int64]bool
+	err      error
+}
+
+func (f *fakeWorkUnitReader) FetchWorkUnit(_ context.Context, xid, wid int64) (*essmsgpb.WorkUnit, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if !f.existing[wid] {
+		return nil, fmt.Errorf("work unit %d/%d: %w", xid, wid, grpcerr.ErrNotFound)
+	}
+	return &essmsgpb.WorkUnit{Name: fmt.Sprintf("experiments/%d/workUnits/%d", xid, wid)}, nil
+}
+
+type stubBQConn struct{ xmcbigquery.Conn }
+
+func (stubBQConn) TableRef() string { return "proj.ds.xmc_metrics" }
+
+func TestQueryChartData(t *testing.T) {
+	ts := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	baseReq := &dpb.QueryChartDataRequest{
+		Parent: "experiments/1001",
+		Plot: &dpb.PlotSpec{
+			PlotId: "compare",
+			Type:   dpb.PlotType_SCATTER,
+			Data: &dpb.DataSpec{
+				Metrics:   []string{"val/loss"},
+				WorkUnits: []string{"experiments/1001/workUnits/3", "experiments/1001/workUnits/1", "experiments/1001/workUnits/2"},
+			},
+		},
+	}
+
+	t.Run("preserves request order with empty series flags and non-study work units", func(t *testing.T) {
+		conn := &mockClickHouseConn{queryFn: func(context.Context, string, ...any) (driver.Rows, error) {
+			return &mockRows{Data: [][]any{
+				{int64(2), int64(10), 0.25, 0.20, 0.30, ts, true, false},
+				{int64(3), int64(5), 0.0, 0.0, 0.0, ts.Add(time.Minute), false, true},
+			}}, nil
+		}}
+		provider := NewProvider(func(context.Context) (ClickHouseConn, error) { return conn, nil },
+			WithWorkUnitReader(&fakeWorkUnitReader{existing: map[int64]bool{1: true, 2: true, 3: true}}))
+
+		got, err := provider.QueryChartData(context.Background(), baseReq)
+		if err != nil {
+			t.Fatalf("QueryChartData() error = %v", err)
+		}
+		want := &dpb.ChartData{
+			Xid: 1001,
+			Wid: 0,
+			PlotsData: []*dpb.ChartData_PlotData{
+				{PlotId: "compare", Type: dpb.PlotType_SCATTER, Content: &dpb.ChartData_PlotData_ScatterSeries{ScatterSeries: &dpb.ChartData_SeriesData{
+					MetricName: "val/loss", WorkUnitId: "3", Xid: 1001, MixedExecutions: true,
+					Points: []*dpb.ChartData_SeriesPoint{{Step: 5, Timestamp: timestamppb.New(ts.Add(time.Minute)), AvgValue: 0.0, MinValue: 0.0, MaxValue: 0.0}},
+				}}},
+				{PlotId: "compare", Type: dpb.PlotType_SCATTER, Content: &dpb.ChartData_PlotData_ScatterSeries{ScatterSeries: &dpb.ChartData_SeriesData{
+					MetricName: "val/loss", WorkUnitId: "1", Xid: 1001,
+				}}},
+				{PlotId: "compare", Type: dpb.PlotType_SCATTER, Content: &dpb.ChartData_PlotData_ScatterSeries{ScatterSeries: &dpb.ChartData_SeriesData{
+					MetricName: "val/loss", WorkUnitId: "2", Xid: 1001, Downsampled: true,
+					Points: []*dpb.ChartData_SeriesPoint{{Step: 10, Timestamp: timestamppb.New(ts), AvgValue: 0.25, MinValue: 0.20, MaxValue: 0.30}},
+				}}},
+			},
+		}
+		if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
+			t.Errorf("QueryChartData() mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("missing work unit returns NotFound naming it without querying metrics", func(t *testing.T) {
+		queried := false
+		conn := &mockClickHouseConn{queryFn: func(context.Context, string, ...any) (driver.Rows, error) {
+			queried = true
+			return &mockRows{}, nil
+		}}
+		e, err := New(conn)
+		if err != nil {
+			t.Fatalf("New() error = %v", err)
+		}
+		e = e.withWorkUnitReader(&fakeWorkUnitReader{existing: map[int64]bool{3: true, 2: true}})
+		_, err = e.QueryChartData(context.Background(), baseReq)
+		if status.Code(err) != codes.NotFound || !strings.Contains(err.Error(), "experiments/1001/workUnits/1") {
+			t.Fatalf("QueryChartData() error = %v, want NotFound naming experiments/1001/workUnits/1", err)
+		}
+		if queried {
+			t.Error("ClickHouse was queried despite missing work unit")
+		}
+	})
+
+	t.Run("driver and storage errors are sanitized and logged with preserved codes", func(t *testing.T) {
+		rawErr := errors.New("dial tcp clickhouse-0.xmc.svc:9000: SELECT * FROM xmc_metrics failed")
+		cases := []struct {
+			name     string
+			reader   WorkUnitReader
+			queryErr error
+			useBQ    bool
+			wantCode codes.Code
+		}{
+			{name: "raw clickhouse error redacted", reader: &fakeWorkUnitReader{existing: map[int64]bool{1: true, 2: true, 3: true}}, queryErr: rawErr, wantCode: codes.Internal},
+			{name: "wrapped grpcerr Unavailable keeps code", reader: &fakeWorkUnitReader{existing: map[int64]bool{1: true, 2: true, 3: true}}, queryErr: fmt.Errorf("clickhouse-0.xmc.svc: %w", grpcerr.ErrUnavailable), wantCode: codes.Unavailable},
+			{name: "deadline exceeded keeps code", reader: &fakeWorkUnitReader{existing: map[int64]bool{1: true, 2: true, 3: true}}, queryErr: fmt.Errorf("clickhouse-0.xmc.svc: %w", context.DeadlineExceeded), wantCode: codes.DeadlineExceeded},
+			{name: "canceled keeps code", reader: &fakeWorkUnitReader{existing: map[int64]bool{1: true, 2: true, 3: true}}, queryErr: fmt.Errorf("clickhouse-0.xmc.svc: %w", context.Canceled), wantCode: codes.Canceled},
+			{name: "storage unavailable keeps code", reader: &fakeWorkUnitReader{err: fmt.Errorf("spanner.internal: %w", grpcerr.ErrUnavailable)}, wantCode: codes.Unavailable},
+			{name: "bigquery returns Unimplemented", reader: &fakeWorkUnitReader{existing: map[int64]bool{1: true, 2: true, 3: true}}, useBQ: true, wantCode: codes.Unimplemented},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var logBuf bytes.Buffer
+				ctx := logging.WithLogger(context.Background(), slog.New(slog.NewTextHandler(&logBuf, nil)))
+				var e *DataEngine
+				var err error
+				if tc.useBQ {
+					e, err = NewBigQuery(stubBQConn{})
+				} else {
+					e, err = New(&mockClickHouseConn{queryFn: func(context.Context, string, ...any) (driver.Rows, error) {
+						return nil, tc.queryErr
+					}})
+				}
+				if err != nil {
+					t.Fatalf("New() error = %v", err)
+				}
+				e = e.withWorkUnitReader(tc.reader)
+				_, err = e.QueryChartData(ctx, baseReq)
+				if status.Code(err) != tc.wantCode {
+					t.Fatalf("QueryChartData() code = %v, want %v (err=%v)", status.Code(err), tc.wantCode, err)
+				}
+				for _, leak := range []string{"SELECT", "xmc_metrics", "clickhouse-0.xmc.svc", "spanner.internal"} {
+					if strings.Contains(err.Error(), leak) {
+						t.Errorf("QueryChartData() error %q leaked %q", err.Error(), leak)
+					}
+				}
+				if tc.queryErr == rawErr && !strings.Contains(logBuf.String(), "clickhouse-0.xmc.svc") {
+					t.Errorf("expected raw error in server log, got %q", logBuf.String())
+				}
+			})
+		}
+	})
+
+	t.Run("precondition and invalid request guards", func(t *testing.T) {
+		var nilEngine *DataEngine
+		if nilEngine.withWorkUnitReader(&fakeWorkUnitReader{}) != nil {
+			t.Error("withWorkUnitReader on nil engine != nil")
+		}
+		if _, err := nilEngine.QueryChartData(context.Background(), baseReq); status.Code(err) != codes.FailedPrecondition {
+			t.Errorf("nil engine QueryChartData() = %v, want FailedPrecondition", err)
+		}
+		e, _ := New(&mockClickHouseConn{})
+		if e.withWorkUnitReader(nil) != e {
+			t.Error("withWorkUnitReader(nil) should return original pointer")
+		}
+		if _, err := e.QueryChartData(context.Background(), baseReq); status.Code(err) != codes.FailedPrecondition {
+			t.Errorf("missing reader QueryChartData() = %v, want FailedPrecondition", err)
+		}
+		e = e.withWorkUnitReader(&fakeWorkUnitReader{})
+		if _, err := e.QueryChartData(context.Background(), nil); status.Code(err) != codes.InvalidArgument {
+			t.Errorf("nil req QueryChartData() = %v, want InvalidArgument", err)
+		}
+		dialFail := NewProvider(func(context.Context) (ClickHouseConn, error) { return nil, errors.New("dial failed") }, WithRetryInterval(0))
+		if _, err := dialFail.QueryChartData(context.Background(), baseReq); err == nil {
+			t.Error("Provider.QueryChartData() on dial error = nil, want error")
+		}
+	})
 }

@@ -26,6 +26,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 
+	dashboard_apipb "xmanager_cloud/api/protos/dashboard"
 	msgpb "xmanager_cloud/api/protos/experiment"
 	xidmsgpb "xmanager_cloud/api/protos/xid"
 	"xmanager_cloud/cmd/experiment_state_server/config"
@@ -483,6 +484,13 @@ func TestCreateArtifact_ChartValidationAndUnconfiguredObservers(t *testing.T) {
 	srv := newTestServer(t, withStorage(&storage.MockStorage{}), withXidClient(xidClient))
 	if _, err := srv.CreateArtifact(context.Background(), newChartReq("experiments/123", "Parallel Coordinates")); !errors.Is(err, grpcerr.ErrInvalidArgument) || xidClient.createXidEntryCalls != 0 {
 		t.Errorf("CreateArtifact(experiment-level ChartArtifact) = (%v, xidCalls=%d), want (%v, 0)", err, xidClient.createXidEntryCalls, grpcerr.ErrInvalidArgument)
+	}
+	reqWithWorkUnitsChart := newChartReq("experiments/123/workUnits/1", "Work Unit Chart")
+	reqWithWorkUnitsChart.Artifact.Payload.GetChart().Chart = &dashboard_apipb.Chart{
+		Plots: []*dashboard_apipb.PlotSpec{{PlotId: "loss", Type: dashboard_apipb.PlotType_SCATTER, Data: &dashboard_apipb.DataSpec{Metrics: []string{"loss"}, WorkUnits: []string{"experiments/123/workUnits/1"}}}},
+	}
+	if _, err := srv.CreateArtifact(context.Background(), reqWithWorkUnitsChart); !errors.Is(err, grpcerr.ErrInvalidArgument) || xidClient.createXidEntryCalls != 0 {
+		t.Errorf("CreateArtifact(ChartArtifact with chart listing work_units) = (%v, xidCalls=%d), want (%v, 0)", err, xidClient.createXidEntryCalls, grpcerr.ErrInvalidArgument)
 	}
 	if got, err := srv.CreateArtifact(context.Background(), newChartReq("experiments/123/workUnits/1", "Work Unit Chart")); err != nil || got.GetPayload().GetChart().GetStatus() != msgpb.ChartArtifact_FAILED || got.GetPayload().GetChart().GetErrorMessage() != "dashboard service is not configured" {
 		t.Errorf("CreateArtifact(work-unit ChartArtifact without observers) = (%v, %v), want FAILED 'dashboard service is not configured'", got, err)

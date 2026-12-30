@@ -388,6 +388,13 @@ func TestMergeCharts(t *testing.T) {
 			updateMask: &fieldmaskpb.FieldMask{Paths: []string{"plots"}},
 			wantErr:    grpcerr.ErrInvalidArgument,
 		},
+		{
+			name:       "plot with work_units rejected in MergeCharts",
+			current:    current,
+			updated:    &dpb.Chart{Plots: []*dpb.PlotSpec{{PlotId: "loss", Type: dpb.PlotType_SCATTER, Data: &dpb.DataSpec{Metrics: []string{"loss"}, WorkUnits: []string{"experiments/100/workUnits/1"}}}}},
+			updateMask: &fieldmaskpb.FieldMask{Paths: []string{"plots"}},
+			wantErr:    grpcerr.ErrInvalidArgument,
+		},
 	}
 
 	for _, tc := range tests {

@@ -103,6 +103,15 @@ service DashboardService {
     option (google.api.method_signature) = "name";
   }
 
+  // Evaluates an unsaved plot specification across a list of work units without persisting anything.
+  rpc QueryChartData(QueryChartDataRequest) returns (ChartData) {
+    option (google.api.http) = {
+      post: "/v1/{parent=experiments/*}/charts:queryData"
+      body: "*"
+    };
+    option (google.api.method_signature) = "parent,plot";
+  }
+
   rpc ListCharts(ListChartsRequest) returns (ListChartsResponse) {
     option (google.api.http) = {
       get: "/v1/{parent=dashboards/*}/charts"
@@ -236,6 +245,20 @@ message GetChartDataRequest {
   string parent_experiment = 2 [(google.api.field_behavior) = OPTIONAL];
   string parent_workunit = 3 [(google.api.field_behavior) = OPTIONAL];
   int32 chart_width_pixels = 4 [(google.api.field_behavior) = OPTIONAL];
+}
+
+message QueryChartDataRequest {
+  // Parent experiment resource name, in the format "experiments/{xid}".
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = {
+      child_type: "cloud.xmanager.googleapis.com/Chart"
+    }
+  ];
+  // Unsaved plot specification to evaluate. The server uses only plot_id, type, and data, and
+  // does not apply stats, coords, or other display settings; callers must not expect smoothed or
+  // aggregated data.
+  PlotSpec plot = 2 [(google.api.field_behavior) = REQUIRED];
 }
 
 message ListChartsRequest {

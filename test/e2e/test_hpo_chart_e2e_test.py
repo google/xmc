@@ -448,5 +448,126 @@ class TestMockedClusterOperations(unittest.TestCase):
         self.assertEqual(os.getcwd(), cwd)
 
 
+class QueryChartDataE2EHelpersTest(unittest.TestCase):
+    """Tests multi-work-unit charts:queryData helpers in test_hpo_chart_e2e."""
+
+    def test_url_and_body_builders(self) -> None:
+        self.assertEqual(
+            chart_e2e.build_query_chart_data_url("https://xmc.local/", 42),
+            "https://xmc.local/v1/experiments/42/charts:queryData",
+        )
+        body = chart_e2e.build_query_chart_data_body(
+            ["experiments/42/workUnits/2", "experiments/42/workUnits/1"]
+        )
+        self.assertEqual(
+            body,
+            {
+                "plot": {
+                    "plotId": "compare",
+                    "type": "SCATTER",
+                    "data": {
+                        "metrics": ["loss"],
+                        "workUnits": ["experiments/42/workUnits/2", "experiments/42/workUnits/1"],
+                    },
+                }
+            },
+        )
+
+    def test_validate_query_chart_data_response_accepts_seeded_series(self) -> None:
+        wids = {"seeded-trial-1": 1, "seeded-trial-2": 2, "seeded-trial-3": 3, "seeded-trial-4": 4}
+        expected = chart_e2e.expected_step_series_for_wids(wids)
+        payload = {
+            "xid": "42",
+            "plotsData": [
+                {
+                    "plotId": "compare",
+                    "type": "SCATTER",
+                    "scatterSeries": {
+                        "metricName": "loss",
+                        "workUnitId": "2",
+                        "xid": "42",
+                        "mixedExecutions": True,
+                        "points": [
+                            {"step": "10", "avgValue": 0.4},
+                            {"step": "20", "avgValue": 0.6},
+                        ],
+                    },
+                },
+                {
+                    "plotId": "compare",
+                    "type": "SCATTER",
+                    "scatterSeries": {
+                        "metricName": "loss",
+                        "workUnitId": "1",
+                        "xid": "42",
+                        "points": [
+                            {"step": "1", "avgValue": 0.4},
+                            {"step": "2"},
+                        ],
+                    },
+                },
+                {
+                    "plotId": "compare",
+                    "type": "SCATTER",
+                    "scatterSeries": {"metricName": "loss", "workUnitId": "4", "xid": "42"},
+                },
+                {
+                    "plotId": "compare",
+                    "type": "SCATTER",
+                    "scatterSeries": {
+                        "metricName": "loss",
+                        "workUnitId": "3",
+                        "xid": "42",
+                        "points": [{"step": "5", "avgValue": 0.8}],
+                    },
+                },
+            ],
+        }
+        chart_e2e.validate_query_chart_data_response(payload, 42, expected)
+
+    def test_validate_query_chart_data_response_rejects_mismatches(self) -> None:
+        expected = (chart_e2e.ExpectedStepSeries(2, ((10, 0.4),), False, True),)
+        bad_payloads: list[dict[str, Any]] = [
+            {"name": "charts/saved", "xid": "42", "plotsData": []},
+            {"xid": "99", "plotsData": []},
+            {"xid": "42", "plotsData": []},
+            {
+                "xid": "42",
+                "plotsData": [
+                    {
+                        "type": "SCATTER",
+                        "scatterSeries": {
+                            "metricName": "loss",
+                            "workUnitId": "2",
+                            "xid": "42",
+                            "points": [{"step": "10", "avgValue": 0.4}],
+                        },
+                    }
+                ],
+            },
+        ]
+        for bad in bad_payloads:
+            with self.assertRaises(AssertionError):
+                chart_e2e.validate_query_chart_data_response(bad, 42, expected)
+
+    def test_http_query_wrappers(self) -> None:
+        wus = ["experiments/42/workUnits/2"]
+        for code in (401, 403):
+            with patch.object(chart_e2e, "_http_post_json", return_value=(code, "denied")):
+                chart_e2e.assert_unauthenticated_query_chart_data_rejected("http://xmc", 42, wus)
+        with patch.object(chart_e2e, "_http_post_json", return_value=(200, {})):
+            with self.assertRaises(AssertionError):
+                chart_e2e.assert_unauthenticated_query_chart_data_rejected("http://xmc", 42, wus)
+        with patch.object(
+            chart_e2e, "_http_post_json", return_value=(200, {"xid": "42"})
+        ) as mock_post:
+            got = chart_e2e.query_authenticated_chart_data("http://xmc", 42, wus, "tok")
+            self.assertEqual(got, {"xid": "42"})
+            mock_post.assert_called_once()
+        with patch.object(chart_e2e, "_http_post_json", return_value=(500, "err")):
+            with self.assertRaises(AssertionError):
+                chart_e2e.query_authenticated_chart_data("http://xmc", 42, wus, "tok")
+
+
 if __name__ == "__main__":
     unittest.main()

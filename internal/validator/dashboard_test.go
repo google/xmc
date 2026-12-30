@@ -18,8 +18,10 @@ package validator
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	spb "xmanager_cloud/api/protos/dashboard"
@@ -1686,6 +1688,141 @@ func TestValidateChartPlotTypes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := ValidateChartPlotTypes(tc.plots, tc.experimentLevel); !errors.Is(err, tc.wantErr) {
 				t.Errorf("ValidateChartPlotTypes() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateQueryChartDataRequest(t *testing.T) {
+	baseReq := &spb.QueryChartDataRequest{
+		Parent: "experiments/100",
+		Plot: &spb.PlotSpec{
+			PlotId: "cmp",
+			Type:   spb.PlotType_SCATTER,
+			Data: &spb.DataSpec{
+				Metrics:   []string{"val/loss"},
+				WorkUnits: []string{"experiments/100/workUnits/3", "experiments/100/workUnits/1"},
+			},
+		},
+	}
+	makeWUs := func(n int) []string {
+		out := make([]string, n)
+		for i := range n {
+			out[i] = fmt.Sprintf("experiments/100/workUnits/%d", i+1)
+		}
+		return out
+	}
+	maxWUs := makeWUs(MaxQueryWorkUnits)
+	maxWIDs := make([]int64, MaxQueryWorkUnits)
+	for i := range MaxQueryWorkUnits {
+		maxWIDs[i] = int64(i + 1)
+	}
+
+	tests := []struct {
+		name    string
+		req     *spb.QueryChartDataRequest
+		want    ParsedQueryChartData
+		wantErr error
+	}{
+		{
+			name: "valid request preserves work unit order",
+			req:  baseReq,
+			want: ParsedQueryChartData{XID: 100, WIDs: []int64{3, 1}, WorkUnitNames: []string{"experiments/100/workUnits/3", "experiments/100/workUnits/1"}, MetricName: "val/loss"},
+		},
+		{
+			name: "empty plot_id allowed",
+			req:  prototest.Modify(baseReq, func(r *spb.QueryChartDataRequest) { r.Plot.PlotId = "" }),
+			want: ParsedQueryChartData{XID: 100, WIDs: []int64{3, 1}, WorkUnitNames: []string{"experiments/100/workUnits/3", "experiments/100/workUnits/1"}, MetricName: "val/loss"},
+		},
+		{
+			name: "exactly max work units allowed",
+			req:  prototest.Modify(baseReq, func(r *spb.QueryChartDataRequest) { r.Plot.Data.WorkUnits = maxWUs }),
+			want: ParsedQueryChartData{XID: 100, WIDs: maxWIDs, WorkUnitNames: maxWUs, MetricName: "val/loss"},
+		},
+		{name: "nil request", req: nil, wantErr: grpcerr.ErrInvalidArgument},
+		{name: "invalid parent", req: prototest.Modify(baseReq, func(r *spb.QueryChartDataRequest) { r.Parent = "experiments/100/workUnits/1" }), wantErr: grpcerr.ErrInvalidArgument},
+		{name: "nil plot", req: prototest.Modify(baseReq, func(r *spb.QueryChartDataRequest) { r.Plot = nil }), wantErr: grpcerr.ErrInvalidArgument},
+		{name: "unspecified plot type", req: prototest.Modify(baseReq, func(r *spb.QueryChartDataRequest) { r.Plot.Type = spb.PlotType_PLOT_TYPE_UNSPECIFIED }), wantErr: grpcerr.ErrInvalidArgument},
+		{name: "summary box plot type", req: prototest.Modify(baseReq, func(r *spb.QueryChartDataRequest) { r.Plot.Type = spb.PlotType_SUMMARY_BOX }), wantErr: grpcerr.ErrInvalidArgument},
+		{name: "parallel coordinates plot type", req: prototest.Modify(baseReq, func(r *spb.QueryChartDataRequest) { r.Plot.Type = spb.PlotType_PARALLEL_COORDINATES }), wantErr: grpcerr.ErrInvalidArgument},
+		{name: "nil data", req: prototest.Modify(baseReq, func(r *spb.QueryChartDataRequest) { r.Plot.Data = nil }), wantErr: grpcerr.ErrInvalidArgument},
+		{name: "no metrics", req: prototest.Modify(baseReq, func(r *spb.QueryChartDataRequest) { r.Plot.Data.Metrics = nil }), wantErr: grpcerr.ErrInvalidArgument},
+		{name: "multiple metrics", req: prototest.Modify(baseReq, func(r *spb.QueryChartDataRequest) { r.Plot.Data.Metrics = []string{"a", "b"} }), wantErr: grpcerr.ErrInvalidArgument},
+		{name: "whitespace metric", req: prototest.Modify(baseReq, func(r *spb.QueryChartDataRequest) { r.Plot.Data.Metrics = []string{"  "} }), wantErr: grpcerr.ErrInvalidArgument},
+		{name: "ranges rejected", req: prototest.Modify(baseReq, func(r *spb.QueryChartDataRequest) { r.Plot.Data.Ranges = []*spb.DataSpec_DataRange{{}} }), wantErr: grpcerr.ErrInvalidArgument},
+		{name: "empty work units", req: prototest.Modify(baseReq, func(r *spb.QueryChartDataRequest) { r.Plot.Data.WorkUnits = nil }), wantErr: grpcerr.ErrInvalidArgument},
+		{name: "over max work units", req: prototest.Modify(baseReq, func(r *spb.QueryChartDataRequest) { r.Plot.Data.WorkUnits = makeWUs(MaxQueryWorkUnits + 1) }), wantErr: grpcerr.ErrInvalidArgument},
+		{name: "malformed work unit", req: prototest.Modify(baseReq, func(r *spb.QueryChartDataRequest) { r.Plot.Data.WorkUnits = []string{"workUnits/1"} }), wantErr: grpcerr.ErrInvalidArgument},
+		{name: "wrong experiment work unit", req: prototest.Modify(baseReq, func(r *spb.QueryChartDataRequest) { r.Plot.Data.WorkUnits = []string{"experiments/200/workUnits/1"} }), wantErr: grpcerr.ErrInvalidArgument},
+		{name: "duplicate work unit", req: prototest.Modify(baseReq, func(r *spb.QueryChartDataRequest) {
+			r.Plot.Data.WorkUnits = []string{"experiments/100/workUnits/1", "experiments/100/workUnits/1"}
+		}), wantErr: grpcerr.ErrInvalidArgument},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ValidateQueryChartDataRequest(tc.req)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("ValidateQueryChartDataRequest() error = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantErr == nil {
+				if diff := cmp.Diff(tc.want, got); diff != "" {
+					t.Errorf("ValidateQueryChartDataRequest() mismatch (-want +got):\n%s", diff)
+				}
+			}
+		})
+	}
+}
+
+func TestValidatePersistedChartsRejectWorkUnits(t *testing.T) {
+	plotWithWU := &spb.PlotSpec{
+		PlotId: "loss",
+		Type:   spb.PlotType_SCATTER,
+		Data:   &spb.DataSpec{Metrics: []string{"loss"}, WorkUnits: []string{"experiments/100/workUnits/1"}},
+	}
+	tests := []struct {
+		name string
+		fn   func() error
+	}{
+		{
+			name: "CreateChart",
+			fn: func() error {
+				return ValidateCreateChartRequest(&spb.CreateChartRequest{
+					Parent: "experiments/100/workUnits/1",
+					Chart:  &spb.Chart{Title: "T", Xid: 100, Wid: 1, Plots: []*spb.PlotSpec{plotWithWU}},
+				})
+			},
+		},
+		{
+			name: "CreateDashboard inline chart",
+			fn: func() error {
+				return ValidateCreateDashboardRequest(&spb.CreateDashboardRequest{
+					Dashboard: &spb.Dashboard{Title: "D"},
+					Charts:    []*spb.Chart{{Title: "T", Xid: 100, Wid: 1, Plots: []*spb.PlotSpec{plotWithWU}}},
+				})
+			},
+		},
+		{
+			name: "UpdateChart empty mask",
+			fn: func() error {
+				return ValidateUpdateChartRequest(&spb.UpdateChartRequest{
+					Chart: &spb.Chart{Name: "charts/c1", Title: "T", Plots: []*spb.PlotSpec{plotWithWU}},
+				})
+			},
+		},
+		{
+			name: "UpdateChart plots mask",
+			fn: func() error {
+				return ValidateUpdateChartRequest(&spb.UpdateChartRequest{
+					Chart:      &spb.Chart{Name: "charts/c1", Plots: []*spb.PlotSpec{plotWithWU}},
+					UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"plots"}},
+				})
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.fn(); !errors.Is(err, grpcerr.ErrInvalidArgument) {
+				t.Errorf("%s error = %v, want ErrInvalidArgument", tc.name, err)
 			}
 		})
 	}

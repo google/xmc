@@ -400,7 +400,7 @@ func TestUpdateArtifact_RejectsChartArtifactPayloadMutations(t *testing.T) {
 				Title:        "Spoofed Chart",
 				MetricNames:  []string{"loss"},
 				Status:       msgpb.ChartArtifact_SUCCESS,
-				Chart:        &dashboard_apipb.Chart{Name: "charts/spoofed"},
+				Chart:        &dashboard_apipb.Chart{Name: "charts/spoofed", Plots: []*dashboard_apipb.PlotSpec{{PlotId: "loss", Type: dashboard_apipb.PlotType_SCATTER, Data: &dashboard_apipb.DataSpec{Metrics: []string{"loss"}, WorkUnits: []string{"experiments/123/workUnits/1"}}}}},
 				ErrorMessage: "spoofed",
 			},
 		},

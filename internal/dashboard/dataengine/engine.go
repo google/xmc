@@ -35,6 +35,8 @@ type DataEngine struct {
 	// studies reads the study experiments of PARALLEL_COORDINATES plots. The Provider attaches it
 	// whenever an engine is built or rebuilt, so dynamic backend swaps keep it.
 	studies StudyReader
+	// workUnits verifies work unit existence for unsaved multi-work-unit plot queries.
+	workUnits WorkUnitReader
 }
 
 // Option configures DataEngine settings.
@@ -78,6 +80,17 @@ func (e *DataEngine) withStudyReader(studies StudyReader) *DataEngine {
 	}
 	cp := *e
 	cp.studies = studies
+	return &cp
+}
+
+// withWorkUnitReader returns a copy of the engine that verifies work units through workUnits, or e
+// unchanged when either e or workUnits is nil.
+func (e *DataEngine) withWorkUnitReader(workUnits WorkUnitReader) *DataEngine {
+	if e == nil || workUnits == nil {
+		return e
+	}
+	cp := *e
+	cp.workUnits = workUnits
 	return &cp
 }
 

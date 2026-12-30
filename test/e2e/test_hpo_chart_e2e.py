@@ -119,6 +119,16 @@ class ExpectedTrajectory:
     objective_value: float | None
 
 
+@dataclasses.dataclass(frozen=True)
+class ExpectedStepSeries:
+    """Expected SeriesData entry returned by unsaved charts:queryData."""
+
+    wid: int
+    points: tuple[tuple[int, float], ...]
+    downsampled: bool = False
+    mixed_executions: bool = False
+
+
 def build_study_chart_name(xid: int | str) -> str:
     """Returns the canonical resource name of a study's parallel-coordinates chart."""
     return f"experiments/{xid}/charts/study-{xid}-parallel-coordinates"
@@ -132,6 +142,24 @@ def build_list_charts_url(base_url: str, xid: int | str) -> str:
 def build_chart_data_url(base_url: str, xid: int | str) -> str:
     """Returns the Dashboard Service REST :getData URL for a study chart."""
     return f"{base_url.rstrip('/')}/v1/{build_study_chart_name(xid)}:getData"
+
+
+def build_query_chart_data_url(base_url: str, xid: int | str) -> str:
+    """Returns the Dashboard Service REST :queryData URL for an experiment."""
+    return f"{base_url.rstrip('/')}/v1/experiments/{xid}/charts:queryData"
+
+
+def build_query_chart_data_body(
+    work_units: Sequence[str], metric_name: str = OBJECTIVE_METRIC, plot_id: str = "compare"
+) -> dict[str, Any]:
+    """Builds the JSON request body for an unsaved multi-work-unit SCATTER query."""
+    return {
+        "plot": {
+            "plotId": plot_id,
+            "type": "SCATTER",
+            "data": {"metrics": [metric_name], "workUnits": list(work_units)},
+        }
+    }
 
 
 def build_sdk_env(
@@ -446,6 +474,85 @@ def validate_chart_data_response(
         _validate_single_trajectory(raw_traj, expected)
 
 
+def expected_step_series_for_wids(
+    trial_wids: Mapping[str, int],
+) -> tuple[ExpectedStepSeries, ...]:
+    """Builds expected multi-work-unit series in a non-ascending request order."""
+    order = (
+        ("seeded-trial-2", ((10, 0.40), (20, 0.60)), False, True),
+        ("seeded-trial-1", ((1, 0.40), (2, 0.0)), False, False),
+        ("seeded-trial-4", (), False, False),
+        ("seeded-trial-3", ((5, 0.80),), False, False),
+    )
+    items: list[ExpectedStepSeries] = []
+    for tid, pts, downsampled, mixed in order:
+        if tid not in trial_wids:
+            raise ValueError(f"Missing work unit ID for trial {tid!r}")
+        items.append(ExpectedStepSeries(trial_wids[tid], pts, downsampled, mixed))
+    return tuple(items)
+
+
+def _validate_single_series(
+    raw_plot: Mapping[str, Any],
+    xid: int,
+    expected: ExpectedStepSeries,
+    metric_name: str,
+) -> None:
+    if raw_plot.get("type") not in ("SCATTER", 2):
+        raise AssertionError(f"Expected SCATTER plot, got {raw_plot!r}")
+    series = _pick(raw_plot, "scatterSeries", "scatter_series")
+    if not isinstance(series, Mapping):
+        raise AssertionError(f"Missing scatterSeries in plot: {raw_plot!r}")
+    got_wid = str(_pick(series, "workUnitId", "work_unit_id") or "")
+    got_metric = _pick(series, "metricName", "metric_name")
+    if (
+        got_wid != str(expected.wid)
+        or got_metric != metric_name
+        or _scalar_int(series, "xid", "xid") != xid
+    ):
+        raise AssertionError(
+            f"Unexpected series identity: {series!r}, want wid={expected.wid} metric={metric_name}"
+        )
+    if bool(_pick(series, "downsampled", "downsampled")) != expected.downsampled:
+        raise AssertionError(f"WID {expected.wid} downsampled mismatch in {series!r}")
+    if bool(_pick(series, "mixedExecutions", "mixed_executions")) != expected.mixed_executions:
+        raise AssertionError(f"WID {expected.wid} mixedExecutions mismatch in {series!r}")
+    pts = series.get("points") or []
+    if len(pts) != len(expected.points):
+        raise AssertionError(
+            f"WID {expected.wid} expected {len(expected.points)} points, got {pts!r}"
+        )
+    for raw_pt, (want_step, want_val) in zip(pts, expected.points, strict=True):
+        got_step = _scalar_int(raw_pt, "step", "step")
+        got_val = _scalar_float(raw_pt, "avgValue", "avg_value")
+        if got_step != want_step or not math.isclose(got_val, want_val, abs_tol=FLOAT_TOLERANCE):
+            raise AssertionError(
+                f"WID {expected.wid} point ({got_step}, {got_val}) != ({want_step}, {want_val})"
+            )
+
+
+def validate_query_chart_data_response(
+    payload: Mapping[str, Any],
+    xid: int | str,
+    expected_series: Sequence[ExpectedStepSeries],
+    metric_name: str = OBJECTIVE_METRIC,
+) -> None:
+    """Validates the unsaved multi-work-unit ``charts:queryData`` JSON response."""
+    if payload.get("name"):
+        raise AssertionError(
+            f"Expected empty chart name on unsaved query, got {payload.get('name')!r}"
+        )
+    if _scalar_int(payload, "xid", "xid") != int(xid) or _scalar_int(payload, "wid", "wid") != 0:
+        raise AssertionError(f"Expected xid={int(xid)}, wid=0 in {payload!r}")
+    plots = _pick(payload, "plotsData", "plots_data") or []
+    if len(plots) != len(expected_series):
+        raise AssertionError(f"Expected {len(expected_series)} series, got {len(plots)}")
+    for raw_plot, expected in zip(plots, expected_series, strict=True):
+        if not isinstance(raw_plot, Mapping):
+            raise AssertionError(f"Plot entry is not a JSON object: {raw_plot!r}")
+        _validate_single_series(raw_plot, int(xid), expected, metric_name)
+
+
 def _kubectl(
     ctx: str, *args: str, input_text: str | None = None, check: bool = True, timeout: float = 30.0
 ) -> subprocess.CompletedProcess[str]:
@@ -532,6 +639,26 @@ def _http_get_json(
     if bearer_token is not None:
         headers["Authorization"] = f"Bearer {bearer_token}"
     req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            return int(resp.status), json.loads(raw) if raw.strip() else {}
+    except urllib.error.HTTPError as exc:
+        return int(exc.code), exc.read().decode("utf-8", errors="replace")
+
+
+def _http_post_json(
+    url: str,
+    body: Mapping[str, Any],
+    bearer_token: str | None = None,
+    timeout: float = HTTP_TIMEOUT_SECONDS,
+) -> tuple[int, Any]:
+    """Performs an HTTP POST JSON request and returns ``(status_code, decoded_body)``."""
+    headers = {"Accept": "application/json", "Content-Type": "application/json"}
+    if bearer_token is not None:
+        headers["Authorization"] = f"Bearer {bearer_token}"
+    data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
@@ -708,6 +835,29 @@ def fetch_authenticated_chart_data(base_url: str, xid: int, admin_token: str) ->
     return payload
 
 
+def assert_unauthenticated_query_chart_data_rejected(
+    base_url: str, xid: int, work_units: Sequence[str]
+) -> None:
+    """Asserts unauthenticated ``charts:queryData`` requests are rejected with HTTP 401 or 403."""
+    url = build_query_chart_data_url(base_url, xid)
+    code, body = _http_post_json(url, build_query_chart_data_body(work_units), bearer_token=None)
+    if code not in (401, 403):
+        raise AssertionError(f"Expected 401/403 from unauthenticated {url}, got {code}: {body!r}")
+
+
+def query_authenticated_chart_data(
+    base_url: str, xid: int, work_units: Sequence[str], admin_token: str
+) -> Mapping[str, Any]:
+    """POSTs ``charts:queryData`` with a bearer token and asserts HTTP 200."""
+    url = build_query_chart_data_url(base_url, xid)
+    code, payload = _http_post_json(
+        url, build_query_chart_data_body(work_units), bearer_token=admin_token
+    )
+    if code != 200 or not isinstance(payload, Mapping):
+        raise AssertionError(f"Expected HTTP 200 JSON object from {url}, got {code}: {payload!r}")
+    return payload
+
+
 def run_hpo_chart_e2e() -> None:
     """Executes the seeded HPO parallel-coordinates chart E2E scenario (HPO-13b / S4.1)."""
     from xmanager_cloud.experiment_state_server import experiment_state_api
@@ -749,6 +899,11 @@ def run_hpo_chart_e2e() -> None:
         validate_chart_data_response(
             payload, xid, expected_trajectories_for_wids(trials, trial_wids), 0.0, 0.8
         )
+        expected_series = expected_step_series_for_wids(trial_wids)
+        work_units = [f"experiments/{xid}/workUnits/{s.wid}" for s in expected_series]
+        assert_unauthenticated_query_chart_data_rejected(base_url, xid, work_units)
+        query_payload = query_authenticated_chart_data(base_url, xid, work_units, admin_tok)
+        validate_query_chart_data_response(query_payload, xid, expected_series)
 
 
 def main() -> int:

@@ -16,6 +16,7 @@ package metricsquery
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -24,8 +25,13 @@ import (
 type MetricFilter struct {
 	// XID is the experiment whose metrics are selected.
 	XID int64
-	// WorkUnitID restricts rows to one work unit. Zero or negative selects every work unit.
+	// WorkUnitID restricts rows to one work unit. Zero or negative selects every work unit
+	// when WorkUnitIDs is empty.
 	WorkUnitID int64
+	// WorkUnitIDs restricts rows to the listed positive work units. When non-empty, only positive
+	// IDs from WorkUnitID and WorkUnitIDs are matched; if none are positive, the predicate matches
+	// no rows rather than widening to every work unit.
+	WorkUnitIDs []int64
 	// MetricNames restricts rows to the listed metrics. Empty selects every metric.
 	MetricNames []string
 	// Ranges bound rows by step or timestamp. All ranges apply together (AND).
@@ -50,10 +56,7 @@ func buildWhereClause(f MetricFilter) queryPredicate {
 	clauses := []string{"xid = ?"}
 	args := []any{f.XID}
 
-	if f.WorkUnitID > 0 {
-		clauses = append(clauses, "work_unit_id = ?")
-		args = append(args, f.WorkUnitID)
-	}
+	clauses, args = appendWorkUnitClauses(f.WorkUnitID, f.WorkUnitIDs, clauses, args)
 
 	clauses, args = appendMetricClauses(f.MetricNames, clauses, args)
 	for _, r := range f.Ranges {
@@ -64,6 +67,45 @@ func buildWhereClause(f MetricFilter) queryPredicate {
 		whereClause: strings.Join(clauses, " AND "),
 		args:        args,
 	}
+}
+
+func appendWorkUnitClauses(wid int64, wids []int64, clauses []string, args []any) ([]string, []any) {
+	ids := collectPositiveWorkUnitIDs(wid, wids)
+	switch len(ids) {
+	case 0:
+		if len(wids) > 0 {
+			return append(clauses, "1 = 0"), args
+		}
+		return clauses, args
+	case 1:
+		return append(clauses, "work_unit_id = ?"), append(args, ids[0])
+	}
+
+	placeholders := make([]string, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args = append(args, id)
+	}
+	clauses = append(clauses, fmt.Sprintf("work_unit_id IN (%s)", strings.Join(placeholders, ", ")))
+	return clauses, args
+}
+
+func collectPositiveWorkUnitIDs(wid int64, wids []int64) []int64 {
+	if wid <= 0 && len(wids) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(wids)+1)
+	add := func(id int64) {
+		if id <= 0 || slices.Contains(ids, id) {
+			return
+		}
+		ids = append(ids, id)
+	}
+	add(wid)
+	for _, id := range wids {
+		add(id)
+	}
+	return ids
 }
 
 func appendMetricClauses(names []string, clauses []string, args []any) ([]string, []any) {

@@ -175,6 +175,7 @@ func (m *mockXidClient) CheckUserAuthorization(ctx context.Context, in *xidapipb
 
 type mockChartDataEngine struct {
 	fetchChartDataFn func(ctx context.Context, chart *dpb.Chart, req *dpb.GetChartDataRequest) (*dpb.ChartData, error)
+	queryChartDataFn func(ctx context.Context, req *dpb.QueryChartDataRequest) (*dpb.ChartData, error)
 }
 
 func (m *mockChartDataEngine) FetchChartData(ctx context.Context, chart *dpb.Chart, req *dpb.GetChartDataRequest) (*dpb.ChartData, error) {
@@ -187,6 +188,13 @@ func (m *mockChartDataEngine) FetchChartData(ctx context.Context, chart *dpb.Cha
 		Wid:       chart.GetWid(),
 		PlotsData: []*dpb.ChartData_PlotData{},
 	}, nil
+}
+
+func (m *mockChartDataEngine) QueryChartData(ctx context.Context, req *dpb.QueryChartDataRequest) (*dpb.ChartData, error) {
+	if m.queryChartDataFn != nil {
+		return m.queryChartDataFn(ctx, req)
+	}
+	return &dpb.ChartData{PlotsData: []*dpb.ChartData_PlotData{}}, nil
 }
 
 func TestNewServer(t *testing.T) {

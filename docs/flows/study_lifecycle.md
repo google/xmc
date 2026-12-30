@@ -469,3 +469,14 @@ sequenceDiagram
     no default chart is synthesized).
 - **Other chart RPCs**: `GetChart`, `UpdateChart`, and `DeleteChart` accept only `charts/{chart}`
   names, for experiment-level and work unit charts alike.
+- **Unsaved multi-work-unit plot queries (`QueryChartData`)**: `POST /v1/experiments/{xid}/charts:queryData`
+  evaluates an unsaved `SCATTER` `PlotSpec` listing 1–20 work units (`experiments/{xid}/workUnits/{wid}`)
+  of one experiment for a single metric without persisting anything, returning one `SeriesData` per
+  requested work unit in request order (including empty series for work units without samples yet).
+  The handler validates the request, authenticates the caller, checks dependencies, and authorizes
+  experiment `READER` via the XID service before verifying work unit existence or querying ClickHouse
+  (BigQuery returns `UNIMPLEMENTED`). Persisted chart creation and updates reject `DataSpec.work_units`.
+  Each step is deduplicated via `dedupedStepMetricsCTE` (highest `execution_id` across jobs and
+  replicas, averaging finite values); series exceeding 1,000 steps are downsampled in SQL while
+  preserving the work unit's real last step and exact final value so trial curves match scored values,
+  setting `SeriesData.downsampled` and pre-downsampling `SeriesData.mixed_executions`.
