@@ -244,5 +244,38 @@ class TestControllerIdentityBoundaries(unittest.TestCase):
             self._run()
 
 
+class TestHpoScenarioSelection(unittest.TestCase):
+    """Tests for --scenario CLI parsing and bayesian scenario dispatch."""
+
+    def test_parse_scenario_and_bayesian_dispatch(self) -> None:
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(hpo.parse_scenario([]), hpo.SCENARIO_WALKING_SKELETON)
+        with patch.dict("os.environ", {"XMC_HPO_E2E_SCENARIO": "bayesian"}, clear=True):
+            self.assertEqual(hpo.parse_scenario([]), hpo.SCENARIO_BAYESIAN)
+            self.assertEqual(hpo.parse_scenario(["--scenario", "all"]), hpo.SCENARIO_ALL)
+        ep, ns = MagicMock(), types.SimpleNamespace
+        m_cel, m_s13, m_bay, m_neg = (MagicMock() for _ in range(4))
+        ep.__enter__.return_value, ep.__exit__.return_value = "127.0.0.1:50051", False
+        mods = {
+            "xmanager_cloud.experiment_state_server": ns(
+                experiment_state_api=ns(ExperimentStateGRpcApi=MagicMock())
+            ),
+            "xmanager_cloud.experiment_state_server.proto": ns(api_pb2=ns()),
+        }
+        kw = {
+            "wait_for_component": MagicMock(),
+            "resolve_grpc_endpoint": MagicMock(return_value=ep),
+            "assert_cel_rejects_unacknowledged_experimental": m_cel,
+            "run_s1_3_scenarios": m_s13,
+            "run_bayesian_measured_scenario": m_bay,
+            "verify_s1_1_negative_gates": m_neg,
+        }
+        with patch.dict(sys.modules, mods), patch.dict("os.environ", {"XMC_AUTH_TOKEN": "t"}):
+            with patch.multiple(hpo, **kw):
+                hpo.run_hpo_e2e(scenario=hpo.SCENARIO_BAYESIAN)
+        self.assertFalse(any(m.called for m in (m_cel, m_s13, m_neg)))
+        m_bay.assert_called_once_with(hpo.DEFAULT_KUBE_CONTEXT, "127.0.0.1:50051")
+
+
 if __name__ == "__main__":
     unittest.main()

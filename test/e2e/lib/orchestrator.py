@@ -66,7 +66,11 @@ class E2EOrchestrator:
         self.cfg = config
         self.spanner = SpannerManager(config)
         self.kind = KindClusterManager(config)
-        self.builder = ImageBuilder(config, include_hpo=config.hpo_enabled)
+        self.builder = ImageBuilder(
+            config,
+            include_hpo=config.hpo_enabled,
+            include_hpo_bayesian=config.hpo_bayesian,
+        )
         self.helm = HelmDeployer(config)
         self.hpo = HpoDeployer(config)
         self.tester = PlaywrightTestExecutor(config)

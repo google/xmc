@@ -346,6 +346,20 @@ class TestParseArgs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "--hpo and --hpo-chart"):
             E2EConfig("p", "i", "c", "kind", "/ws", "/s", hpo=True, hpo_chart=True)
 
+    def test_parse_args_hpo_bayesian_flag_preview_guard_and_exclusivity(self) -> None:
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+            parse_args(["--hpo-bayesian", "--kind-bin=/bin/kind"])
+        self.assertEqual(ctx.exception.code, 2)
+        base = ["--hpo-bayesian", "--allow-preview-profile", "--kind-bin=/bin/kind"]
+        with self.assertLogs("xmc_e2e_runner", level="WARNING"):
+            cfg = parse_args([*base, "--workspace-root=/my/ws", "--db-backend=spanner"])
+        self.assertTrue(cfg.hpo_bayesian and cfg.hpo_enabled and cfg.allow_preview_profile)
+        self.assertEqual((cfg.db_backend, cfg.tier), (DatabaseBackend.SPANNER, E2ETier.WORKLOAD))
+        self.assertEqual(cfg.test_script, os.path.join("/my/ws", "test", "e2e", "test_hpo_e2e.py"))
+        from dataclasses import replace
+
+        self.assertRaises(ValueError, replace, cfg, hpo=True)
+
     def test_validate_preview_profile_access_and_profile_release_status(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pdir = os.path.join(tmp, "deploy", "profiles", "stable-2026b")

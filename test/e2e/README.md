@@ -173,12 +173,20 @@ python3 test/e2e/runner.py --db-backend postgres
 Run the walking-skeleton HPO scenarios (S1.1, S1.2, and S1.3) on the preview [`stable-2026b`](../../deploy/profiles/stable-2026b/README.md) profile with in-KinD PostgreSQL, lightweight ClickHouse, and the dev-only Vizier fixture ([`testdata/vizier/vizier.yaml`](testdata/vizier/vizier.yaml)):
 
 ```bash
+# Walking-skeleton HPO scenarios (S1.1, S1.2, S1.3):
 python3 test/e2e/runner.py --hpo --allow-preview-profile --db-backend postgres
+
+# Measured Bayesian HPO scenario (M2 / HPO-11: real xmc SDK + Redpanda + ingestion-gateway + ClickHouse + DEFAULT):
+python3 test/e2e/runner.py --hpo-bayesian --allow-preview-profile --db-backend postgres
+
+# Against a real GCP Spanner instance instead of in-KinD PostgreSQL:
+python3 test/e2e/runner.py --hpo-bayesian --allow-preview-profile --db-backend spanner
 ```
 
-- `--hpo` requires `--allow-preview-profile` because `stable-2026b` is a preview profile (`status: preview` in `profile.yaml`); running `--hpo` without `--allow-preview-profile` exits before mutating cluster state.
+- `--hpo` and `--hpo-bayesian` require `--allow-preview-profile` because `stable-2026b` is a preview profile (`status: preview` in `profile.yaml`); running either flag without `--allow-preview-profile` exits before mutating cluster state.
 - `--hpo` automatically selects `--tier workload`, defaults `--test-script` to [`test_hpo_e2e.py`](test_hpo_e2e.py) (unless `--test-script` is explicitly set), and builds the additional `study_controller_image:latest` and `xmc-vizier:0.1.24` images.
-- **Build prerequisite:** omit `--skip-build` on your first run (or whenever images change). `--skip-build` skips Bazel and Docker builds completely and does **not** build missing images (`study_controller_image:latest`, `xmc-vizier:0.1.24`, or core service images); it assumes all required tags are already loaded in the local Docker daemon.
+- `--hpo-bayesian` additionally builds `ingestion_gateway_image:latest` and `xmc-hpo-trial:e2e`, deploys Redpanda, the Ingestion Gateway, the ClickHouse `metrics.proto` format schema + [`schema.sql`](../../deploy/clickhouse/schema.sql), and an in-KinD OCI registry (`e2e-registry`) for trial pulls, and runs [`test_hpo_e2e.py`](test_hpo_e2e.py) with `--scenario bayesian` (`XMC_HPO_E2E_SCENARIO=bayesian`). When running `test_hpo_e2e.py` directly against an existing cluster, pass `--scenario walking-skeleton`, `--scenario bayesian`, or `--scenario all`.
+- **Build prerequisite:** omit `--skip-build` on your first run (or whenever images change). `--skip-build` skips Bazel and Docker builds completely and does **not** build missing images (`study_controller_image:latest`, `xmc-vizier:0.1.24`, `ingestion_gateway_image:latest`, `xmc-hpo-trial:e2e`, or core service images); it assumes all required tags are already loaded in the local Docker daemon.
 - `--db-backend postgres` is fully self-contained locally; `--db-backend spanner` (the default) uses a real GCP Spanner instance rather than the local emulator.
 
 ### Opt-In Seeded HPO Chart KinD E2E Suite (`test_hpo_chart_e2e.py`)
@@ -204,6 +212,7 @@ python3 test/e2e/runner.py --hpo-chart --allow-preview-profile --db-backend post
 
 - `--db-backend <spanner|postgres>`: Selects the database backend (`postgres` is self-contained in KinD; `spanner` targets real GCP Spanner).
 - `--hpo`: Enables opt-in HPO KinD scenario mode (`stable-2026b` + ClickHouse + Vizier fixture + `study-controller`). Requires `--allow-preview-profile`.
+- `--hpo-bayesian`: Enables opt-in measured Bayesian HPO KinD scenario mode (`stable-2026b` + ClickHouse with `metrics.proto` + Redpanda + Ingestion Gateway + Vizier fixture + `study-controller`). Requires `--allow-preview-profile`.
 - `--hpo-chart`: Enables opt-in seeded HPO parallel-coordinates chart KinD scenario mode (`stable-2026b` + ClickHouse with `schema.sql` + Vizier fixture + `study-controller` + `dashboard-service` restart, skipping Redpanda and `ingestion-gateway`). Requires `--allow-preview-profile`; mutually exclusive with `--hpo`.
 - `--allow-preview-profile`: Explicit opt-in required to deploy a preview component profile such as `stable-2026b`.
 - `--test-script <path>`: Path to a custom E2E script executed inside the virtualenv (defaults to `test_e2e_flow.py`, `test_hpo_e2e.py` under `--hpo`, or `test_hpo_chart_e2e.py` under `--hpo-chart`).

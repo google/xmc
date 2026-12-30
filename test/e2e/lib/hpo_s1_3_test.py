@@ -419,7 +419,9 @@ class TestHpoS13Orchestration(unittest.TestCase):
                 s13.list_study_jobsets("kind-xmc-e2e", 42), [{"metadata": {"name": "js-1"}}]
             )
 
-    def _submit_with_fake_sdk(self, experiment: MagicMock) -> tuple[int, MagicMock]:
+    def _submit_with_fake_sdk(
+        self, experiment: MagicMock, **submit_kw: Any
+    ) -> tuple[int, MagicMock]:
         """Submits a study through a fake SDK and returns the XID and create_experiment mock."""
         ns = types.SimpleNamespace
         create = MagicMock()
@@ -439,7 +441,9 @@ class TestHpoS13Orchestration(unittest.TestCase):
             "xmanager.xm_local": ns(executables=executables),
         }
         with patch.dict(sys.modules, modules):
-            return s13.submit_study_config("t", "cfg", lambda exe, ex: exe), create
+            return s13.submit_study_config(
+                "t", "cfg", lambda exe, ex: (exe, ex), **submit_kw
+            ), create
 
     def _isolated_tmp_dir(self, **env: str) -> str:
         """Makes a fresh TMPDIR and drops all ambient environment, such as ``GIT_*``."""
@@ -470,12 +474,19 @@ class TestHpoS13Orchestration(unittest.TestCase):
         self.assertEqual(xid, 42)
         create.assert_called_once_with(experiment_title="t")
         study = experiment.add_and_wait.call_args.args[0]
-        self.assertEqual((study.job.image_path, study.study_config), (s13.E2E_IMAGE, "cfg"))
+        self.assertEqual((study.job[0].image_path, study.study_config), (s13.E2E_IMAGE, "cfg"))
         queue = study.settings.scheduling_constraints.queue_name
         self.assertEqual(queue, s13.DEFAULT_QUEUE_NAME)
         self.assertEqual(len(push_dirs), 1)
         self.assertNotEqual(push_dirs, [cwd])
         self.assertEqual(os.getcwd(), cwd)
+
+        xid2, _ = self._submit_with_fake_sdk(
+            experiment, image_path="localhost:30500/img", executable_name="hpo-trial", replicas=2
+        )
+        exe2, ex2 = experiment.add_and_wait.call_args.args[0].job
+        got = (xid2, exe2.name, exe2.image_path, ex2.requirements.replicas)
+        self.assertEqual(got, (42, "hpo-trial", "localhost:30500/img", 2))
 
     def test_submit_study_config_refuses_when_git_still_finds_a_repo(self) -> None:
         experiment = MagicMock(spec=["id", "add_and_wait"])

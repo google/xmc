@@ -170,6 +170,7 @@ class E2EConfig:
     temp_dir: str = ""
     hpo: bool = False
     hpo_chart: bool = False
+    hpo_bayesian: bool = False
     allow_preview_profile: bool = False
 
     def __post_init__(self) -> None:
@@ -177,8 +178,17 @@ class E2EConfig:
             self.tier = E2ETier(self.tier)
         if isinstance(self.db_backend, str):
             self.db_backend = DatabaseBackend(self.db_backend)
-        if self.hpo and self.hpo_chart:
-            raise ValueError("Cannot enable both --hpo and --hpo-chart simultaneously.")
+        flags = [
+            f
+            for f, on in (
+                ("--hpo", self.hpo),
+                ("--hpo-chart", self.hpo_chart),
+                ("--hpo-bayesian", self.hpo_bayesian),
+            )
+            if on
+        ]
+        if len(flags) > 1:
+            raise ValueError(f"Cannot enable {' and '.join(flags)} simultaneously.")
         if self.hpo_enabled:
             self.tier = E2ETier.WORKLOAD
             if not self.test_script:
@@ -211,8 +221,8 @@ class E2EConfig:
 
     @property
     def hpo_enabled(self) -> bool:
-        """Returns whether any opt-in HPO scenario (``--hpo`` or ``--hpo-chart``) is active."""
-        return self.hpo or self.hpo_chart
+        """Returns whether any opt-in HPO scenario is active."""
+        return self.hpo or self.hpo_chart or self.hpo_bayesian
 
     @property
     def venv_dependencies(self) -> list[str]:
@@ -233,16 +243,17 @@ def check_preview_profile_opt_in(
     *,
     hpo: bool = False,
     hpo_chart: bool = False,
+    hpo_bayesian: bool = False,
     allow_preview_profile: bool,
     workspace_root: str,
 ) -> None:
     """Refuses preview profile ``stable-2026b`` without ``--allow-preview-profile``."""
     status = profile_release_status(workspace_root, HPO_PREVIEW_PROFILE)
-    if not (hpo or hpo_chart) or status != PROFILE_STATUS_PREVIEW:
+    if not (hpo or hpo_chart or hpo_bayesian) or status != PROFILE_STATUS_PREVIEW:
         return
     caveat = "it is not released and may change incompatibly before release"
     if not allow_preview_profile:
-        flag = "--hpo-chart" if hpo_chart else "--hpo"
+        flag = "--hpo-chart" if hpo_chart else ("--hpo-bayesian" if hpo_bayesian else "--hpo")
         raise ValueError(
             f"Refusing to deploy preview profile {HPO_PREVIEW_PROFILE}: {caveat}. "
             f"Pass --allow-preview-profile with {flag} to proceed."
@@ -255,6 +266,7 @@ def validate_preview_profile_access(config: E2EConfig) -> None:
     check_preview_profile_opt_in(
         hpo=config.hpo,
         hpo_chart=config.hpo_chart,
+        hpo_bayesian=config.hpo_bayesian,
         allow_preview_profile=config.allow_preview_profile,
         workspace_root=config.workspace_root,
     )
@@ -359,6 +371,11 @@ def parse_args(args: list[str] | None = None) -> E2EConfig:
             "test_hpo_chart_e2e.py unless --test-script is set)"
         ),
     )
+    hpo_group.add_argument(
+        "--hpo-bayesian",
+        action="store_true",
+        help="Enable opt-in measured Bayesian HPO KinD scenario mode.",
+    )
     add_allow_preview_profile_flag(parser)
 
     parsed = parser.parse_args(args)
@@ -366,6 +383,7 @@ def parse_args(args: list[str] | None = None) -> E2EConfig:
         check_preview_profile_opt_in(
             hpo=parsed.hpo,
             hpo_chart=parsed.hpo_chart,
+            hpo_bayesian=parsed.hpo_bayesian,
             allow_preview_profile=parsed.allow_preview_profile,
             workspace_root=parsed.workspace_root,
         )
@@ -386,5 +404,6 @@ def parse_args(args: list[str] | None = None) -> E2EConfig:
         db_backend=DatabaseBackend(parsed.db_backend),
         hpo=parsed.hpo,
         hpo_chart=parsed.hpo_chart,
+        hpo_bayesian=parsed.hpo_bayesian,
         allow_preview_profile=parsed.allow_preview_profile,
     )

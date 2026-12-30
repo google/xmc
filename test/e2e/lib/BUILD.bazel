@@ -26,6 +26,7 @@ py_library(
         "dev_token.py",
         "dex_authenticator.py",
         "helm_deployer.py",
+        "hpo_bayesian.py",
         "hpo_deployer.py",
         "hpo_s1_3.py",
         "image_builder.py",
@@ -44,7 +45,10 @@ py_library(
         "work_unit_state.py",
     ],
     visibility = ["//visibility:public"],
-    deps = ["//tools/common:tool_utils"],
+    deps = [
+        "//test/e2e/testdata/hpo_trial:trial_worker",
+        "//tools/common:tool_utils",
+    ],
 )
 
 py_test(
@@ -93,6 +97,15 @@ py_test(
     name = "helm_deployer_test",
     srcs = ["helm_deployer_test.py"],
     deps = [":orchestration_lib"],
+)
+
+py_test(
+    name = "hpo_bayesian_test",
+    srcs = ["hpo_bayesian_test.py"],
+    deps = [
+        ":orchestration_lib",
+        "//test/e2e/testdata/hpo_trial:trial_worker",
+    ],
 )
 
 py_test(

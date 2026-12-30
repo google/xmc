@@ -240,6 +240,8 @@ class PlaywrightTestExecutor:
         env["XMC_DEX_URL"] = "http://localhost:5556"
         env["XMC_SCREENSHOTS_DIR"] = self.cfg.screenshots_dir
         env["KUBE_CONTEXT"] = self.cfg.kube_context
+        if self.cfg.hpo_bayesian:
+            env.setdefault("XMC_HPO_E2E_SCENARIO", "bayesian")
         if "XMC_AUTH_TOKEN" not in env:
             env["XMC_AUTH_TOKEN"] = fetch_dex_oidc_token()
         existing_pythonpath = env.get("PYTHONPATH", "")

@@ -13,16 +13,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Opt-in HPO KinD E2E Suite covering walking-skeleton scenarios S1.1, S1.2, and S1.3."""
+"""Opt-in HPO KinD E2E Suite covering walking-skeleton (S1.1-S1.3) and measured Bayesian (M2)."""
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 import os
 import subprocess
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from test.e2e.examples.example_runner import resolve_grpc_endpoint
@@ -32,12 +33,16 @@ from test.e2e.lib.config import (
     HPO_PREVIEW_PROFILE,
 )
 from test.e2e.lib.dev_token import fetch_dex_oidc_token
+from test.e2e.lib.hpo_bayesian import run_bayesian_measured_scenario
 from test.e2e.lib.hpo_deployer import CLICKHOUSE_SERVICE_HOST, PROFILE_RELEASE_NAME, XMC_NAMESPACE
 from test.e2e.lib.hpo_s1_3 import run_s1_3_scenarios, stop_study_launch, submit_study_config
 from test.e2e.lib.jobset_verifier import DEFAULT_KUBE_CONTEXT, E2E_IMAGE
 from test.e2e.lib.polling import TransientProbeError, poll_until
 
 logger = logging.getLogger("xmc_hpo_e2e")
+
+SCENARIO_WALKING_SKELETON, SCENARIO_BAYESIAN, SCENARIO_ALL = "walking-skeleton", "bayesian", "all"
+VALID_SCENARIOS = (SCENARIO_WALKING_SKELETON, SCENARIO_BAYESIAN, SCENARIO_ALL)
 
 REQUESTED_TRIAL_BUDGET = 5000
 CLAMPED_TRIAL_BUDGET = 1000
@@ -363,43 +368,62 @@ def verify_s1_1_negative_gates(ctx: str, workspace_root: str) -> None:
         _kubectl(ctx, "scale", "deployment/vizier", "--replicas=1", check=False)
 
 
-def run_hpo_e2e() -> None:
-    """Executes the full S1.1 + S1.2 + S1.3 HPO walking-skeleton E2E suite."""
+def parse_scenario(argv: Sequence[str] | None = None) -> str:
+    """Parses ``--scenario`` (defaulting to ``$XMC_HPO_E2E_SCENARIO`` or ``walking-skeleton``)."""
+    default = os.environ.get("XMC_HPO_E2E_SCENARIO", SCENARIO_WALKING_SKELETON)
+    parser = argparse.ArgumentParser(description="Opt-in HPO KinD E2E Suite")
+    parser.add_argument("--scenario", choices=VALID_SCENARIOS, default=default)
+    return str(parser.parse_args(argv).scenario)
+
+
+def run_hpo_e2e(scenario: str = SCENARIO_WALKING_SKELETON) -> None:
+    """Executes the selected HPO KinD E2E scenario (``walking-skeleton``, ``bayesian``, or ``all``)."""
     from xmanager_cloud.experiment_state_server import experiment_state_api
     from xmanager_cloud.experiment_state_server.proto import api_pb2
 
+    if scenario not in VALID_SCENARIOS:
+        raise ValueError(f"Unsupported HPO E2E scenario {scenario!r}; expected {VALID_SCENARIOS}")
+
     ctx = os.environ.get("KUBE_CONTEXT", DEFAULT_KUBE_CONTEXT)
     workspace_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-    logger.info("=== [S1.1] Verifying Component readiness on %s ===", HPO_PREVIEW_PROFILE)
+    logger.info("=== Verifying HPO Component readiness on %s ===", HPO_PREVIEW_PROFILE)
     for comp, conds in (
         ("clickhouse", {"Ready": "True"}),
         ("vizier", {"Ready": "True"}),
         ("hpo", {"Ready": "True", "DependenciesReady": "True"}),
     ):
         wait_for_component(ctx, comp, conditions=conds)
-    assert_cel_rejects_unacknowledged_experimental(ctx)
+
+    run_walking = scenario in (SCENARIO_WALKING_SKELETON, SCENARIO_ALL)
+    run_bayesian = scenario in (SCENARIO_BAYESIAN, SCENARIO_ALL)
+    if run_walking:
+        assert_cel_rejects_unacknowledged_experimental(ctx)
 
     with resolve_grpc_endpoint() as ep:
         tok = os.environ.get("XMC_AUTH_TOKEN") or fetch_dex_oidc_token(email=DEFAULT_ADMIN_USER)
         os.environ.update(build_hpo_sdk_env(ep, tok))
-        xid = _submit_study_via_sdk("hpo-walking-skeleton-s1", REQUESTED_TRIAL_BUDGET)
-        with experiment_state_api.ExperimentStateGRpcApi(endpoint=ep) as ess:
-            exp = ess.get_experiment(
-                api_pb2.GetExperimentRequest(name=f"experiments/{xid}"), timeout=15.0
-            )
-        assert_study_persisted(exp)
-        assert_controller_identity_boundaries(ctx, ep, xid)
-        verify_s1_2_vizier_and_restart_idempotency(ctx, xid)
-        stop_study_launch(ep, xid)
-        run_s1_3_scenarios(ctx, ep)
-        verify_s1_1_negative_gates(ctx, workspace_root)
+        if run_walking:
+            xid = _submit_study_via_sdk("hpo-walking-skeleton-s1", REQUESTED_TRIAL_BUDGET)
+            with experiment_state_api.ExperimentStateGRpcApi(endpoint=ep) as ess:
+                exp = ess.get_experiment(
+                    api_pb2.GetExperimentRequest(name=f"experiments/{xid}"), timeout=15.0
+                )
+            assert_study_persisted(exp)
+            assert_controller_identity_boundaries(ctx, ep, xid)
+            verify_s1_2_vizier_and_restart_idempotency(ctx, xid)
+            stop_study_launch(ep, xid)
+            run_s1_3_scenarios(ctx, ep)
+        if run_bayesian:
+            run_bayesian_measured_scenario(ctx, ep)
+        if run_walking:
+            verify_s1_1_negative_gates(ctx, workspace_root)
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Entrypoint for the HPO KinD E2E test suite."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-    run_hpo_e2e()
-    logger.info("HPO KinD E2E suite (S1.1 + S1.2 + S1.3) passed.")
+    run_hpo_e2e(scenario=(scenario := parse_scenario(argv)))
+    logger.info("HPO KinD E2E suite (%s) passed.", scenario)
     return 0
 
 

@@ -17,10 +17,12 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import tempfile
 import unittest
 from dataclasses import replace
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from test.e2e.lib import hpo_deployer as hd
 from test.e2e.lib.config import E2EConfig
@@ -128,6 +130,72 @@ class TestHpoDeployer(unittest.TestCase):
             ],
         )
         self.assertTrue(all(os.path.isfile(p) for p in (ch, oidc, vals)))
+
+    def test_render_metrics_pipeline_manifests(self) -> None:
+        cm = hd.render_clickhouse_format_schema_configmap('syntax = "proto3";')
+        self.assertTrue(hd.CLICKHOUSE_FORMAT_SCHEMAS_CM in cm and '"metrics.proto":' in cm)
+        ch = hd.render_clickhouse_manifest(mount_format_schema=True)
+        self.assertIn("/var/lib/clickhouse/format_schemas/metrics.proto", ch)
+        rp = hd.render_redpanda_manifest()
+        self.assertIn(hd.REDPANDA_IMAGE, rp)
+        self.assertIn(hd.REDPANDA_BROKER_ADDR, rp)
+        self.assertIn("StatefulSet", rp)
+        gw, reg = hd.render_ingestion_gateway_manifest(), hd.render_trial_registry_manifest()
+        self.assertIn(hd.INGESTION_GATEWAY_IMAGE, gw)
+        self.assertIn("imagePullPolicy: IfNotPresent", gw)
+        self.assertIn(hd.REDPANDA_BROKER_ADDR, gw)
+        self.assertIn(hd.TRIAL_REGISTRY_IMAGE, reg)
+        self.assertIn(f"nodePort: {hd.TRIAL_REGISTRY_NODE_PORT}", reg)
+
+    @patch("test.e2e.lib.hpo_deployer._wait_tcp_port")
+    @patch("test.e2e.lib.hpo_deployer._pick_free_local_port", return_value=41234)
+    @patch("test.e2e.lib.hpo_deployer.subprocess.Popen")
+    @patch("test.e2e.lib.hpo_deployer.run_cmd")
+    def test_deploy_with_metrics_pipeline_order(
+        self, mock_run: MagicMock, mock_popen: MagicMock, _p: MagicMock, mock_wait: MagicMock
+    ) -> None:
+        self._write_schema("SELECT 1;")
+        proto = Path(self.tmp.name) / hd.METRICS_PROTO_REL
+        proto.parent.mkdir(parents=True)
+        proto.write_text('syntax = "proto3";\n', encoding="utf-8")
+        self.deployer.deploy(include_metrics_pipeline=True)
+        cmds = [" ".join(c.args[0]) for c in mock_run.call_args_list]
+        mock_popen.assert_called_once()
+        mock_wait.assert_called_once_with(41234, mock_popen.return_value)
+        joined = "\n".join(cmds)
+        self.assertIn("clickhouse_format_schemas.yaml", joined)
+        self.assertIn("rpk topic create xmc-metrics", joined)
+        self.assertIn("docker push 127.0.0.1:41234/xmc-hpo-trial:e2e", joined)
+        i_rp = next(i for i, c in enumerate(cmds) if "rpk topic create" in c)
+        i_ch = next(i for i, c in enumerate(cmds) if "clickhouse-client" in c)
+        i_gw = next(i for i, c in enumerate(cmds) if "deployment/ingestion-gateway" in c)
+        self.assertTrue(i_rp < i_ch < i_gw)
+
+    @patch("test.e2e.lib.hpo_deployer._pick_free_local_port", return_value=41234)
+    @patch("test.e2e.lib.hpo_deployer.subprocess.Popen")
+    @patch("test.e2e.lib.hpo_deployer.run_cmd")
+    def test_port_forward_fast_fail_and_cleanup(
+        self, mock_run: MagicMock, mock_popen: MagicMock, _p: MagicMock
+    ) -> None:
+        proc = MagicMock(poll=MagicMock(return_value=1))
+        self.assertRaises(RuntimeError, hd._wait_tcp_port, 1, proc=proc, timeout_seconds=5.0)
+        pf = mock_popen.return_value
+        pf.wait.side_effect = [subprocess.TimeoutExpired(["kubectl"], 5), None]
+
+        def fail_push(cmd: list[str], **_kw: object) -> None:
+            if cmd[:2] == ["docker", "push"]:
+                raise subprocess.CalledProcessError(1, cmd)
+
+        mock_run.side_effect = fail_push
+        with patch("test.e2e.lib.hpo_deployer._wait_tcp_port"):
+            fn = self.deployer.deploy_trial_registry_and_push
+            self.assertRaises(subprocess.CalledProcessError, fn)
+        mock_run.assert_any_call(
+            ["docker", "rmi", "127.0.0.1:41234/xmc-hpo-trial:e2e"], check=False
+        )
+        pf.terminate.assert_called_once_with()
+        pf.kill.assert_called_once_with()
+        self.assertEqual(pf.wait.call_count, 2)
 
 
 if __name__ == "__main__":

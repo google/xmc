@@ -45,6 +45,8 @@ _DEFAULT_E2E_SERVICES: tuple[str, ...] = (
 )
 _VIZIER_IMAGE_TAG = "xmc-vizier:0.1.24"
 _VIZIER_DOCKERFILE_DIR = os.path.join("test", "e2e", "testdata", "vizier")
+HPO_TRIAL_IMAGE_TAG = "xmc-hpo-trial:e2e"
+_HPO_TRIAL_DOCKERFILE_REL = os.path.join("test", "e2e", "testdata", "hpo_trial", "Dockerfile")
 
 
 def resolve_service_spec(service: str) -> tuple[str, str, str]:
@@ -165,6 +167,7 @@ def build_and_load_service_images(
 
 
 _HPO_SERVICE_SPEC: tuple[str, str, str] = resolve_service_spec("study_controller")
+_INGESTION_GATEWAY_SERVICE_SPEC: tuple[str, str, str] = resolve_service_spec("ingestion_gateway")
 
 
 def _get_service_specs() -> list[tuple[str, str, str]]:
@@ -183,15 +186,23 @@ class ImageBuilder:
         *(f"//test/e2e/manifests:{release.manifest_target}" for release in CONTROLLER_RELEASES),
     ]
 
-    def __init__(self, config: E2EConfig, include_hpo: bool = False) -> None:
+    def __init__(
+        self,
+        config: E2EConfig,
+        include_hpo: bool = False,
+        include_hpo_bayesian: bool = False,
+    ) -> None:
         self.cfg = config
-        self.include_hpo = include_hpo
+        self.include_hpo = include_hpo or include_hpo_bayesian
+        self.include_hpo_bayesian = include_hpo_bayesian
 
     def _active_services(self) -> list[tuple[str, str, str]]:
         """Returns the Bazel service image specs enabled for this build."""
         services = list(self._SERVICES)
         if self.include_hpo:
             services.append(_HPO_SERVICE_SPEC)
+        if self.include_hpo_bayesian:
+            services.append(_INGESTION_GATEWAY_SERVICE_SPEC)
         return services
 
     def _expected_image_tags(self) -> list[str]:
@@ -361,5 +372,20 @@ class ImageBuilder:
             vizier_dir = os.path.join(self.cfg.workspace_root, _VIZIER_DOCKERFILE_DIR)
             run_cmd(["docker", "build", "-t", _VIZIER_IMAGE_TAG, vizier_dir])
             images.append(_VIZIER_IMAGE_TAG)
+
+        # Step 5: Build measured HPO trial SDK image (pushed to in-KinD registry by HpoDeployer).
+        if self.include_hpo_bayesian:
+            trial_df = os.path.join(self.cfg.workspace_root, _HPO_TRIAL_DOCKERFILE_REL)
+            run_cmd(
+                [
+                    "docker",
+                    "build",
+                    "-t",
+                    HPO_TRIAL_IMAGE_TAG,
+                    "-f",
+                    trial_df,
+                    self.cfg.workspace_root,
+                ]
+            )
 
         return images

@@ -84,6 +84,34 @@ class TestImageBuilder(unittest.TestCase):
         self.assertIn("study_controller_image:latest", images)
         self.assertIn("xmc-vizier:0.1.24", images)
 
+    def test_build_all_with_skip_build_and_include_hpo_bayesian(self) -> None:
+        cfg = E2EConfig("p", "i", "c", "kind", "/ws", "/s", skip_build=True)
+        images = ImageBuilder(cfg, include_hpo_bayesian=True).build_all()
+        self.assertEqual(len(images), 13)
+        for img in (
+            "study_controller_image:latest",
+            "ingestion_gateway_image:latest",
+            "xmc-vizier:0.1.24",
+        ):
+            self.assertIn(img, images)
+
+    @patch.object(Path, "is_file", return_value=True)
+    @patch.object(ImageBuilder, "_maybe_precompile_ui")
+    @patch("test.e2e.lib.image_builder.run_cmd")
+    def test_build_all_with_include_hpo_bayesian_builds_gateway_and_trial_image(
+        self, mock_run, _mock_precompile, _mock_is_file
+    ) -> None:
+        mock_run.return_value.stdout = "/workspace/bazel-bin"
+        images = ImageBuilder(self.cfg, include_hpo_bayesian=True).build_all()
+        tgt = "//cmd/ingestion_gateway:ingestion_gateway_image_tarball"
+        self.assertIn(tgt, mock_run.call_args_list[0].args[0])
+        tar = "/workspace/bazel-bin/cmd/ingestion_gateway/ingestion_gateway_image_tarball.tar"
+        df = "/workspace/test/e2e/testdata/hpo_trial/Dockerfile"
+        mock_run.assert_any_call(["docker", "load", "-i", tar])
+        cmd = ["docker", "build", "-t", "xmc-hpo-trial:e2e", "-f", df, "/workspace"]
+        mock_run.assert_any_call(cmd)
+        self.assertIn("ingestion_gateway_image:latest", images)
+
     @patch.object(Path, "is_file", return_value=True)
     @patch.object(ImageBuilder, "_maybe_precompile_ui")
     @patch("test.e2e.lib.image_builder.run_cmd")
