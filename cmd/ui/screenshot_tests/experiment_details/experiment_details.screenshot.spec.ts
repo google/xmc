@@ -46,6 +46,11 @@ const BATCH_STOP_REGEX = /\/experiments\/10293841\/workUnits:batchStop(?:\?.*)?$
 const BATCH_RESTART_REGEX = /\/experiments\/10293841\/workUnits:batchRestart(?:\?.*)?$/;
 const EXPERIMENT_ENDPOINT_REGEX = /\/experiments\/10293841(?:\?.*)?$/;
 const WORK_UNITS_ENDPOINT_REGEX = /\/experiments\/10293841\/workUnits(?:\?.*)?$/;
+const STUDY_EXPERIMENT_REGEX = /\/experiments\/20481024(?:\?.*)?$/;
+const STUDY_CHART_DATA_REGEX =
+  /\/experiments\/20481024\/charts\/study-20481024-parallel-coordinates:getData(?:\?.*)?$/;
+const STUDY_BEST_TRIAL_OBJECTIVE_SELECTOR = '[data-testid="study-best-trial-objective"]';
+const STUDY_TRAJECTORY_ROW_SELECTOR = '[data-testid="trajectory-row"]';
 
 test.describe('Experiment Details Page - Screenshot Tests', () => {
   test.beforeEach(async ({ page }) => {
@@ -287,5 +292,91 @@ test.describe('Experiment Details Page - Screenshot Tests', () => {
     await pageResponsePromise;
     expect(workUnitRequests.at(-1)?.searchParams['pageToken']).toBe('wu_page_2');
     await expect(paginator).toContainText('Page 2');
+  });
+});
+
+test.describe('Study Experiment Details Page - Screenshot Tests', () => {
+  test('should match baseline screenshot for STUDY experiment with Best Observed Trial scorecard', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 1200 });
+    await setupMockRoutes(page);
+    await mockMethodRoute(page, {
+      method: 'GET',
+      urlPattern: STUDY_EXPERIMENT_REGEX,
+      payload: {
+        ...MOCK_EXPERIMENT_DETAILS,
+        name: 'experiments/20481024',
+        title: 'HPO Learning Rate & Optimizer Sweep',
+        creator: 'researcher@example.com',
+        experimentType: 'STUDY',
+        status: {
+          activeState: 'ACTIVE',
+          launchState: 'LAUNCHING',
+          childStateCounts: [
+            { state: 'COMPLETED', count: '6' },
+            { state: 'RUNNING', count: '2' },
+          ],
+        },
+        studyConfig: {
+          algorithm: 'QUASI_RANDOM_SEARCH',
+          maxTrialBudget: 20,
+          maxParallelTrials: 4,
+          metrics: [{ metricId: 'val_loss', goal: 'MINIMIZE' }],
+          parameters: [
+            {
+              parameterId: 'lr',
+              doubleValueSpec: { minValue: 0.0001, maxValue: 0.1 },
+              scaleType: 'UNIT_LOG_SCALE',
+            },
+            { parameterId: 'optimizer', categoricalValueSpec: { values: ['adam', 'sgd'] } },
+          ],
+        },
+      },
+    });
+    const parallelCoordinatesData = {
+      axes: [
+        { parameterId: 'lr', scaleType: 'LOG', doubleRange: { minValue: 0.0001, maxValue: 0.1 } },
+        {
+          parameterId: 'optimizer',
+          scaleType: 'SCALE_TYPE_UNSPECIFIED',
+          categoricalValues: { values: ['adam', 'sgd'] },
+        },
+      ],
+      objective: { metricId: 'val_loss', goal: 'MINIMIZE', minValue: 0.12, maxValue: 0.45 },
+      trajectories: [
+        {
+          wid: '101',
+          trialId: 'trial-1',
+          state: 'COMPLETED',
+          objectiveValue: 0.12,
+          numericValues: { lr: 0.001 },
+          categoricalValues: { optimizer: 'adam' },
+        },
+        {
+          wid: '102',
+          trialId: 'trial-2',
+          state: 'COMPLETED',
+          objectiveValue: 0.34,
+          numericValues: { lr: 0.01 },
+          categoricalValues: { optimizer: 'sgd' },
+        },
+      ],
+    };
+    await mockMethodRoute(page, {
+      method: 'GET',
+      urlPattern: STUDY_CHART_DATA_REGEX,
+      payload: { plotsData: [{ type: 'PARALLEL_COORDINATES', parallelCoordinatesData }] },
+    });
+
+    await page.goto('/experiments/20481024');
+    await page.locator(STUDY_BEST_TRIAL_OBJECTIVE_SELECTOR).waitFor({ state: 'visible' });
+    await page.locator(STUDY_TRAJECTORY_ROW_SELECTOR).first().waitFor({ state: 'visible' });
+    await setupScreenshotEnvironment(page);
+
+    await expect(page.locator(STUDY_BEST_TRIAL_OBJECTIVE_SELECTOR)).toHaveText('0.12');
+    await expect(page.locator(EXPERIMENT_PAGE_SELECTOR)).toHaveScreenshot(
+      'study-experiment-details-page.png',
+    );
   });
 });

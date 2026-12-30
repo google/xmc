@@ -20,6 +20,7 @@ import { ParallelCoordinatesDashboardHarness } from 'app/experiment_page/paralle
 import { WorkUnitsTableHarness } from 'app/experiment_page/work_units_table/testing/work_units_table_harness';
 
 import { StudyAlgorithmScorecardHarness } from '../study_scorecards/testing/study_algorithm_scorecard_harness';
+import { StudyBestTrialScorecardHarness } from '../study_scorecards/testing/study_best_trial_scorecard_harness';
 import { StudyBudgetScorecardHarness } from '../study_scorecards/testing/study_budget_scorecard_harness';
 import { StudyConfigSummaryHarness } from '../study_scorecards/testing/study_config_summary_harness';
 import { StudySearchSpaceScorecardHarness } from '../study_scorecards/testing/study_search_space_scorecard_harness';
@@ -57,6 +58,9 @@ export class ExperimentPageHarness extends ComponentHarness {
   );
   private readonly _studySearchSpaceScorecard = this.locatorForOptional(
     StudySearchSpaceScorecardHarness,
+  );
+  private readonly _studyBestTrialScorecard = this.locatorForOptional(
+    StudyBestTrialScorecardHarness,
   );
   private readonly _parallelDashboard = this.locatorForOptional(
     ParallelCoordinatesDashboardHarness,
@@ -220,6 +224,18 @@ export class ExperimentPageHarness extends ComponentHarness {
     const card = await this._studySearchSpaceScorecard();
     if (!card) {
       throw new Error('StudySearchSpaceScorecard not found.');
+    }
+    return card;
+  }
+
+  async hasStudyBestTrialScorecard(): Promise<boolean> {
+    return !!(await this._studyBestTrialScorecard());
+  }
+
+  async getStudyBestTrialScorecard(): Promise<StudyBestTrialScorecardHarness> {
+    const card = await this._studyBestTrialScorecard();
+    if (!card) {
+      throw new Error('StudyBestTrialScorecard not found.');
     }
     return card;
   }

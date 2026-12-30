@@ -1,0 +1,68 @@
+<!--
+Copyright 2026 Google LLC
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+<mat-card appearance="outlined">
+  <mat-card-content class="scorecard-content">
+    <div class="row-between">
+      <mat-card-title class="scorecard-title">Best Observed Trial</mat-card-title>
+      @if (goalLabel(); as label) {
+        <span class="chip chip-info" data-testid="study-best-trial-goal">{{ label }}</span>
+      }
+    </div>
+    @if (bestTrial(); as best) {
+      <div class="meta-row">
+        <span class="objective-value" data-testid="study-best-trial-objective">{{
+          best.objectiveValue
+        }}</span>
+        <span class="muted-text" data-testid="study-best-trial-metric">{{ best.metricId }}</span>
+      </div>
+      <div class="meta-row">
+        <a
+          class="wid-link"
+          data-testid="study-best-trial-wid-link"
+          [routerLink]="['/experiments', xid(), 'workUnits', best.wid]"
+          >WID {{ best.wid }}</a
+        >
+        @if (best.trialId) {
+          <span class="muted-text" data-testid="study-best-trial-trial-id"
+            >Trial {{ best.trialId }}</span
+          >
+        }
+        @if (best.tiedCount > 1) {
+          <span class="muted-text" data-testid="study-best-trial-tie-note"
+            >{{ best.tiedCount }} tied (lowest WID)</span
+          >
+        }
+      </div>
+      @if (nonCompletedBadge(); as badge) {
+        <span data-testid="study-best-trial-non-completed" [class]="badge.cssClass">{{
+          badge.label
+        }}</span>
+      }
+      @if (best.parameters.length) {
+        <dl class="params-list" data-testid="study-best-trial-params">
+          @for (param of best.parameters; track param.name) {
+            <div data-testid="study-best-trial-param">
+              <dt class="muted-text">{{ param.name }}</dt>
+              <dd class="param-value">{{ formatParamValue(param.value) }}</dd>
+            </div>
+          }
+        </dl>
+      }
+    } @else {
+      <p class="muted-text" data-testid="study-best-trial-empty">{{ emptyMessage() }}</p>
+    }
+  </mat-card-content>
+</mat-card>

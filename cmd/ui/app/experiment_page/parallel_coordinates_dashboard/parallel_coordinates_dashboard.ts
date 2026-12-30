@@ -167,6 +167,11 @@ export class ParallelCoordinatesDashboard implements OnDestroy {
   );
 
   protected readonly parallelData = computed(() => extractParallelData(this.chartData()));
+  readonly studyParallelData = this.parallelData;
+  readonly studyDataLoading = this.isLoading.asReadonly();
+  readonly studyDataUnavailableReason = computed(() =>
+    !this.isDashboardEnabled ? 'Performance dashboards are disabled.' : this.fallbackNotice(),
+  );
   protected readonly view = new StudyTrajectoryState(this.parallelData);
 
   protected readonly axes = computed(() => this.parallelData()?.axes ?? []);

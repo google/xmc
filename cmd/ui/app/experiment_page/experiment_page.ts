@@ -68,6 +68,7 @@ import { SidePanelService } from 'app/side_panel/side_panel_service';
 
 import { ParallelCoordinatesDashboard } from './parallel_coordinates_dashboard/parallel_coordinates_dashboard';
 import { StudyAlgorithmScorecard } from './study_scorecards/study_algorithm_scorecard';
+import { StudyBestTrialScorecard } from './study_scorecards/study_best_trial_scorecard';
 import { StudyBudgetScorecard } from './study_scorecards/study_budget_scorecard';
 import { StudyConfigSummary } from './study_scorecards/study_config_summary';
 import { StudySearchSpaceScorecard } from './study_scorecards/study_search_space_scorecard';
@@ -107,6 +108,7 @@ const EXPERIMENT_TABS = ['work-units', 'artifacts', 'status-history'] as const;
     LoadingBar,
     ParallelCoordinatesDashboard,
     StudyAlgorithmScorecard,
+    StudyBestTrialScorecard,
     StudyBudgetScorecard,
     StudyConfigSummary,
     StudySearchSpaceScorecard,

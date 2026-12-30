@@ -176,6 +176,14 @@ limitations under the License.
             <xmc-study-budget-scorecard [experiment]="experiment" />
             <xmc-study-algorithm-scorecard [studyConfig]="experiment.studyConfig" />
             <xmc-study-search-space-scorecard [studyConfig]="experiment.studyConfig" />
+            <xmc-study-best-trial-scorecard
+              [xid]="xid"
+              [parallelData]="parallelCoordinatesDashboard()?.studyParallelData()"
+              [loading]="parallelCoordinatesDashboard()?.studyDataLoading() ?? false"
+              [unavailableReason]="
+                parallelCoordinatesDashboard()?.studyDataUnavailableReason() ?? null
+              "
+            />
           </section>
           <xmc-parallel-coordinates-dashboard [xid]="xid" />
         } @else {

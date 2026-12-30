@@ -151,7 +151,7 @@ async function setupStudyRoutes(page: Page, onChartFetch?: () => void) {
 
 async function openStudyPage(
   page: Page,
-  viewport = { width: 1440, height: 1900 },
+  viewport = { width: 1440, height: 2100 },
   onChartFetch?: () => void,
 ) {
   await setupStudyRoutes(page, onChartFetch);
