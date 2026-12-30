@@ -15,6 +15,7 @@
 // Paths whose line changes are excluded from the code owner grace delta budget.
 const TEST_FILE_PATTERNS = [
   /_test\.go$/i,
+  /_test\.ts$/i,
   /\.(test|spec)\.[cm]?[jt]sx?$/i,
   /(^|\/)test_[^/]*\.py$/i,
   /_test\.py$/i,

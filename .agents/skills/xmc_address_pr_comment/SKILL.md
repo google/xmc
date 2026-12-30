@@ -223,6 +223,9 @@ After the [CI wait buffer](../xmc_create_pr/SKILL.md#5-ci-wait-buffer-period), b
 Exit `0` means all checks passed; on exit `1`, triage `failed_checks` and their bounded `log_tail` fields from its error JSON rather than fetching full CI logs.
 
 ### Post GitHub Comment Notification
+> [!CAUTION]
+> **No Automated Coverage-Decrease Self-Acknowledgement**: Because automated agent sessions share the PR author's GitHub identity, NEVER post a `Coverage-Decrease-Ack:` PR comment automatically when addressing a coverage-regression review. Either restore test coverage for the regressed lines, or stop and ask the human PR author to review the regression and post the acknowledgement comment manually.
+
 The agent runs the helper script `tools/pr_review/reply_pr_comment.py` to reply to each comment according to its disposition (a code fix summary and commit SHA for `Adopt` items, or the technical pushback / deferral rationale drafted in Section 4 for `Push Back` / `Defer` items):
 ```bash
 export GITHUB_TOKEN="your_github_token"

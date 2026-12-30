@@ -78,6 +78,7 @@ runs:
           exit 1
         fi
         COMPARE_BRANCH="$(python3 -c 'import os; from tools.benchmark import resolve_test_scope as r; b = os.environ.get("GITHUB_BASE_REF") or "main"; print(r.resolve_effective_base_ref(f"origin/{b}", "HEAD", b))')"
+        printf '%s\n' "${COMPARE_BRANCH}" > "${RUNNER_TEMP:-/tmp}/ui-compare-branch.txt"
         DIFF_COVER_VENV="${RUNNER_TEMP:-/tmp}/diff-cover-venv"
         if [[ ! -x "${DIFF_COVER_VENV}/bin/diff-cover" ]]; then
           python3 -m venv "${DIFF_COVER_VENV}"
@@ -87,6 +88,123 @@ runs:
           --src-roots . "${UI_DIR}" \
           --compare-branch="${COMPARE_BRANCH}" \
           --fail-under=80
+
+    - name: 'Compute UI Coverage Delta (base vs. head)'
+      id: 'ui_cov_delta'
+      if: steps.scope.outputs.run_ui == 'true' && github.event_name == 'pull_request'
+      env:
+        UI_DIR: ${{ inputs.working-directory }}
+        BASE_REF_NAME: ${{ github.base_ref }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        REPO_ROOT="$(pwd)"
+        TMP_ROOT="${RUNNER_TEMP:-/tmp}"
+        DELTA_JSON="${TMP_ROOT}/coverage-delta-ui.json"
+        HEAD_LCOV="${REPO_ROOT}/${UI_DIR}/coverage/xmc-ui/lcov.info"
+        COMPARE_BRANCH="origin/${BASE_REF_NAME:-main}"
+        if [[ -s "${TMP_ROOT}/ui-compare-branch.txt" ]]; then
+          COMPARE_BRANCH="$(cat "${TMP_ROOT}/ui-compare-branch.txt")"
+        fi
+
+        python3 tools/coverage/check_coverage_delta.py \
+          --scope ui \
+          --check-trigger \
+          --base-ref "${COMPARE_BRANCH}" \
+          --head-ref HEAD \
+          --github-output "${TMP_ROOT}/ui-cov-trigger.env" > /dev/null
+
+        SHOULD_RUN="$(awk -F= '$1=="should_run"{print $2}' "${TMP_ROOT}/ui-cov-trigger.env")"
+        REASON="$(awk -F= '$1=="reason"{print $2}' "${TMP_ROOT}/ui-cov-trigger.env")"
+        NON_INSTR="$(awk -F= '$1=="non_instrumented"{print $2}' "${TMP_ROOT}/ui-cov-trigger.env")"
+
+        if [[ "${SHOULD_RUN}" != "true" ]]; then
+          if [[ "${NON_INSTR}" == "true" ]]; then
+            python3 tools/coverage/check_coverage_delta.py \
+              --scope ui \
+              --base-sha "${PR_BASE_SHA}" \
+              --head-sha "${PR_HEAD_SHA}" \
+              --status-override NOT_INSTRUMENTED \
+              --trigger-reason "${REASON}" \
+              --output "${DELTA_JSON}" \
+              --summary-out "${GITHUB_STEP_SUMMARY}" > /dev/null
+            echo "artifact_path=${DELTA_JSON}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "NOTICE: Skipping UI coverage delta (${REASON})."
+          fi
+          exit 0
+        fi
+
+        BASE_WT="${TMP_ROOT}/xmc-base-ui-cov"
+        rm -rf "${BASE_WT}"
+        cleanup_base_wt() {
+          rm -f "${BASE_WT}/${UI_DIR}/node_modules" 2>/dev/null || true
+          git -c core.hooksPath=/dev/null -C "${REPO_ROOT}" worktree remove --force "${BASE_WT}" 2>/dev/null || rm -rf "${BASE_WT}"
+        }
+        trap cleanup_base_wt EXIT
+
+        if ! git -c core.hooksPath=/dev/null -C "${REPO_ROOT}" worktree add --detach "${BASE_WT}" "${COMPARE_BRANCH}"; then
+          python3 tools/coverage/check_coverage_delta.py \
+            --scope ui \
+            --base-sha "${PR_BASE_SHA}" \
+            --head-sha "${PR_HEAD_SHA}" \
+            --status-override ERROR \
+            --trigger-reason "${REASON}" \
+            --detail "Failed to check out base worktree at ${COMPARE_BRANCH}." \
+            --output "${DELTA_JSON}" \
+            --summary-out "${GITHUB_STEP_SUMMARY}" > /dev/null
+          echo "artifact_path=${DELTA_JSON}" >> "${GITHUB_OUTPUT}"
+          exit 0
+        fi
+
+        BASE_UI_DIR="${BASE_WT}/${UI_DIR}"
+        DEPS_OK=true
+        if git -c core.hooksPath=/dev/null -C "${REPO_ROOT}" diff --quiet "${COMPARE_BRANCH}...HEAD" -- "${UI_DIR}/package-lock.json"; then
+          ln -s "${REPO_ROOT}/${UI_DIR}/node_modules" "${BASE_UI_DIR}/node_modules"
+        else
+          if ! (cd "${BASE_UI_DIR}" && npm ci --prefer-offline --no-audit); then
+            DEPS_OK=false
+          fi
+        fi
+
+        BASE_LCOV="${BASE_UI_DIR}/coverage/xmc-ui/lcov.info"
+        if [[ "${DEPS_OK}" == "true" ]] && (cd "${BASE_UI_DIR}" && npm test -- --watch=false --coverage) && [[ -s "${BASE_LCOV}" ]]; then
+          python3 tools/coverage/check_coverage_delta.py \
+            --scope ui \
+            --base-ref "${COMPARE_BRANCH}" \
+            --head-ref HEAD \
+            --base-sha "${PR_BASE_SHA}" \
+            --head-sha "${PR_HEAD_SHA}" \
+            --base-lcov "${BASE_LCOV}" \
+            --head-lcov "${HEAD_LCOV}" \
+            --src-root . \
+            --src-root "${UI_DIR}" \
+            --trigger-reason "${REASON}" \
+            --output "${DELTA_JSON}" \
+            --summary-out "${GITHUB_STEP_SUMMARY}" > /dev/null
+        else
+          python3 tools/coverage/check_coverage_delta.py \
+            --scope ui \
+            --base-sha "${PR_BASE_SHA}" \
+            --head-sha "${PR_HEAD_SHA}" \
+            --status-override ERROR \
+            --trigger-reason "${REASON}" \
+            --detail "Base-branch UI coverage run failed; see CI logs." \
+            --output "${DELTA_JSON}" \
+            --summary-out "${GITHUB_STEP_SUMMARY}" > /dev/null
+        fi
+        echo "artifact_path=${DELTA_JSON}" >> "${GITHUB_OUTPUT}"
+
+    - name: 'Upload UI Coverage Delta Artifact'
+      if: steps.ui_cov_delta.outputs.artifact_path != ''
+      uses: 'actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1' # v4.6.1
+      with:
+        name: coverage-delta-ui
+        path: ${{ steps.ui_cov_delta.outputs.artifact_path }}
+        retention-days: 14
+        if-no-files-found: error
 
     - name: 'Build Angular Application'
       if: steps.scope.outputs.run_ui == 'true'

@@ -19,6 +19,7 @@ const { isTestFile } = require('./test-file-classifier');
 test('isTestFile recognizes test files and fixtures', () => {
   for (const path of [
     'pkg/workunit/create_test.go',
+    'cmd/ui/app/experiment_list_test.ts',
     'web/src/app/app.component.spec.ts',
     '.github/scripts/approval-policy.test.js',
     'ui/widget.test.tsx',
