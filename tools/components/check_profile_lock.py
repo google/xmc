@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# pylint: disable=too-many-lines  # mixes inline YAML lock-registry parser, git diff/commit inspection, override trailer parsing and profile lock evaluation; TODO: review SRP/DRY and split by responsibility
+
 """Enforces GA release locks on component profiles under deploy/profiles/."""
 
 from __future__ import annotations

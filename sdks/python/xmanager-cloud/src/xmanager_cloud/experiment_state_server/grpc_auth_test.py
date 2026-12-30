@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# pylint: disable=too-many-lines  # 1-to-1 test suite for oversized grpc_auth.py; TODO: split alongside grpc_auth.py
+
 """Unit tests for xmanager_cloud.experiment_state_server.grpc_auth."""
 
 from __future__ import annotations

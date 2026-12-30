@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# pylint: disable=too-many-lines  # mixes git diff/patch-id rebase correlation, file classification and Bazel rdeps target discovery; TODO: review SRP/DRY and split by responsibility
+
 """Test Scope Resolver for XMC CI Workflows.
 
 Analyzes modified files from git diff or CLI arguments, enforces Inverted Default

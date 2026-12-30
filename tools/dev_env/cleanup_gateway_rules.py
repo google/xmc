@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# pylint: disable=too-many-lines  # mixes gcloud compute JSON queries, gateway/NEG/backend resource graph discovery and orphan cleanup execution; TODO: review SRP/DRY and split by responsibility
+
 """Dead-cluster recovery for orphaned GKE Gateway load balancer resources."""
 
 import argparse

@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# pylint: disable=too-many-lines  # 1-to-1 test suite for oversized xmc_entities_validator.py; TODO: split alongside xmc_entities_validator.py
+
 """Unit tests for workload validator module."""
 
 from __future__ import annotations

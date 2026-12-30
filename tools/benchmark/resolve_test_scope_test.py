@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# pylint: disable=too-many-lines  # 1-to-1 test suite for oversized resolve_test_scope.py; TODO: split alongside resolve_test_scope.py
+
 """Unit tests for tools/resolve_test_scope.py."""
 
 import argparse

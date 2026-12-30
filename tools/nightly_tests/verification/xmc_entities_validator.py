@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# pylint: disable=too-many-lines  # mixes gRPC auth/polling, experiment/work-unit/JobSet validators and log/artifact assertions; TODO: review SRP/DRY and split by responsibility
+
 """Generic validator library for XMC experiments and WorkUnits.
 
 Provides reusable assertions, gRPC client establishment, and polling utilities

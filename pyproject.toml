@@ -16,6 +16,11 @@
 requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
+[dependency-groups]
+lint = [
+    "pylint==4.2.1",
+]
+
 [tool.ruff]
 line-length = 100
 # Lowest runtime in the repo: the Bazel hermetic rules_python toolchain (3.11),
@@ -133,3 +138,11 @@ exclude = [
 [[tool.mypy.overrides]]
 module = ["xm_cloud.executor", "xm_cloud.experiment"]
 disallow_subclassing_any = false
+
+[tool.pylint.main]
+persistent = false
+score = false
+
+[tool.pylint."messages control"]
+disable = ["all", "unknown-option-value"]
+enable = ["too-many-lines"]

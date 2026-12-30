@@ -253,30 +253,302 @@ class LanguageChecksTest(unittest.TestCase):
     def test_check_python_uses_repo_dot_in_check_and_fails_closed_in_fix(self):
         ctx = gates.RunContext(mode="check")
         with (
-            mock.patch.object(
-                gates,
-                "resolve_local_or_docker",
-                return_value=(["docker", "run", "ruff"], True),
-            ),
+            mock.patch.object(gates, "git_ls_files", return_value=["a.py"]) as ls_mock,
+            mock.patch.object(runner, "_resolve_ruff_cmd", return_value=["/bin/ruff"]),
             mock.patch.object(gates, "run_mode_command") as run_mode,
+            mock.patch.object(runner, "_run_pylint_file_length") as pylint_mock,
             mock.patch("sys.stdout", new_callable=io.StringIO),
         ):
             runner.check_python(ctx)
         self.assertEqual(run_mode.call_count, 2)
-        self.assertIn("--no-cache", run_mode.call_args_list[0].args[1])
+        self.assertEqual(run_mode.call_args_list[0].args[1], ["/bin/ruff", "check"])
         self.assertEqual(run_mode.call_args_list[0].kwargs["files"], ["."])
+        ls_mock.assert_called_once_with(runner._PYTHON_PATHSPECS, include_untracked=True)
+        pylint_mock.assert_called_once_with(ctx, ["a.py"])
 
         ctx_fix = gates.RunContext(mode="fix")
         with (
+            mock.patch.object(gates, "staged_paths_match", return_value=False),
             mock.patch.object(gates, "collect_target_files", return_value=["a.py"]),
-            mock.patch.object(gates, "resolve_local_or_docker", return_value=(["ruff"], False)),
+            mock.patch.object(runner, "_resolve_ruff_cmd", return_value=["ruff"]),
             mock.patch.object(
                 gates, "exec_cmd", return_value=subprocess.CompletedProcess([], 1, "", "")
             ),
+            mock.patch.object(runner, "_run_pylint_file_length") as pylint_fix_mock,
             mock.patch("sys.stdout", new_callable=io.StringIO),
         ):
             runner.check_python(ctx_fix)
         self.assertTrue(ctx_fix.failed)
+        pylint_fix_mock.assert_called_once_with(ctx_fix, ["a.py"])
+
+        ctx_pyproject = gates.RunContext(mode="fix")
+        with (
+            mock.patch.object(gates, "staged_paths_match", return_value=True),
+            mock.patch.object(gates, "git_ls_files", return_value=["tools/a.py"]),
+            mock.patch.object(runner, "_resolve_ruff_cmd", return_value=[]),
+            mock.patch.object(runner, "_run_pylint_file_length") as pylint_all_mock,
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            runner.check_python(ctx_pyproject)
+        pylint_all_mock.assert_called_once_with(ctx_pyproject, ["tools/a.py"])
+
+        ctx_empty = gates.RunContext(mode="fix")
+        with (
+            mock.patch.object(gates, "staged_paths_match", return_value=False),
+            mock.patch.object(gates, "collect_target_files", return_value=[]),
+            mock.patch.object(runner, "_resolve_ruff_cmd") as ruff_resolve,
+            mock.patch.object(runner, "_run_pylint_file_length") as pylint_empty_mock,
+        ):
+            runner.check_python(ctx_empty)
+        ruff_resolve.assert_not_called()
+        pylint_empty_mock.assert_not_called()
+
+    def test_pinned_pylint_spec(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            with mock.patch.object(gates, "REPO_ROOT", repo):
+                self.assertEqual(runner._pinned_pylint_spec(), ("", ""))
+
+            pyproject = repo / "pyproject.toml"
+            pyproject.write_text("[dependency-groups\n", encoding="utf-8")
+            with mock.patch.object(gates, "REPO_ROOT", repo):
+                self.assertEqual(runner._pinned_pylint_spec(), ("", ""))
+
+            pyproject.write_text('dependency-groups = "invalid"\n', encoding="utf-8")
+            with mock.patch.object(gates, "REPO_ROOT", repo):
+                self.assertEqual(runner._pinned_pylint_spec(), ("", ""))
+
+            pyproject.write_text('[dependency-groups]\nlint = ["ruff==0.16.4"]\n', encoding="utf-8")
+            with mock.patch.object(gates, "REPO_ROOT", repo):
+                self.assertEqual(runner._pinned_pylint_spec(), ("", ""))
+
+            pyproject.write_text(
+                '[dependency-groups]\nlint = ["pylint==4.2.1"]\n', encoding="utf-8"
+            )
+            with mock.patch.object(gates, "REPO_ROOT", repo):
+                self.assertEqual(runner._pinned_pylint_spec(), ("pylint==4.2.1", "4.2.1"))
+
+    def test_tool_matches_version_and_resolve_pinned_pylint(self):
+        with mock.patch.object(gates, "exec_cmd") as exec_mock:
+            self.assertTrue(runner._tool_matches_version(["mypy"], "mypy", None))
+        exec_mock.assert_not_called()
+
+        with mock.patch.object(
+            gates,
+            "exec_cmd",
+            return_value=subprocess.CompletedProcess([], 0, "pylint 4.2.1\nastroid 4.0.0\n", ""),
+        ):
+            self.assertTrue(runner._tool_matches_version(["pylint"], "pylint", "4.2.1"))
+
+        with mock.patch.object(
+            gates,
+            "exec_cmd",
+            return_value=subprocess.CompletedProcess([], 0, "pylint 3.3.0\nastroid 4.2.1\n", ""),
+        ):
+            self.assertFalse(runner._tool_matches_version(["pylint"], "pylint", "4.2.1"))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            venv_pylint = repo / "tools/common/venv/bin/pylint"
+            venv_pylint.parent.mkdir(parents=True)
+            venv_pylint.write_text("#!/bin/sh\n", encoding="utf-8")
+            venv_py = repo / "tools/common/venv/bin/python"
+            venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
+
+            with (
+                mock.patch.object(gates, "REPO_ROOT", repo),
+                mock.patch.object(
+                    gates,
+                    "exec_cmd",
+                    return_value=subprocess.CompletedProcess([], 0, "pylint 4.2.1\n", ""),
+                ),
+            ):
+                self.assertEqual(
+                    runner._resolve_python_tool_cmd("pylint", "pylint==4.2.1", "4.2.1"),
+                    [str(venv_pylint)],
+                )
+
+            # Venv mismatch falls back to PATH binary matching pinned version.
+            with (
+                mock.patch.object(gates, "REPO_ROOT", repo),
+                mock.patch.object(gates, "resolve_binary", return_value="/usr/local/bin/pylint"),
+                mock.patch.object(
+                    gates,
+                    "exec_cmd",
+                    side_effect=[
+                        subprocess.CompletedProcess([], 0, "pylint 3.3.0\n", ""),
+                        subprocess.CompletedProcess([], 0, "pylint 4.2.1\n", ""),
+                    ],
+                ),
+            ):
+                self.assertEqual(
+                    runner._resolve_python_tool_cmd("pylint", "pylint==4.2.1", "4.2.1"),
+                    ["/usr/local/bin/pylint"],
+                )
+
+            # All candidates miss -> installs pinned spec into tools/common/venv.
+            with (
+                mock.patch.object(gates, "REPO_ROOT", repo),
+                mock.patch.object(gates, "resolve_binary", return_value=None),
+                mock.patch.object(
+                    gates,
+                    "exec_cmd",
+                    side_effect=[
+                        subprocess.CompletedProcess([], 0, "pylint 3.3.0\n", ""),
+                        subprocess.CompletedProcess([], 1, "", ""),
+                        subprocess.CompletedProcess([], 0, "", ""),
+                    ],
+                ) as install_exec,
+                mock.patch("sys.stdout", new_callable=io.StringIO),
+            ):
+                self.assertEqual(
+                    runner._resolve_python_tool_cmd("pylint", "pylint==4.2.1", "4.2.1"),
+                    [str(venv_py), "-m", "pylint"],
+                )
+            self.assertEqual(
+                install_exec.call_args_list[-1].args[0],
+                [str(venv_py), "-m", "pip", "install", "--quiet", "pylint==4.2.1"],
+            )
+
+            # Corrupted venv (directory exists without python) recreates venv with --clear.
+            venv_pylint.unlink()
+            venv_py.unlink()
+            with (
+                mock.patch.object(gates, "REPO_ROOT", repo),
+                mock.patch.object(gates, "resolve_binary", return_value=None),
+                mock.patch.object(
+                    gates,
+                    "exec_cmd",
+                    side_effect=[
+                        subprocess.CompletedProcess([], 1, "", ""),
+                        subprocess.CompletedProcess([], 0, "", ""),
+                    ],
+                ) as clear_exec,
+                mock.patch("sys.stdout", new_callable=io.StringIO),
+            ):
+                self.assertEqual(
+                    runner._resolve_python_tool_cmd("pylint", "pylint==4.2.1", "4.2.1"),
+                    [],
+                )
+            self.assertEqual(
+                clear_exec.call_args_list[-1].args[0],
+                [sys.executable, "-m", "venv", "--clear", str(repo / "tools/common/venv")],
+            )
+
+    def test_partition_python_files(self):
+        prod, tests = runner._partition_python_files(
+            [
+                "",
+                "tools/lint/precommit_runner.py",
+                "tools/benchmark/resolve_test_scope.py",
+                "tools/lint/precommit_runner_test.py",
+                "test/e2e/helper.py",
+                "pkg/tests/conftest.py",
+                "test\\e2e\\win_helper.py",
+                "api/protos/experiment_pb2.py",
+                "api/protos/experiment_pb2_grpc.py",
+                "sdks/python/foo_pb2_extra.py",
+            ]
+        )
+        self.assertEqual(
+            prod,
+            ["tools/lint/precommit_runner.py", "tools/benchmark/resolve_test_scope.py"],
+        )
+        self.assertEqual(
+            tests,
+            [
+                "tools/lint/precommit_runner_test.py",
+                "test/e2e/helper.py",
+                "pkg/tests/conftest.py",
+                "test\\e2e\\win_helper.py",
+            ],
+        )
+
+    def test_run_pylint_file_length_invocations_and_guidance(self):
+        # Only generated files -> early return without resolving pylint.
+        ctx_gen = gates.RunContext(mode="check")
+        with mock.patch.object(runner, "_pinned_pylint_spec") as spec_mock:
+            runner._run_pylint_file_length(ctx_gen, ["api/foo_pb2.py", "api/foo_pb2_grpc.py"])
+        spec_mock.assert_not_called()
+        self.assertFalse(ctx_gen.failed)
+
+        # Missing pin fails closed.
+        ctx_nopin = gates.RunContext(mode="check")
+        with (
+            mock.patch.object(runner, "_pinned_pylint_spec", return_value=("", "")),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            runner._run_pylint_file_length(ctx_nopin, ["a.py"])
+        self.assertTrue(ctx_nopin.failed)
+
+        # Missing binary fails closed.
+        ctx_nobin = gates.RunContext(mode="check")
+        with (
+            mock.patch.object(
+                runner, "_pinned_pylint_spec", return_value=("pylint==4.2.1", "4.2.1")
+            ),
+            mock.patch.object(runner, "_resolve_python_tool_cmd", return_value=[]),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            runner._run_pylint_file_length(ctx_nobin, ["a.py"])
+        self.assertTrue(ctx_nobin.failed)
+
+        # Invokes pylint once for prod (600) and once for tests (1200) and prints SRP/DRY guidance.
+        ctx_fail = gates.RunContext(mode="check")
+        stdout = io.StringIO()
+        with (
+            mock.patch.object(
+                runner, "_pinned_pylint_spec", return_value=("pylint==4.2.1", "4.2.1")
+            ),
+            mock.patch.object(runner, "_resolve_python_tool_cmd", return_value=["/bin/pylint"]),
+            mock.patch.object(
+                gates,
+                "exec_cmd",
+                side_effect=[
+                    subprocess.CompletedProcess([], 16, "", ""),
+                    subprocess.CompletedProcess([], 0, "", ""),
+                ],
+            ) as exec_mock,
+            mock.patch("sys.stdout", stdout),
+        ):
+            runner._run_pylint_file_length(
+                ctx_fail,
+                ["tools/a.py", "tools/a_test.py", "test/e2e/b.py", "api/c_pb2.py"],
+            )
+        self.assertTrue(ctx_fail.failed)
+        self.assertEqual(exec_mock.call_count, 2)
+        prod_cmd = exec_mock.call_args_list[0].args[0]
+        test_cmd = exec_mock.call_args_list[1].args[0]
+        self.assertEqual(
+            prod_cmd,
+            [
+                "/bin/pylint",
+                "--disable=all",
+                "--enable=too-many-lines",
+                "--score=n",
+                "--persistent=n",
+                "--max-module-lines=600",
+                "tools/a.py",
+            ],
+        )
+        self.assertEqual(
+            test_cmd,
+            [
+                "/bin/pylint",
+                "--disable=all",
+                "--enable=too-many-lines",
+                "--score=n",
+                "--persistent=n",
+                "--max-module-lines=1200",
+                "tools/a_test.py",
+                "test/e2e/b.py",
+            ],
+        )
+        output = stdout.getvalue()
+        self.assertIn("SRP", output)
+        self.assertIn("DRY", output)
+        self.assertIn("do not split it just to reduce the line count", output)
+        self.assertIn(".agents/rules/core_engineering.md", output)
 
     def test_resolve_mypy_cmd_and_check_mypy(self):
         with tempfile.TemporaryDirectory() as tmpdir:

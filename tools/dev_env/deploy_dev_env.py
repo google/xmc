@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# pylint: disable=too-many-lines  # mixes config validation, toolchain/GCP preflight checks, Cloud DNS transactions, gcluster deployment and rollout steps; TODO: review SRP/DRY and split by responsibility
+
 """XMC v2 Dev Environment Deployment Script."""
 
 import argparse

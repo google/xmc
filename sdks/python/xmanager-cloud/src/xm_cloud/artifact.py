@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# pylint: disable=too-many-lines  # mixes Artifact model wrapper, legacy metadata/payload translation, field validation and gRPC CRUD APIs; TODO: review SRP/DRY and split by responsibility
+
 """Artifact CRUD helpers and protobuf wrapper for XManager on Cloud."""
 
 from __future__ import annotations

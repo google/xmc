@@ -23,8 +23,9 @@ import re
 import shutil
 import sys
 import tempfile
+import tomllib
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
@@ -52,6 +53,18 @@ _BAZEL_PATHSPECS = (
     "MODULE.bazel",
 )
 _GOOGLE_BUILDIFIER_WARNINGS = "-LANG_proto_library-single-deps,-inline-deps"
+
+_PYTHON_PATHSPECS = ("*.py", ":(glob)**/*.py")
+_PYTHON_PROD_MAX_LINES = 600
+_PYTHON_TEST_MAX_LINES = 1200
+_PYLINT_SPEC_RE = re.compile(r"^pylint==(\S+)$")
+_PYLINT_LENGTH_FAILURE_MSG = (
+    "Python file length check failed (limit: 600 lines production, 1200 lines tests). "
+    "This limit is a signal to review the design, not an instruction to split: "
+    "check the file for mixed responsibilities (SRP) and duplicated logic (DRY), "
+    "and do not split it just to reduce the line count. "
+    "See .agents/rules/core_engineering.md for design guidance."
+)
 
 
 def check_bazel(ctx: gates.RunContext) -> None:
@@ -242,54 +255,142 @@ def check_license(ctx: gates.RunContext) -> None:
         )
 
 
-def check_python(ctx: gates.RunContext) -> None:
-    """Runs Ruff lint and formatting locally or inside Docker."""
-    files = (
-        ["."] if ctx.mode == "check" else gates.collect_target_files("fix", staged_regex=r"\.py$")
-    )
-    if not files:
-        return
-    resolved = gates.resolve_local_or_docker(
-        ctx,
-        "ruff",
-        docker_image="ghcr.io/astral-sh/ruff:latest",
-        mount="/io",
-        missing_label="Python linting skipped.",
-        extra_dirs=(Path.home() / ".local/bin",),
-    )
-    if not resolved:
-        return
-    base, is_docker = resolved
-    print(f"--> Running Ruff ({'Docker' if is_docker else 'Linter & Formatter'})...")
-    extra = ["--no-cache"] if is_docker else []
-    for sub, chk, fx, msg in (
-        (["check", *extra], [], ["--fix"], "Ruff lint check failed."),
-        (["format", *extra], ["--check"], [], "Ruff format check failed."),
-    ):
-        gates.run_mode_command(
-            ctx, [*base, *sub], check_args=chk, fix_args=fx, failure_msg=msg, files=files
+def _pinned_pylint_spec() -> tuple[str, str]:
+    try:
+        data = tomllib.loads((gates.REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        lint_group = data.get("dependency-groups", {}).get("lint", ())
+    except (OSError, tomllib.TOMLDecodeError, AttributeError):
+        return ("", "")
+    for entry in lint_group if isinstance(lint_group, list) else ():
+        if isinstance(entry, str) and (match := _PYLINT_SPEC_RE.match(entry.strip())):
+            return (match.group(0), match.group(1))
+    return ("", "")
+
+
+def _tool_matches_version(cmd: Sequence[str], tool: str, expected_version: str | None) -> bool:
+    if expected_version is None:
+        return True
+    res = gates.exec_cmd([*cmd, "--version"], capture=True)
+    return res.returncode == 0 and bool(
+        re.search(
+            rf"^{re.escape(tool)}\s+{re.escape(expected_version)}\b", res.stdout, re.MULTILINE
         )
+    )
+
+
+def _resolve_python_tool_cmd(
+    tool: str, install_spec: str, expected_version: str | None = None
+) -> list[str]:
+    for venv_name in ("tools/common/venv", "tools/venv"):
+        for exe in (f"bin/{tool}", f"Scripts/{tool}.exe"):
+            candidate = gates.REPO_ROOT / venv_name / exe
+            if candidate.is_file() and _tool_matches_version(
+                [str(candidate)], tool, expected_version
+            ):
+                return [str(candidate)]
+    found = gates.resolve_binary(tool, (Path.home() / ".local/bin",))
+    if found and _tool_matches_version([found], tool, expected_version):
+        return [found]
+    mod = [sys.executable, "-m", tool]
+    mod_ok = (
+        _tool_matches_version(mod, tool, expected_version)
+        if expected_version is not None
+        else gates.exec_cmd([*mod, "--version"], quiet_out=True, quiet_err=True).returncode == 0
+    )
+    if mod_ok:
+        return mod
+    print(f"--> {install_spec} not found; installing into ./tools/common/venv...")
+    venv = gates.REPO_ROOT / "tools/common/venv"
+    py = venv / ("Scripts/python.exe" if (venv / "Scripts/python.exe").is_file() else "bin/python")
+    if not py.is_file():
+        venv_args = ["--clear", str(venv)] if venv.exists() else [str(venv)]
+        gates.exec_cmd([sys.executable, "-m", "venv", *venv_args], quiet_out=True, quiet_err=True)
+        py = venv / (
+            "Scripts/python.exe" if (venv / "Scripts/python.exe").is_file() else "bin/python"
+        )
+    install_cmd = [str(py), "-m", "pip", "install", "--quiet", install_spec]
+    if py.is_file() and gates.exec_cmd(install_cmd, quiet_out=True, quiet_err=True).returncode == 0:
+        return [str(py), "-m", tool]
+    return []
+
+
+def _partition_python_files(files: Sequence[str]) -> tuple[list[str], list[str]]:
+    prod_files: list[str] = []
+    test_files: list[str] = []
+    for path in files:
+        parts = PurePosixPath(path.replace("\\", "/")).parts
+        if not parts or re.search(r"_pb2[^/]*\.py$", parts[-1]):
+            continue
+        is_test = parts[-1].endswith("_test.py") or "test" in parts[:-1] or "tests" in parts[:-1]
+        (test_files if is_test else prod_files).append(path)
+    return prod_files, test_files
+
+
+def _run_pylint_file_length(ctx: gates.RunContext, files: Sequence[str]) -> None:
+    prod_files, test_files = _partition_python_files(files)
+    if not prod_files and not test_files:
+        return
+    spec, version = _pinned_pylint_spec()
+    if not spec:
+        ctx.fail(
+            "ERROR: pylint==<version> pin not found in pyproject.toml [dependency-groups].lint."
+        )
+        return
+    if not (cmd := _resolve_python_tool_cmd("pylint", spec, expected_version=version)):
+        ctx.fail(f"ERROR: {spec} not found; run 'pip install {spec}'.")
+        return
+    print(f"--> Running Pylint File Length Check ({spec})...")
+    base = [*cmd, "--disable=all", "--enable=too-many-lines", "--score=n", "--persistent=n"]
+    failed = False
+    for group, max_lines in (
+        (prod_files, _PYTHON_PROD_MAX_LINES),
+        (test_files, _PYTHON_TEST_MAX_LINES),
+    ):
+        for batch in gates.chunked(group, 200):
+            if gates.exec_cmd([*base, f"--max-module-lines={max_lines}", *batch]).returncode != 0:
+                failed = True
+    if failed:
+        ctx.fail(_PYLINT_LENGTH_FAILURE_MSG)
+
+
+def _resolve_ruff_cmd() -> list[str]:
+    return _resolve_python_tool_cmd("ruff", "ruff==0.16.4")
+
+
+def check_python(ctx: gates.RunContext) -> None:
+    """Runs Ruff lint/formatting and pinned Pylint file-length checks on Python files."""
+    if ctx.mode == "check" or gates.staged_paths_match("AM", r"^pyproject\.toml$"):
+        ruff_files = ["."]
+        pylint_files = gates.git_ls_files(_PYTHON_PATHSPECS, include_untracked=True)
+    else:
+        ruff_files = pylint_files = gates.collect_target_files("fix", staged_regex=r"\.py$")
+    if not ruff_files and not pylint_files:
+        return
+    if ruff_files:
+        if cmd := _resolve_ruff_cmd():
+            print("--> Running Ruff (Linter & Formatter)...")
+            for sub, chk, fx, msg in (
+                (["check"], [], ["--fix"], "Ruff lint check failed."),
+                (["format"], ["--check"], [], "Ruff format check failed."),
+            ):
+                gates.run_mode_command(
+                    ctx,
+                    [*cmd, *sub],
+                    check_args=chk,
+                    fix_args=fx,
+                    failure_msg=msg,
+                    files=ruff_files,
+                )
+        else:
+            ctx.warn_missing(
+                "ruff not found and automatic install failed. Ruff linting skipped.",
+                "Install: pip install ruff==0.16.4",
+            )
+    _run_pylint_file_length(ctx, pylint_files)
 
 
 def _resolve_mypy_cmd() -> list[str]:
-    for venv_name in ("tools/common/venv", "tools/venv"):
-        for exe in ("bin/mypy", "Scripts/mypy.exe"):
-            if (candidate := gates.REPO_ROOT / venv_name / exe).is_file():
-                return [str(candidate)]
-    if found := gates.resolve_binary("mypy", (Path.home() / ".local/bin",)):
-        return [found]
-    mod = [sys.executable, "-m", "mypy"]
-    if gates.exec_cmd([*mod, "--version"], quiet_out=True, quiet_err=True).returncode == 0:
-        return mod
-    print("--> mypy not found; attempting automatic installation into ./tools/common/venv...")
-    venv = gates.REPO_ROOT / "tools/common/venv"
-    if not venv.exists():
-        gates.exec_cmd([sys.executable, "-m", "venv", str(venv)], quiet_out=True, quiet_err=True)
-    py = venv / ("Scripts/python.exe" if (venv / "Scripts/python.exe").is_file() else "bin/python")
-    install_cmd = [str(py), "-m", "pip", "install", "--quiet", "mypy"]
-    if py.is_file() and gates.exec_cmd(install_cmd, quiet_out=True, quiet_err=True).returncode == 0:
-        return [str(py), "-m", "mypy"]
-    return []
+    return _resolve_python_tool_cmd("mypy", "mypy")
 
 
 def check_mypy(ctx: gates.RunContext) -> None:

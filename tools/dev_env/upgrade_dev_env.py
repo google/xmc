@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# pylint: disable=too-many-lines  # mixes upgrade config parsing, Spanner migration checks/execution, image schema label verification and deployment restarts; TODO: review SRP/DRY and split by responsibility
+
 """XMC Environment Upgrade Tool (upgrade_dev_env.py).
 
 Upgrades an existing deployed XManager on Cloud (XMC) GKE environment to match
