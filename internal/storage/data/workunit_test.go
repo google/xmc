@@ -16,6 +16,7 @@ package data
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/protobuf/testing/protocmp"
@@ -191,5 +192,24 @@ func TestMergeWorkUnits(t *testing.T) {
 				t.Errorf("MergeWorkUnits() returned unexpected diff (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+func TestStaleWorkUnitCursor(t *testing.T) {
+	want := StaleWorkUnitCursor{
+		QueueName: "gpu-q", PositionInQueue: 9223372036854775807,
+		CreateTime: time.Date(2026, 3, 4, 5, 6, 7, 123456000, time.UTC), WorkUnitID: 2, XID: 10,
+	}
+	got, err := DecodeStaleWorkUnitCursor(EncodeStaleWorkUnitCursor(want))
+	if err != nil {
+		t.Fatalf("DecodeStaleWorkUnitCursor() error = %v", err)
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("cursor round-trip mismatch (-want +got):\n%s", diff)
+	}
+	for _, bad := range []string{"not-base64!!!", "e30", EncodeStaleWorkUnitCursor(StaleWorkUnitCursor{XID: 1})} {
+		if _, err := DecodeStaleWorkUnitCursor(bad); err == nil {
+			t.Errorf("DecodeStaleWorkUnitCursor(%q) succeeded, want error", bad)
+		}
 	}
 }

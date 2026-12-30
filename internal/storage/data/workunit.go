@@ -14,7 +14,10 @@
 package data
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 	fieldmaskpb "google.golang.org/protobuf/types/known/fieldmaskpb"
@@ -77,4 +80,34 @@ func WorkUnitsExperimentID(wus []*pb.WorkUnit) (int64, error) {
 		xid = wuXID
 	}
 	return xid, nil
+}
+
+// StaleWorkUnitCursor is the keyset cursor for WorkUnitsByQueueAndPosition pagination.
+type StaleWorkUnitCursor struct {
+	QueueName       string    `json:"q"`
+	PositionInQueue int64     `json:"p"`
+	CreateTime      time.Time `json:"c"`
+	WorkUnitID      int64     `json:"w"`
+	XID             int64     `json:"x"`
+}
+
+// EncodeStaleWorkUnitCursor encodes c as an opaque URL-safe base64 page token.
+func EncodeStaleWorkUnitCursor(c StaleWorkUnitCursor) string {
+	c.CreateTime = c.CreateTime.UTC()
+	b, _ := json.Marshal(c)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// DecodeStaleWorkUnitCursor decodes an opaque stale work unit page token.
+func DecodeStaleWorkUnitCursor(token string) (StaleWorkUnitCursor, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		return StaleWorkUnitCursor{}, fmt.Errorf("decode stale work unit cursor: %w", err)
+	}
+	var c StaleWorkUnitCursor
+	if err := json.Unmarshal(raw, &c); err != nil || c.CreateTime.IsZero() || c.XID <= 0 || c.WorkUnitID <= 0 {
+		return StaleWorkUnitCursor{}, fmt.Errorf("invalid stale work unit cursor")
+	}
+	c.CreateTime = c.CreateTime.UTC()
+	return c, nil
 }

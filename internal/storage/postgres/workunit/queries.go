@@ -23,7 +23,9 @@ import (
 	"xmanager_cloud/internal/grpcerr"
 	"xmanager_cloud/internal/logging"
 	ls "xmanager_cloud/internal/query_generator/liststatement"
+	"xmanager_cloud/internal/safesql"
 	"xmanager_cloud/internal/storage"
+	storagedata "xmanager_cloud/internal/storage/data"
 	"xmanager_cloud/internal/storage/offsetpagetoken"
 	postgresdata "xmanager_cloud/internal/storage/postgres/data"
 	"xmanager_cloud/internal/storage/postgres/pgdb"
@@ -161,4 +163,67 @@ func toActiveWorkUnits(rows []activeWorkUnitRow) ([]storage.ActiveWorkUnit, erro
 		})
 	}
 	return res, nil
+}
+
+const (
+	staleInitBaseSQL  = "SELECT Xid, WorkUnitId, ExecutionId, ExecutionCreateTime, QueueName, PositionInQueue, CreateTime FROM WorkUnits WHERE IsPendingOrRunningJob IS NOT NULL AND SortPhase = 1 AND ExecutionState = $1 AND ExecutionCreateTime < $2"
+	staleInitOrderSQL = " ORDER BY QueueName ASC, SortPhase DESC, PositionInQueue ASC, CreateTime ASC, WorkUnitId ASC, Xid ASC LIMIT $3"
+)
+
+var (
+	staleInitFirstPageSQL = safesql.New(staleInitBaseSQL + staleInitOrderSQL)
+	staleInitNextPageSQL  = safesql.New(staleInitBaseSQL + " AND QueueName >= $4 AND (QueueName > $4 OR (PositionInQueue, CreateTime, WorkUnitId, Xid) > ($5, $6, $7, $8))" + staleInitOrderSQL)
+)
+
+type staleInitializingRow struct {
+	Xid                 int64     `db:"xid"`
+	WorkUnitID          int64     `db:"workunitid"`
+	ExecutionID         int64     `db:"executionid"`
+	ExecutionCreateTime time.Time `db:"executioncreatetime"`
+	QueueName           string    `db:"queuename"`
+	PositionInQueue     int64     `db:"positioninqueue"`
+	CreateTime          time.Time `db:"createtime"`
+}
+
+// ListStaleInitializingWorkUnits returns up to pageSize INITIALIZING work units whose current
+// execution was created strictly before cutoff, scanning active rows via WorkUnitsByQueueAndPosition.
+func (r *Repository) ListStaleInitializingWorkUnits(ctx context.Context, cutoff time.Time, pageSize int, pageToken string) ([]storage.StaleInitializingWorkUnit, string, error) {
+	if r == nil || r.db == nil {
+		return nil, "", pgdb.WrapStatusError("postgres database handle must not be nil", grpcerr.ErrFailedPrecondition, nil)
+	}
+	if cutoff.IsZero() || pageSize <= 0 {
+		return nil, "", fmt.Errorf("cutoff must be non-zero and pageSize positive: %w", grpcerr.ErrInvalidArgument)
+	}
+	rows, err := queryStaleInitializingRows(ctx, r.db, cutoff.UTC(), pageSize, pageToken)
+	if err != nil {
+		return nil, "", err
+	}
+	var nextToken string
+	if len(rows) > pageSize {
+		rows = rows[:pageSize]
+		last := rows[pageSize-1]
+		nextToken = storagedata.EncodeStaleWorkUnitCursor(storagedata.StaleWorkUnitCursor{
+			QueueName: last.QueueName, PositionInQueue: last.PositionInQueue,
+			CreateTime: last.CreateTime, WorkUnitID: last.WorkUnitID, XID: last.Xid,
+		})
+	}
+	out := make([]storage.StaleInitializingWorkUnit, len(rows))
+	for i, row := range rows {
+		out[i] = storage.StaleInitializingWorkUnit{
+			XID: row.Xid, WID: row.WorkUnitID, ExecutionID: row.ExecutionID, ExecutionCreateTime: row.ExecutionCreateTime.UTC(),
+		}
+	}
+	return out, nextToken, nil
+}
+
+func queryStaleInitializingRows(ctx context.Context, db pgdb.DBTX, cutoff time.Time, pageSize int, pageToken string) ([]staleInitializingRow, error) {
+	initState, limit := int64(essmsgpb.WorkUnitStatus_INITIALIZING), pageSize+1
+	if pageToken == "" {
+		return pgdb.QueryRows[staleInitializingRow](ctx, db, staleInitFirstPageSQL.String(), entityName, initState, cutoff, limit)
+	}
+	c, err := storagedata.DecodeStaleWorkUnitCursor(pageToken)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", storage.ErrInvalidPageToken, err)
+	}
+	return pgdb.QueryRows[staleInitializingRow](ctx, db, staleInitNextPageSQL.String(), entityName, initState, cutoff, limit, c.QueueName, c.PositionInQueue, c.CreateTime, c.WorkUnitID, c.XID)
 }

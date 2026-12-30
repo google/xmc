@@ -19,6 +19,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -462,5 +463,103 @@ func TestActiveQueueFilteringAcrossPages(t *testing.T) {
 				t.Errorf("filtered = %v, want %v", names, tt.want)
 			}
 		})
+	}
+}
+
+func TestRepository_ListStaleInitializingWorkUnits(t *testing.T) {
+	ctx := t.Context()
+	cutoff := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+
+	if _, _, err := ((*Repository)(nil)).ListStaleInitializingWorkUnits(ctx, cutoff, 10, ""); status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("nil repo code = %v, want FailedPrecondition", status.Code(err))
+	}
+	_, essPool := postgrestest.Setup(ctx, t)
+	repo := NewRepository(essPool)
+	if _, _, err := repo.ListStaleInitializingWorkUnits(ctx, time.Time{}, 10, ""); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("zero cutoff code = %v, want InvalidArgument", status.Code(err))
+	}
+	if _, _, err := repo.ListStaleInitializingWorkUnits(ctx, cutoff, 0, ""); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("non-positive pageSize code = %v, want InvalidArgument", status.Code(err))
+	}
+	if _, _, err := repo.ListStaleInitializingWorkUnits(ctx, cutoff, 10, "bad-token"); !errors.Is(err, storage.ErrInvalidPageToken) {
+		t.Errorf("bad token error = %v, want ErrInvalidPageToken", err)
+	}
+
+	for _, xid := range []int64{701, 702} {
+		postgrestest.SeedExperiment(ctx, t, essPool, xid)
+	}
+	seed := []struct {
+		xid, wid int64
+		queue    string
+		state    essmsgpb.WorkUnitStatus_WorkUnitState
+		ts       time.Time
+	}{
+		{701, 1, "q-a", essmsgpb.WorkUnitStatus_INITIALIZING, cutoff.Add(-15 * time.Minute)},
+		{702, 1, "q-a", essmsgpb.WorkUnitStatus_INITIALIZING, cutoff.Add(-15 * time.Minute)},
+		{701, 2, "q-b", essmsgpb.WorkUnitStatus_INITIALIZING, cutoff.Add(-time.Second)},
+		{701, 3, "q-b", essmsgpb.WorkUnitStatus_INITIALIZING, cutoff},
+		{701, 4, "q-b", essmsgpb.WorkUnitStatus_INITIALIZING, cutoff.Add(time.Minute)},
+		{701, 5, "q-a", essmsgpb.WorkUnitStatus_RUNNING, cutoff.Add(-20 * time.Minute)},
+		{701, 6, "q-a", essmsgpb.WorkUnitStatus_COMPLETED, cutoff.Add(-20 * time.Minute)},
+	}
+	for _, s := range seed {
+		wu := blankWorkUnitProto(s.xid, s.wid, s.ts)
+		wu.Executable.SchedulingConstraints.QueueName = s.queue
+		wu.CurrentWorkUnitExecution.Status.State = s.state
+		mustInsertWorkUnit(t, essPool, repo, wu)
+	}
+
+	var got []storage.StaleInitializingWorkUnit
+	var token string
+	pages := 0
+	for {
+		page, next, err := repo.ListStaleInitializingWorkUnits(ctx, cutoff, 2, token)
+		if err != nil {
+			t.Fatalf("ListStaleInitializingWorkUnits(page %d) error = %v", pages, err)
+		}
+		got = append(got, page...)
+		pages++
+		if next == "" {
+			break
+		}
+		token = next
+	}
+	want := []storage.StaleInitializingWorkUnit{
+		{XID: 701, WID: 1, ExecutionID: 1, ExecutionCreateTime: cutoff.Add(-15 * time.Minute)},
+		{XID: 702, WID: 1, ExecutionID: 1, ExecutionCreateTime: cutoff.Add(-15 * time.Minute)},
+		{XID: 701, WID: 2, ExecutionID: 1, ExecutionCreateTime: cutoff.Add(-time.Second)},
+	}
+	if pages != 2 {
+		t.Errorf("pages = %d, want 2", pages)
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("ListStaleInitializingWorkUnits() mismatch (-want +got):\n%s", diff)
+	}
+
+	for wid := int64(100); wid < 400; wid++ {
+		wu := blankWorkUnitProto(701, wid, cutoff.Add(-time.Hour))
+		wu.CurrentWorkUnitExecution.Status.State = essmsgpb.WorkUnitStatus_COMPLETED
+		mustInsertWorkUnit(t, essPool, repo, wu)
+	}
+	if _, err := essPool.Exec(ctx, "ANALYZE WorkUnits"); err != nil {
+		t.Fatalf("ANALYZE WorkUnits failed: %v", err)
+	}
+	rows, err := essPool.Query(ctx, "EXPLAIN "+staleInitFirstPageSQL.String(), int64(essmsgpb.WorkUnitStatus_INITIALIZING), cutoff, 101)
+	if err != nil {
+		t.Fatalf("EXPLAIN failed: %v", err)
+	}
+	defer rows.Close()
+	var planLines []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatalf("scan EXPLAIN line: %v", err)
+		}
+		planLines = append(planLines, line)
+	}
+	plan := strings.Join(planLines, "\n")
+	t.Logf("PostgreSQL EXPLAIN plan:\n%s", plan)
+	if !strings.Contains(strings.ToLower(plan), "workunitsbyqueueandposition") {
+		t.Errorf("EXPLAIN plan did not use WorkUnitsByQueueAndPosition:\n%s", plan)
 	}
 }

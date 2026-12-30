@@ -15,7 +15,10 @@ package operation_test
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
+	"xmanager_cloud/internal/grpcerr"
 	"xmanager_cloud/internal/storage/spanner"
 
 	lropb "cloud.google.com/go/longrunning/autogen/longrunningpb"
@@ -150,5 +153,37 @@ func TestUpdateWorkUnitOperation_Error(t *testing.T) {
 	}
 	if diff := cmp.Diff(errorStatus, updatedOp.GetError(), protocmp.Transform()); diff != "" {
 		t.Errorf("UpdateWorkUnitOperation returned operation with unexpected error: diff (-want +got):\n%s", diff)
+	}
+}
+
+func TestTxRepository_TouchWorkUnitOperation_RejectsDoneAndInvalid(t *testing.T) {
+	ctx := context.Background()
+	_, essClient := emulator.Setup(ctx, t)
+	s, err := spanner.NewStorage(essClient)
+	if err != nil {
+		t.Fatalf("spanner.NewStorage failed: %v", err)
+	}
+	spanner.CreateBlankExperiment(ctx, t, s, 124)
+	spanner.CreateBlankWorkUnit(ctx, t, s, 124, 1)
+	op, err := s.AddWorkUnitOperation(ctx, 124, 1, &pb.OperationMetadata{ActionType: pb.OperationMetadata_CREATE})
+	if err != nil {
+		t.Fatalf("AddWorkUnitOperation failed: %v", err)
+	}
+	_, _, oid, _ := validator.ValidateOperationName(op.GetName())
+	if _, err := s.UpdateWorkUnitOperation(ctx, &storage.OperationUpdate{
+		XID: 124, WID: 1, OID: oid,
+		Operation: &lropb.Operation{Done: true}, UpdateMask: &fmpb.FieldMask{Paths: []string{"done"}},
+	}); err != nil {
+		t.Fatalf("UpdateWorkUnitOperation(done) failed: %v", err)
+	}
+	now := time.Now().UTC()
+	err = s.RunInTransaction(ctx, func(ctx context.Context, tx *storage.Transaction) error {
+		if err := tx.Operations.TouchWorkUnitOperation(ctx, 124, 1, "", now); !errors.Is(err, grpcerr.ErrInvalidArgument) {
+			t.Errorf("empty oid error = %v, want ErrInvalidArgument", err)
+		}
+		return tx.Operations.TouchWorkUnitOperation(ctx, 124, 1, oid, now)
+	})
+	if !errors.Is(err, grpcerr.ErrNotFound) {
+		t.Errorf("TouchWorkUnitOperation(done op) error = %v, want ErrNotFound", err)
 	}
 }
