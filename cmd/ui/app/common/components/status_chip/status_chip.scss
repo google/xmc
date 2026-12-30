@@ -17,4 +17,13 @@ mat-chip {
   @include chip.readonly-chip-base;
 }
 
-@include chip.color-variants('green', 'red', 'blue', 'yellow', 'orange', 'black');
+@include chip.color-variants(
+  'green',
+  'light-green',
+  'grey',
+  'red',
+  'blue',
+  'yellow',
+  'orange',
+  'black'
+);

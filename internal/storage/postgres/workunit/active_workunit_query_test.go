@@ -33,8 +33,8 @@ func TestActiveWorkUnitOrder(t *testing.T) {
 		{"author desc", storage.ActiveWorkUnitQuery{SortField: storage.ActiveWorkUnitSortAuthor, Descending: true}, `COALESCE(e.Creator, '') COLLATE "C" DESC`},
 		{"priority asc", storage.ActiveWorkUnitQuery{SortField: storage.ActiveWorkUnitSortPriority}, "wu.Priority ASC"},
 		{"priority desc", storage.ActiveWorkUnitQuery{SortField: storage.ActiveWorkUnitSortPriority, Descending: true}, "wu.Priority DESC"},
-		{"status asc", storage.ActiveWorkUnitQuery{SortField: storage.ActiveWorkUnitSortStatus}, `CASE wu.ExecutionState WHEN 4 THEN 0 WHEN 3 THEN 1 WHEN 1 THEN 2 ELSE 3 END ASC`},
-		{"status desc", storage.ActiveWorkUnitQuery{SortField: storage.ActiveWorkUnitSortStatus, Descending: true}, `CASE wu.ExecutionState WHEN 4 THEN 0 WHEN 3 THEN 1 WHEN 1 THEN 2 ELSE 3 END DESC`},
+		{"status asc", storage.ActiveWorkUnitQuery{SortField: storage.ActiveWorkUnitSortStatus}, `CASE wu.ExecutionState WHEN 4 THEN 0 WHEN 9 THEN 1 WHEN 3 THEN 2 WHEN 1 THEN 3 WHEN 2 THEN 4 ELSE 5 END ASC`},
+		{"status desc", storage.ActiveWorkUnitQuery{SortField: storage.ActiveWorkUnitSortStatus, Descending: true}, `CASE wu.ExecutionState WHEN 4 THEN 0 WHEN 9 THEN 1 WHEN 3 THEN 2 WHEN 1 THEN 3 WHEN 2 THEN 4 ELSE 5 END DESC`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -32,8 +32,8 @@ var (
 	activeWorkUnitSortCols = map[storage.ActiveWorkUnitSortField]safesql.TrustedSQLString{
 		storage.ActiveWorkUnitSortAuthor:   safesql.New(`COALESCE(e.Creator, '') COLLATE "C"`),
 		storage.ActiveWorkUnitSortPriority: safesql.New("wu.Priority"),
-		// WorkUnitState enum values: RUNNING=4, STARTING=3, INITIALIZING=1, SCHEDULING=2.
-		storage.ActiveWorkUnitSortStatus: safesql.New("CASE wu.ExecutionState WHEN 4 THEN 0 WHEN 3 THEN 1 WHEN 1 THEN 2 ELSE 3 END"),
+		// WorkUnitState enum values: RUNNING=4, DESCHEDULING=9, STARTING=3, INITIALIZING=1, SCHEDULING=2.
+		storage.ActiveWorkUnitSortStatus: safesql.New("CASE wu.ExecutionState WHEN 4 THEN 0 WHEN 9 THEN 1 WHEN 3 THEN 2 WHEN 1 THEN 3 WHEN 2 THEN 4 ELSE 5 END"),
 	}
 )
 

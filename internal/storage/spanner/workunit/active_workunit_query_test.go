@@ -33,8 +33,8 @@ func TestActiveWorkUnitOrder(t *testing.T) {
 		{"author desc", storage.ActiveWorkUnitQuery{SortField: storage.ActiveWorkUnitSortAuthor, Descending: true}, `COALESCE(e.Creator, '') DESC`},
 		{"priority asc", storage.ActiveWorkUnitQuery{SortField: storage.ActiveWorkUnitSortPriority}, "wu.Priority ASC"},
 		{"priority desc", storage.ActiveWorkUnitQuery{SortField: storage.ActiveWorkUnitSortPriority, Descending: true}, "wu.Priority DESC"},
-		{"status asc", storage.ActiveWorkUnitQuery{SortField: storage.ActiveWorkUnitSortStatus}, `CASE wu.ExecutionState WHEN 'RUNNING' THEN 0 WHEN 'STARTING' THEN 1 WHEN 'INITIALIZING' THEN 2 ELSE 3 END ASC`},
-		{"status desc", storage.ActiveWorkUnitQuery{SortField: storage.ActiveWorkUnitSortStatus, Descending: true}, `CASE wu.ExecutionState WHEN 'RUNNING' THEN 0 WHEN 'STARTING' THEN 1 WHEN 'INITIALIZING' THEN 2 ELSE 3 END DESC`},
+		{"status asc", storage.ActiveWorkUnitQuery{SortField: storage.ActiveWorkUnitSortStatus}, `CASE wu.ExecutionState WHEN 'RUNNING' THEN 0 WHEN 'DESCHEDULING' THEN 1 WHEN 'STARTING' THEN 2 WHEN 'INITIALIZING' THEN 3 WHEN 'SCHEDULING' THEN 4 ELSE 5 END ASC`},
+		{"status desc", storage.ActiveWorkUnitQuery{SortField: storage.ActiveWorkUnitSortStatus, Descending: true}, `CASE wu.ExecutionState WHEN 'RUNNING' THEN 0 WHEN 'DESCHEDULING' THEN 1 WHEN 'STARTING' THEN 2 WHEN 'INITIALIZING' THEN 3 WHEN 'SCHEDULING' THEN 4 ELSE 5 END DESC`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

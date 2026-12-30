@@ -15,9 +15,22 @@
 package main
 
 import (
+	"strings"
+
 	"k8s.io/apimachinery/pkg/api/resource"
 	kueuev1beta1 "sigs.k8s.io/kueue/apis/kueue/v1beta1"
 	"xmanager_cloud/internal/common/resourceaccumulator"
+)
+
+const (
+	// acceleratorTypeAnnotation names the accelerator model of a ResourceFlavor that cannot carry it
+	// in spec.nodeLabels. GKE 1.37+ rejects Pods that combine cloud.google.com/compute-class with
+	// cloud.google.com/gke-accelerator, and Kueue adds a flavor's nodeLabels to the Pods it admits,
+	// so a ComputeClass-backed flavor has to leave the accelerator label out. An annotation is
+	// metadata only: Kueue never copies it to Pods.
+	acceleratorTypeAnnotation = "xmc.google.com/accelerator-type"
+	// computeClassLabelKey is the node label that selects a GKE ComputeClass.
+	computeClassLabelKey = "cloud.google.com/compute-class"
 )
 
 var acceleratorLabelKeys = []string{
@@ -28,24 +41,65 @@ var acceleratorLabelKeys = []string{
 	"gpu.nvidia.com/class",
 }
 
+// computeClassAccelerators maps the suffix of a ComputeClass name to the canonical GKE GPU
+// accelerator name of the nodes that class provisions. The first matching suffix wins, so a suffix
+// that ends with another entry's suffix (for example "-super-h100" and "-h100") must be listed
+// before that entry.
+var computeClassAccelerators = []struct{ suffix, accelerator string }{
+	{"-l4", "nvidia-l4"},
+	{"-h100-mega", "nvidia-h100-mega-80gb"},
+	{"-h100", "nvidia-h100-80gb"},
+	{"-h200", "nvidia-h200-141gb"},
+	{"-b200", "nvidia-b200"},
+	{"-a100-80gb", "nvidia-a100-80gb"},
+	{"-a100", "nvidia-tesla-a100"},
+	{"-rtx-pro-6000", "nvidia-rtx-pro-6000"},
+}
+
 // resolveResourceType resolves generic resource names like "nvidia.com/gpu" to compound accelerator names
-// (e.g. "nvidia.com/gpu: nvidia-tesla-h100") using the ResourceFlavor's nodeLabels if present.
+// (e.g. "nvidia.com/gpu: nvidia-tesla-h100") using the accelerator the ResourceFlavor declares, or
+// the flavor name when it names a specific accelerator.
 // Non-accelerator resources (like "cpu" or "memory") remain unchanged.
 func resolveResourceType(resourceName, flavorName string, rfMap map[string]*kueuev1beta1.ResourceFlavor) string {
 	if !resourceaccumulator.IsAcceleratorResource(resourceName) {
 		return resourceName
 	}
-	if rf := rfMap[flavorName]; rf != nil {
-		for _, labelKey := range acceleratorLabelKeys {
-			if acc := rf.Spec.NodeLabels[labelKey]; acc != "" {
-				return resourceaccumulator.FormatCompoundAccelerator(resourceName, acc)
-			}
-		}
+	if acc := flavorAccelerator(rfMap[flavorName]); acc != "" {
+		return resourceaccumulator.FormatCompoundAccelerator(resourceName, acc)
 	}
 	if resourceaccumulator.IsSpecificAcceleratorName(flavorName) {
 		return resourceaccumulator.FormatCompoundAccelerator(resourceName, flavorName)
 	}
 	return resourceName
+}
+
+// flavorAccelerator returns the accelerator model a ResourceFlavor declares, or "" when it declares
+// none. An accelerator node label wins because it is what Pods are scheduled by; the
+// acceleratorTypeAnnotation and then the ComputeClass name cover flavors that cannot carry one.
+func flavorAccelerator(rf *kueuev1beta1.ResourceFlavor) string {
+	if rf == nil {
+		return ""
+	}
+	for _, labelKey := range acceleratorLabelKeys {
+		if acc := rf.Spec.NodeLabels[labelKey]; acc != "" {
+			return acc
+		}
+	}
+	if acc := strings.TrimSpace(rf.Annotations[acceleratorTypeAnnotation]); acc != "" {
+		return acc
+	}
+	return computeClassAccelerator(rf.Spec.NodeLabels[computeClassLabelKey])
+}
+
+// computeClassAccelerator infers the GKE GPU accelerator name from a ComputeClass name, or returns
+// "" when the name has none of the known suffixes.
+func computeClassAccelerator(computeClass string) string {
+	for _, known := range computeClassAccelerators {
+		if strings.HasSuffix(computeClass, known.suffix) {
+			return known.accelerator
+		}
+	}
+	return ""
 }
 
 // extractTotalResourceUsageByResourceType calculates total used capacity per resource type across all flavors in ClusterQueueStatus.

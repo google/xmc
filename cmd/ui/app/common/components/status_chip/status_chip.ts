@@ -38,7 +38,6 @@ export enum StatusOption {
 const STATUS_COLOR_MAP: Readonly<Record<StatusOption, string>> = {
   [StatusOption.SUCCESS]: 'green',
   [StatusOption.COMPLETED]: 'green',
-  // TODO: Add .light-green and .grey CSS rules in status_chip.scss so STARTING/DESCHEDULING/SCHEDULING chips render distinct colors.
   [StatusOption.STARTING]: 'light-green',
   [StatusOption.FAILED]: 'red',
   [StatusOption.RUNNING]: 'blue',
@@ -47,7 +46,7 @@ const STATUS_COLOR_MAP: Readonly<Record<StatusOption, string>> = {
   [StatusOption.INITIALIZING]: 'yellow',
   [StatusOption.UNKNOWN]: 'yellow',
   [StatusOption.RESTARTING]: 'yellow',
-  [StatusOption.DESCHEDULING]: 'grey',
+  [StatusOption.DESCHEDULING]: 'orange',
   [StatusOption.SCHEDULING]: 'grey',
   [StatusOption.SCHEDULING_PAUSED]: 'orange',
   [StatusOption.STOPPING]: 'black',

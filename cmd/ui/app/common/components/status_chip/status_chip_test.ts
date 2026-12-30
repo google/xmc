@@ -58,7 +58,7 @@ describe('StatusChip Component', () => {
     { status: StatusOption.INITIALIZING, expectedClass: 'yellow' },
     { status: StatusOption.UNKNOWN, expectedClass: 'yellow' },
     { status: StatusOption.RESTARTING, expectedClass: 'yellow' },
-    { status: StatusOption.DESCHEDULING, expectedClass: 'grey' },
+    { status: StatusOption.DESCHEDULING, expectedClass: 'orange' },
     { status: StatusOption.SCHEDULING, expectedClass: 'grey' },
     { status: StatusOption.SCHEDULING_PAUSED, expectedClass: 'orange' },
     { status: StatusOption.STOPPING, expectedClass: 'black' },

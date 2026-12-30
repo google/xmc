@@ -50,9 +50,11 @@ var (
 	}
 
 	// WorkUnitAdmittedStates are the active states of work units admitted to their queue by Kueue.
+	// A DESCHEDULING work unit holds its admission until it is back in SCHEDULING.
 	WorkUnitAdmittedStates = []essmsgpb.WorkUnitStatus_WorkUnitState{
 		essmsgpb.WorkUnitStatus_STARTING,
 		essmsgpb.WorkUnitStatus_RUNNING,
+		essmsgpb.WorkUnitStatus_DESCHEDULING,
 	}
 
 	// WorkUnitTerminalStates are the terminal states for a work unit.

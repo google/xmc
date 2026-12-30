@@ -23,6 +23,10 @@ $-chip-color-overrides: (
     elevated-container-color: var(--xmc-chip-green-container-color),
     label-text-color: var(--xmc-chip-green-text-color),
   ),
+  'light-green': (
+    elevated-container-color: var(--xmc-chip-light-green-container-color),
+    label-text-color: var(--xmc-chip-light-green-text-color),
+  ),
   'red': (
     elevated-container-color: var(--mat-sys-error-container),
     label-text-color: var(--mat-sys-error),
