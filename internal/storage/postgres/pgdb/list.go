@@ -53,6 +53,9 @@ func buildListStatement(ctx context.Context, pageToken string, params liststatem
 	if params.QueryGen == nil || len(params.QueryGen.Tables()) == 0 {
 		return nil, WrapStatusError("query generator or tables must not be empty", grpcerr.ErrFailedPrecondition, nil)
 	}
+	if params.PageSize <= 0 {
+		return nil, WrapStatusError("page size must be greater than zero", grpcerr.ErrInvalidArgument, nil)
+	}
 	normalizedFilter, err := normalizer.Normalize(params.Filter, params.QueryGen.Tables()[0])
 	if err != nil {
 		return nil, fmt.Errorf("failed to normalize filter: %w", err)

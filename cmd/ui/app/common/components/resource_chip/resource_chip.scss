@@ -11,35 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-@use '@angular/material' as mat;
+@use 'chip_overrides' as chip;
 
 :host {
-  @include mat.chips-overrides(
-    (
-      container-height: 20px,
-      label-text-size: 12px,
-
-      // Remove the outline
-      outline-color: var(--mat-sys-background),
-    )
-  );
-  pointer-events: none;
+  @include chip.readonly-chip-base;
 }
 
-.grey {
-  @include mat.chips-overrides(
-    (
-      elevated-container-color: var(--xmc-chip-grey-container-color),
-      label-text-color: var(--xmc-chip-grey-text-color),
-    )
-  );
-}
-
-.green {
-  @include mat.chips-overrides(
-    (
-      elevated-container-color: var(--xmc-chip-green-container-color),
-      label-text-color: var(--xmc-chip-green-text-color),
-    )
-  );
-}
+@include chip.color-variants('grey', 'green');

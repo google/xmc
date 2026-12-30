@@ -33,8 +33,6 @@ import (
 	"xmanager_cloud/internal/prototest"
 )
 
-const testOperationName = "experiments/1/workUnits/1/operations/1"
-
 func createTestWorkUnit(namespace string) *esspb.WorkUnit {
 	return &esspb.WorkUnit{
 		Name: "work-unit-1",

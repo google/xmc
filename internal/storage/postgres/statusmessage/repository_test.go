@@ -398,21 +398,24 @@ func TestListStatusMessages_ValidationErrors(t *testing.T) {
 		name      string
 		repo      *Repository
 		parent    string
+		pageSize  int32
 		pageToken string
 		filter    string
 		orderBy   string
 		wantCode  codes.Code
 	}{
-		{name: "nil db returns FailedPrecondition", repo: NewRepository(nil), parent: "experiments/123", wantCode: codes.FailedPrecondition},
-		{name: "empty parent returns InvalidArgument", repo: repo, parent: "", wantCode: codes.InvalidArgument},
-		{name: "invalid pageToken returns InvalidArgument", repo: repo, parent: "experiments/123", pageToken: "not-valid-base64!!!", wantCode: codes.InvalidArgument},
-		{name: "invalid filter returns InvalidArgument", repo: repo, parent: "experiments/123", filter: "unknown_field = 1", wantCode: codes.InvalidArgument},
-		{name: "invalid orderBy returns InvalidArgument", repo: repo, parent: "experiments/123", orderBy: "unknown_field asc", wantCode: codes.InvalidArgument},
+		{name: "nil db returns FailedPrecondition", repo: NewRepository(nil), parent: "experiments/123", pageSize: 10, wantCode: codes.FailedPrecondition},
+		{name: "zero pageSize returns InvalidArgument", repo: repo, parent: "experiments/123", pageSize: 0, wantCode: codes.InvalidArgument},
+		{name: "negative pageSize returns InvalidArgument", repo: repo, parent: "experiments/123", pageSize: -1, wantCode: codes.InvalidArgument},
+		{name: "empty parent returns InvalidArgument", repo: repo, parent: "", pageSize: 10, wantCode: codes.InvalidArgument},
+		{name: "invalid pageToken returns InvalidArgument", repo: repo, parent: "experiments/123", pageSize: 10, pageToken: "not-valid-base64!!!", wantCode: codes.InvalidArgument},
+		{name: "invalid filter returns InvalidArgument", repo: repo, parent: "experiments/123", pageSize: 10, filter: "unknown_field = 1", wantCode: codes.InvalidArgument},
+		{name: "invalid orderBy returns InvalidArgument", repo: repo, parent: "experiments/123", pageSize: 10, orderBy: "unknown_field asc", wantCode: codes.InvalidArgument},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := tc.repo.ListStatusMessages(ctx, tc.parent, 10, tc.pageToken, tc.filter, tc.orderBy, 0)
+			_, _, err := tc.repo.ListStatusMessages(ctx, tc.parent, tc.pageSize, tc.pageToken, tc.filter, tc.orderBy, 0)
 			if status.Code(err) != tc.wantCode {
 				t.Errorf("ListStatusMessages() code = %v, want %v (err: %v)", status.Code(err), tc.wantCode, err)
 			}

@@ -325,20 +325,6 @@
   padding: 12px 0;
 }
 
-.predictability-banner {
-  font-size: 14px;
-  font-weight: 600;
-  margin-bottom: 20px;
-
-  &.banner-healthy {
-    color: #137333;
-  }
-
-  &.banner-warning {
-    color: #b06000;
-  }
-}
-
 .predictability-stats-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

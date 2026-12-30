@@ -22,7 +22,6 @@ import {
   CompactNumberPipe,
   FreeTotalDisplayPipe,
   MaxSchedulableDisplayPipe,
-  PredictabilityMessagePipe,
   QueueStatusBadgePipe,
 } from './resource_dashboard_pipes';
 
@@ -139,29 +138,6 @@ describe('Resource Dashboard Pipes', () => {
         badgeClass: 'balanced',
         label: 'Balanced',
         icon: 'check_circle',
-      });
-    });
-  });
-
-  describe('PredictabilityMessagePipe', () => {
-    let pipe: PredictabilityMessagePipe;
-
-    beforeEach(() => {
-      pipe = new PredictabilityMessagePipe();
-    });
-
-    it('should return null when queue is undefined or null', () => {
-      expect(pipe.transform(undefined)).toBeNull();
-      expect(pipe.transform(null)).toBeNull();
-    });
-
-    it('should return healthy message for valid queue', () => {
-      const queue: QueueOverview = {
-        queueName: 'gpu-cluster-queue',
-      };
-      expect(pipe.transform(queue)).toEqual({
-        text: 'System is healthy. Job will start immediately.',
-        isHealthy: true,
       });
     });
   });

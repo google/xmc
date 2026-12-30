@@ -21,7 +21,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/protobuf/proto"
@@ -45,7 +44,6 @@ import (
 )
 
 const (
-	timeDelta        = 1 * time.Minute
 	testExperimentID = 123
 	testWorkUnitID   = 456
 	testExecutionID  = 1

@@ -197,3 +197,36 @@ go_test(
         "@org_golang_google_protobuf//types/known/timestamppb",
     ],
 )
+
+# The cross-backend test starts its PostgreSQL databases in Docker, which needs the "local" tag.
+go_test(
+    name = "server_integration_test",
+    srcs = [
+        "createworkunit_integration_test.go",
+    ],
+    tags = ["local"],
+    deps = [
+        ":server",
+        "//api/protos/experiment:api_go_proto",
+        "//api/protos/experiment:messages_go_proto",
+        "//api/protos/xid:api_go_proto",
+        "//api/protos/xid:messages_go_proto",
+        "//cmd/experiment_state_server/config",
+        "//internal/auth",
+        "//internal/experiment",
+        "//internal/experiment/experimenttest",
+        "//internal/prototest",
+        "//internal/security/securitytest",
+        "//internal/storage",
+        "//internal/storage/testing",
+        "//internal/task_queue",
+        "//internal/task_queue_redis/redisclient",
+        "//pkg/components/store/dbstore/testing",
+        "@com_github_google_go_cmp//cmp",
+        "@com_github_tink_crypto_tink_go_v2//jwt",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//proto",
+    ],
+)

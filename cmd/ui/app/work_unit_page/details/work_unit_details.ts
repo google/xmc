@@ -12,13 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 import { CommonModule } from '@angular/common';
-import { ChangeDetectionStrategy, Component, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import { MatCardModule } from '@angular/material/card';
 import { MatChipsModule } from '@angular/material/chips';
 import { MatDividerModule } from '@angular/material/divider';
 
 import { Tag } from 'app/common/components/tag/tag';
 import { type WorkUnit } from 'app/protos/experiment_state_server';
+import { NOW_PROVIDER } from 'app/service/constants';
+import {
+  extractWorkUnitRuntimeInput,
+  formatWorkUnitRuntime,
+  parsePositiveTimestampMs,
+} from 'app/service/work_unit_runtime';
 
 /**
  * Work unit details component.
@@ -41,4 +47,14 @@ import { type WorkUnit } from 'app/protos/experiment_state_server';
 })
 export class WorkUnitDetails {
   readonly workUnit = input.required<WorkUnit>();
+  private readonly nowProvider = inject(NOW_PROVIDER);
+
+  protected readonly completeTime = computed<string | null>(() => {
+    const raw = this.workUnit().currentWorkUnitExecution?.completeTime;
+    return typeof raw === 'string' && parsePositiveTimestampMs(raw) !== null ? raw : null;
+  });
+
+  protected readonly runtime = computed<string>(() =>
+    formatWorkUnitRuntime(extractWorkUnitRuntimeInput(this.workUnit()), this.nowProvider()),
+  );
 }

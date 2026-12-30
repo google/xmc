@@ -89,11 +89,6 @@ tr:active {
   padding: $medium-padding 0px;
 }
 
-.loading-message {
-  display: flex;
-  gap: $small-margin;
-}
-
 .no-experiments-message {
   padding: $medium-padding 0px;
   width: 100%;
@@ -150,7 +145,6 @@ tr:active {
 }
 
 .title-cell {
-  position: relative;
   padding: $xsmall-margin 16px;
 
   .cell-link {
@@ -174,15 +168,4 @@ tr:active {
 tr.detail-row td {
   border-bottom-width: 0;
   padding: 0;
-}
-
-.navigate-icon {
-  visibility: hidden;
-  font-size: 20px;
-  height: 20px;
-  width: 20px;
-  position: absolute;
-  right: 8px;
-  top: 50%;
-  transform: translateY(-50%);
 }

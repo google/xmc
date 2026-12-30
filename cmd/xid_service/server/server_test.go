@@ -157,18 +157,3 @@ func TestServer_New_Validation(t *testing.T) {
 		})
 	}
 }
-
-func TestNewXIDServer_Alias(t *testing.T) {
-	t.Parallel()
-	p := Params{
-		Storage:    &storage.MockStorage{},
-		Authorizer: createTestAuthorizer(context.Background(), t),
-	}
-	s, err := NewXIDServer(p)
-	if err != nil {
-		t.Fatalf("NewXIDServer(p) returned unexpected error: %v", err)
-	}
-	if s == nil {
-		t.Fatal("NewXIDServer(p) returned nil server")
-	}
-}

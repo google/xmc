@@ -22,11 +22,10 @@ import (
 	"cloud.google.com/go/spanner"
 	essmsgpb "xmanager_cloud/api/protos/experiment"
 	"xmanager_cloud/internal/logging"
-	spannerdialect "xmanager_cloud/internal/query_generator/dialect/spanner"
 	ls "xmanager_cloud/internal/query_generator/liststatement"
-	"xmanager_cloud/internal/query_generator/normalizer"
 	"xmanager_cloud/internal/storage/spanner/data"
 	"xmanager_cloud/internal/storage/spanner/schema/statusmessageschema"
+	"xmanager_cloud/internal/storage/spanner/spannerdb"
 	"xmanager_cloud/internal/storage/spanner/utils"
 	"xmanager_cloud/internal/validator"
 )
@@ -51,50 +50,15 @@ func (r *Repository) ListStatusMessages(ctx context.Context, parent string, page
 		filter = fmt.Sprintf("%s AND (%s)", parentFilter, filter)
 	}
 
-	normalizedFilter, err := normalizer.Normalize(filter, r.statusMessagesQueryGen.Tables()[0])
-	if err != nil {
-		return nil, "", fmt.Errorf("failed to normalize filter: %w", err)
-	}
-
-	listParams := ls.ListParams{
+	querier := r.client.Single().WithTimestampBound(spanner.ExactStaleness(staleness))
+	return spannerdb.List(ctx, querier, "status message", pageToken, ls.ListParams{
 		PageSize:            pageSize,
-		Filter:              normalizedFilter,
+		Filter:              filter,
 		OrderBy:             orderBy,
 		QueryGen:            r.statusMessagesQueryGen,
 		DefaultSelectFields: statusmessageschema.StatusMessagesSelectFields,
 		ValidOrderByFields:  statusmessageschema.StatusMessagesOrderByFields,
-	}
-
-	if err := listParams.DecodePageToken(pageToken); err != nil {
-		return nil, "", err
-	}
-
-	stmt := spannerdialect.NewStatement(nil)
-	if err := ls.ListStatement(ctx, stmt, listParams); err != nil {
-		return nil, "", fmt.Errorf("failed to generate list statement: %w", err)
-	}
-
-	iter := r.client.Single().WithTimestampBound(spanner.ExactStaleness(staleness)).Query(ctx, *stmt.Spanner())
-	defer iter.Stop()
-
-	var messages []*essmsgpb.StatusMessage
-	if err := iter.Do(func(row *spanner.Row) error {
-		msg, err := spannerdata.StatusMessageRowToProto(row)
-		if err != nil {
-			return err
-		}
-		messages = append(messages, msg)
-		return nil
-	}); err != nil {
-		return nil, "", fmt.Errorf("failed to read status messages: %w", err)
-	}
-
-	pagedMessages, nextPageToken, err := ls.ApplyPagination(messages, pageSize, ExtractStatusMessageCursor)
-	if err != nil {
-		return nil, "", fmt.Errorf("failed to paginate status messages: %w", err)
-	}
-
-	return pagedMessages, nextPageToken, nil
+	}, spannerdata.StatusMessageRowToProto, ExtractStatusMessageCursor)
 }
 
 // ExtractStatusMessageCursor extracts pagination cursor values from a StatusMessage proto.

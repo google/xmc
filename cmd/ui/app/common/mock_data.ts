@@ -19,7 +19,6 @@ import type {
   WorkUnit,
 } from 'app/protos/experiment_state_server';
 
-export const TOTAL_STATUS_MESSAGES: StatusMessage[] = [];
 export const MOCK_HISTORICAL_STATUS_MESSAGES: StatusMessage[] = [
   {
     name: 'experiments/1/statusMessages/1',

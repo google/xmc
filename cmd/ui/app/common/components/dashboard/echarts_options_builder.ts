@@ -76,7 +76,7 @@ export function buildEChartsOption(
 /**
  * Generates shared base layout options (grid, tooltip, legend, fonts).
  */
-export function getBaseChartLayout(theme: XmcChartThemeConfig): Partial<EChartsOption> {
+function getBaseChartLayout(theme: XmcChartThemeConfig): Partial<EChartsOption> {
   return {
     backgroundColor: theme.backgroundColor,
     textStyle: { fontFamily: theme.fontFamily },
@@ -98,7 +98,7 @@ export function getBaseChartLayout(theme: XmcChartThemeConfig): Partial<EChartsO
   };
 }
 
-export function isScatterType(spec: PlotSpec, data: PlotData): boolean {
+function isScatterType(spec: PlotSpec, data: PlotData): boolean {
   return (
     spec.type === PlotType.SCATTER ||
     spec.type === 2 ||
@@ -108,7 +108,7 @@ export function isScatterType(spec: PlotSpec, data: PlotData): boolean {
   );
 }
 
-export function isBarType(spec: PlotSpec, data: PlotData): boolean {
+function isBarType(spec: PlotSpec, data: PlotData): boolean {
   return (
     spec.type === PlotType.BAR ||
     spec.type === 3 ||

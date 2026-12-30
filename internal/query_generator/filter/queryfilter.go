@@ -48,11 +48,6 @@ func WithFullTextSearchEnabled(opts *queryfilterbase.ExpOptions) {
 	opts.UseFullTextSearch = true
 }
 
-// WithSubstringTextSearchEnabled enables substring text search for the queryfilterbase.
-func WithSubstringTextSearchEnabled(opts *queryfilterbase.ExpOptions) {
-	opts.UseSubstringTextSearch = true
-}
-
 // WithHasOperatorAsContains enables the HAS operator to be used as a contains operator for string fields.
 func WithHasOperatorAsContains(opts *queryfilterbase.ExpOptions) {
 	opts.UseHasOperatorAsContains = true

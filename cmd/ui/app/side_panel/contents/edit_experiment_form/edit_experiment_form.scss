@@ -44,12 +44,6 @@ $panel-min-width: 650px;
   flex-direction: column;
 }
 
-.priority-label {
-  margin-bottom: $xsmall-margin;
-  color: var(--mat-sys-on-surface-variant);
-  font-size: $font-size-medium;
-}
-
 mat-button-toggle-group {
   border-radius: 8px;
   border: 1px solid var(--mat-sys-outline);

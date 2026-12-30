@@ -23,12 +23,11 @@ import (
 
 	dpb "xmanager_cloud/api/protos/dashboard"
 	"xmanager_cloud/internal/logging"
-	spannerdialect "xmanager_cloud/internal/query_generator/dialect/spanner"
 	ls "xmanager_cloud/internal/query_generator/liststatement"
-	"xmanager_cloud/internal/query_generator/normalizer"
 	storagedata "xmanager_cloud/internal/storage/data"
 	"xmanager_cloud/internal/storage/spanner/dashboard/data"
 	"xmanager_cloud/internal/storage/spanner/schema/dashboardschema"
+	"xmanager_cloud/internal/storage/spanner/spannerdb"
 )
 
 // ListCharts returns a paginated list of Chart protos based on parent, filter, order, and cursor token.
@@ -40,52 +39,20 @@ func (r *Repository) ListCharts(ctx context.Context, parent string, pageSize int
 		return nil, "", err
 	}
 
-	normalizedFilter := filter
-	if filter != "" {
-		normalizedFilter, err = normalizer.Normalize(filter, r.chartsQueryGen.Tables()[0])
-		if err != nil {
-			return nil, "", fmt.Errorf("failed to normalize filter: %w", err)
-		}
-	}
+	txn := r.client.ReadOnlyTransaction().WithTimestampBound(spanner.ExactStaleness(staleness))
+	defer txn.Close()
 
-	listParams := ls.ListParams{
+	// Paginate before hydrating so the over-fetched probe row never costs a plot lookup.
+	page, nextPageToken, err := spannerdb.List(ctx, txn, "chart", pageToken, ls.ListParams{
 		PageSize:            pageSize,
-		Filter:              normalizedFilter,
+		Filter:              filter,
 		OrderBy:             orderBy,
 		QueryGen:            r.chartsQueryGen,
 		DefaultSelectFields: dashboardschema.ChartsSelectFields,
 		ValidOrderByFields:  dashboardschema.ChartsOrderByFields,
-	}
-	if err := listParams.DecodePageToken(pageToken); err != nil {
-		return nil, "", err
-	}
-
-	stmt := spannerdialect.NewStatement(nil)
-	if err := ls.ListStatement(ctx, stmt, listParams); err != nil {
-		return nil, "", fmt.Errorf("failed to generate list statement: %w", err)
-	}
-
-	txn := r.client.ReadOnlyTransaction().WithTimestampBound(spanner.ExactStaleness(staleness))
-	defer txn.Close()
-
-	iter := txn.Query(ctx, *stmt.Spanner())
-	defer iter.Stop()
-
-	var charts []*dpb.Chart
-	err = iter.Do(func(row *spanner.Row) error {
-		chart, err := data.ChartRowToProto(row, nil)
-		if err != nil {
-			return err
-		}
-		charts = append(charts, chart)
-		return nil
-	})
-	if err != nil {
-		return nil, "", fmt.Errorf("failed to read chart rows: %w", err)
-	}
-
-	// Paginate before hydrating so the over-fetched probe row never costs a plot lookup.
-	page, nextPageToken, err := ls.ApplyPagination(charts, pageSize, storagedata.ExtractChartCursor)
+	}, func(row *spanner.Row) (*dpb.Chart, error) {
+		return data.ChartRowToProto(row, nil)
+	}, storagedata.ExtractChartCursor)
 	if err != nil {
 		return nil, "", err
 	}

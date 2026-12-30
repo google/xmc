@@ -56,8 +56,3 @@ func New(p Params) (*XIDServer, error) {
 		auth:    p.Authorizer,
 	}, nil
 }
-
-// NewXIDServer creates a new instance of the XID Server.
-func NewXIDServer(p Params) (*XIDServer, error) {
-	return New(p)
-}

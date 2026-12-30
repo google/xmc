@@ -49,3 +49,11 @@ export const DOCS_URL = new InjectionToken<string>('Documentation URL', {
   factory: () =>
     typeof window !== 'undefined' && window.XMC_DOCS_URL ? window.XMC_DOCS_URL : DEFAULT_DOCS_URL,
 });
+
+/**
+ * Injection token returning the current epoch timestamp in milliseconds.
+ */
+export const NOW_PROVIDER = new InjectionToken<() => number>('NOW_PROVIDER', {
+  providedIn: 'root',
+  factory: () => () => Date.now(),
+});

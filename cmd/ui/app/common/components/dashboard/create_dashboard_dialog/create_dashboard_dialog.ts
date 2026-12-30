@@ -27,7 +27,7 @@ import { MatTooltipModule } from '@angular/material/tooltip';
 
 import { Chart, Dashboard, LayoutType, PlotSpec, PlotType } from 'app/service/dashboard_models';
 
-export interface ComparisonExperimentEntry {
+interface ComparisonExperimentEntry {
   xid: number;
   wid: number;
   title?: string;
@@ -76,7 +76,7 @@ export function getDefaultPlotSpecs(): PlotSpec[] {
 
 // Charts are built without a `name`: CreateChart assigns the canonical resource name from the
 // parent work unit and a server-generated chart UUID, so any client-side name is discarded.
-export function buildBaseChart(
+function buildBaseChart(
   baseXid: number,
   baseWid: number,
   title: string | undefined,
@@ -91,7 +91,7 @@ export function buildBaseChart(
   };
 }
 
-export function buildComparisonCharts(
+function buildComparisonCharts(
   comparisons: ComparisonExperimentEntry[],
   plots: PlotSpec[],
 ): Chart[] {

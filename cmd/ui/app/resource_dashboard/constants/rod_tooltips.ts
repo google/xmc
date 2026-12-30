@@ -51,5 +51,3 @@ export const ROD_TERM_TOOLTIPS = {
     'unavailable when the job started. Resets whenever the job leaves RUNNING, for example ' +
     'when a pod is replaced or the job restarts.',
 } as const;
-
-export type RodTooltipKey = keyof typeof ROD_TERM_TOOLTIPS;

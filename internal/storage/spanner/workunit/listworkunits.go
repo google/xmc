@@ -22,11 +22,10 @@ import (
 	"cloud.google.com/go/spanner"
 	essmsgpb "xmanager_cloud/api/protos/experiment"
 	"xmanager_cloud/internal/logging"
-	spannerdialect "xmanager_cloud/internal/query_generator/dialect/spanner"
 	ls "xmanager_cloud/internal/query_generator/liststatement"
-	"xmanager_cloud/internal/query_generator/normalizer"
 	"xmanager_cloud/internal/storage/spanner/data"
 	"xmanager_cloud/internal/storage/spanner/schema/workunitschema"
+	"xmanager_cloud/internal/storage/spanner/spannerdb"
 	"xmanager_cloud/internal/storage/spanner/utils"
 	"xmanager_cloud/internal/validator"
 )
@@ -48,61 +47,21 @@ func (r *Repository) ListWorkUnits(ctx context.Context, parent string, pageSize 
 		filter = fmt.Sprintf("bit_reversed_xid = %d AND (%s)", bitReversedXid, filter)
 	}
 
-	normalizedFilter, err := normalizer.Normalize(filter, r.workUnitsQueryGen.Tables()[0])
-	if err != nil {
-		return nil, "", fmt.Errorf("failed to normalize filter: %w", err)
-	}
-
-	// 2.1. Generate the list statement.
-	listParams := ls.ListParams{
+	querier := r.client.Single().WithTimestampBound(spanner.ExactStaleness(staleness))
+	workUnits, nextPageToken, err := spannerdb.List(ctx, querier, "WorkUnit", pageToken, ls.ListParams{
 		PageSize:              pageSize,
-		Filter:                normalizedFilter,
+		Filter:                filter,
 		OrderBy:               orderBy,
 		QueryGen:              r.workUnitsQueryGen,
 		DefaultSelectFields:   workunitschema.WorkUnitSelectFields,
 		DefaultFullTextFields: workunitschema.WorkUnitFullTextFields,
 		ValidOrderByFields:    workunitschema.WorkUnitOrderByFields,
-	}
-
-	if err := listParams.DecodePageToken(pageToken); err != nil {
-		return nil, "", err
-	}
-
-	stmt := spannerdialect.NewStatement(nil)
-	if err := ls.ListStatement(ctx, stmt, listParams); err != nil {
-		return nil, "", fmt.Errorf("failed to generate list statement: %w", err)
-	}
-
-	logging.Debug(ctx, "Generated list statement", "stmt", stmt.Spanner())
-
-	// 3. Execute the query.
-	wuIter := r.client.Single().WithTimestampBound(spanner.ExactStaleness(staleness)).Query(ctx, *stmt.Spanner())
-	defer wuIter.Stop()
-
-	// 4. Convert the rows to WorkUnit protos.
-	var workUnits []*essmsgpb.WorkUnit
-	if err := wuIter.Do(func(row *spanner.Row) error {
-		exp, err := spannerdata.WorkUnitRowToProto(row)
-		if err != nil {
-			logging.Error(ctx, "failed to convert WorkUnit row to WorkUnit", "error", err)
-			return err
-		}
-		workUnits = append(workUnits, exp)
-		return nil
-	}); err != nil {
-		logging.Error(ctx, "failed to read WorkUnit rows", "error", err)
-		return nil, "", fmt.Errorf("failed to read WorkUnit rows: %w", err)
-	}
-
-	// 5. If there are more results than the page size, return the next page token.
-	workUnits, nextPageToken, err := ls.ApplyPagination(workUnits, pageSize, ExtractWorkUnitCursor)
+	}, spannerdata.WorkUnitRowToProto, ExtractWorkUnitCursor)
 	if err != nil {
 		return nil, "", err
 	}
 
 	logging.Info(ctx, "Fetched work units", "count", len(workUnits), "nextPageToken", nextPageToken)
-
-	// 6. Return the results.
 	return workUnits, nextPageToken, nil
 }
 

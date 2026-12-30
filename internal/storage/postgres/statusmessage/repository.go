@@ -130,6 +130,9 @@ func ExtractStatusMessageCursor(msg *essmsgpb.StatusMessage) (map[string]any, er
 }
 
 func buildListStatement(ctx context.Context, parent string, pageSize int32, pageToken, filter, orderBy string) (*postgresdialect.Statement, error) {
+	if pageSize <= 0 {
+		return nil, pgdb.WrapStatusError("page size must be greater than zero", grpcerr.ErrInvalidArgument, nil)
+	}
 	combinedFilter, err := buildParentFilter(parent, filter)
 	if err != nil {
 		return nil, err

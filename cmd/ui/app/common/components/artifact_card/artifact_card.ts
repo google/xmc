@@ -35,7 +35,7 @@ import { parseWorkUnitName } from 'app/common/resource_name_extractor';
 import { Tag } from '../tag/tag';
 
 const SHORT_NOTE_MAX_LENGTH = 40;
-export const ADDITIONAL_INFO_COLLAPSE_THRESHOLD = 200;
+const ADDITIONAL_INFO_COLLAPSE_THRESHOLD = 200;
 
 interface ChartStatusDisplay {
   readonly label: string;

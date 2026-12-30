@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	lropb "cloud.google.com/go/longrunning/autogen/longrunningpb"
 	"github.com/google/go-cmp/cmp"
@@ -490,10 +491,25 @@ func fatalSystemMessage(st *storage.MockStorage, wid int64) *msgpb.StructuredMes
 // wantUnschedulable is the FATAL system message of created work unit 1 that could not be
 // scheduled, without its creation time.
 var wantUnschedulable = &msgpb.StructuredMessage{
-	UserFacingText: "Work unit was created but could not be scheduled for execution. Please restart the work unit.",
+	UserFacingText: standardUnschedulableText,
 	Severity:       msgpb.StructuredMessage_FATAL,
 	Source:         msgpb.StructuredMessage_XMANAGER_BACKEND,
 	Parent:         "experiments/123/workUnits/1",
+}
+
+func checkWorkUnitCompensation(t *testing.T, st *storage.MockStorage, wid int64, wantState msgpb.WorkUnitStatus_WorkUnitState, wantCompleteTime bool) {
+	t.Helper()
+	ignoreTime := protocmp.IgnoreFields(&msgpb.StructuredMessage{}, "create_time")
+	if diff := cmp.Diff(wantUnschedulable, fatalSystemMessage(st, wid), protocmp.Transform(), ignoreTime); diff != "" {
+		t.Errorf("recorded system message mismatch (-want +got):\n%s", diff)
+	}
+	exec := st.UpdatedWorkUnitExecutions[wid]
+	if got := exec.GetStatus().GetState(); got != wantState {
+		t.Errorf("updated execution state = %v, want %v", got, wantState)
+	}
+	if got := exec.GetCompleteTime() != nil; got != wantCompleteTime {
+		t.Errorf("updated execution complete_time set = %t, want %t", got, wantCompleteTime)
+	}
 }
 
 func TestCreateWorkUnit_TaskEnqueueFails(t *testing.T) {
@@ -507,30 +523,110 @@ func TestCreateWorkUnit_TaskEnqueueFails(t *testing.T) {
 	xidClient := &mockXidClient{
 		checkUserAuthorizationResp: &xidmsgpb.CheckUserAuthorizationResponse{Authorized: proto.Bool(true)},
 	}
-	enqueueErr := errors.New("task enqueue failed")
+	ambiguousErr := errors.New("redis write failed")
+	definiteErr := fmt.Errorf("%w: token provider failed", tq.ErrNotEnqueued)
 
-	t.Run("marks the work unit FATAL and stops its operation", func(t *testing.T) {
+	t.Run("ambiguous enqueue error records FATAL and keeps INITIALIZING", func(t *testing.T) {
 		st := createdWorkUnitStorage()
-		server := newTestServer(t, withConfig(cfg), withXidClient(xidClient), withStorage(st), withWorkUnitActuator(&tq.FakeClient{EnqueueErr: enqueueErr}))
+		server := newTestServer(t, withConfig(cfg), withXidClient(xidClient), withStorage(st), withWorkUnitActuator(&tq.FakeClient{EnqueueErr: ambiguousErr}))
 
 		_, err := server.CreateWorkUnit(ctx, proto.Clone(goodReq).(*msgpb.CreateWorkUnitRequest))
 
-		if !errors.Is(err, grpcerr.ErrInternal) || !strings.Contains(err.Error(), "failed to enqueue work unit for scheduling") || !strings.Contains(err.Error(), enqueueErr.Error()) {
+		if !errors.Is(err, grpcerr.ErrInternal) || !strings.Contains(err.Error(), "failed to enqueue work unit for scheduling") || !strings.Contains(err.Error(), ambiguousErr.Error()) {
 			t.Errorf("CreateWorkUnit() = %v, want Internal naming the enqueue error", err)
 		}
-		ignoreTime := protocmp.IgnoreFields(&msgpb.StructuredMessage{}, "create_time")
-		if diff := cmp.Diff(wantUnschedulable, fatalSystemMessage(st, 1), protocmp.Transform(), ignoreTime); diff != "" {
-			t.Errorf("recorded system message mismatch (-want +got):\n%s", diff)
-		}
+		checkWorkUnitCompensation(t, st, 1, msgpb.WorkUnitStatus_INITIALIZING, false)
 		got := st.GotOperationUpdate
 		if got == nil || got.WID != 1 || !got.Operation.GetDone() || got.Operation.GetError().GetCode() != int32(codes.Internal) {
 			t.Errorf("operation update = %+v, want work unit 1 done with an Internal error", got)
 		}
 	})
 
+	t.Run("definite enqueue error moves work unit to FAILED with complete time", func(t *testing.T) {
+		st := createdWorkUnitStorage()
+		server := newTestServer(t, withConfig(cfg), withXidClient(xidClient), withStorage(st), withWorkUnitActuator(&tq.FakeClient{EnqueueErr: definiteErr}))
+
+		_, err := server.CreateWorkUnit(ctx, proto.Clone(goodReq).(*msgpb.CreateWorkUnitRequest))
+
+		if !errors.Is(err, grpcerr.ErrInternal) || !strings.Contains(err.Error(), "failed to enqueue work unit for scheduling") || !strings.Contains(err.Error(), definiteErr.Error()) {
+			t.Errorf("CreateWorkUnit() = %v, want Internal naming the enqueue error", err)
+		}
+		checkWorkUnitCompensation(t, st, 1, msgpb.WorkUnitStatus_FAILED, true)
+		got := st.GotOperationUpdate
+		if got == nil || got.WID != 1 || !got.Operation.GetDone() || got.Operation.GetError().GetCode() != int32(codes.Internal) {
+			t.Errorf("operation update = %+v, want work unit 1 done with an Internal error", got)
+		}
+	})
+
+	t.Run("definite enqueue error moves work unit to FAILED even when caller cancels", func(t *testing.T) {
+		base := createdWorkUnitStorage()
+		var deadlines []time.Time
+		st := ctxHonoringStorage{MockStorage: base, operationUpdateDeadlines: &deadlines}
+		rpcCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		actuator := &tq.FakeClient{EnqueueFunc: func(context.Context, string, *msgpb.WorkUnit, *tpb.Action, string) error {
+			cancel()
+			return fmt.Errorf("%w: %w", tq.ErrNotEnqueued, context.Canceled)
+		}}
+		server := newTestServer(t, withConfig(cfg), withXidClient(xidClient), withStorage(st), withWorkUnitActuator(actuator))
+
+		_, err := server.CreateWorkUnit(rpcCtx, proto.Clone(goodReq).(*msgpb.CreateWorkUnitRequest))
+
+		if !errors.Is(err, grpcerr.ErrInternal) {
+			t.Errorf("CreateWorkUnit() = %v, want Internal", err)
+		}
+		checkWorkUnitCompensation(t, base, 1, msgpb.WorkUnitStatus_FAILED, true)
+		got := base.GotOperationUpdate
+		if got == nil || got.WID != 1 || !got.Operation.GetDone() || got.Operation.GetError().GetCode() != int32(codes.Internal) {
+			t.Errorf("operation update = %+v, want work unit 1 done with an Internal error", got)
+		}
+	})
+
+	t.Run("missing operation moves work unit to FAILED with complete time", func(t *testing.T) {
+		st := createdWorkUnitStorage()
+		server := newTestServer(t, withConfig(cfg), withXidClient(xidClient), withStorage(st), withWorkUnitActuator(&tq.FakeClient{}))
+
+		err := server.WorkUnitHandler.enqueueWorkUnitOnCreation(ctx, 123, 1, st.WorkUnit, "test@example.com", nil)
+
+		if !errors.Is(err, grpcerr.ErrInternal) || !strings.Contains(err.Error(), "invalid operation") {
+			t.Errorf("enqueueWorkUnitOnCreation(nil op) = %v, want Internal invalid operation", err)
+		}
+		checkWorkUnitCompensation(t, st, 1, msgpb.WorkUnitStatus_FAILED, true)
+	})
+
+	t.Run("experiment fetch error moves work unit to FAILED even when caller cancels", func(t *testing.T) {
+		base := createdWorkUnitStorage()
+		base.FetchExperimentErr = context.Canceled
+		var deadlines []time.Time
+		st := ctxHonoringStorage{MockStorage: base, operationUpdateDeadlines: &deadlines}
+		canceledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+		server := newTestServer(t, withConfig(cfg), withXidClient(xidClient), withStorage(st), withWorkUnitActuator(&tq.FakeClient{}))
+
+		err := server.WorkUnitHandler.enqueueWorkUnitOnCreation(canceledCtx, 123, 1, base.WorkUnit, "test@example.com", base.LROOp)
+
+		if !errors.Is(err, grpcerr.ErrInternal) || !strings.Contains(err.Error(), "failed to fetch experiment") {
+			t.Errorf("enqueueWorkUnitOnCreation(fetch err) = %v, want Internal failed to fetch experiment", err)
+		}
+		checkWorkUnitCompensation(t, base, 1, msgpb.WorkUnitStatus_FAILED, true)
+	})
+
+	t.Run("missing experiment moves work unit to FAILED with complete time", func(t *testing.T) {
+		st := createdWorkUnitStorage()
+		st.Experiment = nil
+		server := newTestServer(t, withConfig(cfg), withXidClient(xidClient), withStorage(st), withWorkUnitActuator(&tq.FakeClient{}))
+
+		err := server.WorkUnitHandler.enqueueWorkUnitOnCreation(ctx, 123, 1, st.WorkUnit, "test@example.com", st.LROOp)
+
+		if !errors.Is(err, grpcerr.ErrInternal) || !strings.Contains(err.Error(), "experiment 123 not found") {
+			t.Errorf("enqueueWorkUnitOnCreation(nil exp) = %v, want Internal not found", err)
+		}
+		checkWorkUnitCompensation(t, st, 1, msgpb.WorkUnitStatus_FAILED, true)
+	})
+
 	t.Run("invalid execution name keeps the enqueue error", func(t *testing.T) {
 		st := createdWorkUnitStorage()
-		server := newTestServer(t, withConfig(cfg), withXidClient(xidClient), withStorage(st), withWorkUnitActuator(&tq.FakeClient{EnqueueErr: enqueueErr}))
+		server := newTestServer(t, withConfig(cfg), withXidClient(xidClient), withStorage(st), withWorkUnitActuator(&tq.FakeClient{EnqueueErr: ambiguousErr}))
 		wu := &msgpb.WorkUnit{
 			Name:                     validator.ConstructWorkUnitName(123, 1),
 			CurrentWorkUnitExecution: &msgpb.WorkUnitExecution{Name: "invalid"},
@@ -538,7 +634,7 @@ func TestCreateWorkUnit_TaskEnqueueFails(t *testing.T) {
 
 		err := server.WorkUnitHandler.enqueueWorkUnitOnCreation(ctx, 123, 1, wu, "test@example.com", st.LROOp)
 
-		if !errors.Is(err, grpcerr.ErrInternal) || !strings.Contains(err.Error(), enqueueErr.Error()) {
+		if !errors.Is(err, grpcerr.ErrInternal) || !strings.Contains(err.Error(), ambiguousErr.Error()) {
 			t.Errorf("enqueueWorkUnitOnCreation() = %v, want Internal naming the enqueue error", err)
 		}
 		if len(st.UpdatedWorkUnitExecutions) != 0 {
@@ -549,13 +645,30 @@ func TestCreateWorkUnit_TaskEnqueueFails(t *testing.T) {
 
 func TestMarkWorkUnitUnschedulable(t *testing.T) {
 	tests := []struct {
-		name     string
-		execName string
-		want     *msgpb.StructuredMessage
-		wantErr  error
+		name             string
+		execName         string
+		markFailed       bool
+		want             *msgpb.StructuredMessage
+		wantState        msgpb.WorkUnitStatus_WorkUnitState
+		wantCompleteTime bool
+		wantErr          error
 	}{
-		{name: "valid execution name", execName: validator.ConstructWorkUnitExecutionName(123, 1, 1), want: wantUnschedulable},
-		{name: "invalid execution name", execName: "invalid", wantErr: grpcerr.ErrInternal},
+		{
+			name:       "ambiguous keeps INITIALIZING",
+			execName:   validator.ConstructWorkUnitExecutionName(123, 1, 1),
+			markFailed: false,
+			want:       wantUnschedulable,
+			wantState:  msgpb.WorkUnitStatus_INITIALIZING,
+		},
+		{
+			name:             "definite transitions to FAILED with complete time",
+			execName:         validator.ConstructWorkUnitExecutionName(123, 1, 1),
+			markFailed:       true,
+			want:             wantUnschedulable,
+			wantState:        msgpb.WorkUnitStatus_FAILED,
+			wantCompleteTime: true,
+		},
+		{name: "invalid execution name", execName: "invalid", markFailed: true, wantErr: grpcerr.ErrInternal},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -566,7 +679,7 @@ func TestMarkWorkUnitUnschedulable(t *testing.T) {
 				CurrentWorkUnitExecution: &msgpb.WorkUnitExecution{Name: tt.execName},
 			}
 
-			err := server.WorkUnitHandler.markWorkUnitUnschedulable(context.Background(), 123, 1, wu)
+			err := server.WorkUnitHandler.markWorkUnitUnschedulable(context.Background(), 123, 1, wu, tt.markFailed)
 
 			if !errors.Is(err, tt.wantErr) {
 				t.Errorf("markWorkUnitUnschedulable() = %v, want %v", err, tt.wantErr)
@@ -574,6 +687,9 @@ func TestMarkWorkUnitUnschedulable(t *testing.T) {
 			ignoreTime := protocmp.IgnoreFields(&msgpb.StructuredMessage{}, "create_time")
 			if diff := cmp.Diff(tt.want, fatalSystemMessage(st, 1), protocmp.Transform(), ignoreTime); diff != "" {
 				t.Errorf("recorded system message mismatch (-want +got):\n%s", diff)
+			}
+			if tt.wantErr == nil {
+				checkWorkUnitCompensation(t, st, 1, tt.wantState, tt.wantCompleteTime)
 			}
 		})
 	}

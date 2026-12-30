@@ -13,8 +13,6 @@
 // limitations under the License.
 @use 'consts' as *;
 
-$max-page-width: 1500px;
-
 :host {
   @include page-layout;
   max-width: 100%;
@@ -150,8 +148,7 @@ mat-card {
   background-color: #ffffff;
 }
 
-.experiment-tabs-section,
-.experiment-tabs-card {
+.experiment-tabs-section {
   border: 1px solid var(--mat-sys-outline-variant, #dadce0);
   box-shadow: none;
 

@@ -23,12 +23,11 @@ import (
 
 	dpb "xmanager_cloud/api/protos/dashboard"
 	"xmanager_cloud/internal/logging"
-	spannerdialect "xmanager_cloud/internal/query_generator/dialect/spanner"
 	ls "xmanager_cloud/internal/query_generator/liststatement"
-	"xmanager_cloud/internal/query_generator/normalizer"
 	storagedata "xmanager_cloud/internal/storage/data"
 	"xmanager_cloud/internal/storage/spanner/dashboard/data"
 	"xmanager_cloud/internal/storage/spanner/schema/dashboardschema"
+	"xmanager_cloud/internal/storage/spanner/spannerdb"
 )
 
 // hydrateChartIDs fills in the chart IDs of the given dashboards from their DashboardCharts rows
@@ -74,66 +73,31 @@ func hydrateChartIDs(ctx context.Context, txn *spanner.ReadOnlyTransaction, dash
 func (r *Repository) ListDashboards(ctx context.Context, pageSize int32, pageToken, filter, orderBy string, staleness time.Duration) ([]*dpb.Dashboard, string, error) {
 	logging.Info(ctx, "List dashboards", "pageSize", pageSize, "pageToken", pageToken, "filter", filter, "orderBy", orderBy, "staleness", staleness)
 
-	// 1. Normalize the filter expression.
-	normalizedFilter, err := normalizer.Normalize(filter, r.dashboardsQueryGen.Tables()[0])
-	if err != nil {
-		return nil, "", fmt.Errorf("failed to normalize filter: %w", err)
-	}
-
-	// 2. Configure list statement parameters using query generator.
-	listParams := ls.ListParams{
-		PageSize:              pageSize,
-		Filter:                normalizedFilter,
-		OrderBy:               orderBy,
-		QueryGen:              r.dashboardsQueryGen,
-		DefaultSelectFields:   dashboardschema.DashboardsSelectFields,
-		DefaultFullTextFields: nil,
-		ValidOrderByFields:    dashboardschema.DashboardsOrderByFields,
-	}
-
-	if err := listParams.DecodePageToken(pageToken); err != nil {
-		return nil, "", err
-	}
-
-	stmt := spannerdialect.NewStatement(nil)
-	if err := ls.ListStatement(ctx, stmt, listParams); err != nil {
-		return nil, "", fmt.Errorf("failed to generate list statement: %w", err)
-	}
-
-	logging.Debug(ctx, "Generated list statement", "stmt", stmt.Spanner())
-
-	// 3. Execute query on Spanner. A multi-use transaction is needed because the chart links live in
-	// a second table and have to be read at the same snapshot as the dashboards themselves.
+	// 1. Open a multi-use transaction because the chart links live in a second table and have to be
+	// read at the same snapshot as the dashboards themselves.
 	txn := r.client.ReadOnlyTransaction()
 	if staleness > 0 {
 		txn = txn.WithTimestampBound(spanner.ExactStaleness(staleness))
 	}
 	defer txn.Close()
 
-	iter := txn.Query(ctx, *stmt.Spanner())
-	defer iter.Stop()
-
-	// 4. Convert rows into Dashboard protos.
-	var dashboards []*dpb.Dashboard
-	if err := iter.Do(func(row *spanner.Row) error {
-		dash, err := data.DashboardRowToProto(row, nil)
-		if err != nil {
-			return err
-		}
-		dashboards = append(dashboards, dash)
-		return nil
-	}); err != nil {
-		logging.Error(ctx, "Failed to read Dashboard rows", "error", err)
-		return nil, "", fmt.Errorf("failed to read Dashboard rows: %w", err)
-	}
-
-	// 5. Apply pagination cursor.
-	dashboards, nextPageToken, err := ls.ApplyPagination(dashboards, pageSize, storagedata.ExtractDashboardCursor)
+	// 2. Execute the paginated list query on Spanner.
+	dashboards, nextPageToken, err := spannerdb.List(ctx, txn, "Dashboard", pageToken, ls.ListParams{
+		PageSize:              pageSize,
+		Filter:                filter,
+		OrderBy:               orderBy,
+		QueryGen:              r.dashboardsQueryGen,
+		DefaultSelectFields:   dashboardschema.DashboardsSelectFields,
+		DefaultFullTextFields: nil,
+		ValidOrderByFields:    dashboardschema.DashboardsOrderByFields,
+	}, func(row *spanner.Row) (*dpb.Dashboard, error) {
+		return data.DashboardRowToProto(row, nil)
+	}, storagedata.ExtractDashboardCursor)
 	if err != nil {
 		return nil, "", err
 	}
 
-	// 6. Resolve the chart links, after pagination so that the trimmed overflow row is not read.
+	// 3. Resolve the chart links, after pagination so that the trimmed overflow row is not read.
 	dashboards, err = hydrateChartIDs(ctx, txn, dashboards)
 	if err != nil {
 		logging.Error(ctx, "Failed to read dashboard chart links", "error", err)

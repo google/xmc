@@ -101,7 +101,6 @@ export type RawPlotData = ProtoChartData.PlotData;
 export type RawSeriesData = ProtoChartData.SeriesData;
 export type RawSeriesPoint = ProtoChartData.SeriesPoint;
 export type RawBarData = ProtoChartData.BarData;
-export type RawBarBucket = ProtoChartData.BarBucket;
 export type RawSummaryBoxValue = ProtoChartData.SummaryBoxValue;
 export type RawParallelCoordinatesData = ProtoChartData.ParallelCoordinatesData;
 export type RawParallelAxis = ProtoChartData.ParallelCoordinatesData.Axis;

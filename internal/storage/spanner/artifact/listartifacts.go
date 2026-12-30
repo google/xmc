@@ -22,11 +22,10 @@ import (
 	"cloud.google.com/go/spanner"
 	essmsgpb "xmanager_cloud/api/protos/experiment"
 	"xmanager_cloud/internal/logging"
-	spannerdialect "xmanager_cloud/internal/query_generator/dialect/spanner"
 	ls "xmanager_cloud/internal/query_generator/liststatement"
-	"xmanager_cloud/internal/query_generator/normalizer"
 	"xmanager_cloud/internal/storage/spanner/data"
 	"xmanager_cloud/internal/storage/spanner/schema/artifactschema"
+	"xmanager_cloud/internal/storage/spanner/spannerdb"
 	"xmanager_cloud/internal/storage/spanner/utils"
 	"xmanager_cloud/internal/validator"
 )
@@ -41,62 +40,21 @@ func (r *Repository) ListArtifacts(ctx context.Context, parent string, pageSize 
 		return nil, "", err
 	}
 
-	normalizedFilter, err := normalizer.Normalize(filter, r.artifactsQueryGen.Tables()[0])
-	if err != nil {
-		return nil, "", fmt.Errorf("failed to normalize filter: %w", err)
-	}
-
-	// 2. Generate the list statement.
-	listParams := ls.ListParams{
+	querier := r.client.Single().WithTimestampBound(spanner.ExactStaleness(staleness))
+	artifacts, nextPageToken, err := spannerdb.List(ctx, querier, "Artifact", pageToken, ls.ListParams{
 		PageSize:              pageSize,
-		Filter:                normalizedFilter,
+		Filter:                filter,
 		OrderBy:               orderBy,
 		QueryGen:              r.artifactsQueryGen,
 		DefaultSelectFields:   artifactschema.ArtifactsSelectFields,
 		DefaultFullTextFields: artifactschema.ArtifactsFullTextFields,
 		ValidOrderByFields:    artifactschema.ArtifactsOrderByFields,
-	}
-
-	if err := listParams.DecodePageToken(pageToken); err != nil {
-		return nil, "", err
-	}
-
-	stmt := spannerdialect.NewStatement(nil)
-	if err := ls.ListStatement(ctx, stmt, listParams); err != nil {
-		return nil, "", fmt.Errorf("failed to generate list statement: %w", err)
-	}
-
-	logging.Debug(ctx, "Generated list statement", "stmt", stmt.Spanner())
-
-	// 3. Execute the query.
-	expIter := r.client.Single().WithTimestampBound(spanner.ExactStaleness(staleness)).Query(ctx, *stmt.Spanner())
-	defer expIter.Stop()
-
-	// 4. Convert the rows to Artifact protos.
-	var artifacts []*essmsgpb.Artifact
-	if err := expIter.Do(func(row *spanner.Row) error {
-		logging.Debug(ctx, "Converting row to Artifact proto", "row", row)
-		exp, err := spannerdata.ArtifactRowToProto(row)
-		if err != nil {
-			logging.Error(ctx, "failed to convert Artifact row to Artifact", "error", err)
-			return err
-		}
-		artifacts = append(artifacts, exp)
-		return nil
-	}); err != nil {
-		logging.Error(ctx, "failed to read Artifact rows", "error", err)
-		return nil, "", fmt.Errorf("failed to read Artifact rows: %w", err)
-	}
-
-	// 5. If there are more results than the page size, return the next page token.
-	artifacts, nextPageToken, err := ls.ApplyPagination(artifacts, pageSize, ExtractArtifactCursor)
+	}, spannerdata.ArtifactRowToProto, ExtractArtifactCursor)
 	if err != nil {
 		return nil, "", err
 	}
 
 	logging.Info(ctx, "Listed artifacts", "count", len(artifacts), "nextPageToken", nextPageToken)
-
-	// 6. Return the results.
 	return artifacts, nextPageToken, nil
 }
 

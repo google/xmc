@@ -138,26 +138,6 @@ export class CohortStateInfoPipe implements PipeTransform {
   }
 }
 
-export interface PredictabilityMessageInfo {
-  text: string;
-  isHealthy: boolean;
-}
-
-/**
- * Pure Angular pipe to compute predictability status message and health status for a cluster queue.
- */
-@Pipe({
-  name: 'predictabilityMessage',
-  standalone: true,
-  pure: true,
-})
-export class PredictabilityMessagePipe implements PipeTransform {
-  transform(queue?: QueueOverview | null): PredictabilityMessageInfo | null {
-    if (!queue) return null;
-    return { text: 'System is healthy. Job will start immediately.', isHealthy: true };
-  }
-}
-
 export interface QueueStatusBadgeInfo {
   label: string;
   isHealthy: boolean;

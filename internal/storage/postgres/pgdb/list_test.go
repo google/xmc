@@ -75,6 +75,8 @@ func TestList_ValidationAndQueryErrors(t *testing.T) {
 	}{
 		{name: "nil QueryGen", mutate: func(p *liststatement.ListParams) { p.QueryGen = nil }, wantCode: codes.FailedPrecondition},
 		{name: "empty QueryGen tables", mutate: func(p *liststatement.ListParams) { p.QueryGen = emptyQGen }, wantCode: codes.FailedPrecondition},
+		{name: "zero page size", mutate: func(p *liststatement.ListParams) { p.PageSize = 0 }, wantCode: codes.InvalidArgument},
+		{name: "negative page size", mutate: func(p *liststatement.ListParams) { p.PageSize = -5 }, wantCode: codes.InvalidArgument},
 		{name: "invalid filter syntax", mutate: func(p *liststatement.ListParams) { p.Filter = "id = = 1" }, wantCode: codes.InvalidArgument},
 		{name: "unclosed quote in filter", mutate: func(p *liststatement.ListParams) { p.Filter = `name = "unclosed` }, wantCode: codes.InvalidArgument},
 		{name: "invalid page token", pageToken: "not-valid-base64!!!", wantCode: codes.InvalidArgument},

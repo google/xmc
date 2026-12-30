@@ -26,7 +26,6 @@ import (
 	fmpb "google.golang.org/protobuf/types/known/fieldmaskpb"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	runtimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 	v1alpha2 "sigs.k8s.io/jobset/api/jobset/v1alpha2"
@@ -108,13 +107,6 @@ type WorkloadPositionInfo struct {
 	TotalWorkloadsInQueue int
 	OwnerName             string
 	Namespace             string
-}
-
-// ClusterQueueGVR is GVR for Kueue ClusterQueues.
-var ClusterQueueGVR = schema.GroupVersionResource{
-	Group:    "kueue.x-k8s.io",
-	Version:  "v1beta1",
-	Resource: "clusterqueues",
 }
 
 // RunPositionInQueueSync starts sync worker that periodically updates work unit notes about their
