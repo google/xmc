@@ -122,6 +122,20 @@ class WorkflowMatrixTest(unittest.TestCase):
                         name: 'Simple Job'
                       - id: 'admin_panel_ui'
                         name: 'Admin Panel'
+              compact:
+                strategy:
+                  matrix:
+                    exclude:
+                    - xmanager_version: '0.8.4'
+                      example:
+                        id: 'compact_excluded'
+                    include:
+                    - xmanager_version: '0.8.5.post1'
+                      example:
+                        id: 'compact_included'
+                    example:
+                    - id: 'compact_job'
+                      name: 'Compact Job'
             """
         )
         self.assertEqual(
@@ -129,6 +143,7 @@ class WorkflowMatrixTest(unittest.TestCase):
             [
                 {"id": "simple_job", "name": "Simple Job"},
                 {"id": "admin_panel_ui", "name": "Admin Panel"},
+                {"id": "compact_job", "name": "Compact Job"},
             ],
         )
 

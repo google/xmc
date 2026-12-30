@@ -50,7 +50,13 @@ def _unquote(raw: str) -> str:
 
 
 def _matrix_lines(workflow_text: str) -> Iterator[str]:
-    """Yield lines nested under `matrix:` keys, skipping `include:` and `exclude:` blocks."""
+    """Yield lines nested under `matrix:` keys, skipping `include:` and `exclude:` blocks.
+
+    Every runnable example must be declared under `matrix.example`; `include:` is
+    assumed to only attach extra variables to existing entries (never to introduce
+    new examples). Both indented and compact YAML sequences (`- ` at the same indent
+    as `include:`/`exclude:`) are skipped.
+    """
     matrix_indent: int | None = None
     skip_indent: int | None = None
     for line in workflow_text.splitlines():
@@ -61,7 +67,9 @@ def _matrix_lines(workflow_text: str) -> Iterator[str]:
         if matrix_indent is not None and indent <= matrix_indent:
             matrix_indent = None
             skip_indent = None
-        if skip_indent is not None and indent <= skip_indent:
+        if skip_indent is not None and (
+            indent < skip_indent or (indent == skip_indent and not _ITEM_START_RE.match(line))
+        ):
             skip_indent = None
         if matrix_indent is not None:
             if stripped.startswith(_IGNORED_MATRIX_SECTIONS):

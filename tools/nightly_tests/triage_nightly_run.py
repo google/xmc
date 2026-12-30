@@ -48,7 +48,16 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # Must stay in sync with `jobs.run-and-verify-examples.name` in
 # `.github/workflows/nightly-examples-e2e.yml` (supports the planned versioned
 # `'Run & Verify: ${{ matrix.example.name }} (xmanager ${{ matrix.xmanager_version }})'`
-# title format tracked in b/565237002).
+# title format tracked in b/565237002). Producer contract for the follow-up matrix PR:
+#   1. Use concrete non-empty strings in `matrix.xmanager_version` (no `''` entry; `[^)]+`
+#      requires a non-empty version token).
+#   2. Write version-unique filenames inside each artifact (`results/<id>-<ver>.json` inside
+#      `result-<id>-<ver>`) because `aggregate-results` uses `merge-multiple: true` and triage
+#      reads `<stem>.json`.
+#   3. Include `"xmanager_version": "<ver>"` in every versioned result JSON payload so
+#      `aggregate-example-results.js` disambiguates `launched_xids` keys (`<id>@<ver>`).
+#   4. Use version-unique screenshot artifact names (`ui-screenshots-<id>-<ver>`) so
+#      `actions/upload-artifact@v4` does not fail on duplicate artifact names.
 _VERSIONED_JOB_RE = re.compile(r"^(?P<base>Run & Verify: .+) \(xmanager (?P<version>[^)]+)\)$")
 
 _FAILURE_CONCLUSIONS = frozenset({"failure", "timed_out", "startup_failure", "action_required"})

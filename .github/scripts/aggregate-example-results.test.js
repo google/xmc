@@ -446,62 +446,58 @@ test('aggregateResults handles launch-only mode (verify skipped but status passe
   assert.ok(summaryMarkdown.includes('| **Experiment / Identifier** | `8008` |'));
 });
 
+const passedResult = (overrides = {}) => ({
+  id: 'simple_job',
+  name: 'Simple Job',
+  status: 'PASSED',
+  launch_status: 'success',
+  verify_status: 'success',
+  xid: '9001',
+  ...overrides,
+});
+
+const skippedResult = (overrides = {}) =>
+  passedResult({
+    status: 'SKIPPED',
+    launch_status: 'skipped',
+    verify_status: 'skipped',
+    xid: 'skipped',
+    ...overrides,
+  });
+
+const FAILED_VERSIONED_RESULT = passedResult({
+  xmanager_version: '0.8.4',
+  status: 'VERIFY_FAILED',
+  verify_status: 'failure',
+  xid: '9010',
+});
+
 test('aggregateResults renders XManager Version column and disambiguates xidMap for cross-version results', () => {
   const results = [
-    {
-      id: 'simple_job',
-      name: 'Simple Job',
-      xmanager_version: '0.8.5.post1',
-      status: 'PASSED',
-      launch_status: 'success',
-      verify_status: 'success',
-      xid: '9001'
-    },
-    {
-      id: 'simple_job',
-      name: 'Simple Job',
-      xmanager_version: '0.8.4',
-      status: 'PASSED',
-      launch_status: 'success',
-      verify_status: 'success',
-      xid: '9002'
-    },
-    {
+    passedResult({ xmanager_version: '0.8.5.post1' }),
+    passedResult({ xmanager_version: '0.8.4', xid: '9002' }),
+    passedResult({
       id: 'admin_panel_ui',
       name: 'Admin Panel (Playwright UI)',
       xmanager_version: '0.8.5.post1',
-      status: 'PASSED',
-      launch_status: 'success',
-      verify_status: 'success',
-      xid: 'N/A'
-    },
-    {
+      xid: 'N/A',
+    }),
+    skippedResult({
       id: 'admin_panel_ui',
       name: 'Admin Panel (Playwright UI)',
       xmanager_version: '0.8.4',
-      status: 'SKIPPED',
-      launch_status: 'skipped',
-      verify_status: 'skipped',
-      xid: 'skipped'
-    },
-    {
+    }),
+    passedResult({
       id: 'sidecar',
       name: 'Sidecar Job',
       xmanager_version: '0.8.5.post1',
-      status: 'PASSED',
-      launch_status: 'success',
-      verify_status: 'success',
-      xid: '9003'
-    },
-    {
+      xid: '9003',
+    }),
+    skippedResult({
       id: 'sidecar',
       name: 'Sidecar Job',
       xmanager_version: '0.8.4',
-      status: 'SKIPPED',
-      launch_status: 'skipped',
-      verify_status: 'skipped',
-      xid: 'skipped'
-    }
+    }),
   ];
 
   const { xidMap, summaryMarkdown, allPassed } = aggregateResults(results);
@@ -510,7 +506,7 @@ test('aggregateResults renders XManager Version column and disambiguates xidMap 
   assert.deepStrictEqual(xidMap, {
     'simple_job@0.8.5.post1': '9001',
     'simple_job@0.8.4': '9002',
-    'sidecar@0.8.5.post1': '9003'
+    'sidecar@0.8.5.post1': '9003',
   });
   assert.ok(
     summaryMarkdown.includes(
@@ -531,23 +527,8 @@ test('aggregateResults renders XManager Version column and disambiguates xidMap 
 
 test('aggregateResults renders N/A version cell for unversioned rows in mixed results', () => {
   const results = [
-    {
-      id: 'simple_job',
-      name: 'Simple Job',
-      xmanager_version: '0.8.5.post1',
-      status: 'PASSED',
-      launch_status: 'success',
-      verify_status: 'success',
-      xid: '9001'
-    },
-    {
-      id: 'sidecar',
-      name: 'Sidecar Job',
-      status: 'PASSED',
-      launch_status: 'success',
-      verify_status: 'success',
-      xid: '9003'
-    }
+    passedResult({ xmanager_version: '0.8.5.post1' }),
+    passedResult({ id: 'sidecar', name: 'Sidecar Job', xid: '9003' }),
   ];
 
   const { xidMap, summaryMarkdown, allPassed } = aggregateResults(results);
@@ -555,7 +536,7 @@ test('aggregateResults renders N/A version cell for unversioned rows in mixed re
   assert.strictEqual(allPassed, true);
   assert.deepStrictEqual(xidMap, {
     'simple_job@0.8.5.post1': '9001',
-    sidecar: '9003'
+    sidecar: '9003',
   });
   assert.ok(
     summaryMarkdown.includes(
@@ -565,19 +546,7 @@ test('aggregateResults renders N/A version cell for unversioned rows in mixed re
 });
 
 test('aggregateResults single result renders XManager Version row', () => {
-  const results = [
-    {
-      id: 'simple_job',
-      name: 'Simple Job',
-      xmanager_version: '0.8.4',
-      status: 'VERIFY_FAILED',
-      launch_status: 'success',
-      verify_status: 'failure',
-      xid: '9010'
-    }
-  ];
-
-  const { xidMap, summaryMarkdown, allPassed } = aggregateResults(results);
+  const { xidMap, summaryMarkdown, allPassed } = aggregateResults([FAILED_VERSIONED_RESULT]);
 
   assert.strictEqual(allPassed, false);
   assert.deepStrictEqual(xidMap, { 'simple_job@0.8.4': '9010' });
@@ -585,20 +554,8 @@ test('aggregateResults single result renders XManager Version row', () => {
 });
 
 test('resolveFailureAnnotation labels versioned failures with id@version', () => {
-  const results = [
-    {
-      id: 'simple_job',
-      name: 'Simple Job',
-      xmanager_version: '0.8.4',
-      status: 'VERIFY_FAILED',
-      launch_status: 'success',
-      verify_status: 'failure',
-      xid: '9010'
-    }
-  ];
-
   assert.strictEqual(
-    resolveFailureAnnotation(results),
+    resolveFailureAnnotation([FAILED_VERSIONED_RESULT]),
     '::error::One or more example workloads failed launch or verification: simple_job@0.8.4 (VERIFY_FAILED)'
   );
 });
