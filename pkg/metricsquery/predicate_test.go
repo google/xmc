@@ -51,6 +51,36 @@ func TestBuildWhereClause(t *testing.T) {
 			wantArgs:   []any{int64(1001), int64(42), "train/loss"},
 		},
 		{
+			name:       "two work unit IDs",
+			filter:     MetricFilter{XID: 1001, WorkUnitIDs: []int64{42, 7}, MetricNames: []string{"accuracy"}},
+			wantClause: "xid = ? AND work_unit_id IN (?, ?) AND metric_name = ?",
+			wantArgs:   []any{int64(1001), int64(42), int64(7), "accuracy"},
+		},
+		{
+			name:       "duplicate work unit IDs collapse to single equality",
+			filter:     MetricFilter{XID: 1001, WorkUnitIDs: []int64{42, 42}},
+			wantClause: "xid = ? AND work_unit_id = ?",
+			wantArgs:   []any{int64(1001), int64(42)},
+		},
+		{
+			name:       "WorkUnitID and WorkUnitIDs combine and deduplicate",
+			filter:     MetricFilter{XID: 1001, WorkUnitID: 10, WorkUnitIDs: []int64{20, 10, 0, -3}},
+			wantClause: "xid = ? AND work_unit_id IN (?, ?)",
+			wantArgs:   []any{int64(1001), int64(10), int64(20)},
+		},
+		{
+			name:       "non-positive WorkUnitIDs match nothing instead of widening",
+			filter:     MetricFilter{XID: 1001, WorkUnitIDs: []int64{0, -5}, MetricNames: []string{"loss"}},
+			wantClause: "xid = ? AND 1 = 0 AND metric_name = ?",
+			wantArgs:   []any{int64(1001), "loss"},
+		},
+		{
+			name:       "non-positive WorkUnitID and non-positive WorkUnitIDs match nothing",
+			filter:     MetricFilter{XID: 1001, WorkUnitID: -1, WorkUnitIDs: []int64{0}},
+			wantClause: "xid = ? AND 1 = 0",
+			wantArgs:   []any{int64(1001)},
+		},
+		{
 			name:       "multiple metrics",
 			filter:     MetricFilter{XID: 1001, MetricNames: []string{"train/loss", "eval/loss"}},
 			wantClause: "xid = ? AND metric_name IN (?, ?)",
