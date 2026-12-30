@@ -38,11 +38,9 @@ import (
 )
 
 const (
-	pgTestXID       = 123
-	pgTestWID       = 456
-	pgTestEID       = 1
-	pgTestTarget    = "experiments/123/workUnits/456/executions/1"
-	pgTestNamespace = "test-queue"
+	pgTestXID, pgTestWID, pgTestEID = 123, 456, 1
+	pgTestTarget                    = "experiments/123/workUnits/456/executions/1"
+	pgTestNamespace                 = "test-queue"
 )
 
 type pgGuardFixture struct {
@@ -65,27 +63,21 @@ func setupPostgresGuardClient(t *testing.T, state esspb.WorkUnitStatus_WorkUnitS
 
 	err = st.RunInTransaction(ctx, func(ctx context.Context, tx *storage.Transaction) error {
 		if err := tx.Experiments.InsertExperiment(ctx, &esspb.Experiment{
-			Name:   fmt.Sprintf("experiments/%d", pgTestXID),
-			Status: &esspb.ExperimentStatus{},
+			Name: fmt.Sprintf("experiments/%d", pgTestXID), Status: &esspb.ExperimentStatus{},
 		}); err != nil {
 			return err
 		}
 		return tx.WorkUnits.InsertWorkUnit(ctx, &esspb.WorkUnit{
 			Name: fmt.Sprintf("experiments/%d/workUnits/%d", pgTestXID, pgTestWID),
 			CurrentWorkUnitExecution: &esspb.WorkUnitExecution{
-				Name:     execName,
-				Status:   &esspb.WorkUnitStatus{State: state},
-				Metadata: &esspb.WorkUnitExecutionMetadata{},
+				Name: execName, Status: &esspb.WorkUnitStatus{State: state}, Metadata: &esspb.WorkUnitExecutionMetadata{},
 			},
-			Executable: &esspb.Executable{
-				SchedulingConstraints: &esspb.SchedulingConstraints{QueueName: pgTestNamespace},
-			},
+			Executable: &esspb.Executable{SchedulingConstraints: &esspb.SchedulingConstraints{QueueName: pgTestNamespace}},
 		})
 	})
 	if err != nil {
 		t.Fatalf("seed postgres work unit failed: %v", err)
 	}
-
 	lro, err := st.AddWorkUnitOperation(ctx, pgTestXID, pgTestWID, &esspb.OperationMetadata{})
 	if err != nil {
 		t.Fatalf("AddWorkUnitOperation failed: %v", err)
@@ -94,6 +86,7 @@ func setupPostgresGuardClient(t *testing.T, state esspb.WorkUnitStatus_WorkUnitS
 }
 
 func pgCreatePayload(target, opName string) *actuatortaskpb.ActuatorPayload {
+	cpu := &esspb.ResourceSet{Resources: &esspb.ResourceSet_CpuResources{CpuResources: &esspb.CpuResources{CpuMillicores: 100, MemoryBytes: 1024}}}
 	return &actuatortaskpb.ActuatorPayload{
 		Target:     proto.String(target),
 		CreateTime: timestamppb.New(testTime),
@@ -103,22 +96,9 @@ func pgCreatePayload(target, opName string) *actuatortaskpb.ActuatorPayload {
 			Name: "work-unit-1",
 			Executable: &esspb.Executable{
 				SchedulingConstraints: &esspb.SchedulingConstraints{QueueName: pgTestNamespace},
-				Type: &esspb.Executable_Jobset{
-					Jobset: &esspb.JobSetExecutable{
-						Jobs: []*esspb.KubernetesJob{{
-							Name:     "job1",
-							Replicas: 1,
-							Spec: &esspb.ExecutableSpec{
-								DockerImage: "foo/bar",
-								Resources: &esspb.ResourceSet{
-									Resources: &esspb.ResourceSet_CpuResources{
-										CpuResources: &esspb.CpuResources{CpuMillicores: 100, MemoryBytes: 1024},
-									},
-								},
-							},
-						}},
-					},
-				},
+				Type: &esspb.Executable_Jobset{Jobset: &esspb.JobSetExecutable{
+					Jobs: []*esspb.KubernetesJob{{Name: "job1", Replicas: 1, Spec: &esspb.ExecutableSpec{DockerImage: "foo/bar", Resources: cpu}}},
+				}},
 			},
 		},
 	}
@@ -138,18 +118,15 @@ func TestCreateWorkUnit_PostgresParity(t *testing.T) {
 		{name: "execution_mismatch", state: esspb.WorkUnitStatus_INITIALIZING, execName: "experiments/123/workUnits/456/executions/2", target: pgTestTarget},
 		{name: "missing_work_unit", state: esspb.WorkUnitStatus_INITIALIZING, execName: pgTestTarget, target: "experiments/123/workUnits/999/executions/1"},
 	}
-
 	for _, tc := range skipCases {
 		t.Run("skip_"+tc.name, func(t *testing.T) {
 			f := setupPostgresGuardClient(t, tc.state, tc.execName)
-
-			err := f.client.CreateWorkUnit(f.ctx, pgCreatePayload(tc.target, f.opName))
-			if !errors.Is(err, actuationerrors.ErrCreateSkipped) {
-				t.Fatalf("CreateWorkUnit() error = %v, want ErrCreateSkipped", err)
+			if err := f.client.CreateWorkUnit(f.ctx, pgCreatePayload(tc.target, f.opName)); !errors.Is(err, actuationerrors.ErrCreateSkipped) {
+				t.Fatalf("CreateWorkUnit() = %v, want ErrCreateSkipped", err)
 			}
-			list, listErr := f.dynamicClient.Resource(JobSetGVR).Namespace(pgTestNamespace).List(f.ctx, metav1.ListOptions{})
-			if listErr != nil || len(list.Items) != 0 {
-				t.Errorf("JobSet list = %d (err=%v), want 0", len(list.Items), listErr)
+			list, err := f.dynamicClient.Resource(JobSetGVR).Namespace(pgTestNamespace).List(f.ctx, metav1.ListOptions{})
+			if err != nil || len(list.Items) != 0 {
+				t.Errorf("JobSet count = %d (err=%v), want 0", len(list.Items), err)
 			}
 			xid, wid, oid, _ := validator.ValidateOperationName(f.opName)
 			op, err := f.storage.FetchWorkUnitOperation(f.ctx, xid, wid, oid)
@@ -162,23 +139,17 @@ func TestCreateWorkUnit_PostgresParity(t *testing.T) {
 	t.Run("post_create_stop_deletes_by_uid", func(t *testing.T) {
 		f := setupPostgresGuardClient(t, esspb.WorkUnitStatus_INITIALIZING, pgTestTarget)
 		const wantUID types.UID = "pg-race-uid-7"
-
 		f.dynamicClient.PrependReactor("create", "jobsets", func(action clientgotesting.Action) (bool, runtime.Object, error) {
-			obj := action.(clientgotesting.CreateAction).GetObject().(*unstructured.Unstructured)
-			obj.SetUID(wantUID)
-			updateErr := f.storage.RunInTransaction(f.ctx, func(ctx context.Context, tx *storage.Transaction) error {
+			action.(clientgotesting.CreateAction).GetObject().(*unstructured.Unstructured).SetUID(wantUID)
+			if err := f.storage.RunInTransaction(f.ctx, func(ctx context.Context, tx *storage.Transaction) error {
 				return tx.WorkUnits.UpdateCurrentWorkUnitExecution(ctx, pgTestXID, pgTestWID, pgTestEID, &esspb.WorkUnitExecution{
-					Name:     pgTestTarget,
-					Status:   &esspb.WorkUnitStatus{State: esspb.WorkUnitStatus_STOPPED},
-					Metadata: &esspb.WorkUnitExecutionMetadata{},
+					Name: pgTestTarget, Status: &esspb.WorkUnitStatus{State: esspb.WorkUnitStatus_STOPPED}, Metadata: &esspb.WorkUnitExecutionMetadata{},
 				})
-			})
-			if updateErr != nil {
-				t.Fatalf("UpdateCurrentWorkUnitExecution failed: %v", updateErr)
+			}); err != nil {
+				t.Fatalf("UpdateCurrentWorkUnitExecution failed: %v", err)
 			}
 			return false, nil, nil
 		})
-
 		var gotDeleteUID types.UID
 		f.dynamicClient.PrependReactor("delete", "jobsets", func(action clientgotesting.Action) (bool, runtime.Object, error) {
 			if opts := action.(clientgotesting.DeleteAction).GetDeleteOptions(); opts.Preconditions != nil && opts.Preconditions.UID != nil {
@@ -186,17 +157,15 @@ func TestCreateWorkUnit_PostgresParity(t *testing.T) {
 			}
 			return false, nil, nil
 		})
-
-		err := f.client.CreateWorkUnit(f.ctx, pgCreatePayload(pgTestTarget, f.opName))
-		if !errors.Is(err, actuationerrors.ErrCreateSkipped) {
-			t.Fatalf("CreateWorkUnit() error = %v, want ErrCreateSkipped", err)
+		if err := f.client.CreateWorkUnit(f.ctx, pgCreatePayload(pgTestTarget, f.opName)); !errors.Is(err, actuationerrors.ErrCreateSkipped) {
+			t.Fatalf("CreateWorkUnit() = %v, want ErrCreateSkipped", err)
 		}
 		if gotDeleteUID != wantUID {
 			t.Errorf("delete Preconditions.UID = %q, want %q", gotDeleteUID, wantUID)
 		}
-		list, listErr := f.dynamicClient.Resource(JobSetGVR).Namespace(pgTestNamespace).List(f.ctx, metav1.ListOptions{})
-		if listErr != nil || len(list.Items) != 0 {
-			t.Errorf("JobSet list = %d (err=%v), want 0", len(list.Items), listErr)
+		list, err := f.dynamicClient.Resource(JobSetGVR).Namespace(pgTestNamespace).List(f.ctx, metav1.ListOptions{})
+		if err != nil || len(list.Items) != 0 {
+			t.Errorf("JobSet count = %d (err=%v), want 0", len(list.Items), err)
 		}
 	})
 
@@ -209,9 +178,9 @@ func TestCreateWorkUnit_PostgresParity(t *testing.T) {
 		if err := f.client.CreateWorkUnit(f.ctx, payload); err != nil {
 			t.Fatalf("duplicate CreateWorkUnit() failed: %v", err)
 		}
-		list, listErr := f.dynamicClient.Resource(JobSetGVR).Namespace(pgTestNamespace).List(f.ctx, metav1.ListOptions{})
-		if listErr != nil || len(list.Items) != 1 {
-			t.Errorf("JobSet list = %d (err=%v), want 1", len(list.Items), listErr)
+		list, err := f.dynamicClient.Resource(JobSetGVR).Namespace(pgTestNamespace).List(f.ctx, metav1.ListOptions{})
+		if err != nil || len(list.Items) != 1 {
+			t.Errorf("JobSet count = %d (err=%v), want 1", len(list.Items), err)
 		}
 	})
 }

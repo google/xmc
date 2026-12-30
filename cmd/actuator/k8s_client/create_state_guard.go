@@ -18,15 +18,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	esspb "xmanager_cloud/api/protos/experiment"
 	actuatortaskpb "xmanager_cloud/api/protos/task_queue"
 	"xmanager_cloud/cmd/actuator/actuationerrors"
 	"xmanager_cloud/internal/grpcerr"
+	constants "xmanager_cloud/internal/kubernetes/common/constants"
 	"xmanager_cloud/internal/logging"
 	"xmanager_cloud/internal/validator"
 )
@@ -82,6 +85,69 @@ func (c *Client) checkCreateWorkUnitAllowed(ctx context.Context, target string) 
 	return nil
 }
 
+func (c *Client) findJobSetForCleanup(ctx context.Context, payload *actuatortaskpb.ActuatorPayload) (*unstructured.Unstructured, error) {
+	target := payload.GetTarget()
+	if namespace := getNamespaceFromWorkUnit(payload.GetWorkUnit()); namespace != "" {
+		return c.getJobSetByTargetAndNamespace(ctx, target, namespace)
+	}
+
+	jobSetName := buildJobSetName(target)
+	jobSets, err := c.dynamicClient.Resource(JobSetGVR).List(ctx, metav1.ListOptions{
+		FieldSelector: fmt.Sprintf("metadata.name=%s", jobSetName),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list JobSets for cleanup of %q: %w", target, err)
+	}
+	if len(jobSets.Items) == 0 {
+		return nil, nil
+	}
+	if len(jobSets.Items) > 1 {
+		return nil, fmt.Errorf("multiple JobSets found for %q during cleanup", jobSetName)
+	}
+	return &jobSets.Items[0], nil
+}
+
+func isOwnedJobSetForExecution(jobSet *unstructured.Unstructured, targetEID int64) bool {
+	if jobSet == nil || jobSet.GetDeletionTimestamp() != nil {
+		return false
+	}
+	if jobSet.GetLabels()[constants.ManagedByLabel] != constants.XmcLabelValue {
+		return false
+	}
+	eidStr := strconv.FormatInt(targetEID, 10)
+	return jobSet.GetLabels()[constants.ExecutionIDLabel] == eidStr ||
+		jobSet.GetAnnotations()[constants.ExecutionIDLabel] == eidStr
+}
+
+func cleanupJobSetNamespace(jobSet *unstructured.Unstructured, workUnit *esspb.WorkUnit) string {
+	if ns := jobSet.GetNamespace(); ns != "" {
+		return ns
+	}
+	return getNamespaceFromWorkUnit(workUnit)
+}
+
+func (c *Client) cleanupSkippedJobSet(ctx context.Context, payload *actuatortaskpb.ActuatorPayload) error {
+	target := payload.GetTarget()
+	_, _, targetEID, err := validator.ValidateWorkUnitExecutionName(target)
+	if err != nil {
+		return nil
+	}
+
+	jobSet, err := c.findJobSetForCleanup(ctx, payload)
+	if err != nil {
+		return actuationerrors.MarkRetryable(fmt.Errorf("failed to query JobSet for cleanup of skipped target %q: %w", target, err))
+	}
+	if !isOwnedJobSetForExecution(jobSet, targetEID) {
+		return nil
+	}
+
+	ns := cleanupJobSetNamespace(jobSet, payload.GetWorkUnit())
+	if delErr := c.deleteJobSetByUID(ctx, ns, jobSet.GetName(), jobSet.GetUID()); delErr != nil {
+		return actuationerrors.MarkRetryable(fmt.Errorf("failed to delete orphaned JobSet for skipped target %q: %w", target, delErr))
+	}
+	return nil
+}
+
 func (c *Client) createOrFindJobSet(ctx context.Context, payload *actuatortaskpb.ActuatorPayload) (*unstructured.Unstructured, error) {
 	act := payload.GetAction().GetCreate()
 	priorities := Priorities{
@@ -108,6 +174,11 @@ func (c *Client) createOrFindJobSet(ctx context.Context, payload *actuatortaskpb
 func (c *Client) createWorkUnitWithStateGuard(ctx context.Context, payload *actuatortaskpb.ActuatorPayload) error {
 	target := payload.GetTarget()
 	if err := c.checkCreateWorkUnitAllowed(ctx, target); err != nil {
+		if errors.Is(err, actuationerrors.ErrCreateSkipped) {
+			if cleanupErr := c.cleanupSkippedJobSet(ctx, payload); cleanupErr != nil {
+				return cleanupErr
+			}
+		}
 		return err
 	}
 
@@ -127,11 +198,8 @@ func (c *Client) createWorkUnitWithStateGuard(ctx context.Context, payload *actu
 		return recheckErr
 	}
 
-	namespace := jobSet.GetNamespace()
-	if namespace == "" {
-		namespace = getNamespaceFromWorkUnit(payload.GetWorkUnit())
-	}
-	if delErr := c.deleteJobSetByUID(ctx, namespace, jobSet.GetName(), jobSet.GetUID()); delErr != nil {
+	ns := cleanupJobSetNamespace(jobSet, payload.GetWorkUnit())
+	if delErr := c.deleteJobSetByUID(ctx, ns, jobSet.GetName(), jobSet.GetUID()); delErr != nil {
 		return actuationerrors.MarkRetryable(fmt.Errorf(
 			"work unit %q became ineligible after JobSet creation (%v), and cleanup failed: %w",
 			target, recheckErr, delErr,
