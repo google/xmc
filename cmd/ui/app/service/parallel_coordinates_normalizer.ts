@@ -99,25 +99,28 @@ function normalizeObjective(raw?: RawParallelObjective): ParallelObjective | und
 }
 
 function normalizeTrajectory(raw: RawRunTrajectory): RunTrajectory {
+  const trialId = normalizeTrialId(pick<unknown>(raw, 'trialId', 'trial_id'));
+  const createTime = pick<string>(raw, 'createTime', 'create_time');
+  const completeTime = pick<string>(raw, 'completeTime', 'complete_time');
   const objVal = pick<number | null>(raw, 'objectiveValue', 'objective_value');
-  const res: RunTrajectory = {
+  return {
     wid: toInt64(raw.wid),
+    ...(trialId !== undefined ? { trialId } : {}),
     state: toEnum(raw.state, WU_STATES, 'WORK_UNIT_STATE_UNSPECIFIED'),
+    ...(createTime ? { createTime } : {}),
+    ...(completeTime ? { completeTime } : {}),
     numericValues: {
       ...(pick<Record<string, number>>(raw, 'numericValues', 'numeric_values') ?? {}),
     },
     categoricalValues: {
       ...(pick<Record<string, string>>(raw, 'categoricalValues', 'categorical_values') ?? {}),
     },
+    ...(objVal !== undefined && objVal !== null ? { objectiveValue: objVal } : {}),
   };
-  const trialId = pick<string>(raw, 'trialId', 'trial_id');
-  if (trialId) res.trialId = trialId;
-  const createTime = pick<string>(raw, 'createTime', 'create_time');
-  if (createTime) res.createTime = createTime;
-  const completeTime = pick<string>(raw, 'completeTime', 'complete_time');
-  if (completeTime) res.completeTime = completeTime;
-  if (objVal !== undefined && objVal !== null) res.objectiveValue = objVal;
-  return res;
+}
+
+function normalizeTrialId(raw: unknown): string | undefined {
+  return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
 }
 
 function pick<T>(obj: Record<string, unknown>, camel: string, snake: string): T | undefined {

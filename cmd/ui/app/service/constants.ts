@@ -38,6 +38,14 @@ export const DEFAULT_REFRESH_INTERVAL_MS = 30000; // 30 seconds
  */
 export const AUTO_REFRESH_INTERVAL_MS = new InjectionToken<number>('Auto-refresh interval ms');
 
+/**
+ * Injection token providing the current wall-clock timestamp in milliseconds since epoch.
+ */
+export const NOW_PROVIDER = new InjectionToken<() => number>('NOW_PROVIDER', {
+  providedIn: 'root',
+  factory: () => () => Date.now(),
+});
+
 /** Default documentation URL. */
 export const DEFAULT_DOCS_URL = 'https://github.com/google/xmc';
 
