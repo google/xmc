@@ -11,38 +11,73 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-{{- $tpu := (.Values.queues).tpu | default dict }}
+{{- $queue := (.Values.queues).tpu | default dict }}
 {{- /* `default true` would also replace an explicit false. */}}
-{{- if or (not (hasKey $tpu "enabled")) $tpu.enabled }}
+{{- if or (not (hasKey $queue "enabled")) $queue.enabled }}
+{{- $flavors := $queue.flavors | default list }}
+{{- $covered := list }}
+{{- range $flavors }}
+{{- $declared := keys (.resources | default dict) | sortAlpha }}
+{{- if not $declared }}{{ fail (printf "tpu queue flavor %q declares no resources" .name) }}{{ end }}
+{{- if not $covered }}{{ $covered = $declared }}{{ end }}
+{{- if ne (toJson $declared) (toJson $covered) }}{{ fail (printf "tpu queue flavor %q declares %v, but the queue covers %v" .name $declared $covered) }}{{ end }}
+{{- end }}
+{{- range $flavors }}
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: ResourceFlavor
 metadata:
-  name: tpu-flavor
+  name: {{ .name }}
 spec:
+{{- if .nodeLabels }}
+  nodeLabels:
+    {{- toYaml .nodeLabels | nindent 4 }}
+{{- else }}
   nodeLabels: {}
+{{- end }}
+{{- if hasKey . "tolerations" }}
+{{- if .tolerations }}
+  tolerations:
+    {{- toYaml .tolerations | nindent 4 }}
+{{- end }}
+{{- else }}
   tolerations:
   - key: "google.com/tpu"
     operator: "Equal"
     value: "present"
     effect: "NoSchedule"
+{{- end }}
 ---
+{{- end }}
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: ClusterQueue
 metadata:
   name: tpu-cluster-queue
 spec:
   namespaceSelector: {}
+  preemption:
+    withinClusterQueue: {{ ($queue.preemption).withinClusterQueue | default "Never" }}
+{{- if ($queue.multikueue).clusters }}
+  # Everything this queue admits runs on a worker, so the quota below describes
+  # the workers' capacity rather than this cluster's.
+  admissionChecksStrategy:
+    admissionChecks:
+    # No `onFlavors`, so the check runs for every workload in the queue.
+    - name: multikueue-tpu
+{{- end }}
+{{- if $flavors }}
   resourceGroups:
-  - coveredResources: ["google.com/tpu", "cpu", "memory"]
+  - coveredResources: {{ $covered | toJson }}
     flavors:
-    - name: tpu-flavor
+    {{- range $flavors }}
+    - name: {{ .name }}
       resources:
-      - name: google.com/tpu
-        nominalQuota: 100000000
-      - name: "cpu"
-        nominalQuota: 100000000
-      - name: "memory"
-        nominalQuota: 100000000Gi
+      {{- $resources := .resources }}
+      {{- range $covered }}
+      - name: {{ . | quote }}
+        nominalQuota: {{ index $resources . | quote }}
+      {{- end }}
+    {{- end }}
+{{- end }}
 ---
 apiVersion: v1
 kind: Namespace
@@ -54,8 +89,8 @@ metadata:
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: LocalQueue
 metadata:
-  namespace: tpu-queue
-  name: tpu-queue
+  namespace: "tpu-queue"
+  name: "tpu-queue"
 spec:
-  clusterQueue: tpu-cluster-queue
+  clusterQueue: "tpu-cluster-queue"
 {{- end }}

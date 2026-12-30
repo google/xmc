@@ -19,6 +19,7 @@ runfiles and the repository root, a rendered template, and a skip that turns int
 CI declared the prerequisites are supposed to be present.
 """
 
+import json
 import os
 import re
 import shutil
@@ -179,10 +180,18 @@ def render_template(
     *,
     namespace: str | None = None,
     string_values: dict[str, str] | None = None,
+    json_values: dict[str, object] | None = None,
 ) -> str:
     """Renders a single chart template and returns the raw manifest text."""
     extra = ("--namespace", namespace) if namespace else ()
-    return _render(values, "--show-only", show_only, *extra, string_values=string_values)
+    return _render(
+        values,
+        "--show-only",
+        show_only,
+        *extra,
+        string_values=string_values,
+        json_values=json_values,
+    )
 
 
 def render_chart(
@@ -192,6 +201,7 @@ def render_chart(
     release_name: str = "xmc",
     namespace: str | None = None,
     string_values: dict[str, str] | None = None,
+    json_values: dict[str, object] | None = None,
 ) -> str:
     """Renders every enabled template and returns the concatenated manifest text.
 
@@ -205,6 +215,7 @@ def render_chart(
         release_name: Helm release name passed to `helm template`. Defaults to `"xmc"`.
         namespace: Optional Helm `--namespace` release namespace override.
         string_values: Optional Helm `--set-string` overrides keyed by dotted value path.
+        json_values: Optional Helm `--set-json` overrides keyed by dotted value path.
     """
     extra = ("--namespace", namespace) if namespace else ()
     return _render(
@@ -213,6 +224,7 @@ def render_chart(
         chart_dir=chart_dir,
         release_name=release_name,
         string_values=string_values,
+        json_values=json_values,
     )
 
 
@@ -231,6 +243,7 @@ def _render(
     chart_dir: str | None = None,
     release_name: str = "xmc",
     string_values: dict[str, str] | None = None,
+    json_values: dict[str, object] | None = None,
 ) -> str:
     """Shells out to helm and returns what it rendered."""
     overrides = [arg for key, value in values.items() for arg in ("--set", f"{key}={value}")]
@@ -239,6 +252,12 @@ def _render(
             arg
             for key, value in string_values.items()
             for arg in ("--set-string", f"{key}={value}")
+        )
+    if json_values:
+        overrides.extend(
+            arg
+            for key, value in json_values.items()
+            for arg in ("--set-json", f"{key}={json.dumps(value)}")
         )
     command = [
         "helm",

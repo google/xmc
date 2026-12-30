@@ -295,19 +295,25 @@ ui:
   refreshIntervalMs: "30000"
   docsUrl: "https://github.com/google/xmc"
 
-# Shape of the two Kueue queues XMC submits to: what they admit, what they
-# admit it against, and where it runs.
+# Shape of the three Kueue queues XMC submits to (`cpu`, `gpu`, `tpu`): what
+# they admit, what they admit it against, and where it runs.
 #
 # The `flavors` defaults name no hardware and grant a quota larger than any
 # cluster, so a fresh install admits every workload the moment it arrives. A
 # queue that never fills never queues, and priority only orders workloads that
-# are waiting. To make Kueue schedule instead, list one flavor per class of node
-# a job can land on, each holding the real count of that node in the fleet. A
-# flavor's `nodeLabels` are matched against the labels the workload's pods
-# select, so a GPU flavor needs `cloud.google.com/gke-accelerator`. Flavors are
-# tried in the order listed, every flavor in a queue must name the same set of
-# resources, and quotas are strings because YAML reads a large bare number as a
-# float, which is not a quantity Kubernetes accepts.
+# are waiting. To make Kueue schedule instead—or to mirror physical hardware
+# across MultiKueue worker clusters for host-side quota resolution and ROD
+# accelerator type discovery—list one flavor per class of node a job can land
+# on, each holding the real count of that node across the fleet. A flavor's
+# `nodeLabels` are matched against the labels the workload's pods select:
+#   - GPU flavors mirror `cloud.google.com/gke-accelerator` (e.g. `nvidia-h100-80gb`).
+#   - TPU flavors mirror `cloud.google.com/gke-tpu-accelerator` (e.g. `tpu-v6e-slice`)
+#     and `cloud.google.com/gke-tpu-topology` (e.g. `2x4`).
+# TPU flavors also support `tolerations` (defaulting to
+# `google.com/tpu=present:NoSchedule` when `tolerations` is omitted). Flavors
+# are tried in the order listed, every flavor in a queue must name the same set
+# of resources, and quotas are strings because YAML reads a large bare number as
+# a float, which is not a quantity Kubernetes accepts.
 #
 # `limits` becomes a `LimitRange`. `ResourceSet` puts `cpu_resources` and
 # `gpu_resources` in a `oneof`, so a job asking for a GPU cannot also ask for
@@ -365,11 +371,30 @@ queues:
           nvidia.com/gpu: "100000000"
           cpu: "100000000"
           memory: "100000000Gi"
-  # The TPU queue's shape is fixed in templates/kueue-dev/tpu-queue.yaml; only
-  # `enabled` is read. A cluster with no TPU node pools can set it false to omit
-  # the TPU ResourceFlavor, ClusterQueue, LocalQueue and the tpu-queue Namespace.
+  # A cluster with no TPU node pools (and no MultiKueue TPU workers) can set
+  # `enabled: false` to omit the TPU ResourceFlavor(s), ClusterQueue,
+  # LocalQueue, tpu-queue Namespace, and TPU MultiKueue resources.
   tpu:
     enabled: true
+    preemption:
+      withinClusterQueue: Never
+    # Worker clusters to dispatch to through MultiKueue. Empty means the queue
+    # admits and runs work on this cluster, which is what a worker itself does.
+    # A deployment that sets this becomes a manager and runs none of its own.
+    multikueue:
+      clusters: []
+    flavors:
+      - name: tpu-flavor
+        nodeLabels: {}
+        tolerations:
+          - key: "google.com/tpu"
+            operator: "Equal"
+            value: "present"
+            effect: "NoSchedule"
+        resources:
+          google.com/tpu: "100000000"
+          cpu: "100000000"
+          memory: "100000000Gi"
 
 # Pass configuration to Kueue sub-chart
 kueue:

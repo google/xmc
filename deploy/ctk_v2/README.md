@@ -228,6 +228,13 @@ Type `a` and press Enter to approve the rollout of each group when prompted by t
         ```
 *   **Pre-existing GKE / Autopilot Clusters (Workload Identity Bindings)**: All `xmc_wi_binding_*` modules (including `xmc_wi_binding_rod` for `rod-data-provider-service-account`) live in the `compute` group alongside `compute_cluster` and `compute_pool`. When deploying onto a pre-existing GKE or GKE Autopilot cluster (skipping `compute`) or upgrading a legacy cluster via `--only xmc_app`, ensure every annotated Kubernetes ServiceAccount has its `roles/iam.workloadIdentityUser` IAM binding applied (missing `rod-data-provider-service-account` causes Cloud Spanner `403 PermissionDenied` errors); see [Approach 3 (Bind Workload Identity) in INSTALL.md](../../INSTALL.md#approach-3-terraform-and-helm-directly-hands-on) for the full list and `gcloud` binding commands.
 
+### MultiKueue Host Flavor Mirroring & Worker Dispatch
+
+When dispatching workloads from a CTK v2 host cluster to remote MultiKueue worker clusters, mirror each worker's physical hardware `ResourceFlavor`s (with canonical GKE labels such as `cloud.google.com/gke-accelerator`, `cloud.google.com/gke-tpu-accelerator`, and `cloud.google.com/gke-tpu-topology`, plus aggregate fleet quotas) and worker dispatch targets in the `xmc_app_helm` Helm values under `queues.{cpu,gpu,tpu}`:
+
+- See [Kueue Queues, Mirrored Hardware ResourceFlavors & MultiKueue Dispatch](../helm/README.md#kueue-queues-mirrored-hardware-resourceflavors--multikueue-dispatch-queues) for the full `queues.{cpu,gpu,tpu}` Helm schema and YAML examples.
+- See [MultiKueue Worker Cluster Bootstrap](../addons/multikueue/README.md) for provisioning the corresponding mirrored namespaces, queues, and `WorkloadPriorityClass`es on worker clusters.
+
 ---
 
 ## 🧹 Phase 3: How to Destroy

@@ -414,3 +414,67 @@ When `gateway.enabled: false` or `gateway.certMap` is non-empty, all Gateway cer
      validator:
        existingSecret: "my-validation-secret"
    ```
+
+---
+
+## Kueue Queues, Mirrored Hardware ResourceFlavors & MultiKueue Dispatch (`queues`)
+
+The chart manages three Kueue queues (`queues.cpu`, `queues.gpu`, and `queues.tpu`), rendering each queue's `ResourceFlavor`s, `ClusterQueue`, `Namespace`, `LocalQueue` (plus container `LimitRange`s for `cpu` and `gpu`), and—when worker clusters are configured—MultiKueue dispatch objects (`MultiKueueCluster`, `MultiKueueConfig`, and `AdmissionCheck`).
+
+### Host-Side Flavor Mirroring
+
+On a MultiKueue host (manager) cluster, the host `ClusterQueue`, `LocalQueue`, and `ResourceFlavor` resources drive host-side Kueue admission, quota resolution, and Resource Observability Dashboard (ROD) accelerator discovery:
+
+1. **Namespaces, `LocalQueue`s & Recommended Flavor Naming**: MultiKueue requires the **Namespace** (`cpu-queue`, `gpu-queue`, `tpu-queue`) and **`LocalQueue`** name to match between the host and worker clusters. MultiKueue copies the workload to the worker and the worker's own `ClusterQueue` selects a local flavor, so mirroring `ResourceFlavor` names between host and workers is a recommended convention for operational clarity rather than a hard MultiKueue requirement. Configure `queues.{cpu,gpu,tpu}.flavors` on the host with the `nodeLabels` your workloads select so host-side quota resolution and ROD discovery match the physical hardware on your workers.
+2. **Canonical GKE Accelerator Labels**:
+   - **GPU flavors**: set `cloud.google.com/gke-accelerator` (for example, `nvidia-h100-80gb` or `nvidia-l4`).
+   - **TPU flavors**: set `cloud.google.com/gke-tpu-accelerator` (for example, `tpu-v6e-slice` or `tpu-v5-lite-podslice`) and `cloud.google.com/gke-tpu-topology` (for example, `2x4`).
+3. **TPU Tolerations**: For `queues.tpu.flavors`, omitting `tolerations` automatically injects the standard GKE TPU toleration (`google.com/tpu=present:NoSchedule`); pass explicit `tolerations` to override or `tolerations: []` to omit tolerations.
+4. **Uniform Resource Keys & Quoted Quotas**: Every flavor within the same queue must declare the same non-empty set of resource keys, with nominal quotas quoted as strings (representing aggregate fleet capacity across the workers backing that queue).
+5. **MultiKueue Deduplication**: When `queues.<q>.multikueue.clusters` is non-empty, the chart attaches `multikueue-<q>` to `<q>-cluster-queue` and renders `<q>-workers` (`MultiKueueConfig`) and `multikueue-<q>` (`AdmissionCheck`). Multiple queues naming the same worker cluster share a single deduplicated `MultiKueueCluster`. Setting `queues.tpu.enabled: false` omits all TPU queue and TPU MultiKueue resources.
+
+### Example: Mirroring Remote GPU & TPU Worker Flavors
+
+```yaml
+queues:
+  gpu:
+    preemption:
+      withinClusterQueue: LowerPriority
+    multikueue:
+      clusters:
+        - name: gke-gpu-worker-1
+          project: my-gcp-project
+          location: us-central1
+          cluster_name: gke-gpu-worker-1
+          credentials_secret: gke-gpu-worker-1-kubeconfig
+    flavors:
+      - name: h100-80gb
+        nodeLabels:
+          cloud.google.com/gke-accelerator: nvidia-h100-80gb
+        resources:
+          nvidia.com/gpu: "64"
+          cpu: "1024"
+          memory: "8192Gi"
+  tpu:
+    enabled: true
+    preemption:
+      withinClusterQueue: Never
+    multikueue:
+      clusters:
+        - name: gke-tpu-worker-1
+          project: my-gcp-project
+          location: us-east5
+          cluster_name: gke-tpu-worker-1
+          credentials_secret: gke-tpu-worker-1-kubeconfig
+    flavors:
+      - name: tpu-v6e-2x4
+        nodeLabels:
+          cloud.google.com/gke-tpu-accelerator: tpu-v6e-slice
+          cloud.google.com/gke-tpu-topology: 2x4
+        resources:
+          google.com/tpu: "32"
+          cpu: "1000"
+          memory: "4000Gi"
+```
+
+See [`../addons/multikueue/README.md`](../addons/multikueue/README.md) for bootstrapping the matching namespaces, `LocalQueue`s, `ClusterQueue`s, `ResourceFlavor`s, and `WorkloadPriorityClass`es on each worker cluster.

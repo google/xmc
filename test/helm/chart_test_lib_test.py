@@ -174,6 +174,27 @@ class RenderTemplateTest(unittest.TestCase):
         self.assertIn("kind: string", manifests)
         self.assertIn('val: "false"', manifests)
 
+    def test_render_chart_forwards_json_values_as_structured_data(self) -> None:
+        """json_values uses --set-json so structured lists and dotted map keys stay intact."""
+        with tempfile.TemporaryDirectory() as chart_dir:
+            with open(os.path.join(chart_dir, "Chart.yaml"), "w", encoding="utf-8") as chart:
+                chart.write("apiVersion: v2\nname: probe-json\nversion: 0.1.0\n")
+            template = os.path.join(chart_dir, "templates", "probe.yaml")
+            os.makedirs(os.path.dirname(template))
+            with open(template, "w", encoding="utf-8") as probe:
+                probe.write(
+                    "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: probe\ndata:\n"
+                    '  label: {{ index .Values.labels "cloud.google.com/gke-tpu-topology" | quote }}\n'
+                )
+
+            manifests = render_chart(
+                {},
+                chart_dir=chart_dir,
+                json_values={"labels": {"cloud.google.com/gke-tpu-topology": "2x4"}},
+            )
+
+        self.assertIn('label: "2x4"', manifests)
+
 
 class ProbeSettingsTest(unittest.TestCase):
     """Covers the probe block parser shared by deployment probe suites."""

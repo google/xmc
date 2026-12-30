@@ -20,9 +20,11 @@ The MultiKueueCluster objects are shared. Two queues naming the same worker
 describe one cluster, and rendering it twice would collide on the name.
 */ -}}
 {{- $dispatching := dict }}
-{{- range $queue := list "cpu" "gpu" }}
-{{- $clusters := ((index ($.Values.queues | default dict) $queue).multikueue).clusters | default list }}
-{{- if $clusters }}
+{{- range $queue := list "cpu" "gpu" "tpu" }}
+{{- $queueCfg := index ($.Values.queues | default dict) $queue | default dict }}
+{{- $enabled := or (ne $queue "tpu") (not (hasKey $queueCfg "enabled")) $queueCfg.enabled }}
+{{- $clusters := ($queueCfg.multikueue).clusters | default list }}
+{{- if and $enabled $clusters }}
 {{- $_ := set $dispatching $queue $clusters }}
 {{- end }}
 {{- end }}
