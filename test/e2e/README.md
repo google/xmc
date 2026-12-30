@@ -183,28 +183,46 @@ python3 test/e2e/runner.py --hpo --allow-preview-profile --db-backend postgres
 
 ### Opt-In Seeded HPO Chart KinD E2E Suite (`test_hpo_chart_e2e.py`)
 
-Run the seeded HPO parallel-coordinates chart scenario (HPO-13b / S4.1) on the preview [`stable-2026b`](../../deploy/profiles/stable-2026b/README.md) profile with in-KinD PostgreSQL, lightweight ClickHouse, `dashboard-service`, and the dev-only Vizier fixture:
+Run the seeded HPO parallel-coordinates chart API and real-data Playwright browser scenario on the preview [`stable-2026b`](../../deploy/profiles/stable-2026b/README.md) profile with in-KinD PostgreSQL, lightweight ClickHouse, `dashboard-service`, and the dev-only Vizier fixture:
 
 ```bash
 python3 test/e2e/runner.py --hpo-chart --allow-preview-profile --db-backend postgres
 ```
 
-- `--hpo-chart` requires `--allow-preview-profile` because `stable-2026b` is a preview profile (`status: preview` in `profile.yaml`); running `--hpo-chart` without `--allow-preview-profile` exits before mutating cluster state. `--hpo-chart` and `--hpo` are mutually exclusive.
+- **Profile & preview opt-in:** `--hpo-chart` requires `--allow-preview-profile` because `stable-2026b` is a preview profile (`status: preview` in `profile.yaml`); running `--hpo-chart` without `--allow-preview-profile` exits before mutating cluster state. `--hpo-chart` deploys `stable-2026b` with `hpo` and `vizier` enabled and acknowledged (`enabled: true, acknowledgeExperimental: true`) and is mutually exclusive with `--hpo`.
 - **Images built:** builds and loads `dashboard_service_image:latest` (included in the core E2E service image set) alongside the HPO images (`study_controller_image:latest` and `xmc-vizier:0.1.24`). Omit `--skip-build` on your first run or after code changes; `--skip-build` assumes all required tags already exist in the local Docker daemon.
 - **No Redpanda or `ingestion-gateway`:** deploys lightweight ClickHouse and applies [`deploy/clickhouse/schema.sql`](../../deploy/clickhouse/schema.sql) directly, deploys the Vizier fixture and `study-controller-oidc` Secret, and installs `stable-2026b` without Redpanda or `ingestion-gateway`. `HelmDeployer` configures `metrics.clickhouse.existingSecret: "clickhouse-secret"` so `clickhouse-secret` has no Helm ownership conflict.
 - **`dashboard-service` restart:** because `dashboard-service` selects its chart data engine once at startup, the orchestrator waits for `Component/clickhouse` to reach `Ready`, runs `kubectl rollout restart deployment/dashboard-service-deployment -n xmc`, and waits for the new pod rollout before running the test script.
-- **Reusing `--hpo-chart` for HPO-14 Playwright UI tests:** `--hpo-chart` automatically selects `--tier workload` and defaults `--test-script` to [`test_hpo_chart_e2e.py`](test_hpo_chart_e2e.py). Override `--test-script` to run follow-up HPO-14 Playwright UI scenarios against the same ClickHouse + dashboard + HPO cluster:
+- **Seeded dataset:** inside `paused_study_controller`, [`test_hpo_chart_e2e.py`](test_hpo_chart_e2e.py) seeds:
+  - **6 `STUDY` trials** with corresponding ClickHouse metrics, enabling pagination coverage at page size 5 alongside zero-value parameter/objective coverage and missing-objective coverage.
+  - **1 `STANDARD` experiment with 1 work unit** for non-regression verification.
+- **Authenticated real-data Playwright browser checks:** after verifying unauthenticated rejection and authenticated `:getData` responses, [`test_hpo_chart_e2e.py`](test_hpo_chart_e2e.py) executes 9 authenticated real-data Playwright browser checks inside `paused_study_controller`:
+  1. **Live `:getData` parity:** rendered parallel-coordinates chart matches the live backend `:getData` response.
+  2. **Two-axis brushing:** interactive brushing across two axes, including log-scale `lr`.
+  3. **`MINIMIZE` sorting:** trial ordering reflects the study's `MINIMIZE` objective goal.
+  4. **Hover, pin, and clear:** hovering highlights trajectories, pinning locks selection state, and clearing restores the unfiltered view.
+  5. **Pagination:** paginating across the 6 seeded trials with page size 5.
+  6. **Refresh:** refreshing preserves live chart data and state.
+  7. **Work unit link navigation:** navigating from a trial/work unit link to the work unit detail view.
+  8. **Artifacts -> Work Units tab link:** switching from the Artifacts view back to the Work Units tab via its link.
+  9. **`STANDARD` regression:** opening the seeded `STANDARD` experiment verifies standard experiments and their work unit views remain unaffected.
+- **Failure screenshots:** on failure, the suite captures a browser screenshot into the run's `--screenshots-dir` attempt directory before teardown.
+- **Scenario assumptions & scope boundaries:**
+  - Exercises preview profile `stable-2026b` with `hpo` and `vizier` enabled and acknowledged, the in-KinD `postgres` database backend, and the lightweight ClickHouse metrics store.
+  - Does **not** cover Cloud Spanner, BigQuery, or a live GKE slot.
+  - `--hpo-chart` is opt-in and does **not** run in PR CI ([`.github/workflows/e2e-tests.yml`](../../.github/workflows/e2e-tests.yml)).
+- **Custom script override:** `--hpo-chart` automatically selects `--tier workload` and defaults `--test-script` to [`test_hpo_chart_e2e.py`](test_hpo_chart_e2e.py). Override `--test-script` to run a custom scenario against the same ClickHouse + dashboard + HPO cluster:
 
 ```bash
 python3 test/e2e/runner.py --hpo-chart --allow-preview-profile --db-backend postgres \
-  --test-script path/to/test_hpo_chart_ui_e2e.py
+  --test-script path/to/custom_hpo_chart_e2e.py
 ```
 
 ### Useful CLI Flags
 
 - `--db-backend <spanner|postgres>`: Selects the database backend (`postgres` is self-contained in KinD; `spanner` targets real GCP Spanner).
 - `--hpo`: Enables opt-in HPO KinD scenario mode (`stable-2026b` + ClickHouse + Vizier fixture + `study-controller`). Requires `--allow-preview-profile`.
-- `--hpo-chart`: Enables opt-in seeded HPO parallel-coordinates chart KinD scenario mode (`stable-2026b` + ClickHouse with `schema.sql` + Vizier fixture + `study-controller` + `dashboard-service` restart, skipping Redpanda and `ingestion-gateway`). Requires `--allow-preview-profile`; mutually exclusive with `--hpo`.
+- `--hpo-chart`: Enables opt-in seeded HPO parallel-coordinates chart KinD scenario mode (`stable-2026b` + ClickHouse with `schema.sql` + Vizier fixture + `study-controller` + `dashboard-service` restart, skipping Redpanda and `ingestion-gateway`, running seeded chart API and Playwright browser checks). Requires `--allow-preview-profile`; mutually exclusive with `--hpo`; does not run in PR CI.
 - `--allow-preview-profile`: Explicit opt-in required to deploy a preview component profile such as `stable-2026b`.
 - `--test-script <path>`: Path to a custom E2E script executed inside the virtualenv (defaults to `test_e2e_flow.py`, `test_hpo_e2e.py` under `--hpo`, or `test_hpo_chart_e2e.py` under `--hpo-chart`).
 - `--keep-cluster`: Prevents cluster teardown on exit for interactive debugging with `kubectl`. Also disables the [infra retry](#infra-retry).

@@ -293,7 +293,9 @@ def compare_wid_asc(a: str, b: str) -> int:
     if a == b:
         return 0
     if _INT_WID_RE.fullmatch(a) and _INT_WID_RE.fullmatch(b):
-        return -1 if int(a) < int(b) else 1
+        a_int, b_int = int(a), int(b)
+        if a_int != b_int:
+            return -1 if a_int < b_int else 1
     return -1 if a < b else 1
 
 
@@ -387,7 +389,7 @@ def _candidate_axis_selections(
     pos = sorted({axis_fraction_for_value(axis, v) for v in vals})
     if len(pos) < 2:
         return []
-    cuts = [*(pos[0] / 2.0 for _ in (0,) if pos[0] > 0.0)]
+    cuts = [pos[0] / 2.0] if pos[0] > 0.0 else []
     cuts.extend((pos[i] + pos[i + 1]) / 2.0 for i in range(len(pos) - 1))
     if pos[-1] < 1.0:
         cuts.append((pos[-1] + 1.0) / 2.0)

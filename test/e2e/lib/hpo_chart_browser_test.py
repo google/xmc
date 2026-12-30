@@ -168,6 +168,8 @@ class TestMinimizeSorting(unittest.TestCase):
         self.assertEqual(browser_mod.default_sort_direction(None), "desc")
         self.assertEqual(browser_mod.compare_wid_asc("9007199254740992", "9007199254740993"), -1)
         self.assertEqual(browser_mod.compare_wid_asc("10", "2"), 1)
+        self.assertEqual(browser_mod.compare_wid_asc("01", "1"), -1)
+        self.assertEqual(browser_mod.compare_wid_asc("1", "01"), 1)
         self.assertEqual(browser_mod.compare_wid_asc("wu-a", "wu-b"), -1)
         self.assertEqual(browser_mod.compare_wid_asc("5", "5"), 0)
 
