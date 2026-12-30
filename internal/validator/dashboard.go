@@ -316,12 +316,93 @@ func IsExperimentLevelChart(chart *spb.Chart) bool {
 	return chart.GetXid() > 0 && chart.GetWid() == 0
 }
 
-// ValidateChartPlots validates both plot IDs and chart-level plot types.
+// MaxQueryWorkUnits is the maximum number of work units allowed in one unsaved plot query.
+const MaxQueryWorkUnits = 20
+
+// ParsedQueryChartData holds the validated identifiers of a QueryChartDataRequest.
+type ParsedQueryChartData struct {
+	XID           int64
+	WIDs          []int64
+	WorkUnitNames []string
+	MetricName    string
+}
+
+// ValidateQueryChartDataRequest validates an unsaved multi-work-unit plot query request and
+// returns its parsed experiment ID, work unit IDs (in request order), and metric name.
+func ValidateQueryChartDataRequest(in *spb.QueryChartDataRequest) (ParsedQueryChartData, error) {
+	if in == nil {
+		return ParsedQueryChartData{}, fmt.Errorf("request cannot be nil: %w", grpcerr.ErrInvalidArgument)
+	}
+	parentXID, err := ValidateExperimentName(in.GetParent())
+	if err != nil {
+		return ParsedQueryChartData{}, fmt.Errorf("invalid parent: %w", err)
+	}
+	plot := in.GetPlot()
+	if plot == nil {
+		return ParsedQueryChartData{}, fmt.Errorf("plot cannot be nil: %w", grpcerr.ErrInvalidArgument)
+	}
+	if plot.GetType() != spb.PlotType_SCATTER {
+		return ParsedQueryChartData{}, fmt.Errorf("plot.type %s is not supported; only SCATTER is allowed: %w", plot.GetType(), grpcerr.ErrInvalidArgument)
+	}
+	data := plot.GetData()
+	if data == nil {
+		return ParsedQueryChartData{}, fmt.Errorf("plot.data cannot be nil: %w", grpcerr.ErrInvalidArgument)
+	}
+	if len(data.GetMetrics()) != 1 || strings.TrimSpace(data.GetMetrics()[0]) == "" {
+		return ParsedQueryChartData{}, fmt.Errorf("plot.data.metrics must contain exactly one non-empty metric: %w", grpcerr.ErrInvalidArgument)
+	}
+	if len(data.GetRanges()) > 0 {
+		return ParsedQueryChartData{}, fmt.Errorf("plot.data.ranges is not supported with work_units: %w", grpcerr.ErrInvalidArgument)
+	}
+	wids, err := validateQueryWorkUnits(parentXID, data.GetWorkUnits())
+	if err != nil {
+		return ParsedQueryChartData{}, err
+	}
+	return ParsedQueryChartData{XID: parentXID, WIDs: wids, WorkUnitNames: data.GetWorkUnits(), MetricName: data.GetMetrics()[0]}, nil
+}
+
+func validateQueryWorkUnits(parentXID int64, workUnits []string) ([]int64, error) {
+	if len(workUnits) == 0 || len(workUnits) > MaxQueryWorkUnits {
+		return nil, fmt.Errorf("plot.data.work_units must contain between 1 and %d work units: %w", MaxQueryWorkUnits, grpcerr.ErrInvalidArgument)
+	}
+	wids := make([]int64, 0, len(workUnits))
+	seen := make(map[int64]bool, len(workUnits))
+	for i, name := range workUnits {
+		xid, wid, err := ValidateWorkUnitName(name)
+		if err != nil {
+			return nil, fmt.Errorf("invalid plot.data.work_units[%d]: %w", i, err)
+		}
+		if xid != parentXID {
+			return nil, fmt.Errorf("plot.data.work_units[%d] %q does not belong to experiment %d: %w", i, name, parentXID, grpcerr.ErrInvalidArgument)
+		}
+		if seen[wid] {
+			return nil, fmt.Errorf("duplicate plot.data.work_units[%d] %q: %w", i, name, grpcerr.ErrInvalidArgument)
+		}
+		seen[wid] = true
+		wids = append(wids, wid)
+	}
+	return wids, nil
+}
+
+// ValidateNoPlotWorkUnits rejects any persisted plot specification that lists work units.
+func ValidateNoPlotWorkUnits(plots []*spb.PlotSpec) error {
+	for i, plot := range plots {
+		if len(plot.GetData().GetWorkUnits()) > 0 {
+			return fmt.Errorf("plots[%d].data.work_units is not supported on persisted charts: %w", i, grpcerr.ErrInvalidArgument)
+		}
+	}
+	return nil
+}
+
+// ValidateChartPlots validates plot IDs, chart-level plot types, and persisted-chart constraints.
 func ValidateChartPlots(plots []*spb.PlotSpec, experimentLevel bool) error {
 	if err := ValidateChartPlotIDs(plots); err != nil {
 		return err
 	}
-	return ValidateChartPlotTypes(plots, experimentLevel)
+	if err := ValidateChartPlotTypes(plots, experimentLevel); err != nil {
+		return err
+	}
+	return ValidateNoPlotWorkUnits(plots)
 }
 
 // ValidateChartPlotIDs checks that every plot is non-nil and carries a non-whitespace, unique plot_id.
@@ -427,7 +508,10 @@ func ValidateUpdateChartRequest(in *spb.UpdateChartRequest) error {
 		if strings.TrimSpace(chart.GetTitle()) == "" {
 			return fmt.Errorf("chart title cannot be empty or contain only whitespaces: %w", grpcerr.ErrInvalidArgument)
 		}
-		return ValidateChartPlotIDs(chart.GetPlots())
+		if err := ValidateChartPlotIDs(chart.GetPlots()); err != nil {
+			return err
+		}
+		return ValidateNoPlotWorkUnits(chart.GetPlots())
 	}
 	return validateChartUpdateMask(chart, in.GetUpdateMask().GetPaths())
 }
@@ -443,6 +527,9 @@ func validateChartUpdateMask(chart *spb.Chart, paths []string) error {
 		}
 		if path == "plots" {
 			if err := ValidateChartPlotIDs(chart.GetPlots()); err != nil {
+				return err
+			}
+			if err := ValidateNoPlotWorkUnits(chart.GetPlots()); err != nil {
 				return err
 			}
 		}

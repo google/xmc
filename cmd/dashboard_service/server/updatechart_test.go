@@ -532,6 +532,17 @@ func TestUpdateChartPlotTypesFollowChartLevel(t *testing.T) {
 			wantCode: codes.InvalidArgument,
 		},
 		{
+			name: "plot with work_units rejected before storage", stored: workUnitChart,
+			plots:    []*dpb.PlotSpec{{PlotId: "loss", Type: dpb.PlotType_SCATTER, Data: &dpb.DataSpec{Metrics: []string{"loss"}, WorkUnits: []string{"experiments/100/workUnits/1"}}}},
+			wantCode: codes.InvalidArgument,
+		},
+		{
+			name: "plot with work_units rejected with plots update_mask", stored: workUnitChart,
+			mask:     []string{"plots"},
+			plots:    []*dpb.PlotSpec{{PlotId: "loss", Type: dpb.PlotType_SCATTER, Data: &dpb.DataSpec{Metrics: []string{"loss"}, WorkUnits: []string{"experiments/100/workUnits/1"}}}},
+			wantCode: codes.InvalidArgument,
+		},
+		{
 			name: "in-transaction plot validation InvalidArgument surfaces as InvalidArgument", stored: workUnitChart,
 			plots: scatter, repoErr: status.Error(codes.InvalidArgument, "level changed"), wantCode: codes.InvalidArgument,
 		},

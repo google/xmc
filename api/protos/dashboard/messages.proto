@@ -136,6 +136,9 @@ message DataSpec {
   }
   repeated string metrics = 1 [(google.api.field_behavior) = REQUIRED];
   repeated DataRange ranges = 2 [(google.api.field_behavior) = OPTIONAL];
+  // Optional work units to query, as full resource names ("experiments/{xid}/workUnits/{wid}").
+  // Only allowed on unsaved QueryChartData requests; persisted charts reject this field.
+  repeated string work_units = 3 [(google.api.field_behavior) = OPTIONAL];
 }
 
 message MappingSpec {
@@ -256,6 +259,10 @@ message ChartData {
     string work_unit_id = 2;
     int64 xid = 3;
     repeated SeriesPoint points = 4;
+    // True when points were bucket-downsampled in SQL to stay within the per-series cap.
+    bool downsampled = 5;
+    // True when deduplicated steps in this series came from more than one execution_id.
+    bool mixed_executions = 6;
   }
 
   message BarBucket {

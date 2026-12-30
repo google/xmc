@@ -143,11 +143,23 @@ the study configuration and work unit parameters from the experiment store with 
 goal-best objective query against the metrics store (see
 [Study Lifecycle](study_lifecycle.md#3-study-visualization-parallel-coordinates-chart)).
 
-Charts are downsampled server-side. The client sends its plot width in pixels; the engine divides
-the step range by a target point count and, if the resulting bucket exceeds 1, aggregates with
-`intDiv(step, N) * N` grouping, returning `avg`, `min`, and `max` per bucket. A million-step run
-therefore transfers a few thousand points and still shows its true envelope rather than a
-decimated line.
+Charts are downsampled server-side. For saved single-work-unit charts, the client sends its plot
+width in pixels; the engine divides the step range by a target point count and, if the resulting
+bucket exceeds 1, aggregates with `intDiv(step, N) * N` grouping, returning `avg`, `min`, and `max`
+per bucket. A million-step run therefore transfers a few thousand points and still shows its true
+envelope rather than a decimated line.
+
+For unsaved multi-work-unit comparisons, `DashboardService.QueryChartData`
+(`POST /v1/experiments/{xid}/charts:queryData`) accepts a `SCATTER` `PlotSpec` with one metric and
+1–20 work units (`DataSpec.work_units`, rejected on persisted charts and with `DataSpec.ranges`).
+After verifying experiment `READER` access and work unit existence, it queries ClickHouse through
+`dedupedStepMetricsCTE` (keeping the highest `execution_id` per step across jobs and replicas, then
+averaging finite values) and downsamples series exceeding 1,000 points into rank-based buckets while
+reserving the final bucket exclusively for the real last step and its own value. Responses reuse
+`ChartData` / `PlotData` / `SeriesData` in request order, include empty series when a work unit has
+no samples yet, and populate `SeriesData.downsampled` and pre-downsampling
+`SeriesData.mixed_executions` (BigQuery returns `UNIMPLEMENTED`). Raw backend errors are logged
+server-side and replaced with safe gRPC status messages.
 
 The Dashboard Service starts even when ClickHouse is unreachable, running without a data engine:
 dashboard and chart CRUD stays available, only data queries fail. Metrics are an addon, and the

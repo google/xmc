@@ -237,6 +237,9 @@ func TestCreateChart(t *testing.T) {
 			{name: "wid set under experiment parent", req: prototest.Modify(baseExpReq, func(r *dpb.CreateChartRequest) { r.ChartId = ""; r.Chart.Wid = 1 })},
 			{name: "foreign study chart ID rejected", req: prototest.Modify(baseExpReq, func(r *dpb.CreateChartRequest) { r.ChartId = "study-999-parallel-coordinates" })},
 			{name: "study chart ID under work unit parent rejected", req: prototest.Modify(baseWuReq, func(r *dpb.CreateChartRequest) { r.ChartId = "study-100-parallel-coordinates" })},
+			{name: "plot with work_units rejected", req: prototest.Modify(baseWuReq, func(r *dpb.CreateChartRequest) {
+				r.Chart.Plots = []*dpb.PlotSpec{{PlotId: "loss", Type: dpb.PlotType_SCATTER, Data: &dpb.DataSpec{Metrics: []string{"loss"}, WorkUnits: []string{"experiments/100/workUnits/1"}}}}
+			})},
 		}
 
 		for _, tc := range tests {

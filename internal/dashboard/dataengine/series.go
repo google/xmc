@@ -16,14 +16,27 @@ package dataengine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
+	"golang.org/x/sync/errgroup"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	dpb "xmanager_cloud/api/protos/dashboard"
+	essmsgpb "xmanager_cloud/api/protos/experiment"
+	"xmanager_cloud/internal/grpcerr"
+	"xmanager_cloud/internal/logging"
+	"xmanager_cloud/internal/validator"
 	"xmanager_cloud/pkg/metricsquery"
 )
+
+// WorkUnitReader verifies work units exist for unsaved multi-work-unit plot queries.
+type WorkUnitReader interface {
+	FetchWorkUnit(ctx context.Context, xid, wid int64) (*essmsgpb.WorkUnit, error)
+}
 
 const defaultTargetPoints = 1000
 
@@ -161,4 +174,95 @@ func scatterPlots(plotID string, points []metricsquery.MetricPoint) []*dpb.Chart
 		})
 	}
 	return plotsData
+}
+
+// QueryChartData evaluates an unsaved SCATTER plot across the requested work units of one
+// experiment and returns one SeriesData entry per work unit in request order.
+func (e *DataEngine) QueryChartData(ctx context.Context, req *dpb.QueryChartDataRequest) (*dpb.ChartData, error) {
+	if e.activeQuerier() == nil {
+		return nil, status.Error(codes.FailedPrecondition, "data engine is not initialized")
+	}
+	if e.workUnits == nil {
+		return nil, status.Error(codes.FailedPrecondition, "work unit reader is not configured")
+	}
+	parsed, err := validator.ValidateQueryChartDataRequest(req)
+	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "invalid query chart data request: %v", err)
+	}
+	if err := e.verifyWorkUnitsExist(ctx, parsed); err != nil {
+		return nil, err
+	}
+	seriesByWID, err := e.activeQuerier().QueryWorkUnitStepSeries(ctx, parsed.XID, parsed.MetricName, parsed.WIDs)
+	if err != nil {
+		return nil, SanitizeQueryError(ctx, err, "failed to query chart data")
+	}
+	return buildWorkUnitChartData(parsed, req.GetPlot().GetPlotId(), seriesByWID), nil
+}
+
+func (e *DataEngine) verifyWorkUnitsExist(ctx context.Context, parsed validator.ParsedQueryChartData) error {
+	g, groupCtx := errgroup.WithContext(ctx)
+	g.SetLimit(maxConcurrentPlots)
+	for i, wid := range parsed.WIDs {
+		name := parsed.WorkUnitNames[i]
+		g.Go(func() error {
+			if _, err := e.workUnits.FetchWorkUnit(groupCtx, parsed.XID, wid); err != nil {
+				if status.Code(err) == codes.NotFound || errors.Is(err, grpcerr.ErrNotFound) {
+					return status.Errorf(codes.NotFound, "work unit %q not found", name)
+				}
+				if groupCtx.Err() != nil && ctx.Err() == nil {
+					return err
+				}
+				return SanitizeQueryError(groupCtx, err, "failed to verify work unit")
+			}
+			return nil
+		})
+	}
+	return g.Wait()
+}
+
+func buildWorkUnitChartData(parsed validator.ParsedQueryChartData, plotID string, seriesByWID map[int64]metricsquery.WorkUnitStepSeries) *dpb.ChartData {
+	plotsData := make([]*dpb.ChartData_PlotData, 0, len(parsed.WIDs))
+	for _, wid := range parsed.WIDs {
+		s := seriesByWID[wid]
+		points := make([]*dpb.ChartData_SeriesPoint, 0, len(s.Points))
+		for _, p := range s.Points {
+			points = append(points, &dpb.ChartData_SeriesPoint{
+				Step: p.Step, Timestamp: timestamppb.New(p.Timestamp),
+				AvgValue: p.Value, MinValue: p.Min, MaxValue: p.Max,
+			})
+		}
+		plotsData = append(plotsData, &dpb.ChartData_PlotData{
+			PlotId: plotID, Type: dpb.PlotType_SCATTER,
+			Content: &dpb.ChartData_PlotData_ScatterSeries{ScatterSeries: &dpb.ChartData_SeriesData{
+				MetricName: parsed.MetricName, WorkUnitId: strconv.FormatInt(wid, 10),
+				Xid: parsed.XID, Points: points, Downsampled: s.Downsampled, MixedExecutions: s.MixedExecutions,
+			}},
+		})
+	}
+	return &dpb.ChartData{Xid: parsed.XID, Wid: 0, PlotsData: plotsData}
+}
+
+// SanitizeQueryError logs raw backend failures and converts err into a safe gRPC status error.
+// Safe domain errors keep their message; all other errors return msg with their gRPC or context
+// status code preserved so SQL, table names, and host addresses are never exposed.
+func SanitizeQueryError(ctx context.Context, err error, msg string) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		logging.Error(ctx, msg, "error", err)
+		return status.Error(codes.DeadlineExceeded, msg)
+	}
+	if errors.Is(err, context.Canceled) {
+		logging.Error(ctx, msg, "error", err)
+		return status.Error(codes.Canceled, msg)
+	}
+	if st, ok := status.FromError(err); ok && st.Code() != codes.Unknown {
+		switch st.Code() {
+		case codes.NotFound, codes.InvalidArgument, codes.Unimplemented, codes.FailedPrecondition:
+			return status.Error(st.Code(), st.Message())
+		default:
+			logging.Error(ctx, msg, "code", st.Code().String(), "error", err)
+			return status.Error(st.Code(), msg)
+		}
+	}
+	logging.Error(ctx, msg, "error", err)
+	return status.Error(codes.Internal, msg)
 }

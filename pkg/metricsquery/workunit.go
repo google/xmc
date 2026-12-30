@@ -35,12 +35,36 @@ const (
 	GoalMinimize
 )
 
+// DefaultMaxStepSeriesPoints is the per-work-unit point cap enforced in SQL by
+// QueryWorkUnitStepSeries before downsampling deduplicated steps into buckets.
+const DefaultMaxStepSeriesPoints = 1000
+
 // WorkUnitMetricValue is one selected per-step aggregated metric value for a work unit.
 type WorkUnitMetricValue struct {
 	WorkUnitID int64
 	Value      float64
 	Step       int64
 	Timestamp  time.Time
+}
+
+// WorkUnitStepPoint is one deduplicated (or bucket-aggregated) metric point for a work unit.
+// When not downsampled (or on the preserved final step of a downsampled series), Value, Min, and
+// Max are equal. On earlier downsampled buckets, Step is the first step in the bucket, Value is
+// the average across steps in the bucket, and Timestamp is the latest timestamp.
+type WorkUnitStepPoint struct {
+	Step      int64
+	Value     float64
+	Min       float64
+	Max       float64
+	Timestamp time.Time
+}
+
+// WorkUnitStepSeries is the step-ordered deduplicated metric series for one work unit.
+type WorkUnitStepSeries struct {
+	WorkUnitID      int64
+	Points          []WorkUnitStepPoint
+	Downsampled     bool
+	MixedExecutions bool
 }
 
 // dedupedStepMetricsSQL defines the ClickHouse CTEs that retain only the latest execution_id across
@@ -67,13 +91,13 @@ const dedupedStepMetricsSQL = `
 			metric_name,
 			step,
 			avg(metric_value) AS step_value,
-			max(timestamp) AS step_timestamp
+			max(timestamp) AS step_timestamp,
+			max(execution_id) AS step_execution_id
 		FROM latest_exec
 		WHERE execution_id = max_execution_id AND isFinite(metric_value)
 		GROUP BY work_unit_id, metric_name, step
 		HAVING isFinite(step_value)
-	)
-`
+	)`
 
 // clickHouseBestByWorkUnitSQL selects each work unit's goal-best step from step_metrics, breaking
 // ties deterministically by highest step and then latest timestamp.
@@ -96,6 +120,34 @@ const clickHouseLatestByWorkUnitSQL = `%s
 	FROM step_metrics
 	ORDER BY work_unit_id ASC, step DESC, step_timestamp DESC
 	LIMIT 1 BY work_unit_id;
+`
+
+// clickHouseStepSeriesByWorkUnitSQL returns each work unit's deduplicated step series ordered by
+// ascending step. MixedExecutions is computed across deduplicated steps before downsampling. When
+// a work unit exceeds maxPoints steps, the final step gets its own singleton bucket so the real
+// last step and value are preserved, and the preceding steps are grouped into maxPoints-1 buckets.
+// Placeholders: dedupedStepMetricsCTE, maxPoints, maxPoints-1, maxPoints-1.
+const clickHouseStepSeriesByWorkUnitSQL = `%s,
+	ranked_steps AS (
+		SELECT
+			work_unit_id, step, step_value, step_timestamp,
+			row_number() OVER (PARTITION BY work_unit_id ORDER BY step ASC) - 1 AS step_rank,
+			count() OVER (PARTITION BY work_unit_id) AS step_count,
+			min(step_execution_id) OVER (PARTITION BY work_unit_id) != max(step_execution_id) OVER (PARTITION BY work_unit_id) AS mixed_executions
+		FROM step_metrics
+	)
+	SELECT
+		work_unit_id, min(step) AS bucket_step, avg(step_value) AS avg_val,
+		min(step_value) AS min_val, max(step_value) AS max_val, max(step_timestamp) AS max_ts,
+		toBool(any(step_count > %d)) AS downsampled, toBool(any(mixed_executions)) AS mixed_executions
+	FROM ranked_steps
+	GROUP BY
+		work_unit_id,
+		if(step_count > %d,
+			if(step_rank = step_count - 1, toInt128(%d),
+				intDiv(toInt128(step_rank) * toInt128(%d), greatest(toInt128(step_count) - 1, toInt128(1)))),
+			toInt128(step_rank))
+	ORDER BY work_unit_id ASC, bucket_step ASC;
 `
 
 // QueryBestByWorkUnit returns the goal-best per-step aggregated value of metricName for each work
@@ -136,6 +188,37 @@ func (q *Querier) QueryLatestByWorkUnit(ctx context.Context, xid int64, metricNa
 	return queryAll(ctx, q.backend, "latest metric by work unit", query, pred.args, scanWorkUnitMetricValue)
 }
 
+// QueryWorkUnitStepSeries returns the deduplicated, step-ordered metric series for every listed
+// work unit ID within experiment xid. Each requested work unit is always present in the returned
+// map (with empty Points when it has no finite samples). Series exceeding DefaultMaxStepSeriesPoints
+// are downsampled in SQL while preserving the real last step and its exact value.
+func (q *Querier) QueryWorkUnitStepSeries(ctx context.Context, xid int64, metricName string, wids []int64) (map[int64]WorkUnitStepSeries, error) {
+	if metricName == "" {
+		return nil, fmt.Errorf("metric name must not be empty")
+	}
+	if len(wids) == 0 {
+		return nil, fmt.Errorf("work unit IDs must not be empty")
+	}
+	for _, wid := range wids {
+		if wid <= 0 {
+			return nil, fmt.Errorf("work unit IDs must be positive")
+		}
+	}
+	if q.backend.dialect() == dialectBigQuery {
+		return nil, status.Errorf(codes.Unimplemented, "step series query by work unit is not supported on BigQuery")
+	}
+
+	pred := buildWhereClause(MetricFilter{XID: xid, WorkUnitIDs: wids, MetricNames: []string{metricName}})
+	lastBucket := DefaultMaxStepSeriesPoints - 1
+	query := fmt.Sprintf(clickHouseStepSeriesByWorkUnitSQL, dedupedStepMetricsCTE(q.table, pred.whereClause),
+		DefaultMaxStepSeriesPoints, DefaultMaxStepSeriesPoints, lastBucket, lastBucket)
+	scanned, err := queryAll(ctx, q.backend, "step series by work unit", query, pred.args, scanWorkUnitStepSeriesRow)
+	if err != nil {
+		return nil, err
+	}
+	return assembleWorkUnitStepSeries(wids, scanned), nil
+}
+
 // dedupedStepMetricsCTE formats the shared ClickHouse per-step dedup and average CTE for table and
 // whereClause.
 func dedupedStepMetricsCTE(table, whereClause string) string {
@@ -157,4 +240,32 @@ func scanWorkUnitMetricValue(r rows) (WorkUnitMetricValue, error) {
 	var v WorkUnitMetricValue
 	err := r.Scan(&v.WorkUnitID, &v.Value, &v.Step, &v.Timestamp)
 	return v, err
+}
+
+type workUnitStepSeriesRow struct {
+	workUnitID      int64
+	point           WorkUnitStepPoint
+	downsampled     bool
+	mixedExecutions bool
+}
+
+func scanWorkUnitStepSeriesRow(r rows) (workUnitStepSeriesRow, error) {
+	var row workUnitStepSeriesRow
+	err := r.Scan(&row.workUnitID, &row.point.Step, &row.point.Value, &row.point.Min, &row.point.Max,
+		&row.point.Timestamp, &row.downsampled, &row.mixedExecutions)
+	return row, err
+}
+
+func assembleWorkUnitStepSeries(wids []int64, scanned []workUnitStepSeriesRow) map[int64]WorkUnitStepSeries {
+	out := make(map[int64]WorkUnitStepSeries, len(wids))
+	for _, wid := range wids {
+		out[wid] = WorkUnitStepSeries{WorkUnitID: wid}
+	}
+	for _, row := range scanned {
+		s := out[row.workUnitID]
+		s.WorkUnitID, s.Downsampled, s.MixedExecutions = row.workUnitID, row.downsampled, row.mixedExecutions
+		s.Points = append(s.Points, row.point)
+		out[row.workUnitID] = s
+	}
+	return out
 }

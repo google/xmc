@@ -362,6 +362,13 @@ func TestCreateDashboard(t *testing.T) {
 				Dashboard: &dpb.Dashboard{Title: "Title"},
 				Charts:    []*dpb.Chart{{Title: "Baseline", Xid: 4321}},
 			}},
+			{name: "inline chart plot with work_units rejected", req: &dpb.CreateDashboardRequest{
+				Dashboard: &dpb.Dashboard{Title: "Title"},
+				Charts: []*dpb.Chart{{Title: "Baseline", Xid: 4321, Wid: 1, Plots: []*dpb.PlotSpec{{
+					PlotId: "loss", Type: dpb.PlotType_SCATTER,
+					Data: &dpb.DataSpec{Metrics: []string{"loss"}, WorkUnits: []string{"experiments/4321/workUnits/1"}},
+				}}}},
+			}},
 		}
 
 		for _, tc := range tests {

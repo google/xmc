@@ -71,6 +71,8 @@ type Provider struct {
 	closeGracePeriod time.Duration
 	// studies is handed to every engine the Provider serves, for PARALLEL_COORDINATES plots.
 	studies StudyReader
+	// workUnits is handed to every engine the Provider serves, for multi-work-unit plot queries.
+	workUnits WorkUnitReader
 
 	// engine is read on every call and that read must never block. A reader lock would not do:
 	// it queues behind an in-flight dial, which is precisely the wait Engine promises callers it
@@ -116,6 +118,14 @@ func WithCloseGracePeriod(gracePeriod time.Duration) ProviderOption {
 func WithStudyReader(studies StudyReader) ProviderOption {
 	return func(p *Provider) {
 		p.studies = studies
+	}
+}
+
+// WithWorkUnitReader sets the reader that verifies work units for unsaved multi-work-unit plot
+// queries. Without it, QueryChartData fails with FailedPrecondition.
+func WithWorkUnitReader(workUnits WorkUnitReader) ProviderOption {
+	return func(p *Provider) {
+		p.workUnits = workUnits
 	}
 }
 
@@ -312,7 +322,7 @@ func (p *Provider) rebuild(ctx context.Context, fingerprint string, buildEngine 
 		closeEngine(engine)
 		return fmt.Errorf("failed to ping data engine: %w", err)
 	}
-	engine = engine.withStudyReader(p.studies)
+	engine = engine.withStudyReader(p.studies).withWorkUnitReader(p.workUnits)
 	old, stored := p.storeEngine(engine, fingerprint)
 	if !stored {
 		closeEngine(engine)
@@ -357,7 +367,7 @@ func (p *Provider) build(ctx context.Context) (*DataEngine, error) {
 	if engine == nil {
 		return nil, p.recordAttempt(fmt.Errorf("engine builder returned nil engine"))
 	}
-	engine = engine.withStudyReader(p.studies)
+	engine = engine.withStudyReader(p.studies).withWorkUnitReader(p.workUnits)
 
 	if _, stored := p.storeEngine(engine, fp); !stored {
 		closeEngine(engine)
@@ -514,4 +524,13 @@ func (p *Provider) FetchChartData(ctx context.Context, chart *dpb.Chart, req *dp
 		return nil, err
 	}
 	return engine.FetchChartData(ctx, chart, req)
+}
+
+// QueryChartData serves an unsaved plot query from the current engine, building one first when needed.
+func (p *Provider) QueryChartData(ctx context.Context, req *dpb.QueryChartDataRequest) (*dpb.ChartData, error) {
+	engine, err := p.Engine(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return engine.QueryChartData(ctx, req)
 }

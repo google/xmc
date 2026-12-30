@@ -48,6 +48,7 @@ type DashboardRepository interface {
 // ChartDataEngine defines the interface for fetching analytics chart data.
 type ChartDataEngine interface {
 	FetchChartData(ctx context.Context, chart *dpb.Chart, req *dpb.GetChartDataRequest) (*dpb.ChartData, error)
+	QueryChartData(ctx context.Context, req *dpb.QueryChartDataRequest) (*dpb.ChartData, error)
 }
 
 // Config holds configuration for the dashboard service server.
