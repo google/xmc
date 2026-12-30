@@ -70,74 +70,59 @@ func pageTokenFor(i int) string {
 	return string(rune('a' + i))
 }
 
-type fakeLockChecker struct {
-	mu     sync.Mutex
-	locked map[string]bool
-	errs   map[string]error
-	keys   []string
-}
-
-func (f *fakeLockChecker) IsLocked(_ context.Context, key string) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.keys = append(f.keys, key)
-	if err := f.errs[key]; err != nil {
-		return false, err
-	}
-	return f.locked[key], nil
-}
-
 type fakeEnqueuer struct {
 	mu       sync.Mutex
 	enqueued []enqueuedTick
-	dedup    map[string]bool
+	statuses map[string]redisclient.DelayedEnqueueStatus
 	errs     map[string]error
+	lockKeys []string
 }
 
 type enqueuedTick struct {
 	experiment string
 	delay      time.Duration
 	dedupKey   string
+	lockKey    string
 }
 
-func (f *fakeEnqueuer) AddDelayedMessage(_ context.Context, data string, delay time.Duration, dedupKey string) (bool, error) {
+func (f *fakeEnqueuer) AddDelayedMessageIfIdle(_ context.Context, data string, delay time.Duration, dedupKey, lockKey string) (redisclient.DelayedEnqueueStatus, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.lockKeys = append(f.lockKeys, lockKey)
 	if err := f.errs[dedupKey]; err != nil {
-		return false, err
+		return "", err
 	}
-	if f.dedup[dedupKey] {
-		return false, nil
+	if status, ok := f.statuses[dedupKey]; ok {
+		return status, nil
 	}
 	var payload taskpb.StudyReconcilePayload
 	if err := protojson.Unmarshal([]byte(data), &payload); err != nil {
-		return false, err
+		return "", err
 	}
 	f.enqueued = append(f.enqueued, enqueuedTick{
 		experiment: payload.GetExperiment(),
 		delay:      delay,
 		dedupKey:   dedupKey,
+		lockKey:    lockKey,
 	})
-	return true, nil
+	return redisclient.DelayedEnqueueEnqueued, nil
 }
 
 func TestStartValidation(t *testing.T) {
 	store := &fakeStore{}
 	enq := &fakeEnqueuer{}
-	locks := &fakeLockChecker{}
 
 	tests := []struct {
 		name   string
 		params Params
 	}{
-		{name: "nil_store", params: Params{Enqueuer: enq, LockChecker: locks}},
-		{name: "nil_enqueuer", params: Params{Store: store, LockChecker: locks}},
-		{name: "nil_lock_checker", params: Params{Store: store, Enqueuer: enq}},
-		{name: "negative_interval", params: Params{Store: store, Enqueuer: enq, LockChecker: locks, Interval: -time.Second}},
-		{name: "negative_threshold", params: Params{Store: store, Enqueuer: enq, LockChecker: locks, StaleThreshold: -time.Second}},
-		{name: "negative_batch_timeout", params: Params{Store: store, Enqueuer: enq, LockChecker: locks, BatchTimeout: -time.Second}},
-		{name: "negative_page_size", params: Params{Store: store, Enqueuer: enq, LockChecker: locks, PageSize: -1}},
-		{name: "negative_max_batches", params: Params{Store: store, Enqueuer: enq, LockChecker: locks, MaxBatchesPerSweep: -1}},
+		{name: "nil_store", params: Params{Enqueuer: enq}},
+		{name: "nil_enqueuer", params: Params{Store: store}},
+		{name: "negative_interval", params: Params{Store: store, Enqueuer: enq, Interval: -time.Second}},
+		{name: "negative_threshold", params: Params{Store: store, Enqueuer: enq, StaleThreshold: -time.Second}},
+		{name: "negative_batch_timeout", params: Params{Store: store, Enqueuer: enq, BatchTimeout: -time.Second}},
+		{name: "negative_page_size", params: Params{Store: store, Enqueuer: enq, PageSize: -1}},
+		{name: "negative_max_batches", params: Params{Store: store, Enqueuer: enq, MaxBatchesPerSweep: -1}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -148,7 +133,7 @@ func TestStartValidation(t *testing.T) {
 	}
 }
 
-func TestStartFromRedisPublisher_NilNoop(t *testing.T) {
+func TestStartFromRedisPublisher_NilAndInvalidClient(t *testing.T) {
 	s, err := StartFromRedisPublisher(context.Background(), &fakeStore{}, nil)
 	if err != nil {
 		t.Fatalf("StartFromRedisPublisher(nil) error = %v, want nil", err)
@@ -159,18 +144,13 @@ func TestStartFromRedisPublisher_NilNoop(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Errorf("nil.Close() error = %v, want nil", err)
 	}
-}
 
-func TestNewRedisLockChecker_Validation(t *testing.T) {
-	if _, err := NewRedisLockChecker(nil); err == nil {
-		t.Errorf("NewRedisLockChecker(nil) = nil error, want error")
-	}
-	var typedNil *redis.Client
-	if _, err := NewRedisLockChecker(typedNil); err == nil {
-		t.Errorf("NewRedisLockChecker(typedNil) = nil error, want error")
-	}
 	if _, err := StartFromRedisPublisher(context.Background(), &fakeStore{}, &redisclient.PublisherClient{}); err == nil {
 		t.Errorf("StartFromRedisPublisher(empty publisher) = nil error, want error")
+	}
+	var typedNil *redis.Client
+	if !isNilScripter(typedNil) {
+		t.Errorf("isNilScripter(typedNil) = false, want true")
 	}
 }
 
@@ -179,20 +159,15 @@ func TestSweepOnce_OutcomesAndMetrics(t *testing.T) {
 	store := &fakeStore{
 		pages: [][]int64{
 			{10, 20, 30},
-			{40, 50},
-		},
-	}
-	locks := &fakeLockChecker{
-		locked: map[string]bool{
-			constants.StudyReconcileLockKeyPrefix + "20": true,
-		},
-		errs: map[string]error{
-			constants.StudyReconcileLockKeyPrefix + "40": errors.New("redis exists timeout"),
+			{40, 50, 60},
 		},
 	}
 	enq := &fakeEnqueuer{
-		dedup: map[string]bool{
-			"30": true,
+		statuses: map[string]redisclient.DelayedEnqueueStatus{
+			"20": redisclient.DelayedEnqueueLocked,
+			"30": redisclient.DelayedEnqueueAlreadyDelayed,
+			"40": redisclient.DelayedEnqueueAlreadyWaiting,
+			"60": redisclient.DelayedEnqueueStatus("unexpected"),
 		},
 		errs: map[string]error{
 			"50": errors.New("redis script error"),
@@ -200,10 +175,9 @@ func TestSweepOnce_OutcomesAndMetrics(t *testing.T) {
 	}
 
 	cfg, err := normalizeParams(Params{
-		Store:       store,
-		Enqueuer:    enq,
-		LockChecker: locks,
-		Now:         func() time.Time { return now },
+		Store:    store,
+		Enqueuer: enq,
+		Now:      func() time.Time { return now },
 	})
 	if err != nil {
 		t.Fatalf("normalizeParams() failed: %v", err)
@@ -213,6 +187,7 @@ func TestSweepOnce_OutcomesAndMetrics(t *testing.T) {
 	beforeOK := testutil.ToFloat64(sweepsTotal.WithLabelValues(sweepStatusOK))
 	beforeEnq := testutil.ToFloat64(studiesTotal.WithLabelValues(outcomeEnqueued))
 	beforeDedup := testutil.ToFloat64(studiesTotal.WithLabelValues(outcomeDeduplicated))
+	beforeWaiting := testutil.ToFloat64(studiesTotal.WithLabelValues(outcomeWaiting))
 	beforeLocked := testutil.ToFloat64(studiesTotal.WithLabelValues(outcomeLocked))
 	beforeErr := testutil.ToFloat64(studiesTotal.WithLabelValues(outcomeError))
 
@@ -220,14 +195,19 @@ func TestSweepOnce_OutcomesAndMetrics(t *testing.T) {
 		t.Fatalf("sweepOnce() failed: %v", err)
 	}
 
-	if DefaultStaleThreshold != 5*time.Minute {
-		t.Fatalf("DefaultStaleThreshold = %v, want 5m", DefaultStaleThreshold)
+	if DefaultStaleThreshold != 2*time.Minute {
+		t.Fatalf("DefaultStaleThreshold = %v, want 2m", DefaultStaleThreshold)
 	}
-	wantCutoff := now.Add(-5 * time.Minute)
+	wantCutoff := now.Add(-2 * time.Minute)
 	if len(store.cutoffs) != 2 || !store.cutoffs[0].Equal(wantCutoff) || !store.cutoffs[1].Equal(wantCutoff) {
 		t.Errorf("store cutoffs = %v, want two calls at %v", store.cutoffs, wantCutoff)
 	}
-	wantEnqueued := []enqueuedTick{{experiment: "experiments/10", delay: 0, dedupKey: "10"}}
+	wantEnqueued := []enqueuedTick{{
+		experiment: "experiments/10",
+		delay:      0,
+		dedupKey:   "10",
+		lockKey:    constants.StudyReconcileLockKeyPrefix + "10",
+	}}
 	if diff := cmp.Diff(wantEnqueued, enq.enqueued, cmp.AllowUnexported(enqueuedTick{})); diff != "" {
 		t.Errorf("enqueued mismatch (-want +got):\n%s", diff)
 	}
@@ -241,6 +221,9 @@ func TestSweepOnce_OutcomesAndMetrics(t *testing.T) {
 	if got := testutil.ToFloat64(studiesTotal.WithLabelValues(outcomeDeduplicated)) - beforeDedup; got != 1 {
 		t.Errorf("studies_total{deduplicated} delta = %v, want 1", got)
 	}
+	if got := testutil.ToFloat64(studiesTotal.WithLabelValues(outcomeWaiting)) - beforeWaiting; got != 1 {
+		t.Errorf("studies_total{waiting} delta = %v, want 1", got)
+	}
 	if got := testutil.ToFloat64(studiesTotal.WithLabelValues(outcomeLocked)) - beforeLocked; got != 1 {
 		t.Errorf("studies_total{locked} delta = %v, want 1", got)
 	}
@@ -253,9 +236,8 @@ func TestSweepOnce_StoreErrorAndBatchLimit(t *testing.T) {
 	t.Run("store_error_increments_error_sweep_metric", func(t *testing.T) {
 		store := &fakeStore{err: errors.New("db unavailable")}
 		cfg, err := normalizeParams(Params{
-			Store:       store,
-			Enqueuer:    &fakeEnqueuer{},
-			LockChecker: &fakeLockChecker{},
+			Store:    store,
+			Enqueuer: &fakeEnqueuer{},
 		})
 		if err != nil {
 			t.Fatalf("normalizeParams() failed: %v", err)
@@ -276,7 +258,6 @@ func TestSweepOnce_StoreErrorAndBatchLimit(t *testing.T) {
 		cfg, err := normalizeParams(Params{
 			Store:              store,
 			Enqueuer:           enq,
-			LockChecker:        &fakeLockChecker{},
 			MaxBatchesPerSweep: 2,
 		})
 		if err != nil {
@@ -307,10 +288,9 @@ func TestStartAndClose_Lifecycle(t *testing.T) {
 	}
 
 	s, err := Start(context.Background(), Params{
-		Store:       store,
-		Enqueuer:    &fakeEnqueuer{},
-		LockChecker: &fakeLockChecker{},
-		Interval:    20 * time.Millisecond,
+		Store:    store,
+		Enqueuer: &fakeEnqueuer{},
+		Interval: 20 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatalf("Start() failed: %v", err)
@@ -341,90 +321,4 @@ func (c *countingStore) ListStaleStudies(_ context.Context, _ time.Time, _ int, 
 		c.onList()
 	}
 	return nil, "", nil
-}
-
-type fakeExistsClient struct {
-	val int64
-	err error
-}
-
-func (f *fakeExistsClient) Exists(_ context.Context, _ ...string) *redis.IntCmd {
-	return redis.NewIntResult(f.val, f.err)
-}
-
-func TestRedisLockChecker_IsLocked(t *testing.T) {
-	t.Run("held", func(t *testing.T) {
-		c, err := NewRedisLockChecker(&fakeExistsClient{val: 1})
-		if err != nil {
-			t.Fatalf("NewRedisLockChecker() failed: %v", err)
-		}
-		locked, err := c.IsLocked(context.Background(), "xmc:study-reconcile-lock:1")
-		if err != nil || !locked {
-			t.Errorf("IsLocked(held) = (%v, %v), want (true, nil)", locked, err)
-		}
-	})
-
-	t.Run("absent", func(t *testing.T) {
-		c, err := NewRedisLockChecker(&fakeExistsClient{val: 0})
-		if err != nil {
-			t.Fatalf("NewRedisLockChecker() failed: %v", err)
-		}
-		locked, err := c.IsLocked(context.Background(), "xmc:study-reconcile-lock:1")
-		if err != nil || locked {
-			t.Errorf("IsLocked(absent) = (%v, %v), want (false, nil)", locked, err)
-		}
-	})
-
-	t.Run("redis_error", func(t *testing.T) {
-		boom := errors.New("redis connection refused")
-		c, err := NewRedisLockChecker(&fakeExistsClient{err: boom})
-		if err != nil {
-			t.Fatalf("NewRedisLockChecker() failed: %v", err)
-		}
-		locked, err := c.IsLocked(context.Background(), "xmc:study-reconcile-lock:1")
-		if !errors.Is(err, boom) || locked {
-			t.Errorf("IsLocked(error) = (%v, %v), want (false, wrapping %v)", locked, err, boom)
-		}
-	})
-}
-
-type cancelingLockChecker struct {
-	cancel context.CancelFunc
-	keys   []string
-}
-
-func (c *cancelingLockChecker) IsLocked(_ context.Context, key string) (bool, error) {
-	c.keys = append(c.keys, key)
-	c.cancel()
-	return false, nil
-}
-
-func TestSweepOnce_MidBatchCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	store := &fakeStore{pages: [][]int64{{10, 20, 30}}}
-	locks := &cancelingLockChecker{cancel: cancel}
-	enq := &fakeEnqueuer{}
-	cfg, err := normalizeParams(Params{
-		Store:       store,
-		Enqueuer:    enq,
-		LockChecker: locks,
-	})
-	if err != nil {
-		t.Fatalf("normalizeParams() failed: %v", err)
-	}
-	s := &Sweeper{cfg: cfg}
-
-	beforeErr := testutil.ToFloat64(sweepsTotal.WithLabelValues(sweepStatusError))
-	err = s.sweepOnce(ctx)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("sweepOnce(mid-batch cancel) error = %v, want %v", err, context.Canceled)
-	}
-	if len(locks.keys) != 1 {
-		t.Errorf("checked lock keys = %v, want only first study before aborting batch", locks.keys)
-	}
-	if got := testutil.ToFloat64(sweepsTotal.WithLabelValues(sweepStatusError)) - beforeErr; got != 1 {
-		t.Errorf("sweeps_total{error} delta = %v, want 1", got)
-	}
 }

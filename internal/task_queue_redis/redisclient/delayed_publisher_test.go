@@ -55,6 +55,15 @@ func TestDelayedPublisher_ValidationAndClientGuards(t *testing.T) {
 	if _, err := pub.CancelDelayedMessage(ctx, ""); err == nil || !strings.Contains(err.Error(), "dedupKey must not be empty") {
 		t.Fatalf("CancelDelayedMessage(empty) error = %v, want dedupKey must not be empty", err)
 	}
+	if _, err := pub.AddDelayedMessageIfIdle(ctx, `{"x":1}`, time.Second, "42", ""); err == nil || !strings.Contains(err.Error(), "lockKey must not be empty") {
+		t.Fatalf("AddDelayedMessageIfIdle(empty lockKey) error = %v, want lockKey must not be empty", err)
+	}
+	if _, err := pub.AddDelayedMessageIfIdle(ctx, "", time.Second, "42", "lock:42"); err == nil || !strings.Contains(err.Error(), "data must not be empty") {
+		t.Fatalf("AddDelayedMessageIfIdle(empty data) error = %v, want data must not be empty", err)
+	}
+	if err := pub.ClearWaiting(ctx, ""); err == nil || !strings.Contains(err.Error(), "dedupKey must not be empty") {
+		t.Fatalf("ClearWaiting(empty) error = %v, want dedupKey must not be empty", err)
+	}
 
 	var typedNil *redis.Client
 	guardTests := []struct {
@@ -74,11 +83,19 @@ func TestDelayedPublisher_ValidationAndClientGuards(t *testing.T) {
 			if _, err := p.AddDelayedMessage(ctx, "d", time.Second, "42"); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("AddDelayedMessage() error = %v, want substring %q", err, tc.wantErr)
 			}
+			if _, err := p.AddDelayedMessageIfIdle(ctx, "d", time.Second, "42", "lock:42"); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("AddDelayedMessageIfIdle() error = %v, want substring %q", err, tc.wantErr)
+			}
 			if _, err := p.PostponeDelayedMessage(ctx, "d", time.Second, "42"); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("PostponeDelayedMessage() error = %v, want substring %q", err, tc.wantErr)
 			}
 			if _, err := p.CancelDelayedMessage(ctx, "42"); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("CancelDelayedMessage() error = %v, want substring %q", err, tc.wantErr)
+			}
+			if tc.name != "non-scripter client" {
+				if err := p.ClearWaiting(ctx, "42"); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("ClearWaiting() error = %v, want substring %q", err, tc.wantErr)
+				}
 			}
 		})
 	}
@@ -155,5 +172,24 @@ func TestFakeClient_DelayedScheduling(t *testing.T) {
 	fake.CancelDelayedMessageError = errInjected
 	if _, err := fake.CancelDelayedMessage(ctx, "99"); !errors.Is(err, errInjected) {
 		t.Fatalf("CancelDelayedMessage(injected error) error = %v, want %v", err, errInjected)
+	}
+
+	// ClearWaiting validates dedupKey, removes active waiting marker, and honors ctx/error.
+	fake.WaitingKeys = map[string]bool{"42": true}
+	if err := fake.ClearWaiting(ctx, ""); err == nil {
+		t.Fatal("fake.ClearWaiting(empty) error = nil, want error")
+	}
+	if err := fake.ClearWaiting(ctx, "42"); err != nil {
+		t.Fatalf("fake.ClearWaiting(42) error = %v, want nil", err)
+	}
+	if fake.WaitingKeys["42"] {
+		t.Fatal("fake.WaitingKeys[42] still true after ClearWaiting")
+	}
+	if err := fake.ClearWaiting(cancelledCtx, "42"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ClearWaiting(cancelled) error = %v, want context.Canceled", err)
+	}
+	fake.ClearWaitingError = errInjected
+	if err := fake.ClearWaiting(ctx, "42"); !errors.Is(err, errInjected) {
+		t.Fatalf("ClearWaiting(injected error) error = %v, want %v", err, errInjected)
 	}
 }

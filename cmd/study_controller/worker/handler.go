@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -85,11 +86,17 @@ func studyLockKey(xid int64) string {
 	return fmt.Sprintf("%s%d", constants.StudyReconcileLockKeyPrefix, xid)
 }
 
+// WaitingClearer clears the stream waiting marker for a study when a worker starts its tick.
+type WaitingClearer interface {
+	ClearWaiting(ctx context.Context, dedupKey string) error
+}
+
 // HandlerParams configures a study reconcile Handler.
 type HandlerParams struct {
 	Locker                           Locker
 	Reconcile                        ReconcileFunc
 	Scheduler                        StudyReconcileScheduler
+	WaitingClearer                   WaitingClearer
 	ReconcileTimeout, ReleaseTimeout time.Duration
 }
 
@@ -98,6 +105,7 @@ type Handler struct {
 	locker                           Locker
 	reconcile                        ReconcileFunc
 	scheduler                        StudyReconcileScheduler
+	waitingClearer                   WaitingClearer
 	reconcileTimeout, releaseTimeout time.Duration
 }
 
@@ -115,7 +123,12 @@ func NewRedisHandler(consumer *redisclient.ConsumerClient, reconcile ReconcileFu
 		return nil, err
 	}
 	scheduler := redisclient.NewDelayedPublisherWithClient(consumer.Client, constants.RedisStudyReconcileStream)
-	return NewHandler(HandlerParams{Locker: redisLocker{locker: locker}, Reconcile: reconcile, Scheduler: scheduler})
+	return NewHandler(HandlerParams{
+		Locker:         redisLocker{locker: locker},
+		Reconcile:      reconcile,
+		Scheduler:      scheduler,
+		WaitingClearer: scheduler,
+	})
 }
 
 // NewHandler validates p and returns a Handler with defaults applied to zero-valued parameters.
@@ -142,6 +155,7 @@ func NewHandler(p HandlerParams) (*Handler, error) {
 		locker:           p.Locker,
 		reconcile:        p.Reconcile,
 		scheduler:        p.Scheduler,
+		waitingClearer:   p.WaitingClearer,
 		reconcileTimeout: p.ReconcileTimeout,
 		releaseTimeout:   p.ReleaseTimeout,
 	}, nil
@@ -159,6 +173,7 @@ func (h *Handler) HandleTask(ctx context.Context, workerID, data string) rediscl
 	ctx = logging.WithExperimentName(ctx, name)
 	lease, err := h.locker.Acquire(ctx, studyLockKey(xid))
 	if errors.Is(err, redislock.ErrNotAcquired) {
+		h.clearWaitingMarker(ctx, workerID, xid)
 		reconcileTicksTotal.WithLabelValues(outcomeContended).Inc()
 		logging.Info(ctx, "Skipped contended study reconcile tick", "worker_id", workerID)
 		return redisclient.TaskResult{WasRunSuccessful: true}
@@ -168,6 +183,7 @@ func (h *Handler) HandleTask(ctx context.Context, workerID, data string) rediscl
 		logging.Warn(ctx, "Failed to acquire study reconcile lock", "worker_id", workerID, "error", err)
 		return redisclient.TaskResult{WasRunSuccessful: false, ShouldBeRetried: true, Error: err}
 	}
+	h.clearWaitingMarker(ctx, workerID, xid)
 	nextTick, releaseErr, err := h.reconcileWithLease(ctx, workerID, xid, lease)
 	if errors.Is(err, study.ErrInvalidStudyConfig) && ctx.Err() == nil {
 		if h.scheduler != nil {
@@ -241,4 +257,15 @@ func (h *Handler) releaseLease(ctx context.Context, workerID string, lease Lease
 	}
 	logging.Warn(ctx, msg, "worker_id", workerID, "error", err)
 	return err
+}
+
+func (h *Handler) clearWaitingMarker(ctx context.Context, workerID string, xid int64) {
+	if h.waitingClearer == nil {
+		return
+	}
+	clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), scheduleTimeout)
+	defer cancel()
+	if err := h.waitingClearer.ClearWaiting(clearCtx, strconv.FormatInt(xid, 10)); err != nil {
+		logging.Warn(ctx, "Failed to clear study reconcile waiting marker", "worker_id", workerID, "error", err)
+	}
 }

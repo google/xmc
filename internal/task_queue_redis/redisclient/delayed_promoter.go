@@ -31,13 +31,17 @@ const (
 	DefaultPromoteInterval = 1 * time.Second
 	// DefaultPromoteBatchSize is the default maximum number of entries promoted per Lua call.
 	DefaultPromoteBatchSize int64 = 100
+	// DefaultWaitingTTL is the default expiry for the per-study waiting marker set on promotion.
+	DefaultWaitingTTL = 10 * time.Minute
 )
 
 // promoteDelayedScript atomically moves due entries (score <= server TIME in ms) from the
-// per-stream ZSET into the target Redis stream, removing each entry's ZSET member, payload key,
-// and dedup key in the same atomic script. Returns {promotedCount, expiredMember1, ...}.
+// per-stream ZSET into the target Redis stream, setting each promoted entry's waiting marker
+// (with a PX expiry) and removing its ZSET member, payload key, and dedup key in the same atomic
+// script. Entries with expired payloads are dropped without setting the waiting marker.
+// Returns {promotedCount, expiredMember1, ...}.
 // KEYS: [zsetKey, streamName]
-// ARGV: [payloadPrefix, dedupPrefix, batchLimit, maxLen]
+// ARGV: [payloadPrefix, dedupPrefix, batchLimit, maxLen, waitingPrefix, waitingTTLMs]
 var promoteDelayedScript = redis.NewScript(`
 local t = redis.call('TIME')
 local nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
@@ -49,6 +53,7 @@ for _, member in ipairs(members) do
 	local data = redis.call('GET', payloadKey)
 	if data then
 		redis.call('XADD', KEYS[2], 'MAXLEN', '~', ARGV[4], '*', 'data', data, 'failedAttempts', '0')
+		redis.call('SET', ARGV[5] .. member, '1', 'PX', tonumber(ARGV[6]))
 		res[1] = res[1] + 1
 	else
 		table.insert(res, member)
@@ -64,6 +69,7 @@ return res
 type DelayedPromoterConfig struct {
 	PollInterval time.Duration
 	BatchSize    int64
+	WaitingTTL   time.Duration
 }
 
 // DelayedPromoter polls a per-stream delayed ZSET and atomically promotes due entries into the
@@ -74,6 +80,7 @@ type DelayedPromoter struct {
 	streamName   string
 	pollInterval time.Duration
 	batchSize    int64
+	waitingTTL   time.Duration
 
 	mu     sync.Mutex
 	cancel context.CancelFunc
@@ -82,12 +89,21 @@ type DelayedPromoter struct {
 
 // NewDelayedPromoter creates a DelayedPromoter for streamName using client.
 func NewDelayedPromoter(client Client, streamName string, cfg DelayedPromoterConfig) *DelayedPromoter {
-	p := &DelayedPromoter{client: client, streamName: streamName, pollInterval: DefaultPromoteInterval, batchSize: DefaultPromoteBatchSize}
+	p := &DelayedPromoter{
+		client:       client,
+		streamName:   streamName,
+		pollInterval: DefaultPromoteInterval,
+		batchSize:    DefaultPromoteBatchSize,
+		waitingTTL:   DefaultWaitingTTL,
+	}
 	if cfg.PollInterval > 0 {
 		p.pollInterval = cfg.PollInterval
 	}
 	if cfg.BatchSize > 0 {
 		p.batchSize = cfg.BatchSize
+	}
+	if cfg.WaitingTTL > 0 {
+		p.waitingTTL = cfg.WaitingTTL
 	}
 	return p
 }
@@ -140,6 +156,8 @@ func (p *DelayedPromoter) promoteBatch(ctx context.Context) (int64, int64, error
 		delayedDedupPrefix(p.streamName),
 		p.batchSize,
 		DefaultMaxLen,
+		delayedWaitingPrefix(p.streamName),
+		max(p.waitingTTL.Milliseconds(), 1),
 	}
 	raw, err := promoteDelayedScript.Run(ctx, scripter, keys, args...).Slice()
 	if err != nil {

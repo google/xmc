@@ -57,7 +57,7 @@ flowchart LR
     subgraph Bus["Redis"]
         Stream[("xmc-study-reconcile-stream<br/>(study-controller-group)")]
         Tasks[("xmc-tasks-stream")]
-        Delayed[("delayed:xmc-study-reconcile-stream:*<br/>(10s ZSET + dedup, Lua promote)")]
+        Delayed[("delayed:xmc-study-reconcile-stream:*<br/>(10s ZSET + dedup + 10m waiting, Lua promote)")]
         Lock[("xmc:study-reconcile-lock:{xid}<br/>(70s lease, Lua DEL)")]
         DLQ[("xmc-study-reconcile-dlq-stream")]
     end
@@ -79,7 +79,7 @@ flowchart LR
     ESS -->|"CreateXidEntry (root + chart artifact<br/>when Dashboard configured)"| XID
     ESS -->|"1 txn: evaluate deps, clamp budget,<br/>insert STUDY, pin snapshots,<br/>insert Charts + ChartPlots + SUCCESS ChartArtifact"| DB
     ESS -.->|"XADD StudyReconcilePayload<br/>(best-effort, 2s timeout)"| Stream
-    ESS -.->|"15s studysweep: EXISTS lock,<br/>ZADD delay=0 dedup:{xid}"| Delayed
+    ESS -.->|"15s studysweep: atomic Lua<br/>skip lock/dedup/waiting, ZADD delay=0"| Delayed
     ESS -.->|"15s studysweep: EXISTS"| Lock
 
     Stream -.->|"XREADGROUP / XAUTOCLAIM"| SC
@@ -136,9 +136,9 @@ flowchart TD
     HasData -->|"Yes"| Parse{"Valid protojson<br/>experiments/{xid}?"}
     Parse -->|"No"| Inv["outcome=invalid_payload<br/>Warn + move to DLQ + XACK (no retry)"]
     Parse -->|"Yes"| Acq["SET xmc:study-reconcile-lock:{xid} token NX PX 70s<br/>(16-byte crypto/rand hex token)"]
-    Acq -->|"NX miss (ErrNotAcquired)"| Cont["outcome=contended<br/>Log INFO + XACK (skip reconcile)"]
+    Acq -->|"NX miss (ErrNotAcquired)"| Cont["Clear waiting:{xid} (2s detached)<br/>outcome=contended, Log INFO + XACK"]
     Acq -->|"Redis error"| RetryAcq["outcome=retry_error<br/>Warn + re-enqueue (up to 5 retries -> DLQ)"]
-    Acq -->|"Acquired"| Read["ESS GetExperiment(experiments/{xid})<br/>(60s timeout, WI GSA ID token)"]
+    Acq -->|"Acquired"| Read["Clear waiting:{xid} (2s detached)<br/>ESS GetExperiment(experiments/{xid})<br/>(60s timeout, WI GSA ID token)"]
     Read -->|"NotFound / non-STUDY /<br/>(!ACTIVE && !study_finalization_pending)"| Skip["Log INFO skip<br/>release lease (2s detached)<br/>outcome=reconciled + XACK"]
     Read -->|"Other ESS error or nil exp"| Fallback["release lease (2s detached)<br/>AddDelayedMessage 30s (Postpone 75s on release err)<br/>outcome=retry_error -> XACK if scheduled & live (else re-enqueue)"]
     Read -->|"STUDY & (ACTIVE or<br/>study_finalization_pending)"| Sched["AddDelayedMessage(10s, 2s detached ctx)<br/>(first-wins; error -> retry_error)"]
@@ -306,7 +306,7 @@ search-space exhaustion, and durably finalizes the study once all work units fin
 | Release timeout | `2s` (detached) | Runs `if GET == token then DEL` on `context.WithoutCancel(ctx)` so `SIGTERM` shutdown still frees the lock in Redis rather than leaving a `70s` orphan. |
 | Consumer drain | `10s` (`5s` HTTP first, promoter `Stop`+`Wait` first) | Stops and waits for `DelayedPromoter` before draining `ConsumerClient` (`2s` `XREADGROUP` block or `2s` detached lock release plus `5s` `SettleTimeout`), then closes the shared Redis client. |
 | Abandoned PEL claim | `5m` (`XAUTOCLAIM`) | Reclaims unacknowledged stream entries if a controller pod crashes (`SIGKILL` / OOM) mid-reconcile after its `70s` Redis lease has expired. |
-| ESS liveness sweep | `15s` interval / `5m` stale threshold | Every ESS replica scans `ListStaleStudies` (`ACTIVE` or `study_finalization_pending = true`, `COALESCE(LastReconcileTime, CreateTime) < now - 5m`), skips studies holding `xmc:study-reconcile-lock:{xid}` (`locked`), and enqueues a `delay == 0` tick via `AddDelayedMessage` (first-wins `dedup:{xid}` preserves `75s` postponed retries and deduplicates concurrent ESS replicas). Exported metrics: `xmc_ess_study_liveness_sweeps_total` and `xmc_ess_study_liveness_studies_total`. |
+| ESS liveness sweep | `15s` interval / `2m` stale threshold | Every ESS replica scans `ListStaleStudies` (`ACTIVE` or `study_finalization_pending = true`, `COALESCE(LastReconcileTime, CreateTime) < now - 2m`) and executes one atomic Lua script (`AddDelayedMessageIfIdle`) that skips studies holding `xmc:study-reconcile-lock:{xid}` (`locked`), pending in the delayed ZSET (`deduplicated`, preserving `75s` postponed retries and deduplicating concurrent ESS replicas), or waiting in the stream (`waiting`, via the `10m`-TTL `waiting:{xid}` marker set atomically on promotion and cleared on worker start). Exported metrics: `xmc_ess_study_liveness_sweeps_total` and `xmc_ess_study_liveness_studies_total`. |
 
 ### Outcomes & Observability
 

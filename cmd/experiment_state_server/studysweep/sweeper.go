@@ -41,10 +41,10 @@ const (
 	DefaultInterval = 15 * time.Second
 	// DefaultStaleThreshold is the minimum age of COALESCE(LastReconcileTime, CreateTime)
 	// strictly exceeded before a study is considered stale.
-	DefaultStaleThreshold = 5 * time.Minute
+	DefaultStaleThreshold = 2 * time.Minute
 	// DefaultPageSize is the number of stale study XIDs fetched per storage page.
 	DefaultPageSize = 100
-	// defaultBatchTimeout bounds one storage page fetch and its Redis lock/enqueue operations.
+	// defaultBatchTimeout bounds one storage page fetch and its Redis enqueue operations.
 	defaultBatchTimeout = 30 * time.Second
 	// defaultMaxBatchesPerSweep bounds one sweep so a large backlog drains over multiple intervals.
 	defaultMaxBatchesPerSweep = 100
@@ -54,6 +54,7 @@ const (
 
 	outcomeEnqueued     = "enqueued"
 	outcomeDeduplicated = "deduplicated"
+	outcomeWaiting      = "waiting"
 	outcomeLocked       = "locked"
 	outcomeError        = "error"
 )
@@ -74,7 +75,7 @@ func init() {
 	for _, s := range []string{sweepStatusOK, sweepStatusError} {
 		sweepsTotal.WithLabelValues(s)
 	}
-	for _, o := range []string{outcomeEnqueued, outcomeDeduplicated, outcomeLocked, outcomeError} {
+	for _, o := range []string{outcomeEnqueued, outcomeDeduplicated, outcomeWaiting, outcomeLocked, outcomeError} {
 		studiesTotal.WithLabelValues(o)
 	}
 }
@@ -84,54 +85,27 @@ type StaleStudyStore interface {
 	ListStaleStudies(ctx context.Context, cutoff time.Time, pageSize int, pageToken string) ([]int64, string, error)
 }
 
-// DelayedEnqueuer schedules deduplicated delayed reconcile ticks on Redis.
+// DelayedEnqueuer atomically schedules a delayed reconcile tick on Redis only when the study is
+// not locked, not already delayed, and not already waiting in the stream.
 type DelayedEnqueuer interface {
-	AddDelayedMessage(ctx context.Context, data string, delay time.Duration, dedupKey string) (bool, error)
+	AddDelayedMessageIfIdle(ctx context.Context, data string, delay time.Duration, dedupKey, lockKey string) (redisclient.DelayedEnqueueStatus, error)
 }
 
-// RedisExistsClient is the minimal go-redis command subset needed to check lock key existence.
-type RedisExistsClient interface {
-	Exists(ctx context.Context, keys ...string) *redis.IntCmd
-}
-
-// LockChecker reports whether a per-study Redis reconcile lock key is currently held.
-type LockChecker interface {
-	IsLocked(ctx context.Context, key string) (bool, error)
-}
-
-type redisLockChecker struct {
-	client RedisExistsClient
-}
-
-// NewRedisLockChecker wraps a go-redis client to check per-study reconcile lock existence via EXISTS.
-func NewRedisLockChecker(client RedisExistsClient) (LockChecker, error) {
-	if isNilExistsClient(client) {
-		return nil, fmt.Errorf("redis lock checker client cannot be nil")
-	}
-	return redisLockChecker{client: client}, nil
-}
-
-func isNilExistsClient(client RedisExistsClient) bool {
+func isNilScripter(client redisclient.Client) bool {
 	if client == nil {
 		return true
 	}
-	c, ok := client.(*redis.Client)
-	return ok && c == nil
-}
-
-func (c redisLockChecker) IsLocked(ctx context.Context, key string) (bool, error) {
-	n, err := c.client.Exists(ctx, key).Result()
-	if err != nil {
-		return false, fmt.Errorf("failed to check study reconcile lock %s: %w", key, err)
+	if c, ok := client.(*redis.Client); ok && c == nil {
+		return true
 	}
-	return n > 0, nil
+	_, ok := client.(redis.Scripter)
+	return !ok
 }
 
 // Params configures a study liveness Sweeper.
 type Params struct {
 	Store              StaleStudyStore
 	Enqueuer           DelayedEnqueuer
-	LockChecker        LockChecker
 	Interval           time.Duration
 	StaleThreshold     time.Duration
 	PageSize           int
@@ -153,19 +127,13 @@ func StartFromRedisPublisher(ctx context.Context, store StaleStudyStore, publish
 	if publisher == nil {
 		return nil, nil
 	}
-	existsClient, ok := publisher.Client.(RedisExistsClient)
-	if !ok {
-		return nil, fmt.Errorf("study reconcile publisher client does not implement Exists")
-	}
-	lockChecker, err := NewRedisLockChecker(existsClient)
-	if err != nil {
-		return nil, err
+	if isNilScripter(publisher.Client) {
+		return nil, fmt.Errorf("study reconcile publisher client does not implement redis.Scripter")
 	}
 	delayed := redisclient.NewDelayedPublisherWithClient(publisher.Client, constants.RedisStudyReconcileStream)
 	return Start(ctx, Params{
-		Store:       store,
-		Enqueuer:    delayed,
-		LockChecker: lockChecker,
+		Store:    store,
+		Enqueuer: delayed,
 	})
 }
 
@@ -202,9 +170,6 @@ func normalizeParams(p Params) (Params, error) {
 	}
 	if p.Enqueuer == nil {
 		return Params{}, fmt.Errorf("delayed enqueuer cannot be nil")
-	}
-	if p.LockChecker == nil {
-		return Params{}, fmt.Errorf("lock checker cannot be nil")
 	}
 	if p.Interval == 0 {
 		p.Interval = DefaultInterval
@@ -291,18 +256,6 @@ func (s *Sweeper) handleStaleStudy(ctx context.Context, xid int64) {
 	name := validator.ConstructExperimentName(xid)
 	ctx = logging.WithExperimentName(ctx, name)
 
-	lockKey := constants.StudyReconcileLockKeyPrefix + strconv.FormatInt(xid, 10)
-	locked, err := s.cfg.LockChecker.IsLocked(ctx, lockKey)
-	if err != nil {
-		studiesTotal.WithLabelValues(outcomeError).Inc()
-		logging.Warn(ctx, "Failed to check study reconcile lock during liveness sweep", "error", err)
-		return
-	}
-	if locked {
-		studiesTotal.WithLabelValues(outcomeLocked).Inc()
-		return
-	}
-
 	payload, err := protojson.Marshal(&taskpb.StudyReconcilePayload{Experiment: proto.String(name)})
 	if err != nil {
 		studiesTotal.WithLabelValues(outcomeError).Inc()
@@ -310,16 +263,26 @@ func (s *Sweeper) handleStaleStudy(ctx context.Context, xid int64) {
 		return
 	}
 
-	added, err := s.cfg.Enqueuer.AddDelayedMessage(ctx, string(payload), 0, strconv.FormatInt(xid, 10))
+	dedupKey := strconv.FormatInt(xid, 10)
+	lockKey := constants.StudyReconcileLockKeyPrefix + dedupKey
+	status, err := s.cfg.Enqueuer.AddDelayedMessageIfIdle(ctx, string(payload), 0, dedupKey, lockKey)
 	if err != nil {
 		studiesTotal.WithLabelValues(outcomeError).Inc()
 		logging.Warn(ctx, "Failed to enqueue stale study reconcile tick", "error", err)
 		return
 	}
-	if !added {
+	switch status {
+	case redisclient.DelayedEnqueueLocked:
+		studiesTotal.WithLabelValues(outcomeLocked).Inc()
+	case redisclient.DelayedEnqueueAlreadyDelayed:
 		studiesTotal.WithLabelValues(outcomeDeduplicated).Inc()
-		return
+	case redisclient.DelayedEnqueueAlreadyWaiting:
+		studiesTotal.WithLabelValues(outcomeWaiting).Inc()
+	case redisclient.DelayedEnqueueEnqueued:
+		studiesTotal.WithLabelValues(outcomeEnqueued).Inc()
+		logging.Info(ctx, "Enqueued recovery reconcile tick for stale study")
+	default:
+		studiesTotal.WithLabelValues(outcomeError).Inc()
+		logging.Warn(ctx, "Unexpected study liveness enqueue status", "status", string(status))
 	}
-	studiesTotal.WithLabelValues(outcomeEnqueued).Inc()
-	logging.Info(ctx, "Enqueued recovery reconcile tick for stale study")
 }

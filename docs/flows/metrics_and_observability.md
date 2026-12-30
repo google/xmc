@@ -263,9 +263,9 @@ ESS and the Study Controller expose the following Prometheus metrics under `/met
 
 | Metric | Type | Component | Labels | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `xmc_ess_study_reconcile_enqueue_failures_total` | Counter | ESS | — | Created `STUDY` experiments whose initial reconcile tick could not be enqueued to `xmc-study-reconcile-stream`. Such a study is recovered by the ESS `studysweep` liveness sweeper (`15s` interval / `5m` stale threshold), so alert on any sustained increase. |
+| `xmc_ess_study_reconcile_enqueue_failures_total` | Counter | ESS | — | Created `STUDY` experiments whose initial reconcile tick could not be enqueued to `xmc-study-reconcile-stream`. Such a study is recovered by the ESS `studysweep` liveness sweeper (`15s` interval / `2m` stale threshold), so alert on any sustained increase. |
 | `xmc_ess_study_liveness_sweeps_total` | Counter | ESS | `status` | Study liveness sweep cycles executed by ESS `studysweep`, partitioned by `status` (`ok`, `error`). |
-| `xmc_ess_study_liveness_studies_total` | Counter | ESS | `outcome` | Stale studies processed by ESS `studysweep`, partitioned by `outcome` (`enqueued`, `deduplicated`, `locked`, `error`). |
+| `xmc_ess_study_liveness_studies_total` | Counter | ESS | `outcome` | Stale studies processed by ESS `studysweep`, partitioned by `outcome` (`enqueued`, `deduplicated`, `waiting`, `locked`, `error`). |
 | `xmc_ess_study_chart_provisioning_failures_total` | Counter | ESS | `stage` | `STUDY` experiment creations whose parallel coordinates chart artifact XID could not be allocated pre-commit, partitioned by `stage` (`artifact`). |
 | `xmc_study_controller_reconcile_ticks_total` | Counter | Study Controller | `outcome` | Study reconcile ticks processed, partitioned by `outcome` (`reconciled`, `contended`, `retry_error`, `invalid_payload`, `invalid_study`). |
 | `xmc_study_controller_objective_query_errors_total` | Counter | Study Controller | — | Failed ClickHouse queries for trial objectives. Dispatch and finalization pause while queries fail, so alert on any sustained increase; a missing `xmc_metrics` table is a common cause. |

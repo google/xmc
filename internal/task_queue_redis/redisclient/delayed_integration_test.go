@@ -862,3 +862,122 @@ func TestRealRedis_DeadlineBoundary(t *testing.T) {
 		t.Fatalf("timed out waiting for %s to become due and promote: %v", futureKey, err)
 	}
 }
+
+func TestRealRedis_WaitingMarkerSetOnPromoteAndCleared(t *testing.T) {
+	client, stream := setupRealRedis(t)
+	ctx := context.Background()
+	pub := NewDelayedPublisherWithClient(client, stream)
+	promoter := NewDelayedPromoter(client, stream, DelayedPromoterConfig{WaitingTTL: 30 * time.Second})
+
+	// 1. Promoting a valid payload atomically sets waiting key with PX TTL and removes dedup key.
+	if ok, err := pub.AddDelayedMessage(ctx, `{"xid":42}`, 0, "42"); err != nil || !ok {
+		t.Fatalf("AddDelayedMessage(42) = (%v, %v), want (true, nil)", ok, err)
+	}
+	if promoted, err := promoter.promoteOnce(ctx); err != nil || promoted != 1 {
+		t.Fatalf("promoteOnce(42) = (%d, %v), want (1, nil)", promoted, err)
+	}
+	waitKey := delayedWaitingKey(stream, "42")
+	if pttl, err := client.PTTL(ctx, waitKey).Result(); err != nil || pttl <= 0 || pttl > 30*time.Second {
+		t.Fatalf("PTTL(%s) = (%v, %v), want (0, 30s]", waitKey, pttl, err)
+	}
+
+	// 2. Controller self-rescheduling (AddDelayedMessage) is NOT blocked by waiting marker.
+	if ok, err := pub.AddDelayedMessage(ctx, `{"xid":42,"next":true}`, 10*time.Second, "42"); err != nil || !ok {
+		t.Fatalf("AddDelayedMessage while waiting = (%v, %v), want (true, nil)", ok, err)
+	}
+	_, _ = pub.CancelDelayedMessage(ctx, "42")
+
+	// 3. ClearWaiting removes the waiting marker.
+	if err := pub.ClearWaiting(ctx, "42"); err != nil {
+		t.Fatalf("ClearWaiting(42) error = %v", err)
+	}
+	if exists, err := client.Exists(ctx, waitKey).Result(); err != nil || exists != 0 {
+		t.Fatalf("Exists(%s) after ClearWaiting = (%d, %v), want (0, nil)", waitKey, exists, err)
+	}
+
+	// 4. Expired payload does NOT set the waiting marker.
+	if ok, err := pub.AddDelayedMessage(ctx, `{"xid":99}`, 0, "99"); err != nil || !ok {
+		t.Fatalf("AddDelayedMessage(99) = (%v, %v), want (true, nil)", ok, err)
+	}
+	_ = client.Del(ctx, delayedPayloadKey(stream, "99")).Err()
+	if promoted, err := promoter.promoteOnce(ctx); err != nil || promoted != 0 {
+		t.Fatalf("promoteOnce(expired 99) = (%d, %v), want (0, nil)", promoted, err)
+	}
+	if exists, err := client.Exists(ctx, delayedWaitingKey(stream, "99")).Result(); err != nil || exists != 0 {
+		t.Fatalf("Exists(waiting 99) = (%d, %v), want (0, nil)", exists, err)
+	}
+}
+
+func TestRealRedis_AddDelayedMessageIfIdle(t *testing.T) {
+	client, stream := setupRealRedis(t)
+	ctx := context.Background()
+	pub := NewDelayedPublisherWithClient(client, stream)
+	promoter := NewDelayedPromoter(client, stream, DelayedPromoterConfig{WaitingTTL: 250 * time.Millisecond})
+
+	const dedupKey, lockKey, payload = "77", "xmc:study-reconcile-lock:77", `{"experiment":"experiments/77"}`
+	assertIfIdle := func(label string, want DelayedEnqueueStatus) {
+		t.Helper()
+		if st, err := pub.AddDelayedMessageIfIdle(ctx, payload, 0, dedupKey, lockKey); err != nil || st != want {
+			t.Fatalf("AddDelayedMessageIfIdle(%s) = (%q, %v), want (%q, nil)", label, st, err, want)
+		}
+	}
+
+	// 1. Locked takes precedence and does not enqueue.
+	if err := client.Set(ctx, lockKey, "tok", 30*time.Second).Err(); err != nil {
+		t.Fatalf("SET lockKey error = %v", err)
+	}
+	assertIfIdle("locked", DelayedEnqueueLocked)
+	_ = client.Del(ctx, lockKey).Err()
+
+	// 2. Pending 75s postponed tick returns already_delayed and preserves ZSET score.
+	if ok, err := pub.PostponeDelayedMessage(ctx, payload, 75*time.Second, dedupKey); err != nil || !ok {
+		t.Fatalf("PostponeDelayedMessage(75s) = (%v, %v), want (true, nil)", ok, err)
+	}
+	origScore, err := client.ZScore(ctx, delayedZSetKey(stream), dedupKey).Result()
+	if err != nil {
+		t.Fatalf("ZScore() error = %v", err)
+	}
+	assertIfIdle("postponed", DelayedEnqueueAlreadyDelayed)
+	if afterScore, err := client.ZScore(ctx, delayedZSetKey(stream), dedupKey).Result(); err != nil || afterScore != origScore {
+		t.Fatalf("ZScore() after = (%v, %v), want (%v, nil)", afterScore, err, origScore)
+	}
+	_, _ = pub.CancelDelayedMessage(ctx, dedupKey)
+
+	// 3. Idle enqueue succeeds; promotion sets waiting marker so subsequent calls see waiting.
+	assertIfIdle("idle", DelayedEnqueueEnqueued)
+	if promoted, err := promoter.promoteOnce(ctx); err != nil || promoted != 1 {
+		t.Fatalf("promoteOnce() = (%d, %v), want (1, nil)", promoted, err)
+	}
+	assertIfIdle("waiting", DelayedEnqueueAlreadyWaiting)
+
+	// 4. After waiting marker expires, 3 concurrent callers enqueue atomically at most once.
+	if err := pollUntil(ctx, 10*time.Millisecond, func() (bool, error) {
+		n, err := client.Exists(ctx, delayedWaitingKey(stream, dedupKey)).Result()
+		return n == 0, err
+	}); err != nil {
+		t.Fatalf("timed out waiting for marker expiry: %v", err)
+	}
+	var wg sync.WaitGroup
+	results := make(chan DelayedEnqueueStatus, 3)
+	for range 3 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			st, err := pub.AddDelayedMessageIfIdle(ctx, payload, 0, dedupKey, lockKey)
+			if err != nil {
+				t.Errorf("concurrent AddDelayedMessageIfIdle() error = %v", err)
+				return
+			}
+			results <- st
+		}()
+	}
+	wg.Wait()
+	close(results)
+	counts := map[DelayedEnqueueStatus]int{}
+	for st := range results {
+		counts[st]++
+	}
+	if diff := cmp.Diff(map[DelayedEnqueueStatus]int{DelayedEnqueueEnqueued: 1, DelayedEnqueueAlreadyDelayed: 2}, counts); diff != "" {
+		t.Fatalf("concurrent status counts mismatch (-want +got):\n%s", diff)
+	}
+}

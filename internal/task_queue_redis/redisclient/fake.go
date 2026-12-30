@@ -46,6 +46,11 @@ type FakeClient struct {
 	// CancelDelayedMessageCalls counts its invocations.
 	CancelDelayedMessageError error
 	CancelDelayedMessageCalls int
+	// WaitingKeys tracks active waiting markers in FakeClient; ClearWaitingError injects errors
+	// and ClearWaitingCalls counts ClearWaiting invocations.
+	WaitingKeys       map[string]bool
+	ClearWaitingError error
+	ClearWaitingCalls int
 	// Backlog and BacklogError are returned by BacklogLength.
 	Backlog      int64
 	BacklogError error
@@ -226,6 +231,24 @@ func (c *FakeClient) CancelDelayedMessage(ctx context.Context, dedupKey string) 
 	}
 	delete(c.DelayedMessages, dedupKey)
 	return true, nil
+}
+
+// ClearWaiting validates dedupKey and removes any waiting marker for dedupKey.
+func (c *FakeClient) ClearWaiting(ctx context.Context, dedupKey string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validateDedupKey(dedupKey); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ClearWaitingCalls++
+	if c.ClearWaitingError != nil {
+		return c.ClearWaitingError
+	}
+	delete(c.WaitingKeys, dedupKey)
+	return nil
 }
 
 // Close is a fake implementation of RedisClient.Close.

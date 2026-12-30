@@ -78,8 +78,14 @@ func (f *fakeLocker) Acquire(_ context.Context, key string) (Lease, error) {
 type stubLockClient struct {
 	redisclient.Client
 	redis.Scripter
-	setErr error
-	gotTTL time.Duration
+	setErr      error
+	gotTTL      time.Duration
+	deletedKeys []string
+}
+
+func (s *stubLockClient) Del(_ context.Context, keys ...string) *redis.IntCmd {
+	s.deletedKeys = append(s.deletedKeys, keys...)
+	return redis.NewIntResult(int64(len(keys)), nil)
 }
 
 func (s *stubLockClient) SetArgs(_ context.Context, _ string, _ any, a redis.SetArgs) *redis.StatusCmd {
@@ -466,6 +472,61 @@ func TestHandleTask_ScheduledRetryAcknowledgesInsteadOfRequeuing(t *testing.T) {
 				if stored, ok := sched.DelayedMessages["123"]; !ok || stored.Delay != tc.wantDelay {
 					t.Errorf("DelayedMessages[123] = (%+v, ok=%v), want delay %v", stored, ok, tc.wantDelay)
 				}
+			}
+		})
+	}
+}
+
+type fakeWaitingClearer struct {
+	mu      sync.Mutex
+	cleared []string
+	err     error
+}
+
+func (f *fakeWaitingClearer) ClearWaiting(_ context.Context, dedupKey string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cleared = append(f.cleared, dedupKey)
+	return f.err
+}
+
+func TestHandleTask_WaitingMarkerClearing(t *testing.T) {
+	tests := []struct {
+		name        string
+		lockErr     error
+		clearErr    error
+		wantSuccess bool
+		wantRetry   bool
+		wantCleared []string
+		wantWarnLog string
+	}{
+		{name: "clears on lock acquire", wantSuccess: true, wantCleared: []string{"123"}},
+		{name: "clears on contended tick", lockErr: redislock.ErrNotAcquired, wantSuccess: true, wantCleared: []string{"123"}},
+		{name: "preserves on transient lock error", lockErr: errors.New("redis refused"), wantRetry: true},
+		{name: "clear error warns without failing", clearErr: errors.New("del timeout"), wantSuccess: true, wantCleared: []string{"123"}, wantWarnLog: "Failed to clear study reconcile waiting marker"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			clearer := &fakeWaitingClearer{err: tc.clearErr}
+			h, err := NewHandler(HandlerParams{
+				Locker:         &fakeLocker{lease: &fakeLease{}, err: tc.lockErr},
+				WaitingClearer: clearer,
+				Reconcile:      func(context.Context, int64) (time.Duration, error) { return 0, nil },
+			})
+			if err != nil {
+				t.Fatalf("NewHandler() error = %v", err)
+			}
+			var logs bytes.Buffer
+			got := h.HandleTask(newLogContext(&logs), "worker-1", `{"experiment":"experiments/123"}`)
+			if got.WasRunSuccessful != tc.wantSuccess || got.ShouldBeRetried != tc.wantRetry {
+				t.Errorf("HandleTask() = %+v, want success=%v retry=%v", got, tc.wantSuccess, tc.wantRetry)
+			}
+			if diff := cmp.Diff(tc.wantCleared, clearer.cleared); diff != "" {
+				t.Errorf("cleared waiting keys mismatch (-want +got):\n%s", diff)
+			}
+			if tc.wantWarnLog != "" && !strings.Contains(logs.String(), tc.wantWarnLog) {
+				t.Errorf("logs = %q, want substring %q", logs.String(), tc.wantWarnLog)
 			}
 		})
 	}

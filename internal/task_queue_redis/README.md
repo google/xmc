@@ -28,8 +28,15 @@ Delayed delivery is built on top of a per-stream Redis Sorted Set (ZSET) and ato
 
 - **`DelayedPublisherClient` ([`delayed_publisher.go`](redisclient/delayed_publisher.go))**:
   - `AddDelayedMessage(ctx, data, delay, dedupKey) (scheduled bool, err error)`: Schedules `data`
-    for delivery to the target stream after `delay`, deduplicated by `dedupKey`. Rejects empty
-    `dedupKey`, negative `delay`, or empty `data`.
+    for delivery to the target stream after `delay`, deduplicated by `dedupKey`. Ignores waiting
+    markers so self-rescheduling workers are never blocked. Rejects empty `dedupKey`, negative
+    `delay`, or empty `data`.
+  - `AddDelayedMessageIfIdle(ctx, data, delay, dedupKey, lockKey) (status DelayedEnqueueStatus, err error)`:
+    Atomically checks in one Lua script whether `lockKey` (`locked`), `dedup:<dedupKey>` (`delayed`),
+    or `waiting:<dedupKey>` (`waiting`) exists, and schedules `data` after `delay` (`enqueued`) only
+    when all three are absent. Used by multi-replica sweepers without leader election.
+  - `ClearWaiting(ctx, dedupKey) error`: Removes `delayed:<stream>:waiting:<dedupKey>` when a worker
+    takes a promoted message from the stream.
   - `PostponeDelayedMessage(ctx, data, minDelay, dedupKey) (scheduled bool, err error)`: Ensures
     a pending entry for `dedupKey` is due no earlier than `now + minDelay` (updating the ZSET
     score and refreshing payload/dedup TTLs to `minDelay + 24h` when moved later, without
@@ -43,8 +50,8 @@ Delayed delivery is built on top of a per-stream Redis Sorted Set (ZSET) and ato
     empty `dedupKey`.
 - **`DelayedPromoter` ([`delayed_promoter.go`](redisclient/delayed_promoter.go))**:
   - `Start(ctx)` runs a background polling loop (default `PollInterval` `1s`, default `BatchSize`
-    `100`) that moves due entries into the target stream using one atomic Lua script per promotion
-    batch.
+    `100`, default `WaitingTTL` `10m`) that moves due entries into the target stream and sets each
+    promoted entry's waiting marker (`PX` TTL) using one atomic Lua script per promotion batch.
   - Safe to run concurrently on **every replica** without leader election: Redis executes each Lua
     script atomically, so only one promoter can promote and remove a given due entry.
   - If a promoter dies mid-run, unpromoted entries stay in the ZSET and are promoted on the next
@@ -64,6 +71,7 @@ For a target stream `<stream>`:
 | `delayed:<stream>:zset` | ZSET | Pending `dedupKey` members scored by due timestamp in Unix milliseconds (`nowMs + delayMs`). |
 | `delayed:<stream>:payload:<dedupKey>` | String | Message `data` payload to `XADD` upon promotion (with `delay + 24h` safety TTL). |
 | `delayed:<stream>:dedup:<dedupKey>` | String | Marker (`"1"`) enforcing first-wins deduplication while `dedupKey` is pending (with `delay + 24h` safety TTL). |
+| `delayed:<stream>:waiting:<dedupKey>` | String | Marker (`"1"`) set atomically on promotion with `WaitingTTL` (`10m` default, `PX`) indicating a tick is waiting in `<stream>`; cleared by workers when they start the tick. |
 
 ### Server-Clock, First-Wins, TTL, and Script-Cache Semantics
 
