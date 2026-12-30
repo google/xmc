@@ -17,12 +17,15 @@ package workunit
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"cloud.google.com/go/spanner"
 
 	essmsgpb "xmanager_cloud/api/protos/experiment"
+	"xmanager_cloud/internal/grpcerr"
 	"xmanager_cloud/internal/logging"
 	"xmanager_cloud/internal/storage"
+	storagedata "xmanager_cloud/internal/storage/data"
 	"xmanager_cloud/internal/storage/offsetpagetoken"
 	spannerdata "xmanager_cloud/internal/storage/spanner/data"
 	"xmanager_cloud/internal/storage/spanner/schema/workunitschema"
@@ -207,4 +210,92 @@ func countActiveWorkUnits(ctx context.Context, txn *spanner.ReadOnlyTransaction,
 		return 0, fmt.Errorf("failed to count active work units: %w", err)
 	}
 	return totalQueueSize, nil
+}
+
+const (
+	staleInitBaseSQL = `SELECT Xid, WorkUnitId, ExecutionId, ExecutionCreateTime, QueueName, PositionInQueue, CreateTime
+FROM WorkUnits@{FORCE_INDEX=WorkUnitsByQueueAndPosition}
+WHERE IsPendingOrRunningJob IS NOT NULL
+  AND SortPhase = 1
+  AND ExecutionState = @initializingState
+  AND ExecutionCreateTime < @cutoff`
+	staleInitOrderSQL     = "\nORDER BY QueueName ASC, SortPhase DESC, PositionInQueue ASC, CreateTime ASC, WorkUnitId ASC, Xid ASC\nLIMIT @limit"
+	staleInitFirstPageSQL = staleInitBaseSQL + staleInitOrderSQL
+	staleInitNextPageSQL  = staleInitBaseSQL + `
+  AND QueueName >= @cursorQueueName
+  AND (QueueName > @cursorQueueName
+    OR PositionInQueue > @cursorPositionInQueue
+    OR (PositionInQueue = @cursorPositionInQueue AND CreateTime > @cursorCreateTime)
+    OR (PositionInQueue = @cursorPositionInQueue AND CreateTime = @cursorCreateTime AND WorkUnitId > @cursorWorkUnitId)
+    OR (PositionInQueue = @cursorPositionInQueue AND CreateTime = @cursorCreateTime AND WorkUnitId = @cursorWorkUnitId AND Xid > @cursorXid))` + staleInitOrderSQL
+)
+
+type staleInitializingRow struct {
+	wu     storage.StaleInitializingWorkUnit
+	cursor storagedata.StaleWorkUnitCursor
+}
+
+// ListStaleInitializingWorkUnits returns up to pageSize INITIALIZING work units whose current
+// execution was created strictly before cutoff, scanning only active rows via WorkUnitsByQueueAndPosition.
+func (r *Repository) ListStaleInitializingWorkUnits(ctx context.Context, cutoff time.Time, pageSize int, pageToken string) ([]storage.StaleInitializingWorkUnit, string, error) {
+	if r == nil || r.client == nil {
+		return nil, "", fmt.Errorf("spanner client must not be nil: %w", grpcerr.ErrFailedPrecondition)
+	}
+	if cutoff.IsZero() || pageSize <= 0 {
+		return nil, "", fmt.Errorf("cutoff must be non-zero and pageSize positive: %w", grpcerr.ErrInvalidArgument)
+	}
+	stmt, err := buildStaleInitializingStatement(cutoff.UTC(), pageSize, pageToken)
+	if err != nil {
+		return nil, "", err
+	}
+	rows, err := queryStaleInitializingRows(ctx, r.client, stmt)
+	if err != nil {
+		return nil, "", err
+	}
+	var nextToken string
+	if len(rows) > pageSize {
+		rows = rows[:pageSize]
+		nextToken = storagedata.EncodeStaleWorkUnitCursor(rows[pageSize-1].cursor)
+	}
+	out := make([]storage.StaleInitializingWorkUnit, len(rows))
+	for i, row := range rows {
+		out[i] = row.wu
+	}
+	return out, nextToken, nil
+}
+
+func buildStaleInitializingStatement(cutoff time.Time, pageSize int, pageToken string) (spanner.Statement, error) {
+	params := map[string]any{
+		"initializingState": essmsgpb.WorkUnitStatus_INITIALIZING.String(),
+		"cutoff":            cutoff,
+		"limit":             int64(pageSize) + 1,
+	}
+	if pageToken == "" {
+		return spanner.Statement{SQL: staleInitFirstPageSQL, Params: params}, nil
+	}
+	c, err := storagedata.DecodeStaleWorkUnitCursor(pageToken)
+	if err != nil {
+		return spanner.Statement{}, fmt.Errorf("%w: %v", storage.ErrInvalidPageToken, err)
+	}
+	params["cursorQueueName"], params["cursorPositionInQueue"], params["cursorCreateTime"] = c.QueueName, c.PositionInQueue, c.CreateTime
+	params["cursorWorkUnitId"], params["cursorXid"] = c.WorkUnitID, c.XID
+	return spanner.Statement{SQL: staleInitNextPageSQL, Params: params}, nil
+}
+
+func queryStaleInitializingRows(ctx context.Context, client *spanner.Client, stmt spanner.Statement) ([]staleInitializingRow, error) {
+	iter := client.Single().Query(ctx, stmt)
+	defer iter.Stop()
+	var rows []staleInitializingRow
+	if err := iter.Do(func(row *spanner.Row) error {
+		var r staleInitializingRow
+		if err := row.Columns(&r.wu.XID, &r.wu.WID, &r.wu.ExecutionID, &r.wu.ExecutionCreateTime, &r.cursor.QueueName, &r.cursor.PositionInQueue, &r.cursor.CreateTime); err != nil {
+			return fmt.Errorf("failed to scan stale initializing work unit row: %w", err)
+		}
+		r.cursor.WorkUnitID, r.cursor.XID = r.wu.WID, r.wu.XID
+		rows = append(rows, r)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("failed to query stale initializing work units: %w", err)
+	}
+	return rows, nil
 }

@@ -270,6 +270,9 @@ type MockStorage struct {
 	ListStaleStudiesErr                error
 	ListStaleStudiesCalls              int
 	ListStaleStudiesFunc               func(ctx context.Context, cutoff time.Time, pageSize int, pageToken string) ([]int64, string, error)
+	ListStaleInitializingFunc          func(ctx context.Context, cutoff time.Time, pageSize int, pageToken string) ([]StaleInitializingWorkUnit, string, error)
+	ListWorkUnitOperationsFunc         func(ctx context.Context, xid, wid int64) ([]WorkUnitOperationRecord, error)
+	TouchWorkUnitOperationFunc         func(ctx context.Context, xid, wid int64, operationID string, updateTime time.Time) error
 	UpdateWorkUnitErr                  error
 	UpdateWorkUnitRespOriginal         *essmsgpb.WorkUnit
 	UpdateWorkUnitRespReturned         *essmsgpb.WorkUnit
@@ -533,6 +536,22 @@ func (s *MockStorage) AddWorkUnitOperations(ctx context.Context, inputs []WorkUn
 	return ops, nil
 }
 
+// ListWorkUnitOperations mocks listing operations for a work unit within a transaction.
+func (s *MockStorage) ListWorkUnitOperations(ctx context.Context, xid, wid int64) ([]WorkUnitOperationRecord, error) {
+	if s.ListWorkUnitOperationsFunc != nil {
+		return s.ListWorkUnitOperationsFunc(ctx, xid, wid)
+	}
+	return nil, nil
+}
+
+// TouchWorkUnitOperation mocks touching UpdateTime on an existing operation within a transaction.
+func (s *MockStorage) TouchWorkUnitOperation(ctx context.Context, xid, wid int64, operationID string, updateTime time.Time) error {
+	if s.TouchWorkUnitOperationFunc != nil {
+		return s.TouchWorkUnitOperationFunc(ctx, xid, wid, operationID, updateTime)
+	}
+	return nil
+}
+
 // FetchUpdatingWorkUnits mocks fetching a batch of work units for update within a transaction.
 // Like real storage, it reads earlier writes: the base work unit is WorkUnit, or the last
 // InsertedWorkUnit when WorkUnit is unset, and its current execution is the last one written for
@@ -787,6 +806,14 @@ func (s *MockStorage) ListStaleStudies(ctx context.Context, cutoff time.Time, pa
 		return nil, "", s.ListStaleStudiesErr
 	}
 	return s.ListStaleStudiesResp, s.ListStaleStudiesNextToken, nil
+}
+
+// ListStaleInitializingWorkUnits mocks listing stale INITIALIZING work units.
+func (s *MockStorage) ListStaleInitializingWorkUnits(ctx context.Context, cutoff time.Time, pageSize int, pageToken string) ([]StaleInitializingWorkUnit, string, error) {
+	if s.ListStaleInitializingFunc != nil {
+		return s.ListStaleInitializingFunc(ctx, cutoff, pageSize, pageToken)
+	}
+	return nil, "", nil
 }
 
 // UpdateWorkUnit mocks updating a work unit.

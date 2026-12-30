@@ -24,12 +24,18 @@ import (
 	"github.com/kylelemons/godebug/diff"
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
+	"xmanager_cloud/internal/grpcerr"
 	"xmanager_cloud/internal/logging"
 	"xmanager_cloud/internal/storage"
 	"xmanager_cloud/internal/storage/data"
 	"xmanager_cloud/internal/storage/spanner/data"
+	spannerutils "xmanager_cloud/internal/storage/spanner/utils"
 	"xmanager_cloud/internal/validator"
 )
+
+const touchWorkUnitOperationSQL = `UPDATE Operations
+SET UpdateTime = @updateTime
+WHERE BitReversedXid = @bitReversedXid AND WorkUnitId = @workUnitId AND OperationId = @operationId AND Done = FALSE`
 
 // UpdateWorkUnitOperation updates the status of an operation. It returns the updated operation, or
 // an error if the update fails.
@@ -87,4 +93,30 @@ func (r *Repository) UpdateWorkUnitOperation(ctx context.Context, operationUpdat
 	}
 
 	return updatedOperation, nil
+}
+
+// TouchWorkUnitOperation updates UpdateTime on an existing non-done operation within the bound transaction.
+func (r *TxRepository) TouchWorkUnitOperation(ctx context.Context, xid, wid int64, operationID string, updateTime time.Time) error {
+	if r == nil || r.tx == nil {
+		return fmt.Errorf("transaction must not be nil: %w", grpcerr.ErrFailedPrecondition)
+	}
+	if operationID == "" || updateTime.IsZero() {
+		return fmt.Errorf("operationID and updateTime must be set: %w", grpcerr.ErrInvalidArgument)
+	}
+	n, err := r.tx.Update(ctx, spanner.Statement{
+		SQL: touchWorkUnitOperationSQL,
+		Params: map[string]any{
+			"bitReversedXid": spannerutils.ReverseBits(xid),
+			"workUnitId":     wid,
+			"operationId":    operationID,
+			"updateTime":     updateTime.UTC(),
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("failed to touch work unit operation: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("non-done operation %s for XID %d, WID %d not found: %w", operationID, xid, wid, grpcerr.ErrNotFound)
+	}
+	return nil
 }

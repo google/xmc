@@ -52,6 +52,10 @@ VALUES (@xid, @workunitid, @operationid, @done, @status, @response, @operationme
 	lockOperationSQL = safesql.Concat(selectOperationSQL, safesql.New(" FOR NO KEY UPDATE"))
 
 	updateOperationSQL = safesql.New(`UPDATE Operations SET Done = @done, Status = @status, Response = @response, OperationMetadata = @operationmetadata, UpdateTime = @updatetime WHERE Xid = @xid AND WorkUnitId = @workunitid AND OperationId = @operationid`)
+
+	listOperationsForUpdateSQL = safesql.New(`SELECT Xid, WorkUnitId, OperationId, Done, Status, Response, OperationMetadata, CreateTime, UpdateTime FROM Operations WHERE Xid = $1 AND WorkUnitId = $2 ORDER BY UpdateTime DESC, CreateTime DESC, OperationId DESC FOR NO KEY UPDATE`)
+
+	touchOperationSQL = safesql.New(`UPDATE Operations SET UpdateTime = @updatetime WHERE Xid = @xid AND WorkUnitId = @workunitid AND OperationId = @operationid AND Done = FALSE`)
 )
 
 var (
@@ -124,6 +128,46 @@ func (r *TxRepository) AddWorkUnitOperations(ctx context.Context, inputs []stora
 		return nil, pgdb.TranslateError(err, entityName)
 	}
 	return ops, nil
+}
+
+// ListWorkUnitOperations returns and locks all operations for (xid, wid) within the transaction, ordered newest-updated first.
+func (r *TxRepository) ListWorkUnitOperations(ctx context.Context, xid, wid int64) ([]storage.WorkUnitOperationRecord, error) {
+	if r == nil || r.tx == nil {
+		return nil, pgdb.WrapStatusError("postgres database handle must not be nil", grpcerr.ErrFailedPrecondition, nil)
+	}
+	rawRows, err := pgdb.QueryRows[postgresdata.OperationRow](ctx, r.tx, listOperationsForUpdateSQL.String(), entityName, xid, wid)
+	if err != nil {
+		return nil, err
+	}
+	records := make([]storage.WorkUnitOperationRecord, len(rawRows))
+	for i, row := range rawRows {
+		op, err := postgresdata.OperationRowToProto(row)
+		if err != nil {
+			return nil, err
+		}
+		records[i] = storage.WorkUnitOperationRecord{Operation: op, CreateTime: row.CreateTime.UTC(), UpdateTime: row.UpdateTime.UTC()}
+	}
+	return records, nil
+}
+
+// TouchWorkUnitOperation updates UpdateTime on an existing non-done operation within the transaction.
+func (r *TxRepository) TouchWorkUnitOperation(ctx context.Context, xid, wid int64, operationID string, updateTime time.Time) error {
+	if r == nil || r.tx == nil {
+		return pgdb.WrapStatusError("postgres database handle must not be nil", grpcerr.ErrFailedPrecondition, nil)
+	}
+	if operationID == "" || updateTime.IsZero() {
+		return pgdb.WrapStatusError("operationID and updateTime must be set", grpcerr.ErrInvalidArgument, nil)
+	}
+	tag, err := r.tx.Exec(ctx, touchOperationSQL.String(), pgx.StrictNamedArgs{
+		"xid": xid, "workunitid": wid, "operationid": operationID, "updatetime": updateTime.UTC(),
+	})
+	if err != nil {
+		return pgdb.TranslateError(err, entityName)
+	}
+	if tag.RowsAffected() == 0 {
+		return pgdb.TranslateError(pgx.ErrNoRows, entityName)
+	}
+	return nil
 }
 
 // FetchWorkUnitOperation retrieves an operation by its unique ID.

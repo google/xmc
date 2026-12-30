@@ -253,3 +253,34 @@ func TestMockStorage_FetchUpdatingWorkUnits(t *testing.T) {
 		}
 	})
 }
+
+func TestMockStorage_SweepHelpers(t *testing.T) {
+	ctx, now := context.Background(), time.Now().UTC()
+	m := &MockStorage{}
+	if got, tok, err := m.ListStaleInitializingWorkUnits(ctx, now, 10, ""); err != nil || len(got) != 0 || tok != "" {
+		t.Fatalf("default ListStaleInitializingWorkUnits() = (%v, %q, %v)", got, tok, err)
+	}
+	if ops, err := m.ListWorkUnitOperations(ctx, 1, 2); err != nil || len(ops) != 0 {
+		t.Fatalf("default ListWorkUnitOperations() = (%v, %v)", ops, err)
+	}
+	if err := m.TouchWorkUnitOperation(ctx, 1, 2, "op", now); err != nil {
+		t.Fatalf("default TouchWorkUnitOperation() = %v", err)
+	}
+	wantErr := errors.New("boom")
+	m.ListStaleInitializingFunc = func(context.Context, time.Time, int, string) ([]StaleInitializingWorkUnit, string, error) {
+		return []StaleInitializingWorkUnit{{XID: 1, WID: 2, ExecutionID: 1}}, "next", nil
+	}
+	m.ListWorkUnitOperationsFunc = func(context.Context, int64, int64) ([]WorkUnitOperationRecord, error) {
+		return []WorkUnitOperationRecord{{Operation: &lropb.Operation{Name: "op"}}}, nil
+	}
+	m.TouchWorkUnitOperationFunc = func(context.Context, int64, int64, string, time.Time) error { return wantErr }
+	if got, tok, err := m.ListStaleInitializingWorkUnits(ctx, now, 10, ""); err != nil || len(got) != 1 || tok != "next" {
+		t.Errorf("ListStaleInitializingWorkUnits() = (%v, %q, %v)", got, tok, err)
+	}
+	if ops, err := m.ListWorkUnitOperations(ctx, 1, 2); err != nil || len(ops) != 1 {
+		t.Errorf("ListWorkUnitOperations() = (%v, %v)", ops, err)
+	}
+	if err := m.TouchWorkUnitOperation(ctx, 1, 2, "op", now); !errors.Is(err, wantErr) {
+		t.Errorf("TouchWorkUnitOperation() = %v, want %v", err, wantErr)
+	}
+}

@@ -489,3 +489,62 @@ func TestTxRepository_AddWorkUnitOperations(t *testing.T) {
 		t.Errorf("FetchWorkUnitOperation() after rollback = %v, want NotFound", err)
 	}
 }
+
+func TestTxRepository_ListAndTouchWorkUnitOperations(t *testing.T) {
+	ctx := t.Context()
+	_, pool := postgrestest.Setup(ctx, t)
+	postgrestest.SeedWorkUnit(ctx, t, pool, testXID, testWID)
+	repo := NewRepository(pool)
+
+	var nilTxRepo *TxRepository
+	if _, err := nilTxRepo.ListWorkUnitOperations(ctx, testXID, testWID); !errors.Is(err, grpcerr.ErrFailedPrecondition) {
+		t.Errorf("nilTxRepo.ListWorkUnitOperations() = %v, want ErrFailedPrecondition", err)
+	}
+	if err := nilTxRepo.TouchWorkUnitOperation(ctx, testXID, testWID, "op", time.Now()); !errors.Is(err, grpcerr.ErrFailedPrecondition) {
+		t.Errorf("nilTxRepo.TouchWorkUnitOperation() = %v, want ErrFailedPrecondition", err)
+	}
+
+	op1, err := repo.AddWorkUnitOperation(ctx, testXID, testWID, &essmsgpb.OperationMetadata{ActionType: essmsgpb.OperationMetadata_CREATE, Target: validator.ConstructWorkUnitName(testXID, testWID), OriginalRequester: "a@example.com"})
+	if err != nil {
+		t.Fatalf("AddWorkUnitOperation(1) failed: %v", err)
+	}
+	op2, err := repo.AddWorkUnitOperation(ctx, testXID, testWID, &essmsgpb.OperationMetadata{ActionType: essmsgpb.OperationMetadata_STOP, Target: validator.ConstructWorkUnitName(testXID, testWID)})
+	if err != nil {
+		t.Fatalf("AddWorkUnitOperation(2) failed: %v", err)
+	}
+	_, _, oid1, err1 := validator.ValidateOperationName(op1.GetName())
+	_, _, oid2, err2 := validator.ValidateOperationName(op2.GetName())
+	if err1 != nil || err2 != nil {
+		t.Fatalf("ValidateOperationName() failed: %v, %v", err1, err2)
+	}
+	if _, err := repo.UpdateWorkUnitOperation(ctx, &storage.OperationUpdate{
+		XID: testXID, WID: testWID, OID: oid2,
+		Operation: &longrunningpb.Operation{Done: true}, UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"done"}},
+	}); err != nil {
+		t.Fatalf("UpdateWorkUnitOperation(done) failed: %v", err)
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("pool.Begin() failed: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	txRepo := repo.WithTx(tx)
+	older := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+	if err := txRepo.TouchWorkUnitOperation(ctx, testXID, testWID, "", older); !errors.Is(err, grpcerr.ErrInvalidArgument) {
+		t.Errorf("TouchWorkUnitOperation(empty oid) = %v, want ErrInvalidArgument", err)
+	}
+	if err := txRepo.TouchWorkUnitOperation(ctx, testXID, testWID, oid2, older); !errors.Is(err, grpcerr.ErrNotFound) {
+		t.Errorf("TouchWorkUnitOperation(done op) = %v, want ErrNotFound", err)
+	}
+	if err := txRepo.TouchWorkUnitOperation(ctx, testXID, testWID, oid1, older); err != nil {
+		t.Fatalf("TouchWorkUnitOperation(pending op) failed: %v", err)
+	}
+	records, err := txRepo.ListWorkUnitOperations(ctx, testXID, testWID)
+	if err != nil {
+		t.Fatalf("ListWorkUnitOperations() failed: %v", err)
+	}
+	if len(records) != 2 || records[0].Operation.GetName() != op2.GetName() || records[1].Operation.GetName() != op1.GetName() || !records[1].UpdateTime.Equal(older) {
+		t.Fatalf("ListWorkUnitOperations() = %+v, want op2 (done) then op1 (touched older)", records)
+	}
+}

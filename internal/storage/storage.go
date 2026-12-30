@@ -207,6 +207,20 @@ type WorkUnitStore interface {
 	// WithReadOnlyWorkUnitSnapshot runs fn with a repository whose active work unit reads all come
 	// from one consistent read-only snapshot.
 	WithReadOnlyWorkUnitSnapshot(ctx context.Context, fn func(ctx context.Context, repo WorkUnitSnapshotRepository) error) error
+
+	// ListStaleInitializingWorkUnits returns up to pageSize work units whose current execution is
+	// INITIALIZING and has ExecutionCreateTime strictly before cutoff, along with an opaque
+	// nextPageToken for deterministic pagination.
+	ListStaleInitializingWorkUnits(ctx context.Context, cutoff time.Time, pageSize int, pageToken string) ([]StaleInitializingWorkUnit, string, error)
+}
+
+// StaleInitializingWorkUnit identifies a work unit whose current execution is still INITIALIZING
+// past the sweep cutoff.
+type StaleInitializingWorkUnit struct {
+	XID                 int64
+	WID                 int64
+	ExecutionID         int64
+	ExecutionCreateTime time.Time
 }
 
 // UpdatedWorkUnits contains the original and updated work unit protos.
@@ -604,13 +618,24 @@ type WorkUnitOperationInput struct {
 	Metadata *essmsgpb.OperationMetadata
 }
 
-// OperationTxRepository defines operation writes scoped to a read-write transaction.
+// WorkUnitOperationRecord pairs a stored Operation proto with its database timestamps.
+type WorkUnitOperationRecord struct {
+	Operation  *longrunningpb.Operation
+	CreateTime time.Time
+	UpdateTime time.Time
+}
+
+// OperationTxRepository defines operation reads and writes scoped to a read-write transaction.
 type OperationTxRepository interface {
 	// AddWorkUnitOperation inserts a new pending operation for a work unit within the transaction.
 	AddWorkUnitOperation(ctx context.Context, xid int64, wid int64, operationMetadata *essmsgpb.OperationMetadata) (*longrunningpb.Operation, error)
 	// AddWorkUnitOperations inserts new pending operations for work units within the transaction in
 	// a single write, returning the created operations in the order of inputs.
 	AddWorkUnitOperations(ctx context.Context, inputs []WorkUnitOperationInput) ([]*longrunningpb.Operation, error)
+	// ListWorkUnitOperations returns the operations recorded for (xid, wid), ordered newest-updated first.
+	ListWorkUnitOperations(ctx context.Context, xid, wid int64) ([]WorkUnitOperationRecord, error)
+	// TouchWorkUnitOperation updates UpdateTime on an existing non-done operation without modifying other fields.
+	TouchWorkUnitOperation(ctx context.Context, xid, wid int64, operationID string, updateTime time.Time) error
 }
 
 // Transaction holds the domain repositories scoped to a single read-write transaction.

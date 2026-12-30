@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
+	"xmanager_cloud/internal/storage"
 	"xmanager_cloud/internal/storage/spanner"
 
 	"github.com/google/go-cmp/cmp"
@@ -79,5 +81,48 @@ func TestFetchWorkUnitOperation_NotFound(t *testing.T) {
 	_, err = storage.FetchWorkUnitOperation(ctx, 123, 1, "non-existent-operation")
 	if !errors.Is(err, grpcerr.ErrNotFound) {
 		t.Errorf("FetchWorkUnitOperation for non-existent operation returned error %v, want %v", err, grpcerr.ErrNotFound)
+	}
+}
+
+func TestTxRepository_ListWorkUnitOperations(t *testing.T) {
+	ctx := context.Background()
+	_, essClient := emulator.Setup(ctx, t)
+	s, err := spanner.NewStorage(essClient)
+	if err != nil {
+		t.Fatalf("spanner.NewStorage failed: %v", err)
+	}
+	spanner.CreateBlankExperiment(ctx, t, s, 123)
+	wu := spanner.CreateBlankWorkUnit(ctx, t, s, 123, 1)
+
+	op1, err := s.AddWorkUnitOperation(ctx, 123, 1, &essmsgpb.OperationMetadata{ActionType: essmsgpb.OperationMetadata_CREATE, Target: wu.GetName(), OriginalRequester: "a@example.com"})
+	if err != nil {
+		t.Fatalf("AddWorkUnitOperation(1) failed: %v", err)
+	}
+	op2, err := s.AddWorkUnitOperation(ctx, 123, 1, &essmsgpb.OperationMetadata{ActionType: essmsgpb.OperationMetadata_STOP, Target: wu.GetName(), OriginalRequester: "b@example.com"})
+	if err != nil {
+		t.Fatalf("AddWorkUnitOperation(2) failed: %v", err)
+	}
+	_, _, oid2, err := validator.ValidateOperationName(op2.GetName())
+	if err != nil {
+		t.Fatalf("ValidateOperationName() failed: %v", err)
+	}
+	older := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+
+	var records []storage.WorkUnitOperationRecord
+	if err := s.RunInTransaction(ctx, func(ctx context.Context, tx *storage.Transaction) error {
+		if err := tx.Operations.TouchWorkUnitOperation(ctx, 123, 1, oid2, older); err != nil {
+			return err
+		}
+		var err error
+		records, err = tx.Operations.ListWorkUnitOperations(ctx, 123, 1)
+		return err
+	}); err != nil {
+		t.Fatalf("RunInTransaction failed: %v", err)
+	}
+	if len(records) != 3 || records[0].Operation.GetName() != op1.GetName() || records[2].Operation.GetName() != op2.GetName() {
+		t.Fatalf("ListWorkUnitOperations() order = %v, want op1 first and op2 last", records)
+	}
+	if !records[2].UpdateTime.Equal(older) {
+		t.Errorf("records[2].UpdateTime = %v, want %v", records[2].UpdateTime, older)
 	}
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	essmsgpb "xmanager_cloud/api/protos/experiment"
+	"xmanager_cloud/internal/grpcerr"
 	"xmanager_cloud/internal/storage"
 	"xmanager_cloud/internal/storage/spanner"
 )
@@ -312,5 +313,75 @@ func TestActiveQueueFilteringAcrossPages(t *testing.T) {
 				t.Errorf("filtered = %v, want %v", names, tt.want)
 			}
 		})
+	}
+}
+
+func TestListStaleInitializingWorkUnits(t *testing.T) {
+	ctx := context.Background()
+	cutoff := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+
+	if _, _, err := (&spanner.Storage{}).ListStaleInitializingWorkUnits(ctx, cutoff, 10, ""); !errors.Is(err, grpcerr.ErrFailedPrecondition) {
+		t.Errorf("nil client error = %v, want ErrFailedPrecondition", err)
+	}
+	store := newEmulatorStorage(ctx, t)
+	if _, _, err := store.ListStaleInitializingWorkUnits(ctx, time.Time{}, 10, ""); !errors.Is(err, grpcerr.ErrInvalidArgument) {
+		t.Errorf("zero cutoff error = %v, want ErrInvalidArgument", err)
+	}
+	if _, _, err := store.ListStaleInitializingWorkUnits(ctx, cutoff, 0, ""); !errors.Is(err, grpcerr.ErrInvalidArgument) {
+		t.Errorf("non-positive pageSize error = %v, want ErrInvalidArgument", err)
+	}
+	if _, _, err := store.ListStaleInitializingWorkUnits(ctx, cutoff, 10, "bad-token"); !errors.Is(err, storage.ErrInvalidPageToken) {
+		t.Errorf("bad token error = %v, want ErrInvalidPageToken", err)
+	}
+
+	for _, xid := range []int64{301, 302} {
+		spanner.CreateBlankExperiment(ctx, t, store, xid)
+	}
+	seed := []struct {
+		xid, wid int64
+		queue    string
+		state    essmsgpb.WorkUnitStatus_WorkUnitState
+		ts       time.Time
+	}{
+		{301, 1, "q-a", essmsgpb.WorkUnitStatus_INITIALIZING, cutoff.Add(-15 * time.Minute)},
+		{302, 1, "q-a", essmsgpb.WorkUnitStatus_INITIALIZING, cutoff.Add(-15 * time.Minute)},
+		{301, 2, "q-b", essmsgpb.WorkUnitStatus_INITIALIZING, cutoff.Add(-time.Second)},
+		{301, 3, "q-b", essmsgpb.WorkUnitStatus_INITIALIZING, cutoff},
+		{301, 4, "q-b", essmsgpb.WorkUnitStatus_INITIALIZING, cutoff.Add(time.Minute)},
+		{301, 5, "q-a", essmsgpb.WorkUnitStatus_RUNNING, cutoff.Add(-20 * time.Minute)},
+		{301, 6, "q-a", essmsgpb.WorkUnitStatus_COMPLETED, cutoff.Add(-20 * time.Minute)},
+	}
+	for _, s := range seed {
+		wu := spanner.BlankWorkUnitProto(s.xid, s.wid)
+		wu.Executable.SchedulingConstraints.QueueName = s.queue
+		wu.CurrentWorkUnitExecution.Status.State = s.state
+		insertWorkUnitsAt(ctx, t, store, s.ts, []*essmsgpb.WorkUnit{wu})
+	}
+
+	var got []storage.StaleInitializingWorkUnit
+	var token string
+	pages := 0
+	for {
+		page, next, err := store.ListStaleInitializingWorkUnits(ctx, cutoff, 2, token)
+		if err != nil {
+			t.Fatalf("ListStaleInitializingWorkUnits(page %d) error = %v", pages, err)
+		}
+		got = append(got, page...)
+		pages++
+		if next == "" {
+			break
+		}
+		token = next
+	}
+	want := []storage.StaleInitializingWorkUnit{
+		{XID: 301, WID: 1, ExecutionID: 1, ExecutionCreateTime: cutoff.Add(-15 * time.Minute)},
+		{XID: 302, WID: 1, ExecutionID: 1, ExecutionCreateTime: cutoff.Add(-15 * time.Minute)},
+		{XID: 301, WID: 2, ExecutionID: 1, ExecutionCreateTime: cutoff.Add(-time.Second)},
+	}
+	if pages != 2 {
+		t.Errorf("pages = %d, want 2", pages)
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("ListStaleInitializingWorkUnits() mismatch (-want +got):\n%s", diff)
 	}
 }

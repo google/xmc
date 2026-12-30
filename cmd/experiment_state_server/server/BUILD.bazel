@@ -61,6 +61,7 @@ go_library(
         "//api/protos/task_queue:task_go_proto",
         "//api/protos/xid:api_go_proto",
         "//api/protos/xid:messages_go_proto",
+        "//cmd/experiment_state_server/actuationsweep",
         "//cmd/experiment_state_server/config",
         "//cmd/experiment_state_server/resumption",
         "//cmd/experiment_state_server/retentionsweep",
