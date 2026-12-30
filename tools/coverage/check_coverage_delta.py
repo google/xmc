@@ -14,9 +14,10 @@
 # limitations under the License.
 """Computes base-vs-head LCOV line-coverage deltas for pull requests.
 
-Emits a structured JSON payload detecting when previously covered production
-lines become uncovered. Git-diff line mapping, `--status-override`/Markdown
-summaries, and `--check-trigger` detection are layered in follow-up stacked PRs.
+Emits a structured JSON payload (and optional Markdown job summary) consumed by
+`xmc-pr-reviewer` to detect when a PR causes previously covered production
+lines to become uncovered. `--check-trigger` detection is added in the next
+stacked PR.
 """
 
 from __future__ import annotations
@@ -24,8 +25,9 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +40,9 @@ _ANY_TEST_RE = re.compile(
     r"(?:_test|\.(?:test|spec))\.[cm]?[jt]sx?$|^(?:test)/|"
     r"^cmd/ui/screenshot_tests/)",
     re.IGNORECASE,
+)
+_HUNK_U0_RE = re.compile(
+    r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@",
 )
 
 
@@ -55,6 +60,17 @@ def normalize_rel_path(path: str) -> str:
 def is_any_test_file(path: str) -> bool:
     """Returns True if `path` is a test file (excluded from production coverage accounting)."""
     return bool(_ANY_TEST_RE.search(normalize_rel_path(path)))
+
+
+def run_git(args: Sequence[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
+    """Runs git with hooks disabled and raw unquoted paths."""
+    return subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=false", *args],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 def normalize_lcov_path(raw_sf: str, src_roots: Sequence[str], *, repo_root: Path) -> str:
@@ -125,22 +141,70 @@ def parse_lcov(
     return coverage
 
 
+def parse_u0_hunks(diff_text: str) -> list[tuple[int, int, int, int]]:
+    """Parses `git diff -U0` hunk headers into `(old_start, old_count, new_start, new_count)`."""
+    hunks: list[tuple[int, int, int, int]] = []
+    for line in diff_text.splitlines():
+        match = _HUNK_U0_RE.match(line)
+        if not match:
+            continue
+        old_start = int(match.group(1))
+        old_count = int(match.group(2)) if match.group(2) is not None else 1
+        new_start = int(match.group(3))
+        new_count = int(match.group(4)) if match.group(4) is not None else 1
+        hunks.append((old_start, old_count, new_start, new_count))
+    return hunks
+
+
+def map_unchanged_line(base_line: int, hunks: Sequence[tuple[int, int, int, int]]) -> int | None:
+    """Maps a 1-based `base_line` to its head line, or `None` if modified/deleted by a hunk."""
+    offset = 0
+    for old_start, old_count, _new_start, new_count in hunks:
+        if old_count == 0:
+            if base_line <= old_start:
+                return base_line + offset
+            offset += new_count
+            continue
+        old_end = old_start + old_count - 1
+        if base_line < old_start:
+            return base_line + offset
+        if old_start <= base_line <= old_end:
+            return None
+        offset += new_count - old_count
+    return base_line + offset
+
+
+def _collect_git_diff_maps(
+    base_ref: str,
+    head_ref: str,
+    *,
+    repo_root: Path,
+) -> tuple[dict[str, str], set[str], set[str]]:
+    """Returns `(renames_old_to_new, deleted_old_paths, modified_old_paths)`."""
+    res = run_git(["diff", "--name-status", "-M", f"{base_ref}...{head_ref}"], cwd=repo_root)
+    if res.returncode != 0:
+        raise RuntimeError(f"git diff --name-status failed: {res.stderr.strip()}")
+    renames: dict[str, str] = {}
+    deleted: set[str] = set()
+    modified: set[str] = set()
+    for raw_line in res.stdout.splitlines():
+        parts = raw_line.split("\t")
+        if len(parts) < 2:
+            continue
+        status = parts[0].strip()
+        old_path = normalize_rel_path(parts[1])
+        if status.startswith("R") and len(parts) >= 3:
+            renames[old_path] = normalize_rel_path(parts[2])
+            modified.add(old_path)
+        elif status == "D":
+            deleted.add(old_path)
+        elif status in ("M", "T"):
+            modified.add(old_path)
+    return renames, deleted, modified
+
+
 def _pct(hit: int, found: int) -> float:
     return 100.0 if found <= 0 else round((hit / found) * 100.0, 2)
-
-
-def _file_belongs_to_deleted_target(path: str, deleted_packages: Iterable[str]) -> bool:
-    return any(pkg and path.startswith(f"{pkg}/") for pkg in deleted_packages)
-
-
-def _packages_from_targets(targets: Iterable[str]) -> list[str]:
-    prefixes: list[str] = []
-    for raw in targets:
-        t = raw.strip().removeprefix("//")
-        pkg = t.split(":", 1)[0].rstrip("/")
-        if pkg and pkg not in prefixes:
-            prefixes.append(pkg)
-    return prefixes
 
 
 def _find_regressed_lines(
@@ -148,16 +212,18 @@ def _find_regressed_lines(
     head_lines: dict[int, int],
     *,
     head_present: bool,
-    in_deleted_pkg: bool,
+    prod_changed: bool,
+    hunks: Sequence[tuple[int, int, int, int]],
 ) -> list[int]:
     regressed: list[int] = []
-    for line_no, b_hits in sorted(base_lines.items()):
+    for b_line, b_hits in sorted(base_lines.items()):
         if b_hits <= 0:
             continue
-        if (not head_present and in_deleted_pkg) or (
-            line_no in head_lines and head_lines[line_no] <= 0
-        ):
-            regressed.append(line_no)
+        h_line = map_unchanged_line(b_line, hunks) if prod_changed else b_line
+        if h_line is None:
+            continue
+        if not head_present or (h_line in head_lines and head_lines[h_line] <= 0):
+            regressed.append(h_line)
     return regressed
 
 
@@ -166,15 +232,21 @@ def _compare_single_file(
     head_path: str,
     base_lines: dict[int, int],
     head_cov: dict[str, dict[int, int]],
-    deleted_pkg_prefixes: Sequence[str],
-) -> tuple[int, int, int, int, int, dict[str, Any] | None] | None:
-    in_deleted_pkg = _file_belongs_to_deleted_target(head_path, deleted_pkg_prefixes)
+    prod_changed: bool,
+    hunks: Sequence[tuple[int, int, int, int]],
+) -> tuple[int, int, int, int, int, dict[str, Any] | None]:
+    # Process non-deleted files missing from `head_cov` as 0% covered so deleted
+    # tests in multi-test packages or sole-importer UI `.ts` files are flagged.
+    # Callers (e.g. `run-backend-tests`) must ensure `head_cov` covers all
+    # affected packages before invoking comparison.
     head_present = head_path in head_cov
-    if not head_present and not in_deleted_pkg:
-        return None
     head_lines = head_cov.get(head_path, {})
     regressed_all = _find_regressed_lines(
-        base_lines, head_lines, head_present=head_present, in_deleted_pkg=in_deleted_pkg
+        base_lines,
+        head_lines,
+        head_present=head_present,
+        prod_changed=prod_changed,
+        hunks=hunks,
     )
     b_lf = len(base_lines)
     b_lh = sum(1 for v in base_lines.values() if v > 0)
@@ -186,7 +258,7 @@ def _compare_single_file(
     if regressed_all or d_pp != 0.0:
         entry = {
             "path": head_path,
-            "prod_changed": False,
+            "prod_changed": prod_changed,
             "base_lines_found": b_lf,
             "base_lines_hit": b_lh,
             "head_lines_found": h_lf,
@@ -207,28 +279,40 @@ def compare_coverage(
     head_cov: dict[str, dict[int, int]],
     base_sha: str,
     head_sha: str,
+    renames: dict[str, str] | None = None,
+    deleted_paths: set[str] | None = None,
+    modified_paths: set[str] | None = None,
+    hunks_by_base_path: dict[str, list[tuple[int, int, int, int]]] | None = None,
     deleted_test_targets: Sequence[str] = (),
     trigger_reason: str = "modified_or_deleted_test_files",
 ) -> dict[str, Any]:
     """Compares parsed base vs. head LCOV maps using regression-only decrease semantics."""
+    renames_map = renames or {}
+    deleted_set = deleted_paths or set()
+    modified_set = modified_paths or set()
+    hunks_map = hunks_by_base_path or {}
     deleted_targets = sorted({t.strip() for t in deleted_test_targets if t.strip()})
-    deleted_pkg_prefixes = _packages_from_targets(deleted_targets)
     total_base_lf = total_base_lh = total_head_lf = total_head_lh = total_regressed = 0
     file_entries: list[dict[str, Any]] = []
 
     for base_path in sorted(base_cov):
+        head_path = renames_map.get(base_path, base_path)
         base_lines = base_cov[base_path]
-        if not base_lines or is_any_test_file(base_path):
+        if (
+            not base_lines
+            or base_path in deleted_set
+            or is_any_test_file(base_path)
+            or is_any_test_file(head_path)
+        ):
             continue
-        compared = _compare_single_file(
-            head_path=base_path,
+        prod_changed = base_path in modified_set
+        b_lf, b_lh, h_lf, h_lh, reg_cnt, entry = _compare_single_file(
+            head_path=head_path,
             base_lines=base_lines,
             head_cov=head_cov,
-            deleted_pkg_prefixes=deleted_pkg_prefixes,
+            prod_changed=prod_changed,
+            hunks=hunks_map.get(base_path, []) if prod_changed else [],
         )
-        if compared is None:
-            continue
-        b_lf, b_lh, h_lf, h_lh, reg_cnt, entry = compared
         total_base_lf += b_lf
         total_base_lh += b_lh
         total_head_lf += h_lf
@@ -274,11 +358,99 @@ def compare_coverage(
     }
 
 
-def _write_outputs(payload: dict[str, Any], output: Path | None) -> None:
+def build_status_payload(
+    *,
+    scope: str,
+    status: str,
+    base_sha: str,
+    head_sha: str,
+    trigger_reason: str,
+    detail: str = "",
+) -> dict[str, Any]:
+    """Builds a minimal schema-compatible payload for skipped/non-instrumented/error cases."""
+    payload: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "scope": scope,
+        "base_sha": base_sha,
+        "head_sha": head_sha,
+        "status": status,
+        "trigger_reason": trigger_reason,
+        "dilution_only": False,
+        "summary": {
+            "base_lines_found": 0,
+            "base_lines_hit": 0,
+            "head_lines_found": 0,
+            "head_lines_hit": 0,
+            "base_pct": 0.0,
+            "head_pct": 0.0,
+            "delta_pp": 0.0,
+            "regressed_existing_lines_count": 0,
+        },
+        "files": [],
+        "deleted_test_targets": [],
+    }
+    if detail:
+        payload["detail"] = detail
+    return payload
+
+
+def render_markdown_summary(payload: dict[str, Any]) -> str:
+    """Renders a concise GitHub Actions job summary for a coverage-delta payload."""
+    scope = payload["scope"]
+    status = payload["status"]
+    summary = payload["summary"]
+    lines = [
+        f"### Coverage Delta (`{scope}`): `{status}`",
+        "",
+        f"- **Base → Head**: `{payload['base_sha'][:10]}` → `{payload['head_sha'][:10]}`",
+        (
+            f"- **Lines Covered**: `{summary['base_lines_hit']}/{summary['base_lines_found']}` "
+            f"(`{summary['base_pct']:.2f}%`) → "
+            f"`{summary['head_lines_hit']}/{summary['head_lines_found']}` "
+            f"(`{summary['head_pct']:.2f}%`, `{summary['delta_pp']:+.2f} pp`)"
+        ),
+        f"- **Regressed Existing Covered Lines**: `{summary['regressed_existing_lines_count']}`",
+    ]
+    if payload.get("dilution_only"):
+        lines.append("- **Note**: Percentage delta is dilution-only from newly added lines.")
+    if payload.get("detail"):
+        lines.append(f"- **Detail**: {payload['detail']}")
+    if payload.get("deleted_test_targets"):
+        joined = ", ".join(f"`{t}`" for t in payload["deleted_test_targets"])
+        lines.append(f"- **Packages Without Remaining Test Targets**: {joined}")
+
+    regressed_files = [f for f in payload.get("files", []) if f.get("regressed_lines_count", 0) > 0]
+    if regressed_files:
+        lines.extend(
+            [
+                "",
+                "| File | Base % | Head % | Delta | Regressed Lines |",
+                "| :--- | ---: | ---: | ---: | :--- |",
+            ]
+        )
+        for entry in regressed_files[:20]:
+            sample = ", ".join(str(n) for n in entry["regressed_lines"][:10])
+            extra = (
+                f" (+{entry['regressed_lines_count'] - 10} more)"
+                if entry["regressed_lines_count"] > 10
+                else ""
+            )
+            lines.append(
+                f"| `{entry['path']}` | {entry['base_pct']:.2f}% | {entry['head_pct']:.2f}% "
+                f"| {entry['delta_pp']:+.2f} pp | `{sample}{extra}` |"
+            )
+    return "\n".join(lines) + "\n"
+
+
+def _write_outputs(payload: dict[str, Any], output: Path | None, summary_out: Path | None) -> None:
     rendered = json.dumps(payload, indent=2) + "\n"
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(rendered, encoding="utf-8")
+    if summary_out is not None:
+        summary_out.parent.mkdir(parents=True, exist_ok=True)
+        with summary_out.open("a", encoding="utf-8") as fh:
+            fh.write(render_markdown_summary(payload))
     print(rendered, end="")
 
 
@@ -286,6 +458,8 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Compute base-vs-head LCOV coverage deltas.")
     parser.add_argument("--scope", choices=("backend", "ui"), required=True)
     parser.add_argument("--repo-root", type=Path, default=Path.cwd())
+    parser.add_argument("--base-ref", default="origin/main")
+    parser.add_argument("--head-ref", default="HEAD")
     parser.add_argument("--base-sha", default="")
     parser.add_argument("--head-sha", default="")
     parser.add_argument("--base-lcov", type=Path, default=None)
@@ -293,7 +467,10 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--src-root", action="append", default=[])
     parser.add_argument("--deleted-test-target", action="append", default=[])
     parser.add_argument("--trigger-reason", default="modified_or_deleted_test_files")
+    parser.add_argument("--status-override", default="")
+    parser.add_argument("--detail", default="")
     parser.add_argument("--output", type=Path, default=None)
+    parser.add_argument("--summary-out", type=Path, default=None)
     return parser.parse_args(argv)
 
 
@@ -310,21 +487,56 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint."""
     args = _parse_args(argv)
     repo_root = args.repo_root.resolve()
+    if args.status_override:
+        payload = build_status_payload(
+            scope=args.scope,
+            status=args.status_override,
+            base_sha=args.base_sha or args.base_ref,
+            head_sha=args.head_sha or args.head_ref,
+            trigger_reason=args.trigger_reason,
+            detail=args.detail,
+        )
+        _write_outputs(payload, args.output, args.summary_out)
+        return 0
+
     src_roots = tuple(args.src_root) if args.src_root else (".",)
     base_text = _read_lcov_arg(args.base_lcov, "--base-lcov")
     head_text = _read_lcov_arg(args.head_lcov, "--head-lcov")
     if base_text is None or head_text is None:
         return 1
+    base_cov = parse_lcov(base_text, src_roots=src_roots, repo_root=repo_root)
+    head_cov = parse_lcov(head_text, src_roots=src_roots, repo_root=repo_root)
+    renames, deleted_paths, modified_paths = _collect_git_diff_maps(
+        args.base_ref, args.head_ref, repo_root=repo_root
+    )
+    hunks_by_base: dict[str, list[tuple[int, int, int, int]]] = {}
+    for base_path in sorted(modified_paths):
+        if base_path not in base_cov or is_any_test_file(base_path):
+            continue
+        head_path = renames.get(base_path, base_path)
+        diff_res = run_git(
+            ["diff", "-M", "-U0", f"{args.base_ref}...{args.head_ref}", "--", base_path, head_path],
+            cwd=repo_root,
+        )
+        if diff_res.returncode != 0:
+            raise RuntimeError(
+                f"git diff failed for {base_path} -> {head_path}: {diff_res.stderr.strip()}"
+            )
+        hunks_by_base[base_path] = parse_u0_hunks(diff_res.stdout)
     payload = compare_coverage(
         scope=args.scope,
-        base_cov=parse_lcov(base_text, src_roots=src_roots, repo_root=repo_root),
-        head_cov=parse_lcov(head_text, src_roots=src_roots, repo_root=repo_root),
-        base_sha=args.base_sha or "base",
-        head_sha=args.head_sha or "head",
+        base_cov=base_cov,
+        head_cov=head_cov,
+        base_sha=args.base_sha or args.base_ref,
+        head_sha=args.head_sha or args.head_ref,
+        renames=renames,
+        deleted_paths=deleted_paths,
+        modified_paths=modified_paths,
+        hunks_by_base_path=hunks_by_base,
         deleted_test_targets=args.deleted_test_target,
         trigger_reason=args.trigger_reason,
     )
-    _write_outputs(payload, args.output)
+    _write_outputs(payload, args.output, args.summary_out)
     return 0
 
 
