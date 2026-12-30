@@ -353,6 +353,10 @@ def _run_pylint_file_length(ctx: gates.RunContext, files: Sequence[str]) -> None
         ctx.fail(_PYLINT_LENGTH_FAILURE_MSG)
 
 
+def _resolve_ruff_cmd() -> list[str]:
+    return _resolve_python_tool_cmd("ruff", "ruff==0.16.4")
+
+
 def check_python(ctx: gates.RunContext) -> None:
     """Runs Ruff lint/formatting and pinned Pylint file-length checks on Python files."""
     if ctx.mode == "check" or gates.staged_paths_match("AM", r"^pyproject\.toml$"):
@@ -362,25 +366,25 @@ def check_python(ctx: gates.RunContext) -> None:
         ruff_files = pylint_files = gates.collect_target_files("fix", staged_regex=r"\.py$")
     if not ruff_files and not pylint_files:
         return
-    if ruff_files and (
-        resolved := gates.resolve_local_or_docker(
-            ctx,
-            "ruff",
-            docker_image="ghcr.io/astral-sh/ruff:0.16.4",
-            mount="/io",
-            missing_label="Python linting skipped.",
-            extra_dirs=(Path.home() / ".local/bin",),
-        )
-    ):
-        base, is_docker = resolved
-        print(f"--> Running Ruff ({'Docker' if is_docker else 'Linter & Formatter'})...")
-        extra = ["--no-cache"] if is_docker else []
-        for sub, chk, fx, msg in (
-            (["check", *extra], [], ["--fix"], "Ruff lint check failed."),
-            (["format", *extra], ["--check"], [], "Ruff format check failed."),
-        ):
-            gates.run_mode_command(
-                ctx, [*base, *sub], check_args=chk, fix_args=fx, failure_msg=msg, files=ruff_files
+    if ruff_files:
+        if cmd := _resolve_ruff_cmd():
+            print("--> Running Ruff (Linter & Formatter)...")
+            for sub, chk, fx, msg in (
+                (["check"], [], ["--fix"], "Ruff lint check failed."),
+                (["format"], ["--check"], [], "Ruff format check failed."),
+            ):
+                gates.run_mode_command(
+                    ctx,
+                    [*cmd, *sub],
+                    check_args=chk,
+                    fix_args=fx,
+                    failure_msg=msg,
+                    files=ruff_files,
+                )
+        else:
+            ctx.warn_missing(
+                "ruff not found and automatic install failed. Ruff linting skipped.",
+                "Install: pip install ruff==0.16.4",
             )
     _run_pylint_file_length(ctx, pylint_files)
 

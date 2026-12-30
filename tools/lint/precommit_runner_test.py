@@ -254,18 +254,14 @@ class LanguageChecksTest(unittest.TestCase):
         ctx = gates.RunContext(mode="check")
         with (
             mock.patch.object(gates, "git_ls_files", return_value=["a.py"]) as ls_mock,
-            mock.patch.object(
-                gates,
-                "resolve_local_or_docker",
-                return_value=(["docker", "run", "ruff"], True),
-            ),
+            mock.patch.object(runner, "_resolve_ruff_cmd", return_value=["/bin/ruff"]),
             mock.patch.object(gates, "run_mode_command") as run_mode,
             mock.patch.object(runner, "_run_pylint_file_length") as pylint_mock,
             mock.patch("sys.stdout", new_callable=io.StringIO),
         ):
             runner.check_python(ctx)
         self.assertEqual(run_mode.call_count, 2)
-        self.assertIn("--no-cache", run_mode.call_args_list[0].args[1])
+        self.assertEqual(run_mode.call_args_list[0].args[1], ["/bin/ruff", "check"])
         self.assertEqual(run_mode.call_args_list[0].kwargs["files"], ["."])
         ls_mock.assert_called_once_with(runner._PYTHON_PATHSPECS, include_untracked=True)
         pylint_mock.assert_called_once_with(ctx, ["a.py"])
@@ -274,7 +270,7 @@ class LanguageChecksTest(unittest.TestCase):
         with (
             mock.patch.object(gates, "staged_paths_match", return_value=False),
             mock.patch.object(gates, "collect_target_files", return_value=["a.py"]),
-            mock.patch.object(gates, "resolve_local_or_docker", return_value=(["ruff"], False)),
+            mock.patch.object(runner, "_resolve_ruff_cmd", return_value=["ruff"]),
             mock.patch.object(
                 gates, "exec_cmd", return_value=subprocess.CompletedProcess([], 1, "", "")
             ),
@@ -289,8 +285,9 @@ class LanguageChecksTest(unittest.TestCase):
         with (
             mock.patch.object(gates, "staged_paths_match", return_value=True),
             mock.patch.object(gates, "git_ls_files", return_value=["tools/a.py"]),
-            mock.patch.object(gates, "resolve_local_or_docker", return_value=None),
+            mock.patch.object(runner, "_resolve_ruff_cmd", return_value=[]),
             mock.patch.object(runner, "_run_pylint_file_length") as pylint_all_mock,
+            mock.patch("sys.stdout", new_callable=io.StringIO),
         ):
             runner.check_python(ctx_pyproject)
         pylint_all_mock.assert_called_once_with(ctx_pyproject, ["tools/a.py"])
@@ -299,7 +296,7 @@ class LanguageChecksTest(unittest.TestCase):
         with (
             mock.patch.object(gates, "staged_paths_match", return_value=False),
             mock.patch.object(gates, "collect_target_files", return_value=[]),
-            mock.patch.object(gates, "resolve_local_or_docker") as ruff_resolve,
+            mock.patch.object(runner, "_resolve_ruff_cmd") as ruff_resolve,
             mock.patch.object(runner, "_run_pylint_file_length") as pylint_empty_mock,
         ):
             runner.check_python(ctx_empty)
