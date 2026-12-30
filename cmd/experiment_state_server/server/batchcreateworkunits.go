@@ -165,7 +165,9 @@ func batchCreateError(err error) error {
 // enqueued are compensated (see compensateFailedWorkUnits) and named in the returned Internal error.
 func (h *WorkUnitHandler) actuateCreatedWorkUnits(ctx context.Context, xid int64, priority msgpb.Priority, created []*msgpb.WorkUnit, operations []*lropb.Operation, email string) error {
 	if len(operations) != len(created) {
-		return fmt.Errorf("mismatch between created work units (%d) and operations (%d): %w", len(created), len(operations), grpcerr.ErrInternal)
+		mismatchErr := fmt.Errorf("mismatch between created work units (%d) and operations (%d): %w", len(created), len(operations), grpcerr.ErrInternal)
+		h.compensateMismatchedOperations(ctx, xid, created, operations, mismatchErr)
+		return mismatchErr
 	}
 	var failed []failedWorkUnit
 	var queued []createdWorkUnit
@@ -173,10 +175,14 @@ func (h *WorkUnitHandler) actuateCreatedWorkUnits(ctx context.Context, xid int64
 		cwu := createdWorkUnit{wu: wu, operation: operations[i]}
 		_, wid, err := validator.ValidateWorkUnitName(wu.GetName())
 		if err != nil {
-			failed = append(failed, failedWorkUnit{createdWorkUnit: cwu, cause: fmt.Errorf("failed to validate work unit name: %w", err)})
+			failed = append(failed, failedWorkUnit{createdWorkUnit: cwu, cause: fmt.Errorf("failed to validate work unit name: %w", err), definite: true})
 			continue
 		}
 		cwu.wid = wid
+		if cwu.operation == nil {
+			failed = append(failed, failedWorkUnit{createdWorkUnit: cwu, cause: errors.New("creation operation was not recorded"), definite: true})
+			continue
+		}
 		queued = append(queued, cwu)
 	}
 	tasks := make([]tq.WorkUnitTask, len(queued))
@@ -186,7 +192,7 @@ func (h *WorkUnitHandler) actuateCreatedWorkUnits(ctx context.Context, xid int64
 	results := h.actuator.EnqueueWorkUnitTasks(ctx, tasks)
 	for i, cwu := range queued {
 		if err := enqueueResult(results, i); err != nil {
-			failed = append(failed, failedWorkUnit{createdWorkUnit: cwu, cause: err})
+			failed = append(failed, failedWorkUnit{createdWorkUnit: cwu, cause: err, definite: errors.Is(err, tq.ErrNotEnqueued)})
 		}
 	}
 	if len(failed) == 0 {
@@ -194,6 +200,33 @@ func (h *WorkUnitHandler) actuateCreatedWorkUnits(ctx context.Context, xid int64
 	}
 	names := h.compensateFailedWorkUnits(ctx, xid, failed)
 	return fmt.Errorf("%d of %d work units were created but could not be scheduled: %s: %w", len(failed), len(created), strings.Join(names, ", "), grpcerr.ErrInternal)
+}
+
+// compensateMismatchedOperations compensates all created work units as definitely unschedulable
+// when the committed operations slice does not match created, and closes any recorded operations
+// under a shared bounded cleanup context.
+func (h *WorkUnitHandler) compensateMismatchedOperations(ctx context.Context, xid int64, created []*msgpb.WorkUnit, operations []*lropb.Operation, cause error) {
+	cleanupCtx, cancel := boundedCompensationContext(ctx, batchActuationCleanupTimeout)
+	defer cancel()
+	failed := make([]failedWorkUnit, len(created))
+	for i, wu := range created {
+		var op *lropb.Operation
+		if i < len(operations) {
+			op = operations[i]
+		}
+		_, wid, _ := validator.ValidateWorkUnitName(wu.GetName())
+		failed[i] = failedWorkUnit{
+			createdWorkUnit: createdWorkUnit{wu: wu, wid: wid, operation: op},
+			cause:           cause,
+			definite:        true,
+		}
+	}
+	h.compensateFailedWorkUnits(cleanupCtx, xid, failed)
+	for i := len(created); i < len(operations); i++ {
+		if operations[i] != nil {
+			h.stopOperationOnError(cleanupCtx, operations[i], cause)
+		}
+	}
 }
 
 // enqueueResult returns the enqueue error of task i from results. A task without a result fails
@@ -212,18 +245,22 @@ type createdWorkUnit struct {
 	operation *lropb.Operation
 }
 
-// failedWorkUnit is a created work unit that could not be scheduled because of cause.
+// failedWorkUnit is a created work unit that could not be scheduled because of cause. When
+// definite is true, scheduling failed before reaching the task queue, so compensation transitions
+// the execution to FAILED; when false, the enqueue outcome is ambiguous and only the FATAL system
+// message is recorded.
 type failedWorkUnit struct {
 	createdWorkUnit
-	cause error
+	cause    error
+	definite bool
 }
 
-// compensateFailedWorkUnits records a FATAL system message on every failed work unit whose ID and
-// execution name are known, in a single write, and then stops the operation of every failed work
-// unit that has one. It runs under a cleanup context detached from ctx, so that a cancelled RPC
-// still compensates the work units it already committed. The FATAL write goes first, so that slow
-// per-work-unit operation stops cannot use up the cleanup budget before it. It returns the names of
-// the failed work units.
+// compensateFailedWorkUnits records a FATAL system message (and transitions definitely unscheduled
+// work units to FAILED) on every failed work unit whose ID and execution name are known, in a
+// single write, and then stops the operation of every failed work unit that has one. It runs under
+// a cleanup context detached from ctx, so that a cancelled RPC still compensates the work units it
+// already committed. The status write goes first, so that slow per-work-unit operation stops cannot
+// use up the cleanup budget before it. It returns the names of the failed work units.
 func (h *WorkUnitHandler) compensateFailedWorkUnits(ctx context.Context, xid int64, failed []failedWorkUnit) []string {
 	cleanupCtx, cancel := boundedCompensationContext(ctx, batchActuationCleanupTimeout)
 	defer cancel()
@@ -232,7 +269,7 @@ func (h *WorkUnitHandler) compensateFailedWorkUnits(ctx context.Context, xid int
 	for i, f := range failed {
 		names[i] = f.wu.GetName()
 		logging.Error(ctx, "Failed to schedule created work unit", "name", names[i], "error", f.cause)
-		if update := unschedulableUpdateOf(ctx, f.createdWorkUnit); update != nil {
+		if update := unschedulableUpdateOf(ctx, f); update != nil {
 			updates = append(updates, update)
 		}
 	}
@@ -249,15 +286,16 @@ func (h *WorkUnitHandler) compensateFailedWorkUnits(ctx context.Context, xid int
 	return names
 }
 
-// unschedulableUpdateOf returns the FATAL status update of cwu, or nil when its ID is unknown or its
-// execution name is invalid, which is logged.
-func unschedulableUpdateOf(ctx context.Context, cwu createdWorkUnit) *storage.WorkUnitExecutionUpdate {
-	if cwu.wid == 0 {
+// unschedulableUpdateOf returns the FATAL status update of f (with a transition to FAILED when
+// f.definite is true), or nil when its ID is unknown or its execution name is invalid, which is
+// logged.
+func unschedulableUpdateOf(ctx context.Context, f failedWorkUnit) *storage.WorkUnitExecutionUpdate {
+	if f.wid == 0 {
 		return nil
 	}
-	update, err := newUnschedulableUpdate(cwu.wid, cwu.wu)
+	update, err := newUnschedulableUpdate(f.wid, f.wu, studyUnschedulableText, f.definite)
 	if err != nil {
-		logging.Error(ctx, "Failed to mark work unit unschedulable", "name", cwu.wu.GetName(), "error", err)
+		logging.Error(ctx, "Failed to mark work unit unschedulable", "name", f.wu.GetName(), "error", err)
 		return nil
 	}
 	return update

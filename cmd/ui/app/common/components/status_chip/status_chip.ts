@@ -53,28 +53,6 @@ const STATUS_COLOR_MAP: Readonly<Record<StatusOption, string>> = {
   [StatusOption.STOPPED]: 'black',
 };
 
-const WORK_UNIT_STATE_STATUS_MAP: ReadonlyMap<string, StatusOption> = new Map([
-  ['RUNNING', StatusOption.RUNNING],
-  ['STARTING', StatusOption.STARTING],
-  ['DESCHEDULING', StatusOption.DESCHEDULING],
-  ['SCHEDULING', StatusOption.SCHEDULING],
-  ['SCHEDULING_PAUSED', StatusOption.SCHEDULING_PAUSED],
-  ['INITIALIZING', StatusOption.INITIALIZING],
-  ['COMPLETED', StatusOption.COMPLETED],
-  ['FAILED', StatusOption.FAILED],
-  ['STOPPED', StatusOption.STOPPED],
-  ['STOPPING', StatusOption.STOPPING],
-  ['RESTARTING', StatusOption.RESTARTING],
-]);
-
-/**
- * Maps a WorkUnitStatus.WorkUnitState to the status chip option that displays it. States without
- * a chip of their own, and a missing state, map to UNKNOWN.
- */
-export function workUnitStateToStatusOption(state?: string): StatusOption {
-  return WORK_UNIT_STATE_STATUS_MAP.get(state ?? '') ?? StatusOption.UNKNOWN;
-}
-
 /**
  * Display a status chip for an experiment, work unit, or job.
  */

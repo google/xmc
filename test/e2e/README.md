@@ -64,7 +64,7 @@ The orchestrator tags every failure with the lifecycle phase that raised it ([`l
 | `spanner-setup` | `SpannerManager.setup()` | Infra |
 | `postgres-setup` | `KindClusterManager.wait_for_postgres()` | Infra |
 | `helm-deploy` | `HelmDeployer.deploy()`, including the JobSet and Kueue controller installation and the wait for workload readiness | Product |
-| `hpo-deploy` | `HpoDeployer.deploy()` (opt-in `--hpo` mode): ClickHouse with the [`schema.sql`](../../deploy/clickhouse/schema.sql) metrics tables, dev-only Vizier fixture, `study-controller-oidc` Secret, and `stable-2026b` profile | Product |
+| `hpo-deploy` | `HpoDeployer.deploy()` (opt-in `--hpo` / `--hpo-chart` modes): ClickHouse with the [`schema.sql`](../../deploy/clickhouse/schema.sql) metrics tables, dev-only Vizier fixture, `study-controller-oidc` Secret, `stable-2026b` profile (without Redpanda or `ingestion-gateway`), and on `--hpo-chart` waiting for `Component/clickhouse` `Ready` plus restarting `dashboard-service-deployment` | Product |
 | `tests` | `PlaywrightTestExecutor.execute()`: virtualenv setup, the Dex token fetch, and the selected E2E scenario suite | Product |
 
 `runner.py` exits with the outcome of its last attempt (`Outcome` in [`lib/outcome.py`](lib/outcome.py)):
@@ -181,11 +181,32 @@ python3 test/e2e/runner.py --hpo --allow-preview-profile --db-backend postgres
 - **Build prerequisite:** omit `--skip-build` on your first run (or whenever images change). `--skip-build` skips Bazel and Docker builds completely and does **not** build missing images (`study_controller_image:latest`, `xmc-vizier:0.1.24`, or core service images); it assumes all required tags are already loaded in the local Docker daemon.
 - `--db-backend postgres` is fully self-contained locally; `--db-backend spanner` (the default) uses a real GCP Spanner instance rather than the local emulator.
 
+### Opt-In Seeded HPO Chart KinD E2E Suite (`test_hpo_chart_e2e.py`)
+
+Run the seeded HPO parallel-coordinates chart scenario (HPO-13b / S4.1) on the preview [`stable-2026b`](../../deploy/profiles/stable-2026b/README.md) profile with in-KinD PostgreSQL, lightweight ClickHouse, `dashboard-service`, and the dev-only Vizier fixture:
+
+```bash
+python3 test/e2e/runner.py --hpo-chart --allow-preview-profile --db-backend postgres
+```
+
+- `--hpo-chart` requires `--allow-preview-profile` because `stable-2026b` is a preview profile (`status: preview` in `profile.yaml`); running `--hpo-chart` without `--allow-preview-profile` exits before mutating cluster state. `--hpo-chart` and `--hpo` are mutually exclusive.
+- **Images built:** builds and loads `dashboard_service_image:latest` (included in the core E2E service image set) alongside the HPO images (`study_controller_image:latest` and `xmc-vizier:0.1.24`). Omit `--skip-build` on your first run or after code changes; `--skip-build` assumes all required tags already exist in the local Docker daemon.
+- **No Redpanda or `ingestion-gateway`:** deploys lightweight ClickHouse and applies [`deploy/clickhouse/schema.sql`](../../deploy/clickhouse/schema.sql) directly, deploys the Vizier fixture and `study-controller-oidc` Secret, and installs `stable-2026b` without Redpanda or `ingestion-gateway`. `HelmDeployer` configures `metrics.clickhouse.existingSecret: "clickhouse-secret"` so `clickhouse-secret` has no Helm ownership conflict.
+- **`dashboard-service` restart:** because `dashboard-service` selects its chart data engine once at startup, the orchestrator waits for `Component/clickhouse` to reach `Ready`, runs `kubectl rollout restart deployment/dashboard-service-deployment -n xmc`, and waits for the new pod rollout before running the test script.
+- **Reusing `--hpo-chart` for HPO-14 Playwright UI tests:** `--hpo-chart` automatically selects `--tier workload` and defaults `--test-script` to [`test_hpo_chart_e2e.py`](test_hpo_chart_e2e.py). Override `--test-script` to run follow-up HPO-14 Playwright UI scenarios against the same ClickHouse + dashboard + HPO cluster:
+
+```bash
+python3 test/e2e/runner.py --hpo-chart --allow-preview-profile --db-backend postgres \
+  --test-script path/to/test_hpo_chart_ui_e2e.py
+```
+
 ### Useful CLI Flags
 
 - `--db-backend <spanner|postgres>`: Selects the database backend (`postgres` is self-contained in KinD; `spanner` targets real GCP Spanner).
 - `--hpo`: Enables opt-in HPO KinD scenario mode (`stable-2026b` + ClickHouse + Vizier fixture + `study-controller`). Requires `--allow-preview-profile`.
+- `--hpo-chart`: Enables opt-in seeded HPO parallel-coordinates chart KinD scenario mode (`stable-2026b` + ClickHouse with `schema.sql` + Vizier fixture + `study-controller` + `dashboard-service` restart, skipping Redpanda and `ingestion-gateway`). Requires `--allow-preview-profile`; mutually exclusive with `--hpo`.
 - `--allow-preview-profile`: Explicit opt-in required to deploy a preview component profile such as `stable-2026b`.
+- `--test-script <path>`: Path to a custom E2E script executed inside the virtualenv (defaults to `test_e2e_flow.py`, `test_hpo_e2e.py` under `--hpo`, or `test_hpo_chart_e2e.py` under `--hpo-chart`).
 - `--keep-cluster`: Prevents cluster teardown on exit for interactive debugging with `kubectl`. Also disables the [infra retry](#infra-retry).
 - `--skip-build`: Skips Bazel and Docker image builds and reuses existing container images already present in Docker (does not build missing images).
 - `--kind-node-image <image>`: Overrides the KinD node image (e.g. to test custom Kubernetes versions).

@@ -297,6 +297,9 @@ func TestEnqueueWorkUnitTask_TokenProviderFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("EnqueueWorkUnitTask() succeeded, want error")
 	}
+	if !errors.Is(err, ErrNotEnqueued) {
+		t.Errorf("EnqueueWorkUnitTask() error = %v, want wrapping ErrNotEnqueued", err)
+	}
 	if !strings.Contains(err.Error(), "token provider error") {
 		t.Errorf("Error message %q does not contain 'token provider error'", err.Error())
 	}
@@ -732,6 +735,9 @@ func TestEnqueueWorkUnitTask_RedisAddMessageError(t *testing.T) {
 	if !errors.Is(err, redisErr) {
 		t.Fatalf("EnqueueWorkUnitTask() error = %v, want %v", err, redisErr)
 	}
+	if errors.Is(err, ErrNotEnqueued) {
+		t.Errorf("EnqueueWorkUnitTask() Redis write error = %v must not wrap ErrNotEnqueued", err)
+	}
 }
 
 func TestClient_CalculateBacklogLength(t *testing.T) {
@@ -898,8 +904,8 @@ func TestEnqueueWorkUnitTasks_NilActionFailsTask(t *testing.T) {
 
 	errs := c.EnqueueWorkUnitTasks(ctx, tasks)
 
-	if len(errs) != 2 || errs[0] == nil || !strings.Contains(errs[0].Error(), "must not be nil") || errs[1] != nil {
-		t.Errorf("EnqueueWorkUnitTasks() = %v, want [action must not be nil error, nil]", errs)
+	if len(errs) != 2 || errs[0] == nil || !errors.Is(errs[0], ErrNotEnqueued) || !strings.Contains(errs[0].Error(), "must not be nil") || errs[1] != nil {
+		t.Errorf("EnqueueWorkUnitTasks() = %v, want [ErrNotEnqueued action must not be nil error, nil]", errs)
 	}
 	if len(fakeRedis.Messages) != 1 {
 		t.Errorf("messages added = %d, want 1", len(fakeRedis.Messages))
@@ -921,12 +927,12 @@ func TestEnqueueWithoutRedisClient(t *testing.T) {
 		t.Fatalf("EnqueueWorkUnitTasks() returned %d errors, want 2", len(errs))
 	}
 	for i, err := range errs {
-		if err == nil || !strings.Contains(err.Error(), "redis client is not configured") {
-			t.Errorf("EnqueueWorkUnitTasks()[%d] = %v, want redis client is not configured", i, err)
+		if !errors.Is(err, ErrNotEnqueued) || !strings.Contains(err.Error(), "redis client is not configured") {
+			t.Errorf("EnqueueWorkUnitTasks()[%d] = %v, want ErrNotEnqueued redis client is not configured", i, err)
 		}
 	}
-	if err := c.EnqueueWorkUnitTask(ctx, task.Target, task.WorkUnit, task.Action, task.OperationName); err == nil || !strings.Contains(err.Error(), "redis client is not configured") {
-		t.Errorf("EnqueueWorkUnitTask() = %v, want redis client is not configured", err)
+	if err := c.EnqueueWorkUnitTask(ctx, task.Target, task.WorkUnit, task.Action, task.OperationName); !errors.Is(err, ErrNotEnqueued) || !strings.Contains(err.Error(), "redis client is not configured") {
+		t.Errorf("EnqueueWorkUnitTask() = %v, want ErrNotEnqueued redis client is not configured", err)
 	}
 	if tokenCalls != 0 {
 		t.Errorf("token calls = %d, want 0", tokenCalls)
@@ -952,8 +958,8 @@ func TestEnqueueWorkUnitTasks_MissingRedisResultFailsTask(t *testing.T) {
 		t.Fatalf("EnqueueWorkUnitTasks() = %v, want 3 errors with the first nil", errs)
 	}
 	for i, err := range errs[1:] {
-		if err == nil || !strings.Contains(err.Error(), "no response from redis for this message") {
-			t.Errorf("EnqueueWorkUnitTasks()[%d] = %v, want no response from redis", i+1, err)
+		if err == nil || errors.Is(err, ErrNotEnqueued) || !strings.Contains(err.Error(), "no response from redis for this message") {
+			t.Errorf("EnqueueWorkUnitTasks()[%d] = %v, want ambiguous no response from redis", i+1, err)
 		}
 	}
 }
@@ -963,18 +969,20 @@ func TestEnqueueWorkUnitTasks_Failures(t *testing.T) {
 	errRedis := errors.New("redis down")
 	failingSigner := func() (jwt.Signer, error) { return nil, errors.New("no signing key") }
 	tests := []struct {
-		name        string
-		client      func(t *testing.T) (*Client, *redisclient.FakeClient)
-		wantErrSub  []string
-		wantAddCall int
+		name           string
+		client         func(t *testing.T) (*Client, *redisclient.FakeClient)
+		wantErrSub     []string
+		wantNotEnqueue []bool
+		wantAddCall    int
 	}{
 		{
 			name: "token failure fails every task without a round trip",
 			client: func(t *testing.T) (*Client, *redisclient.FakeClient) {
 				return createTaskQueueClient(ctx, t, WithTokenProvider(&mockTokenProvider{Err: errors.New("iam down")}))
 			},
-			wantErrSub:  []string{"failed to generate OIDC token", "failed to generate OIDC token"},
-			wantAddCall: 0,
+			wantErrSub:     []string{"failed to generate OIDC token", "failed to generate OIDC token"},
+			wantNotEnqueue: []bool{true, true},
+			wantAddCall:    0,
 		},
 		{
 			name: "signing failure fails the task",
@@ -983,8 +991,9 @@ func TestEnqueueWorkUnitTasks_Failures(t *testing.T) {
 				c.signer = failingSigner
 				return c, fakeRedis
 			},
-			wantErrSub:  []string{"failed to create message signature", "failed to create message signature"},
-			wantAddCall: 1,
+			wantErrSub:     []string{"failed to create message signature", "failed to create message signature"},
+			wantNotEnqueue: []bool{true, true},
+			wantAddCall:    1,
 		},
 		{
 			name: "redis failure fails only that task",
@@ -993,8 +1002,9 @@ func TestEnqueueWorkUnitTasks_Failures(t *testing.T) {
 				fakeRedis.AddMessagesErrors = []error{nil, errRedis}
 				return c, fakeRedis
 			},
-			wantErrSub:  []string{"", "failed to add message to redis: redis down"},
-			wantAddCall: 1,
+			wantErrSub:     []string{"", "failed to add message to redis: redis down"},
+			wantNotEnqueue: []bool{false, false},
+			wantAddCall:    1,
 		},
 	}
 	for _, tt := range tests {
@@ -1010,6 +1020,9 @@ func TestEnqueueWorkUnitTasks_Failures(t *testing.T) {
 				}
 				if err == nil || !strings.Contains(err.Error(), tt.wantErrSub[i]) {
 					t.Errorf("errs[%d] = %v, want error containing %q", i, err, tt.wantErrSub[i])
+				}
+				if got := errors.Is(err, ErrNotEnqueued); got != tt.wantNotEnqueue[i] {
+					t.Errorf("errors.Is(errs[%d], ErrNotEnqueued) = %t, want %t (err=%v)", i, got, tt.wantNotEnqueue[i], err)
 				}
 			}
 			if fakeRedis.AddMessagesCalls != tt.wantAddCall {
@@ -1054,7 +1067,47 @@ func TestEnqueueWorkUnitTasks_MapsRedisErrorsToTasksAfterSigningFailure(t *testi
 	if diff := cmp.Diff([]string{"signature", "redis", "ok"}, got); diff != "" {
 		t.Errorf("EnqueueWorkUnitTasks() errors mismatch (-want +got):\n%s", diff)
 	}
+	if !errors.Is(errs[0], ErrNotEnqueued) {
+		t.Errorf("signing failure errs[0] = %v, want wrapping ErrNotEnqueued", errs[0])
+	}
+	if errors.Is(errs[1], ErrNotEnqueued) {
+		t.Errorf("redis failure errs[1] = %v must not wrap ErrNotEnqueued", errs[1])
+	}
 	if len(fakeRedis.Messages) != 1 {
 		t.Errorf("messages added = %d, want 1", len(fakeRedis.Messages))
+	}
+}
+
+func TestEnqueueWorkUnitTask_DefinitePreRedisFailures(t *testing.T) {
+	ctx := t.Context()
+	task := batchTasks(1)[0]
+	tests := []struct {
+		name   string
+		mutate func(c *Client, task *WorkUnitTask)
+	}{
+		{
+			name:   "nil action",
+			mutate: func(_ *Client, task *WorkUnitTask) { task.Action = nil },
+		},
+		{
+			name: "signing failure",
+			mutate: func(c *Client, _ *WorkUnitTask) {
+				c.signer = func() (jwt.Signer, error) { return nil, errors.New("no signing key") }
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, fakeRedis := createTaskQueueClient(ctx, t)
+			cur := task
+			tt.mutate(c, &cur)
+			err := c.EnqueueWorkUnitTask(ctx, cur.Target, cur.WorkUnit, cur.Action, cur.OperationName)
+			if !errors.Is(err, ErrNotEnqueued) {
+				t.Errorf("EnqueueWorkUnitTask() = %v, want wrapping ErrNotEnqueued", err)
+			}
+			if len(fakeRedis.Messages) != 0 {
+				t.Errorf("messages added = %d, want 0", len(fakeRedis.Messages))
+			}
+		})
 	}
 }

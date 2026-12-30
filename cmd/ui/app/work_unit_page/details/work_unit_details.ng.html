@@ -28,6 +28,16 @@ limitations under the License.
             <dd>{{ workUnit().updateTime | date: 'short' }}</dd>
           </div>
         }
+        @if (completeTime(); as completed) {
+          <div class="key-value-pair">
+            <dt>Completed</dt>
+            <dd>{{ completed | date: 'short' }}</dd>
+          </div>
+        }
+        <div class="key-value-pair">
+          <dt>Runtime</dt>
+          <dd>{{ runtime() }}</dd>
+        </div>
         <div class="key-value-pair">
           <dt>Tags</dt>
           <dd>

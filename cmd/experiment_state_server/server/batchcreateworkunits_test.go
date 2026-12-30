@@ -395,10 +395,10 @@ func TestBatchCreateWorkUnits_ExtraActuatorResultsIgnored(t *testing.T) {
 	}
 }
 
-// unschedulableMessage is the FATAL system message of a created work unit that could not be
-// scheduled, without its creation time.
+// unschedulableMessage is the FATAL system message of a created STUDY trial that could not be
+// scheduled, without its creation time. It intentionally omits any restart suggestion.
 var unschedulableMessage = &msgpb.StructuredMessage{
-	UserFacingText: "Work unit was created but could not be scheduled for execution. Please restart the work unit.",
+	UserFacingText: studyUnschedulableText,
 	Severity:       msgpb.StructuredMessage_FATAL,
 	Source:         msgpb.StructuredMessage_XMANAGER_BACKEND,
 }
@@ -413,12 +413,21 @@ func recordedSystemMessages(st *batchStorage) map[int64]*msgpb.StructuredMessage
 	return got
 }
 
-// checkCompensation checks that exactly the work units wantFATAL got the unschedulable message,
-// before any of their operations was stopped, and that the last stopped operation, if
-// wantStoppedWID is not 0, belongs to that work unit, is done and carries an Internal error.
-func checkCompensation(t *testing.T, st *batchStorage, wantFATAL []int64, wantStopped int, wantStoppedWID int64) {
+// checkCompensation checks that exactly the work units wantFATAL got the STUDY unschedulable
+// message (without suggesting a restart), before any of their operations was stopped; that work
+// units in wantFailed transitioned to FAILED with a complete_time while the rest stayed
+// INITIALIZING without a complete_time; and that the last stopped operation, if wantStoppedWID is
+// not 0, belongs to that work unit, is done and carries an Internal error.
+func checkCompensation(t *testing.T, st *batchStorage, wantFATAL, wantFailed []int64, wantStopped int, wantStoppedWID int64) {
 	t.Helper()
+	if strings.Contains(strings.ToLower(unschedulableMessage.GetUserFacingText()), "restart") {
+		t.Fatalf("STUDY unschedulable message %q must not suggest restarting", unschedulableMessage.GetUserFacingText())
+	}
 	want := make(map[int64]*msgpb.StructuredMessage, len(wantFATAL))
+	failedSet := make(map[int64]bool, len(wantFailed))
+	for _, wid := range wantFailed {
+		failedSet[wid] = true
+	}
 	for _, wid := range wantFATAL {
 		want[wid] = proto.Clone(unschedulableMessage).(*msgpb.StructuredMessage)
 		want[wid].Parent = validator.ConstructWorkUnitName(123, wid)
@@ -426,6 +435,21 @@ func checkCompensation(t *testing.T, st *batchStorage, wantFATAL []int64, wantSt
 	ignoreTime := protocmp.IgnoreFields(&msgpb.StructuredMessage{}, "create_time")
 	if diff := cmp.Diff(want, recordedSystemMessages(st), protocmp.Transform(), ignoreTime); diff != "" {
 		t.Errorf("recorded system messages mismatch (-want +got):\n%s", diff)
+	}
+	for _, wid := range wantFATAL {
+		exec := st.UpdatedWorkUnitExecutions[wid]
+		wantState := msgpb.WorkUnitStatus_INITIALIZING
+		wantComplete := false
+		if failedSet[wid] {
+			wantState = msgpb.WorkUnitStatus_FAILED
+			wantComplete = true
+		}
+		if got := exec.GetStatus().GetState(); got != wantState {
+			t.Errorf("work unit %d state = %v, want %v", wid, got, wantState)
+		}
+		if got := exec.GetCompleteTime() != nil; got != wantComplete {
+			t.Errorf("work unit %d complete_time set = %t, want %t", wid, got, wantComplete)
+		}
 	}
 	if st.UpdateWorkUnitOperationCalls != wantStopped {
 		t.Errorf("stopped operations = %d, want %d", st.UpdateWorkUnitOperationCalls, wantStopped)
@@ -445,23 +469,47 @@ func checkCompensation(t *testing.T, st *batchStorage, wantFATAL []int64, wantSt
 }
 
 func TestBatchCreateWorkUnits_PartialSchedulingFailure(t *testing.T) {
+	definiteErr := fmt.Errorf("%w: signing failed", tq.ErrNotEnqueued)
 	tests := []struct {
 		name           string
 		mutate         func(st *batchStorage, actuator *tq.FakeClient)
 		wantTasks      int
 		wantFailed     string
 		wantFATAL      []int64
+		wantStateFail  []int64
 		wantStopped    int
 		wantStoppedWID int64
 	}{
 		{
-			name: "enqueue fails for one work unit",
+			name: "ambiguous redis error keeps state INITIALIZING",
 			mutate: func(_ *batchStorage, actuator *tq.FakeClient) {
 				actuator.EnqueueBatchErrs = []error{nil, errors.New("redis down"), nil}
 			},
 			wantTasks:  3,
 			wantFailed: "1 of 3 work units were created but could not be scheduled: experiments/123/workUnits/5:",
 			wantFATAL:  []int64{5}, wantStopped: 1, wantStoppedWID: 5,
+		},
+		{
+			name: "definite enqueue error transitions work unit to FAILED",
+			mutate: func(_ *batchStorage, actuator *tq.FakeClient) {
+				actuator.EnqueueBatchErrs = []error{nil, definiteErr, nil}
+			},
+			wantTasks:     3,
+			wantFailed:    "1 of 3 work units were created but could not be scheduled: experiments/123/workUnits/5:",
+			wantFATAL:     []int64{5},
+			wantStateFail: []int64{5},
+			wantStopped:   1, wantStoppedWID: 5,
+		},
+		{
+			name: "mixed definite and ambiguous errors only fail the definite work unit",
+			mutate: func(_ *batchStorage, actuator *tq.FakeClient) {
+				actuator.EnqueueBatchErrs = []error{definiteErr, errors.New("redis down"), nil}
+			},
+			wantTasks:     3,
+			wantFailed:    "2 of 3 work units were created but could not be scheduled: experiments/123/workUnits/4, experiments/123/workUnits/5:",
+			wantFATAL:     []int64{4, 5},
+			wantStateFail: []int64{4},
+			wantStopped:   2, wantStoppedWID: 5,
 		},
 		{
 			name: "actuator answers fewer tasks than it was given",
@@ -497,7 +545,7 @@ func TestBatchCreateWorkUnits_PartialSchedulingFailure(t *testing.T) {
 			if actuator.EnqueueBatchCalls != 1 || len(actuator.EnqueuedTasks) != tt.wantTasks {
 				t.Errorf("enqueue batch calls = %d, tasks = %d; want 1, %d", actuator.EnqueueBatchCalls, len(actuator.EnqueuedTasks), tt.wantTasks)
 			}
-			checkCompensation(t, st, tt.wantFATAL, tt.wantStopped, tt.wantStoppedWID)
+			checkCompensation(t, st, tt.wantFATAL, tt.wantStateFail, tt.wantStopped, tt.wantStoppedWID)
 		})
 	}
 }
@@ -511,36 +559,136 @@ func TestBatchCreateWorkUnits_OperationInsertFailureAbortsBeforeEnqueue(t *testi
 		t.Fatalf("got (%v, %v, enqueues=%d, stopped=%d), want Internal with 0 enqueues and 0 stops", resp, err, actuator.EnqueueBatchCalls, st.UpdateWorkUnitOperationCalls)
 	}
 
-	if err := newBatchServer(t, newBatchStorage("test@example.com"), actuator).WorkUnitHandler.actuateCreatedWorkUnits(
-		context.Background(), 123, msgpb.Priority_HIGH, []*msgpb.WorkUnit{{Name: "experiments/123/workUnits/1"}}, nil, "test@example.com",
-	); !errors.Is(err, grpcerr.ErrInternal) {
-		t.Errorf("actuateCreatedWorkUnits(mismatched ops) = %v, want %v", err, grpcerr.ErrInternal)
-	}
+	t.Run("mismatched operations slice fails created work units and closes recorded ops", func(t *testing.T) {
+		st := newBatchStorage("test@example.com")
+		wu1 := &msgpb.WorkUnit{
+			Name: validator.ConstructWorkUnitName(123, 4),
+			CurrentWorkUnitExecution: &msgpb.WorkUnitExecution{
+				Name:   validator.ConstructWorkUnitExecutionName(123, 4, 1),
+				Status: &msgpb.WorkUnitStatus{State: msgpb.WorkUnitStatus_INITIALIZING},
+			},
+		}
+		wu2 := &msgpb.WorkUnit{
+			Name: validator.ConstructWorkUnitName(123, 5),
+			CurrentWorkUnitExecution: &msgpb.WorkUnitExecution{
+				Name:   validator.ConstructWorkUnitExecutionName(123, 5, 1),
+				Status: &msgpb.WorkUnitStatus{State: msgpb.WorkUnitStatus_INITIALIZING},
+			},
+		}
+		st.workUnits = map[int64]*msgpb.WorkUnit{4: wu1, 5: wu2}
+		op1 := &lropb.Operation{Name: validator.ConstructOperationName(123, 4, "00000004-0000-0000-0000-000000000000")}
+		act := &tq.FakeClient{}
+
+		err := newBatchServer(t, st, act).WorkUnitHandler.actuateCreatedWorkUnits(
+			context.Background(), 123, msgpb.Priority_HIGH, []*msgpb.WorkUnit{wu1, wu2}, []*lropb.Operation{op1}, "test@example.com",
+		)
+		if !errors.Is(err, grpcerr.ErrInternal) {
+			t.Errorf("actuateCreatedWorkUnits(mismatched ops) = %v, want %v", err, grpcerr.ErrInternal)
+		}
+		if act.EnqueueBatchCalls != 0 {
+			t.Errorf("enqueue batch calls = %d, want 0", act.EnqueueBatchCalls)
+		}
+		checkCompensation(t, st, []int64{4, 5}, []int64{4, 5}, 1, 4)
+	})
+
+	t.Run("extra operations beyond created work units are also closed", func(t *testing.T) {
+		st := newBatchStorage("test@example.com")
+		wu1 := &msgpb.WorkUnit{
+			Name: validator.ConstructWorkUnitName(123, 4),
+			CurrentWorkUnitExecution: &msgpb.WorkUnitExecution{
+				Name:   validator.ConstructWorkUnitExecutionName(123, 4, 1),
+				Status: &msgpb.WorkUnitStatus{State: msgpb.WorkUnitStatus_INITIALIZING},
+			},
+		}
+		st.workUnits = map[int64]*msgpb.WorkUnit{4: wu1}
+		op1 := &lropb.Operation{Name: validator.ConstructOperationName(123, 4, "00000004-0000-0000-0000-000000000000")}
+		op2 := &lropb.Operation{Name: validator.ConstructOperationName(123, 5, "00000005-0000-0000-0000-000000000000")}
+		act := &tq.FakeClient{}
+
+		err := newBatchServer(t, st, act).WorkUnitHandler.actuateCreatedWorkUnits(
+			context.Background(), 123, msgpb.Priority_HIGH, []*msgpb.WorkUnit{wu1}, []*lropb.Operation{op1, op2}, "test@example.com",
+		)
+		if !errors.Is(err, grpcerr.ErrInternal) {
+			t.Errorf("actuateCreatedWorkUnits(extra ops) = %v, want %v", err, grpcerr.ErrInternal)
+		}
+		checkCompensation(t, st, []int64{4}, []int64{4}, 2, 5)
+	})
+
+	t.Run("nil operation entry fails that work unit and enqueues remaining work units", func(t *testing.T) {
+		st := newBatchStorage("test@example.com")
+		wu1 := &msgpb.WorkUnit{
+			Name: validator.ConstructWorkUnitName(123, 4),
+			CurrentWorkUnitExecution: &msgpb.WorkUnitExecution{
+				Name:   validator.ConstructWorkUnitExecutionName(123, 4, 1),
+				Status: &msgpb.WorkUnitStatus{State: msgpb.WorkUnitStatus_INITIALIZING},
+			},
+		}
+		wu2 := &msgpb.WorkUnit{
+			Name: validator.ConstructWorkUnitName(123, 5),
+			CurrentWorkUnitExecution: &msgpb.WorkUnitExecution{
+				Name:   validator.ConstructWorkUnitExecutionName(123, 5, 1),
+				Status: &msgpb.WorkUnitStatus{State: msgpb.WorkUnitStatus_INITIALIZING},
+			},
+		}
+		st.workUnits = map[int64]*msgpb.WorkUnit{4: wu1, 5: wu2}
+		op2 := &lropb.Operation{Name: validator.ConstructOperationName(123, 5, "00000005-0000-0000-0000-000000000000")}
+		act := &tq.FakeClient{}
+
+		err := newBatchServer(t, st, act).WorkUnitHandler.actuateCreatedWorkUnits(
+			context.Background(), 123, msgpb.Priority_HIGH, []*msgpb.WorkUnit{wu1, wu2}, []*lropb.Operation{nil, op2}, "test@example.com",
+		)
+		if !errors.Is(err, grpcerr.ErrInternal) {
+			t.Errorf("actuateCreatedWorkUnits(nil op) = %v, want %v", err, grpcerr.ErrInternal)
+		}
+		if act.EnqueueBatchCalls != 1 || len(act.EnqueuedTasks) != 1 || act.EnqueuedTasks[0].OperationName != op2.GetName() {
+			t.Errorf("enqueued tasks = %+v, want only work unit 5", act.EnqueuedTasks)
+		}
+		checkCompensation(t, st, []int64{4}, []int64{4}, 0, 0)
+	})
 }
 
 func TestBatchCreateWorkUnits_CompensatesAfterCallerCancels(t *testing.T) {
-	st := newBatchStorage("test@example.com")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	// The caller cancels the RPC during the enqueue, after the work units were committed: none of
-	// them can be enqueued, and all of them must still be compensated.
-	actuator := &tq.FakeClient{EnqueueBatchFunc: func(ctx context.Context, tasks []tq.WorkUnitTask) []error {
-		cancel()
-		errs := make([]error, len(tasks))
-		for i := range errs {
-			errs[i] = ctx.Err()
-		}
-		return errs
-	}}
-	server := newBatchServer(t, st, actuator)
-
-	_, err := server.BatchCreateWorkUnits(ctx, batchRequest(3, nil))
-
-	wantFailed := "3 of 3 work units were created but could not be scheduled: experiments/123/workUnits/4, experiments/123/workUnits/5, experiments/123/workUnits/6:"
-	if !errors.Is(err, grpcerr.ErrInternal) || !strings.Contains(err.Error(), wantFailed) {
-		t.Errorf("BatchCreateWorkUnits() = %v, want Internal containing %q", err, wantFailed)
+	tests := []struct {
+		name          string
+		enqueueErr    func(ctx context.Context) error
+		wantStateFail []int64
+	}{
+		{
+			name:       "ambiguous cancellation keeps INITIALIZING",
+			enqueueErr: func(ctx context.Context) error { return ctx.Err() },
+		},
+		{
+			name:          "definite cancellation transitions to FAILED",
+			enqueueErr:    func(ctx context.Context) error { return fmt.Errorf("%w: %w", tq.ErrNotEnqueued, ctx.Err()) },
+			wantStateFail: []int64{4, 5, 6},
+		},
 	}
-	checkCompensation(t, st, []int64{4, 5, 6}, 3, 6)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st := newBatchStorage("test@example.com")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			// The caller cancels the RPC during the enqueue, after the work units were committed: none of
+			// them can be enqueued, and all of them must still be compensated.
+			actuator := &tq.FakeClient{EnqueueBatchFunc: func(ctx context.Context, tasks []tq.WorkUnitTask) []error {
+				cancel()
+				errs := make([]error, len(tasks))
+				for i := range errs {
+					errs[i] = tt.enqueueErr(ctx)
+				}
+				return errs
+			}}
+			server := newBatchServer(t, st, actuator)
+
+			_, err := server.BatchCreateWorkUnits(ctx, batchRequest(3, nil))
+
+			wantFailed := "3 of 3 work units were created but could not be scheduled: experiments/123/workUnits/4, experiments/123/workUnits/5, experiments/123/workUnits/6:"
+			if !errors.Is(err, grpcerr.ErrInternal) || !strings.Contains(err.Error(), wantFailed) {
+				t.Errorf("BatchCreateWorkUnits() = %v, want Internal containing %q", err, wantFailed)
+			}
+			checkCompensation(t, st, []int64{4, 5, 6}, tt.wantStateFail, 3, 6)
+		})
+	}
 }
 
 func TestCompensateFailedWorkUnits_UnknownIDSkipsStatusUpdate(t *testing.T) {
@@ -577,7 +725,7 @@ func TestCompensateFailedWorkUnits_UnknownIDSkipsStatusUpdate(t *testing.T) {
 			if st.txCalls != 0 {
 				t.Errorf("status update transactions = %d, want 0 for a work unit without an ID", st.txCalls)
 			}
-			checkCompensation(t, st, nil, tt.wantStopped, tt.wantStoppedWID)
+			checkCompensation(t, st, nil, nil, tt.wantStopped, tt.wantStoppedWID)
 		})
 	}
 }

@@ -27,13 +27,14 @@ from collections.abc import Callable, Generator, Sequence
 from typing import Any
 
 from test.e2e.lib import cancellation
+from test.e2e.lib.command import run_cmd
 from test.e2e.lib.config import (
     DatabaseBackend,
     E2EConfig,
     validate_preview_profile_access,
 )
-from test.e2e.lib.helm_deployer import HelmDeployer
-from test.e2e.lib.hpo_deployer import HpoDeployer
+from test.e2e.lib.helm_deployer import HelmDeployer, wait_for_deployment_rollouts
+from test.e2e.lib.hpo_deployer import XMC_NAMESPACE, HpoDeployer
 from test.e2e.lib.image_builder import ImageBuilder
 from test.e2e.lib.kind import KindClusterManager
 from test.e2e.lib.phases import Phase, phase_scope
@@ -41,6 +42,10 @@ from test.e2e.lib.spanner import SpannerManager
 from test.e2e.lib.test_executor import PlaywrightTestExecutor
 
 logger = logging.getLogger("xmc_e2e_runner")
+
+_CLICKHOUSE_COMPONENT = "component.xmc.dev/clickhouse"
+_DASHBOARD_DEPLOYMENT = "dashboard-service-deployment"
+_DASHBOARD_RESTART_TIMEOUT_SECONDS = 120
 
 
 def _run_in_phase(phase: Phase, task: Callable[[], Any]) -> Any:
@@ -61,7 +66,7 @@ class E2EOrchestrator:
         self.cfg = config
         self.spanner = SpannerManager(config)
         self.kind = KindClusterManager(config)
-        self.builder = ImageBuilder(config, include_hpo=config.hpo)
+        self.builder = ImageBuilder(config, include_hpo=config.hpo_enabled)
         self.helm = HelmDeployer(config)
         self.hpo = HpoDeployer(config)
         self.tester = PlaywrightTestExecutor(config)
@@ -117,7 +122,9 @@ class E2EOrchestrator:
         logger.info(" Starting XMC Headless E2E Test Suite")
         logger.info(" Cluster:       %s", self.cfg.cluster_name)
         logger.info(" DB Backend:    %s", self.cfg.db_backend.value)
-        if self.cfg.hpo:
+        if self.cfg.hpo_chart:
+            logger.info(" Scenario:      HPO Chart (stable-2026b)")
+        elif self.cfg.hpo:
             logger.info(" Scenario:      HPO (stable-2026b)")
         if self.cfg.db_backend == DatabaseBackend.SPANNER:
             logger.info(" Project:       %s", self.cfg.project_id)
@@ -160,7 +167,7 @@ class E2EOrchestrator:
 
         with phase_scope(Phase.HELM_DEPLOY):
             self.helm.deploy()
-        if self.cfg.hpo:
+        if self.cfg.hpo_enabled:
             with phase_scope(Phase.HPO_DEPLOY):
                 self._deploy_hpo()
         with phase_scope(Phase.TESTS):
@@ -170,9 +177,51 @@ class E2EOrchestrator:
         """Deploys HPO dependencies and profile, capturing diagnostics on failure."""
         try:
             self.hpo.deploy()
+            if self.cfg.hpo_chart:
+                self._restart_dashboard_for_clickhouse()
         except Exception:
             self.helm.capture_diagnostics()
             raise
+
+    def _restart_dashboard_for_clickhouse(self) -> None:
+        """Waits for Component/clickhouse Ready and restarts dashboard-service to bind it.
+
+        ``dashboard-service`` selects its chart data engine once at startup, before
+        ``HpoDeployer.install_profile()`` enables ``Component/clickhouse``.
+        """
+        context = self.cfg.kube_context
+        timeout_flag = f"--timeout={_DASHBOARD_RESTART_TIMEOUT_SECONDS}s"
+        run_cmd(
+            [
+                "kubectl",
+                "--context",
+                context,
+                "wait",
+                _CLICKHOUSE_COMPONENT,
+                "-n",
+                XMC_NAMESPACE,
+                "--for=condition=Ready",
+                timeout_flag,
+            ]
+        )
+        run_cmd(
+            [
+                "kubectl",
+                "--context",
+                context,
+                "rollout",
+                "restart",
+                f"deployment/{_DASHBOARD_DEPLOYMENT}",
+                "-n",
+                XMC_NAMESPACE,
+            ]
+        )
+        wait_for_deployment_rollouts(
+            context,
+            XMC_NAMESPACE,
+            (_DASHBOARD_DEPLOYMENT,),
+            timeout_seconds=_DASHBOARD_RESTART_TIMEOUT_SECONDS,
+        )
 
     def _execute_tests(self) -> None:
         """Runs the Playwright suite, capturing cluster diagnostics before teardown on failure."""

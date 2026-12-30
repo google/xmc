@@ -144,40 +144,54 @@ func (h *WorkUnitHandler) CreateWorkUnit(ctx context.Context, req *msgpb.CreateW
 	return operation, nil
 }
 
+const (
+	standardUnschedulableText = "Work unit was created but could not be scheduled for execution. Please restart the work unit."
+	studyUnschedulableText    = "Work unit was created but could not be scheduled for execution."
+)
+
 func (h *WorkUnitHandler) enqueueWorkUnitOnCreation(ctx context.Context, xid, wid int64, newWorkUnit *msgpb.WorkUnit, email string, operation *lropb.Operation) error {
 	if newWorkUnit == nil || newWorkUnit.GetCurrentWorkUnitExecution() == nil {
 		return fmt.Errorf("invalid work unit: %w", grpcerr.ErrInternal)
 	}
 	if operation == nil {
+		h.compensateUnschedulableWorkUnit(ctx, xid, wid, newWorkUnit, true)
 		return fmt.Errorf("invalid operation: %w", grpcerr.ErrInternal)
 	}
 
 	exp, err := h.storage.FetchExperiment(ctx, xid)
 	if err != nil {
 		logging.Error(ctx, "Failed to fetch experiment", "error", err)
+		h.compensateUnschedulableWorkUnit(ctx, xid, wid, newWorkUnit, true)
 		return fmt.Errorf("failed to fetch experiment: %w (%v)", grpcerr.ErrInternal, err)
 	}
 	if exp == nil {
+		h.compensateUnschedulableWorkUnit(ctx, xid, wid, newWorkUnit, true)
 		return fmt.Errorf("failed to fetch experiment: experiment %d not found: %w", xid, grpcerr.ErrInternal)
 	}
 
 	err = h.actuator.EnqueueWorkUnitTask(ctx, newWorkUnit.GetCurrentWorkUnitExecution().GetName(), newWorkUnit, client.CreateAction(exp.GetPriority(), email), operation.GetName())
 	if err != nil {
 		logging.Error(ctx, "Failed to enqueue work unit for scheduling", "name", newWorkUnit.GetName(), "error", err)
-		if markErr := h.markWorkUnitUnschedulable(ctx, xid, wid, newWorkUnit); markErr != nil {
-			logging.Error(ctx, "Failed to mark work unit unschedulable", "name", newWorkUnit.GetName(), "error", markErr)
-		}
+		h.compensateUnschedulableWorkUnit(ctx, xid, wid, newWorkUnit, errors.Is(err, client.ErrNotEnqueued))
 		return fmt.Errorf("failed to enqueue work unit for scheduling: %w (%v)", grpcerr.ErrInternal, err)
 	}
 	return nil
 }
 
+func (h *WorkUnitHandler) compensateUnschedulableWorkUnit(ctx context.Context, xid, wid int64, wu *msgpb.WorkUnit, markFailed bool) {
+	if err := h.markWorkUnitUnschedulable(ctx, xid, wid, wu, markFailed); err != nil {
+		logging.Error(ctx, "Failed to mark work unit unschedulable", "name", wu.GetName(), "error", err)
+	}
+}
+
 // markWorkUnitUnschedulable records a FATAL system message on the current execution of wu, a
-// created work unit whose creation operation or task could not be scheduled. The write runs under
-// compensationContext, so a cancelled caller still records it. It fails only when wu has an
-// invalid execution name; a failed status update is logged.
-func (h *WorkUnitHandler) markWorkUnitUnschedulable(ctx context.Context, xid, wid int64, wu *msgpb.WorkUnit) error {
-	update, err := newUnschedulableUpdate(wid, wu)
+// created STANDARD work unit whose creation operation or task could not be scheduled. When
+// markFailed is true (scheduling definitely failed before reaching the task queue), it also
+// transitions the execution to FAILED. The write runs under compensationContext, so a cancelled
+// caller still records it. It fails only when wu has an invalid execution name; a failed status
+// update is logged.
+func (h *WorkUnitHandler) markWorkUnitUnschedulable(ctx context.Context, xid, wid int64, wu *msgpb.WorkUnit, markFailed bool) error {
+	update, err := newUnschedulableUpdate(wid, wu, standardUnschedulableText, markFailed)
 	if err != nil {
 		return err
 	}
@@ -189,24 +203,38 @@ func (h *WorkUnitHandler) markWorkUnitUnschedulable(ctx context.Context, xid, wi
 	return nil
 }
 
-// newUnschedulableUpdate returns the update that records a FATAL system message on the current
-// execution of wu, created work unit wid, telling the user to restart it. It fails when wu has an
+// newUnschedulableUpdate returns the update that records a FATAL system message with userFacingText
+// on the current execution of wu, created work unit wid. When markFailed is true, it also
+// transitions the execution to FAILED with a monotonic state update time. It fails when wu has an
 // invalid execution name.
-func newUnschedulableUpdate(wid int64, wu *msgpb.WorkUnit) (*storage.WorkUnitExecutionUpdate, error) {
+func newUnschedulableUpdate(wid int64, wu *msgpb.WorkUnit, userFacingText string, markFailed bool) (*storage.WorkUnitExecutionUpdate, error) {
 	_, _, eid, err := validator.ValidateWorkUnitExecutionName(wu.GetCurrentWorkUnitExecution().GetName())
 	if err != nil {
 		return nil, fmt.Errorf("failed to validate work unit execution name: %w (%v)", grpcerr.ErrInternal, err)
 	}
-	return &storage.WorkUnitExecutionUpdate{
-		WID: wid,
-		EID: eid,
-		WorkUnitExecution: &msgpb.WorkUnitExecution{Status: &msgpb.WorkUnitStatus{SystemMessage: &msgpb.StructuredMessage{
-			UserFacingText: "Work unit was created but could not be scheduled for execution. Please restart the work unit.",
+	now := timestamppb.Now()
+	if prev := wu.GetCurrentWorkUnitExecution().GetStatus().GetStateUpdateTime(); prev != nil && prev.AsTime().After(now.AsTime()) {
+		now = prev
+	}
+	status := &msgpb.WorkUnitStatus{
+		SystemMessage: &msgpb.StructuredMessage{
+			UserFacingText: userFacingText,
 			Severity:       msgpb.StructuredMessage_FATAL,
 			Source:         msgpb.StructuredMessage_XMANAGER_BACKEND,
-			CreateTime:     timestamppb.Now(),
-		}}},
-		UpdateMask: &fmpb.FieldMask{Paths: []string{"status.system_message"}},
+			CreateTime:     now,
+		},
+	}
+	paths := []string{"status.system_message"}
+	if markFailed {
+		status.State = msgpb.WorkUnitStatus_FAILED
+		status.StateUpdateTime = now
+		paths = append(paths, "status.state")
+	}
+	return &storage.WorkUnitExecutionUpdate{
+		WID:               wid,
+		EID:               eid,
+		WorkUnitExecution: &msgpb.WorkUnitExecution{Status: status},
+		UpdateMask:        &fmpb.FieldMask{Paths: paths},
 	}, nil
 }
 

@@ -33,8 +33,11 @@ const DIALOG_SELECTOR = 'mat-dialog-container';
 const STOP_ENDPOINT_REGEX = /\/experiments\/10293841\/workUnits\/1:stop(?:\?.*)?$/;
 const RESTART_ENDPOINT_REGEX = /\/experiments\/10293841\/workUnits\/1:restart(?:\?.*)?$/;
 
+const FIXED_SCREENSHOT_TIME = new Date('2026-06-01T10:25:00Z');
+
 test.describe('WorkUnit Details Page - Screenshot Tests', () => {
   test.beforeEach(async ({ page }) => {
+    await page.clock.setFixedTime(FIXED_SCREENSHOT_TIME);
     await page.setViewportSize({ width: 1600, height: 1200 });
     await setupMockRoutes(page);
 

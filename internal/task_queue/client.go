@@ -22,6 +22,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -55,6 +56,13 @@ const (
 	// DefaultSignatureTTLSeconds is the default signature TTL in seconds.
 	DefaultSignatureTTLSeconds = 3600
 )
+
+// ErrNotEnqueued is wrapped by errors returned from EnqueueWorkUnitTask,
+// EnqueueResumedWorkUnitTask, and EnqueueWorkUnitTasks when enqueueing failed before any write to
+// Redis was attempted (for example, no Redis client, nil action, signing failure, or OIDC token
+// failure). Errors that do not wrap ErrNotEnqueued (such as Redis write errors or missing pipeline
+// responses) have an ambiguous outcome because the task may already have been added to the stream.
+var ErrNotEnqueued = errors.New("task was not enqueued")
 
 // TokenProvider defines the interface for generating authentication tokens (e.g. OIDC tokens)
 // attached to task queue dispatches.
@@ -403,19 +411,19 @@ func (c *Client) EnqueueResumedWorkUnitTask(ctx context.Context, target string, 
 func (c *Client) enqueueTask(ctx context.Context, target string, workUnit *essmsgpb.WorkUnit, action *actuatortaskpb.Action, operationName string, resumptionRunID string, resumptionTime time.Time) error {
 	if c.redisClient == nil {
 		logging.Error(ctx, "Redis client is not configured")
-		return fmt.Errorf("redis client is not configured")
+		return fmt.Errorf("%w: redis client is not configured", ErrNotEnqueued)
 	}
 	body, signature, err := c.signedPayload(ctx, target, workUnit, action, operationName, resumptionRunID, resumptionTime)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrNotEnqueued, err)
 	}
 	oidcTokenString, err := c.generateOIDCToken(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrNotEnqueued, err)
 	}
 	redisMsg, err := redisTaskMessage(ctx, body, signature, oidcTokenString)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrNotEnqueued, err)
 	}
 	if err := c.redisClient.AddMessage(ctx, redisMsg, "0"); err != nil {
 		return fmt.Errorf("failed to add message to redis: %w", err)
@@ -441,11 +449,11 @@ func (c *Client) EnqueueWorkUnitTasks(ctx context.Context, tasks []WorkUnitTask)
 	}
 	if c.redisClient == nil {
 		logging.Error(ctx, "Redis client is not configured")
-		return failAllTasks(len(tasks), fmt.Errorf("redis client is not configured"))
+		return failAllTasks(len(tasks), fmt.Errorf("%w: redis client is not configured", ErrNotEnqueued))
 	}
 	oidcTokenString, err := c.generateOIDCToken(ctx)
 	if err != nil {
-		return failAllTasks(len(tasks), err)
+		return failAllTasks(len(tasks), fmt.Errorf("%w: %w", ErrNotEnqueued, err))
 	}
 	errs := make([]error, len(tasks))
 	msgs := make([]string, 0, len(tasks))
@@ -453,7 +461,7 @@ func (c *Client) EnqueueWorkUnitTasks(ctx context.Context, tasks []WorkUnitTask)
 	for i, t := range tasks {
 		msg, err := c.batchTaskMessage(ctx, t, oidcTokenString)
 		if err != nil {
-			errs[i] = err
+			errs[i] = fmt.Errorf("%w: %w", ErrNotEnqueued, err)
 			continue
 		}
 		msgs = append(msgs, msg)

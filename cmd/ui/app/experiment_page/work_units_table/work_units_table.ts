@@ -34,11 +34,8 @@ import { RouterLink } from '@angular/router';
 import { FilterMenu } from 'app/common/components/filter_menu/filter_menu';
 import { LoadingBar } from 'app/common/components/loading_bar/loading_bar';
 import { PageSizeSelector } from 'app/common/components/page_size_selector/page_size_selector';
-import {
-  StatusChip,
-  StatusOption,
-  workUnitStateToStatusOption,
-} from 'app/common/components/status_chip/status_chip';
+import { StatusChip, StatusOption } from 'app/common/components/status_chip/status_chip';
+import { mapWorkUnitStateToStatusOption } from 'app/common/components/status_chip/work_unit_status_chip';
 import {
   getStatusMessages,
   StatusMessage,
@@ -194,8 +191,8 @@ export class WorkUnitsTable {
     this.store.fetchPage();
   }
 
-  getStatusChip(status?: WorkUnitStatus.WorkUnitState): StatusOption {
-    return workUnitStateToStatusOption(status);
+  getStatusChip(status: WorkUnitStatus.WorkUnitState): StatusOption {
+    return mapWorkUnitStateToStatusOption(status);
   }
 
   getWorkUnitId(name: string): string {
