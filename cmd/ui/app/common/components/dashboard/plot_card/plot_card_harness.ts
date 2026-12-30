@@ -34,6 +34,10 @@ export class PlotCardHarness extends ComponentHarness {
     return this.summaryBox();
   }
 
+  async getSummaryBoxHarnesses(): Promise<SummaryBoxHarness[]> {
+    return this.locatorForAll(SummaryBoxHarness)();
+  }
+
   async getTitle(): Promise<string> {
     const el = await this.titleEl();
     return el ? el.text() : '';
