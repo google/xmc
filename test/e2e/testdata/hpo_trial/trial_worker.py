@@ -21,8 +21,7 @@ import os
 import sys
 from collections.abc import Sequence
 
-OBJECTIVE_METRIC_NAME = "loss"
-INTERMEDIATE_STEP, FINAL_STEP, INTERMEDIATE_OFFSET = 1, 2, 1.0
+OBJECTIVE_METRIC_NAME, FINAL_STEP, INTERMEDIATE_OFFSET = "loss", 2, 1.0
 REPLICA_STEP_OFFSETS: dict[str, float] = {"0": -0.05, "1": 0.05}
 
 
@@ -41,12 +40,10 @@ def run_trial(x: float, y: float) -> None:
     """Logs fixture metrics through the real ``xmc`` SDK with ``log_all_replicas=True``."""
     import xmc
 
-    # Check config via stateless Client before init() spawns the background flusher daemon.
     client = xmc.Client(log_all_replicas=True)
     if client.disabled or client.is_silenced:
-        raise RuntimeError(
-            f"xmc SDK silenced/disabled (xid={client.xid!r}, gw={os.environ.get('XMC_GATEWAY_URL')!r})"
-        )
+        gw = os.environ.get("XMC_GATEWAY_URL")
+        raise RuntimeError(f"xmc SDK silenced/disabled (xid={client.xid!r}, gw={gw!r})")
     xmc.init(log_all_replicas=True)
     try:
         for step, value in replica_step_values(x, y, client.replica_id):

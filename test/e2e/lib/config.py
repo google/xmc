@@ -178,17 +178,17 @@ class E2EConfig:
             self.tier = E2ETier(self.tier)
         if isinstance(self.db_backend, str):
             self.db_backend = DatabaseBackend(self.db_backend)
-        active_hpo_flags = [
-            flag
-            for flag, enabled in (
+        flags = [
+            f
+            for f, on in (
                 ("--hpo", self.hpo),
                 ("--hpo-chart", self.hpo_chart),
                 ("--hpo-bayesian", self.hpo_bayesian),
             )
-            if enabled
+            if on
         ]
-        if len(active_hpo_flags) > 1:
-            raise ValueError(f"Cannot enable {' and '.join(active_hpo_flags)} simultaneously.")
+        if len(flags) > 1:
+            raise ValueError(f"Cannot enable {' and '.join(flags)} simultaneously.")
         if self.hpo_enabled:
             self.tier = E2ETier.WORKLOAD
             if not self.test_script:
@@ -374,11 +374,7 @@ def parse_args(args: list[str] | None = None) -> E2EConfig:
     hpo_group.add_argument(
         "--hpo-bayesian",
         action="store_true",
-        help=(
-            "Enable opt-in measured Bayesian HPO KinD scenario mode (deploys stable-2026b, "
-            "ClickHouse with metrics schema, Redpanda, ingestion-gateway, Vizier fixture, and "
-            "study-controller; runs test_hpo_e2e.py --scenario bayesian)"
-        ),
+        help="Enable opt-in measured Bayesian HPO KinD scenario mode.",
     )
     add_allow_preview_profile_flag(parser)
 

@@ -356,9 +356,9 @@ class TestParseArgs(unittest.TestCase):
         self.assertTrue(cfg.hpo_bayesian and cfg.hpo_enabled and cfg.allow_preview_profile)
         self.assertEqual((cfg.db_backend, cfg.tier), (DatabaseBackend.SPANNER, E2ETier.WORKLOAD))
         self.assertEqual(cfg.test_script, os.path.join("/my/ws", "test", "e2e", "test_hpo_e2e.py"))
-        self.assertRaises(
-            ValueError, E2EConfig, "p", "i", "c", "kind", "/ws", "/s", hpo=True, hpo_bayesian=True
-        )
+        from dataclasses import replace
+
+        self.assertRaises(ValueError, replace, cfg, hpo=True)
 
     def test_validate_preview_profile_access_and_profile_release_status(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

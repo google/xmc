@@ -321,14 +321,10 @@ class TestE2EOrchestrator(unittest.TestCase):
         blocked.hpo.deploy.assert_not_called()
 
     def test_hpo_bayesian_mode_enables_bayesian_builder_and_hpo_deploy(self) -> None:
-        cfg = E2EConfig(
-            "p",
-            "i",
-            "c",
-            "kind",
-            "/ws",
-            "/s",
-            temp_dir=self.tmp_dir.name,
+        from dataclasses import replace
+
+        cfg = replace(
+            self.cfg,
             db_backend=DatabaseBackend.POSTGRES,
             hpo_bayesian=True,
             allow_preview_profile=True,

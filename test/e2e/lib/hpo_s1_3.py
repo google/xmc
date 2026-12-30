@@ -447,8 +447,7 @@ def _wait_finalized(
     return poll_until(_probe, f"study {xid} finalization", timeout, 2.0)
 
 
-kubectl = _kubectl
-wait_finalized = _wait_finalized
+kubectl, wait_finalized = _kubectl, _wait_finalized
 
 
 def _assert_outside_git_repo() -> None:
@@ -487,10 +486,10 @@ def submit_study_config(
     from xmanager.xm_local import executables
 
     exe = executables.GoogleContainerRegistryImage(name=executable_name, image_path=image_path)
-    req_kwargs: dict[str, Any] = {"cpu": 0.1, "ram": 64 * xm.MiB}
-    if replicas != 1:
-        req_kwargs["replicas"] = replicas
-    ex = xm_cloud.KubernetesJobExecutor(requirements=xm.JobRequirements(**req_kwargs))
+    req_kw: dict[str, Any] = {"cpu": 0.1, "ram": 64 * xm.MiB} | (
+        {"replicas": replicas} if replicas != 1 else {}
+    )
+    ex = xm_cloud.KubernetesJobExecutor(requirements=xm.JobRequirements(**req_kw))
     settings = xm_cloud.WorkUnitSettings(
         scheduling_constraints=xm_cloud.SchedulingConstraints(queue_name=DEFAULT_QUEUE_NAME)
     )

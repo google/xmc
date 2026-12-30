@@ -41,9 +41,7 @@ from test.e2e.lib.polling import TransientProbeError, poll_until
 
 logger = logging.getLogger("xmc_hpo_e2e")
 
-SCENARIO_WALKING_SKELETON = "walking-skeleton"
-SCENARIO_BAYESIAN = "bayesian"
-SCENARIO_ALL = "all"
+SCENARIO_WALKING_SKELETON, SCENARIO_BAYESIAN, SCENARIO_ALL = "walking-skeleton", "bayesian", "all"
 VALID_SCENARIOS = (SCENARIO_WALKING_SKELETON, SCENARIO_BAYESIAN, SCENARIO_ALL)
 
 REQUESTED_TRIAL_BUDGET = 5000
@@ -424,8 +422,7 @@ def run_hpo_e2e(scenario: str = SCENARIO_WALKING_SKELETON) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     """Entrypoint for the HPO KinD E2E test suite."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-    scenario = parse_scenario(argv)
-    run_hpo_e2e(scenario=scenario)
+    run_hpo_e2e(scenario=(scenario := parse_scenario(argv)))
     logger.info("HPO KinD E2E suite (%s) passed.", scenario)
     return 0
 

@@ -220,6 +220,20 @@ class TestPlaywrightTestExecutor(unittest.TestCase):
         self.assertEqual(kwargs["cwd"], "/workspace")
         self.assertEqual(kwargs["env"]["XMC_AUTH_TOKEN"], "mock.token")
 
+    @patch("test.e2e.lib.test_executor.fetch_dex_oidc_token", return_value="mock.token")
+    @patch.object(PlaywrightTestExecutor, "setup_venv", return_value="/mock/venv/bin/python")
+    @patch("test.e2e.lib.test_executor.run_cmd")
+    def test_execute_sets_bayesian_scenario_env_and_preserves_override(
+        self, mock_run, _mock_venv, _mock_token
+    ):
+        self.cfg.hpo_bayesian = True
+        with patch.dict(os.environ, {}, clear=True):
+            self.executor.execute()
+            self.assertEqual(mock_run.call_args.kwargs["env"]["XMC_HPO_E2E_SCENARIO"], "bayesian")
+        with patch.dict(os.environ, {"XMC_HPO_E2E_SCENARIO": "all"}, clear=True):
+            self.executor.execute()
+            self.assertEqual(mock_run.call_args.kwargs["env"]["XMC_HPO_E2E_SCENARIO"], "all")
+
     @patch("os.path.exists", return_value=True)
     @patch("test.e2e.lib.test_executor.run_cmd")
     def test_ensure_xmanager_installed_runs_for_workload_tier_only(self, mock_run, mock_exists):

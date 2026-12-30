@@ -19,26 +19,15 @@ from __future__ import annotations
 import json
 import logging
 import math
+import types
 from collections.abc import Mapping, Sequence
-from typing import Any, NamedTuple
+from typing import Any
 
 from test.e2e.lib import hpo_deployer as hd, hpo_s1_3 as hs
 from test.e2e.testdata.hpo_trial import trial_worker as tw
 
 logger = logging.getLogger("xmc_hpo_e2e")
-BAYESIAN_JOB_NAME, BAYESIAN_EXPECTED_REPLICAS = "trainer", ("0", "1")
 GP_METADATA_NAMESPACE = ":google_gp_ucb_pe_bandit:prediction_in_warped_y_space"
-FLOAT_TOLERANCE = 1e-5
-
-
-class ExpectedWinner(NamedTuple):
-    """Independently computed winning trial for a completed measured study."""
-
-    work_unit_id: int
-    trial_id: str
-    objective_value: float
-    step: int
-    parameters: Mapping[str, float]
 
 
 def _wu_xy(wu: Any) -> tuple[float, float]:
@@ -53,30 +42,30 @@ def parse_clickhouse_jsonl(raw_stdout: str) -> list[dict[str, Any]]:
     rows = [json.loads(s) for ln in raw_stdout.splitlines() if (s := ln.strip())]
     if any(not isinstance(r, Mapping) for r in rows):
         raise ValueError("Expected JSON object rows from ClickHouse")
-    return [dict(r) for r in rows]
+    return rows
 
 
 def assert_clickhouse_trial_rows(
     rows: Sequence[Mapping[str, Any]], xid: int, work_units: Sequence[Any]
 ) -> None:
     """Asserts ClickHouse ``xmc_metrics`` rows match every trial's IDs, job, replicas, and values."""
-    idx: dict[tuple[int, int, int, str, str, int], float] = {}
+    idx: dict[tuple[Any, ...], float] = {}
     for r in rows:
-        if str(r.get("metric_name", "")) == tw.OBJECTIVE_METRIC_NAME:
+        if str(r.get("metric_name", "")) == "loss":
             k = (int(r["xid"]), int(r["work_unit_id"]), int(r["execution_id"]))
             idx[(*k, str(r["job_name"]), str(r["replica_id"]), int(r["step"]))] = float(
                 r["metric_value"]
             )
     for wu in work_units:
         wid, exe = int(hs.work_unit_id_from_name(str(wu.name))), wu.current_work_unit_execution
-        eid = int(
-            getattr(exe, "execution_id", 0) or str(getattr(exe, "name", "")).rsplit("/", 1)[-1] or 1
+        raw_eid = (
+            getattr(exe, "execution_id", 0) or str(getattr(exe, "name", "")).rsplit("/", 1)[-1]
         )
-        xv, yv = _wu_xy(wu)
-        for rep in BAYESIAN_EXPECTED_REPLICAS:
+        eid, (xv, yv) = int(raw_eid or 1), _wu_xy(wu)
+        for rep in ("0", "1"):
             for step, want in tw.replica_step_values(xv, yv, rep):
-                key = (xid, wid, eid, BAYESIAN_JOB_NAME, rep, step)
-                if key not in idx or not math.isclose(idx[key], want, abs_tol=FLOAT_TOLERANCE):
+                key = (xid, wid, eid, "trainer", rep, step)
+                if key not in idx or not math.isclose(idx[key], want, abs_tol=1e-5):
                     raise AssertionError(f"CH mismatch {key!r}: got={idx.get(key)!r} want={want!r}")
 
 
@@ -91,54 +80,47 @@ def assert_bayesian_vizier_trials(
     for wu in work_units:
         tid = str(wu.trial_id)
         tr = by_id.get(tid)
-        m = tr.get("metrics") if tr else None
         if tr is None or str(tr.get("state", "")) not in ("SUCCEEDED", "COMPLETED"):
-            raise AssertionError(f"Trial {tid!r} missing or bad state: {tr!r}")
-        if not isinstance(m, Mapping) or tw.OBJECTIVE_METRIC_NAME not in m:
+            raise AssertionError(f"Trial {tid!r} missing/bad state: {tr!r}")
+        m, want = tr.get("metrics"), tw.compute_objective(*_wu_xy(wu))
+        if not isinstance(m, Mapping) or "loss" not in m:
             raise AssertionError(f"Trial {tid!r} missing metric: {tr!r}")
-        want, got = tw.compute_objective(*_wu_xy(wu)), float(m[tw.OBJECTIVE_METRIC_NAME])
-        if (
-            not math.isclose(got, want, abs_tol=FLOAT_TOLERANCE)
-            or int(tr.get("step_count", 0)) != 2
-        ):
+        got, st = float(m["loss"]), int(tr.get("step_count", 0))
+        if not math.isclose(got, want, abs_tol=1e-5) or st != 2:
             raise AssertionError(f"Trial {tid!r} bad value/step: {got!r} vs {want!r}, {tr!r}")
         gp_found = gp_found or GP_METADATA_NAMESPACE in (tr.get("metadata_namespaces") or [])
     if not gp_found:
         raise AssertionError(f"Missing GP metadata {GP_METADATA_NAMESPACE!r} in {trials!r}")
 
 
-def compute_expected_winner(work_units: Sequence[Any]) -> ExpectedWinner:
+def compute_expected_winner(work_units: Sequence[Any]) -> types.SimpleNamespace:
     """Computes the winning trial (minimum objective, lowest ``work_unit_id`` on tie)."""
-    if not work_units:
-        raise ValueError("Cannot compute expected winner from empty work_units")
-    cands = []
-    for wu in work_units:
-        xv, yv = _wu_xy(wu)
-        wid = int(hs.work_unit_id_from_name(str(wu.name)))
-        cands.append(
-            ExpectedWinner(
-                wid, str(wu.trial_id), tw.compute_objective(xv, yv), 2, {"x": xv, "y": yv}
-            )
+    ns = types.SimpleNamespace
+    cands = [
+        ns(
+            work_unit_id=int(hs.work_unit_id_from_name(str(wu.name))),
+            trial_id=str(wu.trial_id),
+            objective_value=tw.compute_objective(*_wu_xy(wu)),
+            step=2,
+            parameters=dict(zip(("x", "y"), _wu_xy(wu), strict=True)),
         )
+        for wu in work_units
+    ]
     return min(cands, key=lambda c: (c.objective_value, c.work_unit_id))
 
 
-def assert_persisted_winner(result: Any, expected: ExpectedWinner, best_status: Any) -> None:
+def assert_persisted_winner(result: Any, expected: Any, best_status: Any) -> None:
     """Asserts ``experiment.study_result`` matches ``expected`` across status, value, and params."""
-    best, tol = getattr(result, "best_trial", None), FLOAT_TOLERANCE
+    best = getattr(result, "best_trial", None)
     if result is None or getattr(result, "status", None) != best_status or best is None:
         raise AssertionError(f"Expected study_result {best_status!r}, got {result!r}")
     gp = dict(best.parameters)
     ok_p = set(gp) == set(expected.parameters) and all(
-        math.isclose(float(gp[k]), v, abs_tol=tol) for k, v in expected.parameters.items()
+        math.isclose(float(gp[k]), v, abs_tol=1e-5) for k, v in expected.parameters.items()
     )
-    ok_v = math.isclose(float(best.objective_value), expected.objective_value, abs_tol=tol)
-    if (
-        (int(best.work_unit_id), str(best.trial_id), int(best.step))
-        != (expected.work_unit_id, expected.trial_id, expected.step)
-        or not ok_v
-        or not ok_p
-    ):
+    ok_v = math.isclose(float(best.objective_value), expected.objective_value, abs_tol=1e-5)
+    ids = (int(best.work_unit_id), str(best.trial_id), int(best.step))
+    if ids != (expected.work_unit_id, expected.trial_id, expected.step) or not (ok_v and ok_p):
         raise AssertionError(f"Winner mismatch: got {best!r}, expected {expected!r}")
 
 
@@ -159,12 +141,10 @@ def run_bayesian_measured_scenario(ctx: str, grpc_endpoint: str) -> None:
 
     logger.info("=== [M2 / HPO-11] Measured Bayesian (DEFAULT) study via real xmc SDK ===")
     dbl = sp.DoubleValueSpec(min_value=-2.0, max_value=2.0)
+    p = [sp.ParameterSpec(parameter_id=k, double_value_spec=dbl) for k in ("x", "y")]
+    m = [sp.MetricSpec(metric_id="loss", goal=sp.MetricSpec.MINIMIZE)]
     cfg = sp.StudyConfig(
-        parameters=[sp.ParameterSpec(parameter_id=p, double_value_spec=dbl) for p in ("x", "y")],
-        metrics=[sp.MetricSpec(metric_id="loss", goal=sp.MetricSpec.MINIMIZE)],
-        max_trial_budget=7,
-        max_parallel_trials=1,
-        algorithm="DEFAULT",
+        parameters=p, metrics=m, max_trial_budget=7, max_parallel_trials=1, algorithm="DEFAULT"
     )
     # Rely on Actuator-injected XMC_XID (do not set XMC_XID here); supply only XMC_GATEWAY_URL.
     env = {"XMC_GATEWAY_URL": hd.INGESTION_GATEWAY_URL}
