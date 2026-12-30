@@ -179,6 +179,20 @@ py_test(
     deps = [":orchestration_lib"],
 )
 
+py_library(
+    name = "hpo_chart_browser",
+    srcs = ["hpo_chart_browser.py"],
+    visibility = ["//visibility:public"],
+    deps = [":orchestration_lib"],
+)
+
+py_test(
+    name = "hpo_chart_browser_test",
+    size = "small",
+    srcs = ["hpo_chart_browser_test.py"],
+    deps = [":hpo_chart_browser"],
+)
+
 py_test(
     name = "step_summary_test",
     srcs = ["step_summary_test.py"],
