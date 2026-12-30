@@ -1,0 +1,4 @@
+# Pin jax[tpu] to match the target Pathways service image tag when running
+# against a shared Pathways service; [tpu] installs libtpu for direct TPU runs.
+jax[tpu]==0.12.1
+pathwaysutils>=0.1.0

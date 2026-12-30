@@ -48,6 +48,8 @@ REQUIRED_WIRING_COUNT: int = 3
 EXEMPT_EXAMPLES: tuple[str, ...] = (
     # Contains declarative component profile YAML manifests rather than a runnable workload example.
     "components",
+    # Pre-flight example requires dedicated TPU/Pathways or pre-flight workflow verification not yet wired into the nightly CPU example matrix.
+    "preflight_job",
     # Targets experimental xm_local Lite execution rather than the GKE control plane and Kueue ClusterQueue.
     "xmc_lite_job",
 )
