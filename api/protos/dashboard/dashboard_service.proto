@@ -144,6 +144,15 @@ service DashboardService {
     };
     option (google.api.method_signature) = "name";
   }
+
+  // Compares the objective metric time-series of two work units (trials) in a
+  // hyperparameter optimization study: a selected trial and a baseline trial.
+  rpc CompareTrials(CompareTrialsRequest) returns (CompareTrialsResponse) {
+    option (google.api.http) = {
+      get: "/v1/{parent=experiments/*}/charts:compareTrials"
+    };
+    option (google.api.method_signature) = "parent,wid,baseline_wid";
+  }
 }
 
 message CreateDashboardRequest {
@@ -268,4 +277,52 @@ message DeleteChartRequest {
       type: "cloud.xmanager.googleapis.com/Chart"
     }
   ];
+}
+
+message CompareTrialsRequest {
+  // The study experiment owning the compared trials.
+  // Format: "experiments/{xid}".
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = {
+      type: "cloud.xmanager.googleapis.com/Experiment"
+    }
+  ];
+
+  // The work unit ID of the selected trial to compare. Must be > 0.
+  int64 wid = 2 [(google.api.field_behavior) = REQUIRED];
+
+  // The work unit ID of the baseline trial to compare against. Must be > 0;
+  // callers must provide it explicitly (no server-side default baseline).
+  int64 baseline_wid = 3 [(google.api.field_behavior) = REQUIRED];
+}
+
+message CompareTrialsResponse {
+  // Objective metric time-series for a single compared work unit (trial).
+  message TrialSeries {
+    // The work unit ID of this trial.
+    int64 wid = 1;
+
+    // Objective metric observations ordered by ascending step.
+    repeated ChartData.SeriesPoint points = 2;
+
+    // True when the returned series was downsampled to fit the response point cap.
+    bool downsampled = 3;
+
+    // True when points in this series originate from more than one execution of
+    // the work unit (for example, across restarts).
+    bool mixed_executions = 4;
+  }
+
+  // The study's objective metric ID.
+  string metric_id = 1;
+
+  // Whether higher or lower values of metric_id are better.
+  ParallelCoordinatesData.Objective.GoalType goal = 2;
+
+  // Objective metric time-series for the selected trial (CompareTrialsRequest.wid).
+  TrialSeries trial = 3;
+
+  // Objective metric time-series for the baseline trial (CompareTrialsRequest.baseline_wid).
+  TrialSeries baseline = 4;
 }
