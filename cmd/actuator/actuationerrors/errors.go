@@ -19,6 +19,7 @@ package actuationerrors
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -31,10 +32,54 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
+// ErrCreateSkipped indicates a WorkUnit CREATE task was skipped because storage state
+// shows the work unit is missing, stopped/terminal, or superseded by a newer execution.
+var ErrCreateSkipped = errors.New("work unit create skipped")
+
+type createSkippedError struct {
+	reason string
+}
+
+func (e *createSkippedError) Error() string {
+	return fmt.Sprintf("%s: %s", ErrCreateSkipped.Error(), e.reason)
+}
+
+func (e *createSkippedError) Unwrap() error {
+	return ErrCreateSkipped
+}
+
+func (e *createSkippedError) GRPCStatus() *status.Status {
+	return status.New(codes.FailedPrecondition, e.Error())
+}
+
+// NewCreateSkippedError returns a non-retryable error wrapping ErrCreateSkipped.
+func NewCreateSkippedError(format string, args ...any) error {
+	return &createSkippedError{reason: fmt.Sprintf(format, args...)}
+}
+
+type retryableError struct {
+	err error
+}
+
+func (e *retryableError) Error() string { return e.err.Error() }
+func (e *retryableError) Unwrap() error { return e.err }
+
+// MarkRetryable wraps err so IsRetryable reports true. Returns nil if err is nil.
+func MarkRetryable(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &retryableError{err: err}
+}
+
 // IsRetryable is the single retryability classifier for actuator operations and Redis tasks.
 func IsRetryable(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, ErrCreateSkipped) {
 		return false
+	}
+	var retryableErr *retryableError
+	if errors.As(err, &retryableErr) && retryableErr != nil {
+		return true
 	}
 	return isTimeoutOrNetworkError(err) ||
 		isHTTPRetryableError(err) ||

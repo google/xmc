@@ -1500,3 +1500,32 @@ func TestHandleWorkUnitRedisTask_DatabaseErrorRetryability(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleWorkUnitRedisTask_CreateSkippedAcknowledged(t *testing.T) {
+	payload := []byte(`{
+		"kind": "WORK_UNIT_ACTUATION_REQUEST",
+		"target": "experiments/12345/workUnits/678/executions/1",
+		"action": {"create": {}},
+		"metadata": {},
+		"createTime": "2025-10-29T10:00:00Z"
+	}`)
+	signature := issueTestJWT(t, validJWTOptions(payload, testAudience, testServiceAccount))
+	redisMsg := fmt.Sprintf(`{"payload": %q, "signature": %q, "oidcToken": "valid-token"}`, base64.StdEncoding.EncodeToString(payload), signature)
+
+	beforeFailed := testutil.ToFloat64(ctMessagesFailed.WithLabelValues())
+	beforeCreated := testutil.ToFloat64(workUnitsCreated.WithLabelValues())
+
+	skipErr := fmt.Errorf("failed to create JobSet: %w", actuationerrors.NewCreateSkippedError("state is STOPPED"))
+	handler := newTestTaskHandler(t, withK8sClient(&mockK8sClient{err: skipErr}))
+	result := handler.HandleWorkUnitRedisTask(context.Background(), "test-worker", redisMsg)
+
+	if !result.WasRunSuccessful || result.ShouldBeRetried || result.Error != nil {
+		t.Errorf("HandleWorkUnitRedisTask(ErrCreateSkipped) = %+v, want {WasRunSuccessful:true ShouldBeRetried:false Error:<nil>}", result)
+	}
+	if got := testutil.ToFloat64(ctMessagesFailed.WithLabelValues()); got != beforeFailed {
+		t.Errorf("ctMessagesFailed incremented from %v to %v, want unchanged", beforeFailed, got)
+	}
+	if got := testutil.ToFloat64(workUnitsCreated.WithLabelValues()); got != beforeCreated {
+		t.Errorf("workUnitsCreated incremented from %v to %v, want unchanged", beforeCreated, got)
+	}
+}

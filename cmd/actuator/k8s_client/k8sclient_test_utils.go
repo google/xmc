@@ -27,6 +27,7 @@ import (
 	kubernetesfake "k8s.io/client-go/kubernetes/fake"
 	esspb "xmanager_cloud/api/protos/experiment"
 	preconditionsvalidator "xmanager_cloud/cmd/actuator/k8s_client/preconditions_validator"
+	"xmanager_cloud/internal/storage"
 )
 
 var testTime = time.Date(2025, time.November, 26, 9, 32, 58, 0, time.UTC)
@@ -63,8 +64,14 @@ func setupTestClient(createNewNamespaces bool, validator preconditionsvalidator.
 		KueueWorkloadGVR: "WorkloadList",
 	})
 	client := &Client{
-		clientset:              kubernetesfake.NewSimpleClientset(),
-		dynamicClient:          dynamicClient,
+		clientset:     kubernetesfake.NewSimpleClientset(),
+		dynamicClient: dynamicClient,
+		storage: &storage.MockStorage{
+			WorkUnitExecution: &esspb.WorkUnitExecution{
+				Name:   "experiments/123/workUnits/456/executions/1",
+				Status: &esspb.WorkUnitStatus{State: esspb.WorkUnitStatus_INITIALIZING},
+			},
+		},
 		RuntimeConfig:          ActuatorRuntimeConfig{CreateNewNamespaces: createNewNamespaces, DefaultExecutionEnvironment: "gke"},
 		preconditionsValidator: validator,
 	}

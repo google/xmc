@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -271,6 +272,10 @@ func (h *Handler) HandleWorkUnitRedisTask(ctx context.Context, workerID, data st
 	}
 
 	if err := h.handleActuatorPayload(ctx, &payload); err != nil {
+		if errors.Is(err, actuationerrors.ErrCreateSkipped) {
+			logging.Info(ctx, "Work unit create skipped; acknowledging Redis task without retry", "error", err)
+			return redisclient.TaskResult{WasRunSuccessful: true, ShouldBeRetried: false, Error: nil}
+		}
 		return failTask(ctx, "failed to process Redis task", err, actuationerrors.IsRetryable(err))
 	}
 

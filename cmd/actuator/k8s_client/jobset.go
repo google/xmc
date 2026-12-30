@@ -55,14 +55,14 @@ var (
 	}
 )
 
-func (c *Client) createJobSet(ctx context.Context, workUnit *esspb.WorkUnit, target, author string, operationTime time.Time, priorities Priorities) error {
+func (c *Client) createJobSet(ctx context.Context, workUnit *esspb.WorkUnit, target, author string, operationTime time.Time, priorities Priorities) (*unstructured.Unstructured, error) {
 	ctx = logging.WithWorkUnitExecutionName(ctx, target)
 	namespace := getNamespaceFromWorkUnit(workUnit)
 
 	jobSet, err := c.constructJobSet(ctx, workUnit, target, author, namespace, operationTime, priorities)
 	if err != nil {
 		logging.Warn(ctx, "Failed to construct JobSet manifest", "error", err)
-		return fmt.Errorf("failed to construct JobSet manifest: %w", err)
+		return nil, fmt.Errorf("failed to construct JobSet manifest: %w", err)
 	}
 	name := jobSet.GetName()
 	logging.Info(ctx, "Create JobSet", "jobSet", name)
@@ -70,18 +70,19 @@ func (c *Client) createJobSet(ctx context.Context, workUnit *esspb.WorkUnit, tar
 
 	jobSetUnstructured, err := c.prepareAndValidateUnstructuredJobSet(ctx, jobSet, target)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := c.ensureNamespaceExists(ctx, namespace); err != nil {
 		logging.Error(ctx, "Failed to ensure namespace exists", "namespace", namespace, "error", err)
-		return fmt.Errorf("failed to ensure namespace %q exists: %w", namespace, err)
+		return nil, fmt.Errorf("failed to ensure namespace %q exists: %w", namespace, err)
 	}
-	if _, err := c.dynamicClient.Resource(JobSetGVR).Namespace(namespace).Create(ctx, jobSetUnstructured, metav1.CreateOptions{}); err != nil {
+	created, err := c.dynamicClient.Resource(JobSetGVR).Namespace(namespace).Create(ctx, jobSetUnstructured, metav1.CreateOptions{})
+	if err != nil {
 		logging.Warn(ctx, "Failed to create JobSet", "error", err)
-		return fmt.Errorf("failed to create JobSet %q in Kubernetes: %w", name, err)
+		return nil, fmt.Errorf("failed to create JobSet %q in Kubernetes: %w", name, err)
 	}
 	logging.Info(ctx, "Created JobSet", "name", name, "namespace", namespace)
-	return nil
+	return created, nil
 }
 
 func (c *Client) prepareAndValidateUnstructuredJobSet(ctx context.Context, jobSet *jobsetv1alpha2.JobSet, target string) (*unstructured.Unstructured, error) {
@@ -140,6 +141,23 @@ func (c *Client) validateJobSetDeletion(ctx context.Context, target string, oper
 		return false, nil
 	}
 	return true, nil
+}
+
+func (c *Client) deleteJobSetByUID(ctx context.Context, namespace, jobSetName string, uid types.UID) error {
+	deleteOptions := metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	}
+	err := c.dynamicClient.Resource(JobSetGVR).Namespace(namespace).Delete(ctx, jobSetName, deleteOptions)
+	if err == nil {
+		logging.Info(ctx, "Deleted JobSet by UID", "namespace", namespace, "jobSetName", jobSetName, "uid", uid)
+		return nil
+	}
+	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+		logging.Info(ctx, "JobSet already deleted or replaced, skipping cleanup", "namespace", namespace, "jobSetName", jobSetName, "uid", uid, "error", err)
+		return nil
+	}
+	logging.Warn(ctx, "Failed to delete JobSet by UID", "namespace", namespace, "jobSetName", jobSetName, "uid", uid, "error", err)
+	return fmt.Errorf("failed to delete JobSet %q in namespace %q: %w", jobSetName, namespace, err)
 }
 
 func (c *Client) executeAndWaitJobSetDeletion(ctx context.Context, namespace, jobSetName string, uid types.UID) (bool, error) {
@@ -207,7 +225,7 @@ func (c *Client) restartJobSet(ctx context.Context, workUnit *esspb.WorkUnit, ta
 	newTarget := workUnit.GetCurrentWorkUnitExecution().GetName()
 	ensureQueueName(workUnit, namespace)
 
-	if err := c.createJobSet(ctx, workUnit, newTarget, author, operationTime, priorities); err != nil {
+	if _, err := c.createJobSet(ctx, workUnit, newTarget, author, operationTime, priorities); err != nil {
 		return fmt.Errorf("failed to create JobSet %q in Kubernetes during restart: %w", buildJobSetName(target), err)
 	}
 	logging.Info(ctx, "Restarted JobSet", "target", target)

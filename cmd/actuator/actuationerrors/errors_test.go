@@ -124,6 +124,14 @@ func TestIsRetryable(t *testing.T) {
 		{name: "pg_unique_violation_23505", err: fmt.Errorf("pg: %w", &pgconn.PgError{Code: "23505"}), want: false},
 		{name: "pg_invalid_text_22P02", err: fmt.Errorf("pg: %w", &pgconn.PgError{Code: "22P02"}), want: false},
 		{name: "pg_undefined_table_42P01", err: fmt.Errorf("pg: %w", &pgconn.PgError{Code: "42P01"}), want: false},
+
+		// Sentinel create-skipped and explicit retryable wrappers.
+		{name: "create_skipped_sentinel", err: ErrCreateSkipped, want: false},
+		{name: "create_skipped_error", err: NewCreateSkippedError("state is STOPPED"), want: false},
+		{name: "create_skipped_even_if_marked_retryable", err: MarkRetryable(NewCreateSkippedError("superseded")), want: false},
+		{name: "mark_retryable_plain_error", err: MarkRetryable(errors.New("transient read failure")), want: true},
+		{name: "mark_retryable_wrapped", err: fmt.Errorf("outer: %w", MarkRetryable(errors.New("read failed"))), want: true},
+		{name: "mark_retryable_nil", err: MarkRetryable(nil), want: false},
 	}
 
 	for _, tc := range testCases {
@@ -132,5 +140,24 @@ func TestIsRetryable(t *testing.T) {
 				t.Errorf("IsRetryable(%v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCreateSkippedAndMarkRetryable(t *testing.T) {
+	skipErr := NewCreateSkippedError("work unit %d is STOPPED", 456)
+	if !errors.Is(skipErr, ErrCreateSkipped) {
+		t.Errorf("errors.Is(%v, ErrCreateSkipped) = false, want true", skipErr)
+	}
+	if got := status.Code(skipErr); got != codes.FailedPrecondition {
+		t.Errorf("status.Code(%v) = %v, want %v", skipErr, got, codes.FailedPrecondition)
+	}
+
+	baseErr := errors.New("storage read error")
+	marked := MarkRetryable(baseErr)
+	if !errors.Is(marked, baseErr) {
+		t.Errorf("errors.Is(%v, baseErr) = false, want true", marked)
+	}
+	if marked.Error() != baseErr.Error() {
+		t.Errorf("MarkRetryable(baseErr).Error() = %q, want %q", marked.Error(), baseErr.Error())
 	}
 }

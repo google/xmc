@@ -54,7 +54,8 @@ const (
 
 var (
 	createPayload = &actuatortaskpb.ActuatorPayload{
-		Target: proto.String(testTarget),
+		Target:   proto.String(testTarget),
+		Metadata: &actuatortaskpb.Metadata{OperationName: proto.String("experiments/123/workUnits/456/operations/1")},
 		Action: &actuatortaskpb.Action{
 			Action: &actuatortaskpb.Action_Create{
 				Create: &actuatortaskpb.CreateAction{},
@@ -92,7 +93,8 @@ var (
 		CreateTime: timestamppb.New(testTime),
 	}
 	deletePayload = &actuatortaskpb.ActuatorPayload{
-		Target: proto.String(testTarget),
+		Target:   proto.String(testTarget),
+		Metadata: &actuatortaskpb.Metadata{OperationName: proto.String("experiments/123/workUnits/456/operations/1")},
 		Action: &actuatortaskpb.Action{
 			Action: &actuatortaskpb.Action_Delete{
 				Delete: &actuatortaskpb.DeleteAction{},
@@ -109,7 +111,8 @@ var (
 		CreateTime: timestamppb.New(testTime),
 	}
 	restartPayload = &actuatortaskpb.ActuatorPayload{
-		Target: proto.String(testTarget),
+		Target:   proto.String(testTarget),
+		Metadata: &actuatortaskpb.Metadata{OperationName: proto.String("experiments/123/workUnits/456/operations/1")},
 		Action: &actuatortaskpb.Action{
 			Action: &actuatortaskpb.Action_Restart{
 				Restart: &actuatortaskpb.RestartAction{},
