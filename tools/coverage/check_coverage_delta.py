@@ -14,10 +14,13 @@
 # limitations under the License.
 """Computes base-vs-head LCOV line-coverage deltas for pull requests.
 
-Emits a structured JSON payload (and optional Markdown job summary) consumed by
-`xmc-pr-reviewer` to detect when a PR causes previously covered production
-lines to become uncovered. `--check-trigger` detection is added in the next
-stacked PR.
+Emits a structured JSON payload consumed by `xmc-pr-reviewer` to detect when a
+PR causes previously covered production lines to become uncovered (including
+when a PR deletes or weakens tests without touching production code).
+
+Pure percentage dilution from adding new production lines (which are already
+gated by `diff-cover`) is recorded with `dilution_only: true` and does NOT set
+`status: "DECREASED"`.
 """
 
 from __future__ import annotations
@@ -35,6 +38,23 @@ SCHEMA_VERSION = 1
 MAX_REGRESSED_LINES_PER_FILE = 50
 MAX_FILES_IN_REPORT = 100
 
+# Matches `.bazelrc` `--instrumentation_filter` root packages.
+INSTRUMENTED_BACKEND_ROOTS: frozenset[str] = frozenset(
+    {"api", "cmd", "deploy", "examples", "internal", "pkg", "sdks", "tools"}
+)
+
+_BACKEND_TEST_RE = re.compile(
+    r"(?:_test\.go$|_test\.py$|(?:^|/)test_[^/]+\.py$)",
+    re.IGNORECASE,
+)
+_UI_TEST_RE = re.compile(
+    r"^cmd/ui/.+(?:_test|\.(?:test|spec))\.[cm]?[jt]sx?$",
+    re.IGNORECASE,
+)
+_UI_SCREENSHOT_TEST_RE = re.compile(
+    r"^cmd/ui/screenshot_tests/|\.screenshot\.spec\.ts$",
+    re.IGNORECASE,
+)
 _ANY_TEST_RE = re.compile(
     r"(?:_test\.go$|_test\.py$|(?:^|/)test_[^/]+\.py$|"
     r"(?:_test|\.(?:test|spec))\.[cm]?[jt]sx?$|^(?:test)/|"
@@ -57,6 +77,27 @@ def normalize_rel_path(path: str) -> str:
     return norm
 
 
+def is_instrumented_backend_path(path: str) -> bool:
+    """Returns True if `path` is a `.go`/`.py` file inside `.bazelrc`'s instrumented roots."""
+    norm = normalize_rel_path(path)
+    if not norm.endswith((".go", ".py")):
+        return False
+    root = norm.split("/", 1)[0]
+    return root in INSTRUMENTED_BACKEND_ROOTS
+
+
+def is_scope_test_file(path: str, scope: str) -> bool:
+    """Returns True if `path` is a unit test file belonging to `scope` (`backend` or `ui`)."""
+    norm = normalize_rel_path(path)
+    if scope == "backend":
+        return bool(_BACKEND_TEST_RE.search(norm)) and norm.endswith((".go", ".py"))
+    if scope == "ui":
+        if _UI_SCREENSHOT_TEST_RE.search(norm):
+            return False
+        return bool(_UI_TEST_RE.search(norm))
+    raise ValueError(f"Unsupported scope: {scope!r}")
+
+
 def is_any_test_file(path: str) -> bool:
     """Returns True if `path` is a test file (excluded from production coverage accounting)."""
     return bool(_ANY_TEST_RE.search(normalize_rel_path(path)))
@@ -71,6 +112,227 @@ def run_git(args: Sequence[str], *, cwd: Path) -> subprocess.CompletedProcess[st
         text=True,
         check=False,
     )
+
+
+def _dir_has_build_file(cur: str, ref: str, *, repo_root: Path) -> bool:
+    for build_name in ("BUILD.bazel", "BUILD"):
+        candidate = f"{cur}/{build_name}"
+        if ref == "WORKTREE":
+            if (repo_root / candidate).is_file():
+                return True
+        elif run_git(["cat-file", "-e", f"{ref}:{candidate}"], cwd=repo_root).returncode == 0:
+            return True
+    return False
+
+
+def _find_bazel_package_in_tree(
+    rel_path: str,
+    ref: str,
+    *,
+    repo_root: Path,
+    dir_cache: dict[tuple[str, str], str | None] | None = None,
+) -> str | None:
+    """Finds the enclosing Bazel package (`//dir:all`) in `repo_root` or at git `ref`."""
+    norm = normalize_rel_path(rel_path)
+    cur = norm.rsplit("/", 1)[0] if "/" in norm else ""
+    visited: list[tuple[str, str]] = []
+    found: str | None = None
+    while cur:
+        key = (cur, ref)
+        if dir_cache is not None and key in dir_cache:
+            found = dir_cache[key]
+            break
+        if cur.split("/", 1)[0] not in INSTRUMENTED_BACKEND_ROOTS:
+            break
+        visited.append(key)
+        if _dir_has_build_file(cur, ref, repo_root=repo_root):
+            found = f"//{cur}:all"
+            break
+        cur = cur.rsplit("/", 1)[0] if "/" in cur else ""
+    if dir_cache is not None:
+        for key in visited:
+            dir_cache[key] = found
+    return found
+
+
+def _process_trigger_diff_line(
+    raw_line: str,
+    *,
+    scope: str,
+    modified_tests: list[str],
+    deleted_tests: list[str],
+    added_tests: list[str],
+    non_instrumented_tests: list[str],
+    backend_code_paths: list[tuple[str, bool]],
+) -> None:
+    parts = raw_line.split("\t")
+    status = parts[0].strip()
+    if status.startswith(("R", "C")) and len(parts) >= 3:
+        old_path = normalize_rel_path(parts[1])
+        new_path = normalize_rel_path(parts[2])
+        if is_instrumented_backend_path(old_path):
+            backend_code_paths.append((old_path, True))
+        if is_instrumented_backend_path(new_path):
+            backend_code_paths.append((new_path, False))
+        if is_scope_test_file(old_path, scope) or is_scope_test_file(new_path, scope):
+            _record_test_change(
+                new_path,
+                status,
+                scope=scope,
+                modified_tests=modified_tests,
+                deleted_tests=deleted_tests,
+                added_tests=added_tests,
+                non_instrumented_tests=non_instrumented_tests,
+                old_path=old_path,
+            )
+        return
+
+    if len(parts) < 2:
+        return
+    path = normalize_rel_path(parts[1])
+    if is_instrumented_backend_path(path):
+        backend_code_paths.append((path, status == "D"))
+    if is_scope_test_file(path, scope):
+        _record_test_change(
+            path,
+            status,
+            scope=scope,
+            modified_tests=modified_tests,
+            deleted_tests=deleted_tests,
+            added_tests=added_tests,
+            non_instrumented_tests=non_instrumented_tests,
+        )
+    elif scope == "ui" and _UI_SCREENSHOT_TEST_RE.search(path) and status in ("M", "D", "T"):
+        non_instrumented_tests.append(path)
+
+
+def _resolve_affected_packages(
+    backend_code_paths: Sequence[tuple[str, bool]],
+    *,
+    base_ref: str,
+    repo_root: Path,
+) -> list[str]:
+    pkg_set: set[str] = set()
+    dir_cache: dict[tuple[str, str], str | None] = {}
+    for path, from_base in backend_code_paths:
+        ref = base_ref if from_base else "WORKTREE"
+        pkg = _find_bazel_package_in_tree(path, ref, repo_root=repo_root, dir_cache=dir_cache)
+        if pkg is None and not from_base:
+            pkg = _find_bazel_package_in_tree(
+                path, base_ref, repo_root=repo_root, dir_cache=dir_cache
+            )
+        if pkg is not None:
+            pkg_set.add(pkg)
+    return sorted(pkg_set)
+
+
+def _trigger_reason(
+    *,
+    should_run: bool,
+    non_instrumented_tests: Sequence[str],
+    added_tests: Sequence[str],
+) -> str:
+    if should_run:
+        return "modified_or_deleted_test_files"
+    if non_instrumented_tests:
+        return "non_instrumented_test_files_only"
+    if added_tests:
+        return "added_test_files_only"
+    return "no_test_modifications"
+
+
+def detect_trigger(
+    *,
+    base_ref: str,
+    head_ref: str,
+    scope: str,
+    repo_root: Path,
+) -> dict[str, Any]:
+    """Determines whether base-vs-head coverage delta must run for `scope`."""
+    res = run_git(
+        ["diff", "--name-status", "-M", "--diff-filter=ACMRDT", f"{base_ref}...{head_ref}"],
+        cwd=repo_root,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"git diff --name-status failed: {res.stderr.strip()}")
+
+    modified_tests: list[str] = []
+    deleted_tests: list[str] = []
+    added_tests: list[str] = []
+    non_instrumented_tests: list[str] = []
+    backend_code_paths: list[tuple[str, bool]] = []
+
+    for raw_line in res.stdout.splitlines():
+        if raw_line.strip():
+            _process_trigger_diff_line(
+                raw_line,
+                scope=scope,
+                modified_tests=modified_tests,
+                deleted_tests=deleted_tests,
+                added_tests=added_tests,
+                non_instrumented_tests=non_instrumented_tests,
+                backend_code_paths=backend_code_paths,
+            )
+
+    affected_packages = (
+        _resolve_affected_packages(backend_code_paths, base_ref=base_ref, repo_root=repo_root)
+        if scope == "backend"
+        else []
+    )
+    should_run = bool(modified_tests or deleted_tests)
+    if scope == "backend" and not affected_packages:
+        should_run = False
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "scope": scope,
+        "should_run": should_run,
+        "reason": _trigger_reason(
+            should_run=should_run,
+            non_instrumented_tests=non_instrumented_tests,
+            added_tests=added_tests,
+        ),
+        "modified_test_files": sorted(set(modified_tests)),
+        "deleted_test_files": sorted(set(deleted_tests)),
+        "added_test_files": sorted(set(added_tests)),
+        "non_instrumented_test_files": sorted(set(non_instrumented_tests)),
+        "affected_packages": affected_packages,
+    }
+
+
+def _record_test_change(
+    path: str,
+    status: str,
+    *,
+    scope: str,
+    modified_tests: list[str],
+    deleted_tests: list[str],
+    added_tests: list[str],
+    non_instrumented_tests: list[str],
+    old_path: str | None = None,
+) -> None:
+    if (
+        scope == "backend"
+        and not is_instrumented_backend_path(path)
+        and (old_path is None or not is_instrumented_backend_path(old_path))
+    ):
+        if status != "A" and not status.startswith("C"):
+            non_instrumented_tests.append(path)
+        return
+    if status.startswith("R"):
+        if old_path and is_scope_test_file(old_path, scope):
+            deleted_tests.append(old_path)
+        if is_scope_test_file(path, scope):
+            added_tests.append(path)
+        return
+    if not is_scope_test_file(path, scope):
+        return
+    if status == "A" or status.startswith("C"):
+        added_tests.append(path)
+    elif status == "D":
+        deleted_tests.append(path)
+    else:
+        modified_tests.append(path)
 
 
 def normalize_lcov_path(raw_sf: str, src_roots: Sequence[str], *, repo_root: Path) -> str:
@@ -131,12 +393,14 @@ def parse_lcov(
         if len(parts) < 2:
             continue
         try:
-            line_no, hits = int(parts[0]), int(parts[1])
+            line_no = int(parts[0])
+            hits = int(parts[1])
         except ValueError:
             continue
         if line_no <= 0:
             continue
-        coverage[current_file][line_no] = coverage[current_file].get(line_no, 0) + max(0, hits)
+        prev = coverage[current_file].get(line_no, 0)
+        coverage[current_file][line_no] = prev + max(0, hits)
 
     return coverage
 
@@ -161,6 +425,7 @@ def map_unchanged_line(base_line: int, hunks: Sequence[tuple[int, int, int, int]
     offset = 0
     for old_start, old_count, _new_start, new_count in hunks:
         if old_count == 0:
+            # Pure insertion immediately after line `old_start`.
             if base_line <= old_start:
                 return base_line + offset
             offset += new_count
@@ -181,7 +446,10 @@ def _collect_git_diff_maps(
     repo_root: Path,
 ) -> tuple[dict[str, str], set[str], set[str]]:
     """Returns `(renames_old_to_new, deleted_old_paths, modified_old_paths)`."""
-    res = run_git(["diff", "--name-status", "-M", f"{base_ref}...{head_ref}"], cwd=repo_root)
+    res = run_git(
+        ["diff", "--name-status", "-M", f"{base_ref}...{head_ref}"],
+        cwd=repo_root,
+    )
     if res.returncode != 0:
         raise RuntimeError(f"git diff --name-status failed: {res.stderr.strip()}")
     renames: dict[str, str] = {}
@@ -194,7 +462,8 @@ def _collect_git_diff_maps(
         status = parts[0].strip()
         old_path = normalize_rel_path(parts[1])
         if status.startswith("R") and len(parts) >= 3:
-            renames[old_path] = normalize_rel_path(parts[2])
+            new_path = normalize_rel_path(parts[2])
+            renames[old_path] = new_path
             modified.add(old_path)
         elif status == "D":
             deleted.add(old_path)
@@ -204,7 +473,9 @@ def _collect_git_diff_maps(
 
 
 def _pct(hit: int, found: int) -> float:
-    return 100.0 if found <= 0 else round((hit / found) * 100.0, 2)
+    if found <= 0:
+        return 100.0
+    return round((hit / found) * 100.0, 2)
 
 
 def _find_regressed_lines(
@@ -252,7 +523,8 @@ def _compare_single_file(
     b_lh = sum(1 for v in base_lines.values() if v > 0)
     h_lf = len(head_lines) if head_present else b_lf
     h_lh = sum(1 for v in head_lines.values() if v > 0) if head_present else 0
-    b_pct, h_pct = _pct(b_lh, b_lf), _pct(h_lh, h_lf)
+    b_pct = _pct(b_lh, b_lf)
+    h_pct = _pct(h_lh, h_lf)
     d_pp = round(h_pct - b_pct, 2)
     entry: dict[str, Any] | None = None
     if regressed_all or d_pp != 0.0:
@@ -324,10 +596,12 @@ def compare_coverage(
     file_entries.sort(
         key=lambda e: (-int(e["regressed_lines_count"]), float(e["delta_pp"]), str(e["path"]))
     )
+
     base_pct = _pct(total_base_lh, total_base_lf)
     head_pct = _pct(total_head_lh, total_head_lf)
     delta_pp = round(head_pct - base_pct, 2)
     dilution_only = bool(total_regressed == 0 and not deleted_targets and delta_pp < 0.0)
+
     if total_regressed > 0 or deleted_targets:
         status = "DECREASED"
     elif total_head_lh > total_base_lh and delta_pp > 0.0:
@@ -442,6 +716,16 @@ def render_markdown_summary(payload: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _write_github_output(
+    github_output: Path,
+    values: dict[str, str],
+) -> None:
+    github_output.parent.mkdir(parents=True, exist_ok=True)
+    with github_output.open("a", encoding="utf-8") as fh:
+        for key, val in values.items():
+            fh.write(f"{key}={val}\n")
+
+
 def _write_outputs(payload: dict[str, Any], output: Path | None, summary_out: Path | None) -> None:
     rendered = json.dumps(payload, indent=2) + "\n"
     if output is not None:
@@ -462,6 +746,9 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--head-ref", default="HEAD")
     parser.add_argument("--base-sha", default="")
     parser.add_argument("--head-sha", default="")
+    parser.add_argument("--check-trigger", action="store_true")
+    parser.add_argument("--github-output", type=Path, default=None)
+    parser.add_argument("--packages-out", type=Path, default=None)
     parser.add_argument("--base-lcov", type=Path, default=None)
     parser.add_argument("--head-lcov", type=Path, default=None)
     parser.add_argument("--src-root", action="append", default=[])
@@ -487,6 +774,35 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint."""
     args = _parse_args(argv)
     repo_root = args.repo_root.resolve()
+
+    if args.check_trigger:
+        result = detect_trigger(
+            base_ref=args.base_ref,
+            head_ref=args.head_ref,
+            scope=args.scope,
+            repo_root=repo_root,
+        )
+        if args.packages_out is not None:
+            args.packages_out.parent.mkdir(parents=True, exist_ok=True)
+            args.packages_out.write_text(
+                "\n".join(result["affected_packages"])
+                + ("\n" if result["affected_packages"] else ""),
+                encoding="utf-8",
+            )
+        if args.github_output is not None:
+            _write_github_output(
+                args.github_output,
+                {
+                    "should_run": "true" if result["should_run"] else "false",
+                    "reason": str(result["reason"]),
+                    "non_instrumented": "true"
+                    if result["non_instrumented_test_files"]
+                    else "false",
+                },
+            )
+        _write_outputs(result, args.output, None)
+        return 0
+
     if args.status_override:
         payload = build_status_payload(
             scope=args.scope,
@@ -506,6 +822,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     base_cov = parse_lcov(base_text, src_roots=src_roots, repo_root=repo_root)
     head_cov = parse_lcov(head_text, src_roots=src_roots, repo_root=repo_root)
+
     renames, deleted_paths, modified_paths = _collect_git_diff_maps(
         args.base_ref, args.head_ref, repo_root=repo_root
     )

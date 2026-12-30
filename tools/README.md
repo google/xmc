@@ -109,8 +109,8 @@ Standard-library-only semantic version parsing shared across `tools/` subpackage
 
 ### 10. `tools/coverage/` (Base-vs-Head Coverage Delta)
 Standard-library-only LCOV delta tooling used by `pull_request` unit-test CI actions (`.github/actions/run-backend-tests/action.yml` and `.github/actions/run-ui-tests/action.yml`) to detect previously covered production lines that become uncovered when tests are modified or deleted:
-- [`check_coverage_delta.py`](coverage/check_coverage_delta.py): Compares base vs. head LCOV reports using `git diff -U0` line mapping, emitting a schema-versioned JSON payload (`coverage-delta-backend.json` / `coverage-delta-ui.json`) plus a Markdown job summary. Pure percentage dilution from newly added lines is recorded with `dilution_only: true` and does not mark `DECREASED`.
-- [`check_coverage_delta_test.py`](coverage/check_coverage_delta_test.py): Hermetic unit tests for LCOV parsing/merging, line mapping, dilution vs. regression handling, deleted last test targets, and Markdown summary output.
+- [`check_coverage_delta.py`](coverage/check_coverage_delta.py): Detects modified/deleted instrumented test files (`--check-trigger`) and compares base vs. head LCOV reports using `git diff -U0` line mapping, emitting a schema-versioned JSON artifact (`coverage-delta-backend.json` / `coverage-delta-ui.json`) plus a Markdown job summary. Pure percentage dilution from newly added lines is recorded with `dilution_only: true` and does not mark `DECREASED`.
+- [`check_coverage_delta_test.py`](coverage/check_coverage_delta_test.py): Hermetic unit and Git integration tests for LCOV parsing/merging, line mapping, dilution vs. regression handling, deleted last test targets, and trigger detection.
 
 ---
 

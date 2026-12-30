@@ -69,9 +69,12 @@ class ParseLcovTests(unittest.TestCase):
 class LineMappingTests(unittest.TestCase):
     def test_map_unchanged_line_across_insert_delete_replace(self) -> None:
         diff = (
-            "@@ -2,0 +3,2 @@\n+a\n+b\n"
-            "@@ -5,2 +7,1 @@\n-old1\n-old2\n+new1\n"
-            "@@ -9,1 +10,0 @@\n-gone\n"
+            "@@ -2,0 +3,2 @@\n"  # insert 2 lines after line 2
+            "+a\n+b\n"
+            "@@ -5,2 +7,1 @@\n"  # replace lines 5-6 with 1 line
+            "-old1\n-old2\n+new1\n"
+            "@@ -9,1 +10,0 @@\n"  # delete line 9
+            "-gone\n"
         )
         hunks = mod.parse_u0_hunks(diff)
         self.assertEqual(mod.map_unchanged_line(1, hunks), 1)
@@ -86,10 +89,12 @@ class LineMappingTests(unittest.TestCase):
 
 class CompareCoverageTests(unittest.TestCase):
     def test_detects_regressed_existing_lines_without_prod_edit(self) -> None:
+        base = {"pkg/foo/bar.go": {1: 1, 2: 2, 3: 1, 4: 0}}
+        head = {"pkg/foo/bar.go": {1: 1, 2: 0, 3: 1, 4: 0}}
         res = mod.compare_coverage(
             scope="backend",
-            base_cov={"pkg/foo/bar.go": {1: 1, 2: 2, 3: 1, 4: 0}},
-            head_cov={"pkg/foo/bar.go": {1: 1, 2: 0, 3: 1, 4: 0}},
+            base_cov=base,
+            head_cov=head,
             base_sha="1111111",
             head_sha="2222222",
         )
@@ -97,6 +102,37 @@ class CompareCoverageTests(unittest.TestCase):
         self.assertFalse(res["dilution_only"])
         self.assertEqual(res["summary"]["regressed_existing_lines_count"], 1)
         self.assertEqual(res["files"][0]["regressed_lines"], [2])
+
+    def test_ignores_pure_dilution_from_new_prod_lines(self) -> None:
+        base = {"pkg/foo/bar.go": dict.fromkeys(range(1, 21), 1)}  # 20/20 = 100%
+        # 5 new lines added after line 20: 4 hit, 1 missed -> 24/25 = 96% (dilution only)
+        head_lines = dict.fromkeys(range(1, 25), 1)
+        head_lines[25] = 0
+        res = mod.compare_coverage(
+            scope="backend",
+            base_cov=base,
+            head_cov={"pkg/foo/bar.go": head_lines},
+            base_sha="1111111",
+            head_sha="2222222",
+            modified_paths={"pkg/foo/bar.go"},
+            hunks_by_base_path={"pkg/foo/bar.go": [(20, 0, 21, 5)]},
+        )
+        self.assertEqual(res["status"], "UNCHANGED")
+        self.assertTrue(res["dilution_only"])
+        self.assertEqual(res["summary"]["regressed_existing_lines_count"], 0)
+        self.assertEqual(res["summary"]["delta_pp"], -4.0)
+
+    def test_deleted_prod_file_is_not_counted_as_regression(self) -> None:
+        res = mod.compare_coverage(
+            scope="backend",
+            base_cov={"pkg/foo/dead.go": {1: 1, 2: 1}},
+            head_cov={},
+            base_sha="1111111",
+            head_sha="2222222",
+            deleted_paths={"pkg/foo/dead.go"},
+        )
+        self.assertEqual(res["status"], "UNCHANGED")
+        self.assertEqual(res["summary"]["regressed_existing_lines_count"], 0)
 
     def test_deleted_last_test_target_marks_package_lines_regressed(self) -> None:
         res = mod.compare_coverage(
@@ -111,6 +147,26 @@ class CompareCoverageTests(unittest.TestCase):
         self.assertEqual(res["summary"]["regressed_existing_lines_count"], 2)
         self.assertEqual(res["files"][0]["regressed_lines"], [10, 11])
         self.assertEqual(res["deleted_test_targets"], ["//pkg/foo:all"])
+
+    def test_renamed_prod_file_tracks_coverage_and_ignores_test_files(self) -> None:
+        res = mod.compare_coverage(
+            scope="backend",
+            base_cov={
+                "pkg/foo/old.go": {1: 1, 2: 1},
+                "pkg/foo/old_test.go": {1: 1},
+            },
+            head_cov={
+                "pkg/foo/new.go": {1: 1, 2: 1, 3: 1},
+                "pkg/foo/old_test.go": {1: 0},
+            },
+            base_sha="1111111",
+            head_sha="2222222",
+            renames={"pkg/foo/old.go": "pkg/foo/new.go"},
+            modified_paths={"pkg/foo/old.go"},
+            hunks_by_base_path={"pkg/foo/old.go": [(2, 0, 3, 1)]},
+        )
+        self.assertEqual(res["status"], "UNCHANGED")
+        self.assertEqual(res["summary"]["regressed_existing_lines_count"], 0)
 
     def test_reports_increased_when_more_lines_covered(self) -> None:
         res = mod.compare_coverage(
@@ -220,45 +276,68 @@ class CompareCoverageTests(unittest.TestCase):
                     ]
                 )
 
-    def test_ignores_pure_dilution_from_new_prod_lines(self) -> None:
-        base = {"pkg/foo/bar.go": dict.fromkeys(range(1, 21), 1)}
-        head_lines = dict.fromkeys(range(1, 25), 1)
-        head_lines[25] = 0
-        res = mod.compare_coverage(
-            scope="backend",
-            base_cov=base,
-            head_cov={"pkg/foo/bar.go": head_lines},
-            base_sha="1111111",
-            head_sha="2222222",
-            modified_paths={"pkg/foo/bar.go"},
-            hunks_by_base_path={"pkg/foo/bar.go": [(20, 0, 21, 5)]},
-        )
-        self.assertEqual(res["status"], "UNCHANGED")
-        self.assertTrue(res["dilution_only"])
-        self.assertEqual(res["summary"]["delta_pp"], -4.0)
 
-    def test_deleted_and_renamed_prod_files(self) -> None:
-        res_del = mod.compare_coverage(
-            scope="backend",
-            base_cov={"pkg/foo/dead.go": {1: 1, 2: 1}},
-            head_cov={},
-            base_sha="1111111",
-            head_sha="2222222",
-            deleted_paths={"pkg/foo/dead.go"},
-        )
-        self.assertEqual(res_del["status"], "UNCHANGED")
+class DetectTriggerTests(unittest.TestCase):
+    def test_deleted_and_added_and_non_instrumented_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_repo(tmp)
+            (repo / "pkg/foo").mkdir(parents=True)
+            (repo / "pkg/foo/BUILD.bazel").write_text("# build\n", encoding="utf-8")
+            (repo / "pkg/foo/bar.go").write_text("package foo\n", encoding="utf-8")
+            (repo / "pkg/foo/bar_test.go").write_text("package foo\n", encoding="utf-8")
+            (repo / "test/e2e").mkdir(parents=True)
+            (repo / "test/e2e/test_smoke.py").write_text("def test_ok(): pass\n", encoding="utf-8")
+            (repo / "cmd/ui/app").mkdir(parents=True)
+            (repo / "cmd/ui/app/a_test.ts").write_text("it('x', () => {});\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "base")
 
-        res_ren = mod.compare_coverage(
-            scope="backend",
-            base_cov={"pkg/foo/old.go": {1: 1, 2: 1}, "pkg/foo/old_test.go": {1: 1}},
-            head_cov={"pkg/foo/new.go": {1: 1, 2: 1, 3: 1}, "pkg/foo/old_test.go": {1: 0}},
-            base_sha="1111111",
-            head_sha="2222222",
-            renames={"pkg/foo/old.go": "pkg/foo/new.go"},
-            modified_paths={"pkg/foo/old.go"},
-            hunks_by_base_path={"pkg/foo/old.go": [(2, 0, 3, 1)]},
-        )
-        self.assertEqual(res_ren["status"], "UNCHANGED")
+            # Add-only test PR does not trigger base coverage run.
+            _git(repo, "checkout", "-b", "add-only")
+            (repo / "pkg/foo/extra_test.go").write_text("package foo\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "add test")
+            trig_add = mod.detect_trigger(
+                base_ref="main", head_ref="HEAD", scope="backend", repo_root=repo
+            )
+            self.assertFalse(trig_add["should_run"])
+            self.assertEqual(trig_add["reason"], "added_test_files_only")
+
+            # Deleting an instrumented test file triggers backend delta with its package.
+            _git(repo, "checkout", "-b", "del-test", "main")
+            (repo / "pkg/foo/bar_test.go").unlink()
+            _git(repo, "add", "-A")
+            _git(repo, "commit", "-m", "delete test")
+            trig_del = mod.detect_trigger(
+                base_ref="main", head_ref="HEAD", scope="backend", repo_root=repo
+            )
+            self.assertTrue(trig_del["should_run"])
+            self.assertEqual(trig_del["deleted_test_files"], ["pkg/foo/bar_test.go"])
+            self.assertEqual(trig_del["affected_packages"], ["//pkg/foo:all"])
+
+            # Modifying non-instrumented test/e2e/ does not trigger backend delta.
+            _git(repo, "checkout", "-b", "e2e-only", "main")
+            (repo / "test/e2e/test_smoke.py").write_text(
+                "def test_ok(): assert True\n", encoding="utf-8"
+            )
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "edit e2e")
+            trig_e2e = mod.detect_trigger(
+                base_ref="main", head_ref="HEAD", scope="backend", repo_root=repo
+            )
+            self.assertFalse(trig_e2e["should_run"])
+            self.assertEqual(trig_e2e["non_instrumented_test_files"], ["test/e2e/test_smoke.py"])
+
+            # Modifying cmd/ui/app/a_test.ts triggers ui scope.
+            _git(repo, "checkout", "-b", "ui-edit", "main")
+            (repo / "cmd/ui/app/a_test.ts").write_text("it('y', () => {});\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "edit ui test")
+            trig_ui = mod.detect_trigger(
+                base_ref="main", head_ref="HEAD", scope="ui", repo_root=repo
+            )
+            self.assertTrue(trig_ui["should_run"])
+            self.assertEqual(trig_ui["modified_test_files"], ["cmd/ui/app/a_test.ts"])
 
     def test_cli_status_override_and_summary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -283,9 +362,8 @@ class CompareCoverageTests(unittest.TestCase):
                 ]
             )
             self.assertEqual(rc, 0)
-            self.assertEqual(
-                json.loads(out.read_text(encoding="utf-8"))["status"], "NOT_INSTRUMENTED"
-            )
+            data = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(data["status"], "NOT_INSTRUMENTED")
             self.assertIn("NOT_INSTRUMENTED", summary.read_text(encoding="utf-8"))
 
     def test_cli_errors_on_missing_lcov_file(self) -> None:
@@ -343,6 +421,106 @@ class CompareCoverageTests(unittest.TestCase):
                         str(head_lcov),
                     ]
                 )
+
+    def test_cli_check_trigger_writes_github_output_and_packages(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = _init_repo(str(root / "repo"))
+            (repo / "pkg/foo").mkdir(parents=True)
+            (repo / "pkg/foo/BUILD.bazel").write_text("# build\n", encoding="utf-8")
+            (repo / "pkg/foo/a_test.go").write_text("package foo\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "base")
+            (repo / "pkg/foo/a_test.go").write_text("package foo\n// changed\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "edit test")
+
+            gh_out = root / "gh.env"
+            pkg_out = root / "pkgs.txt"
+            rc = mod.main(
+                [
+                    "--scope",
+                    "backend",
+                    "--repo-root",
+                    str(repo),
+                    "--base-ref",
+                    "HEAD~1",
+                    "--head-ref",
+                    "HEAD",
+                    "--check-trigger",
+                    "--github-output",
+                    str(gh_out),
+                    "--packages-out",
+                    str(pkg_out),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("should_run=true\n", gh_out.read_text(encoding="utf-8"))
+            self.assertEqual(pkg_out.read_text(encoding="utf-8").strip(), "//pkg/foo:all")
+
+    def test_detect_trigger_renames_and_copies(self) -> None:
+        cases: list[tuple[str, bool, list[str], list[str], list[str]]] = [
+            ("R100\tpkg/foo/a_test.go\tpkg/foo/a.go\n", True, [], ["pkg/foo/a_test.go"], []),
+            ("R100\tpkg/foo/a.go\tpkg/foo/a_test.go\n", False, [], [], ["pkg/foo/a_test.go"]),
+            (
+                "R090\tpkg/foo/a_test.go\tpkg/foo/b_test.go\n",
+                True,
+                [],
+                ["pkg/foo/a_test.go"],
+                ["pkg/foo/b_test.go"],
+            ),
+            ("C100\tpkg/foo/a_test.go\tpkg/foo/b_test.go\n", False, [], [], ["pkg/foo/b_test.go"]),
+            ("C100\tpkg/foo/a_test.go\tpkg/foo/b.go\n", False, [], [], []),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pkg/foo").mkdir(parents=True)
+            (root / "pkg/foo/BUILD.bazel").write_text("# build\n", encoding="utf-8")
+            for diff_line, should_run, modified, deleted, added in cases:
+                with self.subTest(diff_line=diff_line.strip()):
+
+                    def fake_git(
+                        args: list[str], *, cwd: Path, line: str = diff_line
+                    ) -> subprocess.CompletedProcess[str]:
+                        del cwd
+                        if args and args[0] == "diff":
+                            return subprocess.CompletedProcess(args, 0, stdout=line, stderr="")
+                        rc = 0 if args[-1].endswith("pkg/foo/BUILD.bazel") else 1
+                        return subprocess.CompletedProcess(args, rc, stdout="", stderr="")
+
+                    with mock.patch.object(mod, "run_git", side_effect=fake_git):
+                        res = mod.detect_trigger(
+                            base_ref="main", head_ref="HEAD", scope="backend", repo_root=root
+                        )
+                    self.assertEqual(res["should_run"], should_run)
+                    self.assertEqual(res["modified_test_files"], modified)
+                    self.assertEqual(res["deleted_test_files"], deleted)
+                    self.assertEqual(res["added_test_files"], added)
+
+    def test_resolve_affected_packages_caches_directories_per_call(self) -> None:
+        calls: list[str] = []
+
+        def fake_git(args: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
+            del cwd
+            target = args[-1]
+            calls.append(target)
+            rc = 0 if target == "main:pkg/a/BUILD.bazel" else 1
+            return subprocess.CompletedProcess(args, rc, stdout="", stderr="")
+
+        paths = [
+            ("pkg/a/b/x.go", True),
+            ("pkg/a/b/y.go", True),
+            ("pkg/a/c/z.go", True),
+        ]
+        with mock.patch.object(mod, "run_git", side_effect=fake_git):
+            first = mod._resolve_affected_packages(paths, base_ref="main", repo_root=Path("/repo"))
+            first_count = len(calls)
+            second = mod._resolve_affected_packages(paths, base_ref="main", repo_root=Path("/repo"))
+        self.assertEqual(first, ["//pkg/a:all"])
+        self.assertEqual(second, ["//pkg/a:all"])
+        # pkg/a/b (2), pkg/a (1), pkg/a/c (2) = 5 lookups per call; no global stale cache.
+        self.assertEqual(first_count, 5)
+        self.assertEqual(len(calls), 10)
 
 
 if __name__ == "__main__":
