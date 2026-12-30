@@ -30,6 +30,7 @@ from tools.nightly_tests.triage_nightly_run import (
     _collect_recent_commits,
     _extract_error_excerpt,
     _load_json_object,
+    _resolve_job_identity,
     _TriageContext,
     create_parser,
     triage_nightly_run,
@@ -213,6 +214,7 @@ class TriageNightlyRunTest(unittest.TestCase):
         )
         failed_job = res["failed_jobs"][0]
         self.assertEqual(failed_job["example_id"], "resource_dashboard_ui")
+        self.assertEqual(failed_job["xmanager_version"], "")
         self.assertEqual(failed_job["failed_steps"], ["Verify Example Workload"])
         self.assertEqual(failed_job["result"], result_json)
         self.assertEqual(
@@ -523,6 +525,79 @@ class TriageNightlyRunTest(unittest.TestCase):
         for name in ("bad.json", "huge.json", "dir.json"):
             self.assertIsNone(_load_json_object(ctx, self.tmpdir / name))
         self.assertEqual(len(ctx.warnings), 3)
+
+    def test_resolve_job_identity_handles_plain_versioned_and_unknown_titles(self) -> None:
+        name_map = {
+            "Run & Verify: Simple Job": "simple_job",
+            "Run & Verify: Resource Observability Dashboard (Playwright UI)": (
+                "resource_dashboard_ui"
+            ),
+        }
+        cases = (
+            ("Run & Verify: Simple Job", ("simple_job", "")),
+            ("Run & Verify: Simple Job (xmanager 0.8.4)", ("simple_job", "0.8.4")),
+            (
+                "Run & Verify: Resource Observability Dashboard (Playwright UI)"
+                " (xmanager 0.8.5.post1)",
+                ("resource_dashboard_ui", "0.8.5.post1"),
+            ),
+            ("Build Example Container Images", ("", "")),
+            ("Run & Verify: Unknown Job (xmanager 0.8.4)", ("", "0.8.4")),
+            ("Examples Import Check (xmanager 0.8.4)", ("", "")),
+        )
+        for job_name, expected in cases:
+            with self.subTest(job_name=job_name):
+                self.assertEqual(_resolve_job_identity(job_name, name_map), expected)
+
+    def test_versioned_job_title_maps_example_id_and_downloads_versioned_result(self) -> None:
+        scratch = self.tmpdir / "versioned_triage_out"
+        jobs = [
+            _job_fixture(11, "Run & Verify: Simple Job (xmanager 0.8.5.post1)", "success"),
+            _job_fixture(
+                12,
+                "Run & Verify: Simple Job (xmanager 0.8.4)",
+                "failure",
+                [("Launch Example Workload", "failure")],
+            ),
+        ]
+        result_json = {
+            "id": "simple_job",
+            "xmanager_version": "0.8.4",
+            "status": "FAILED",
+            "launch_status": "failure",
+            "verify_status": "skipped",
+            "xid": "",
+        }
+
+        def write_result(dest: Path) -> None:
+            if dest.name == "result-simple_job-0.8.4":
+                (dest / "simple_job-0.8.4.json").write_text(
+                    json.dumps(result_json), encoding="utf-8"
+                )
+
+        self._mock_triage(
+            jobs=jobs,
+            job_logs=[_proc("2026-11-04T04:05:00Z ##[error]Launch failed on 0.8.4\n")],
+            artifacts=_artifacts_fixture(
+                "result-simple_job",
+                "result-simple_job-0.8.5.post1",
+                "result-simple_job-0.8.4",
+                "ui-screenshots-simple_job-0.8.4",
+            ),
+            downloads=2,
+            on_download=write_result,
+        )
+        res = self._triage(f"--scratch-dir={scratch}")
+
+        self.assertEqual(len(res["failed_jobs"]), 1)
+        failed_job = res["failed_jobs"][0]
+        self.assertEqual(failed_job["example_id"], "simple_job")
+        self.assertEqual(failed_job["xmanager_version"], "0.8.4")
+        self.assertEqual(failed_job["result"], result_json)
+        self.assertEqual(
+            [Path(p).name for p in res["downloaded_artifacts"]],
+            ["result-simple_job-0.8.4", "ui-screenshots-simple_job-0.8.4"],
+        )
 
 
 if __name__ == "__main__":

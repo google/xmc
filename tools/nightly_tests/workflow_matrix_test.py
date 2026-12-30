@@ -70,6 +70,83 @@ class WorkflowMatrixTest(unittest.TestCase):
             [expected_first, {"id": "ui_only", "entrypoint": "unterminated"}],
         )
 
+    def test_parse_matrix_items_ignores_scalar_matrix_dimensions(self) -> None:
+        workflow = textwrap.dedent(
+            """\
+            jobs:
+              import-smoke:
+                strategy:
+                  matrix:
+                    xmanager_version:
+                      - '0.8.5.post1'
+                      - '0.8.4'
+              e2e:
+                strategy:
+                  matrix:
+                    xmanager_version:
+                      - '0.8.5.post1'
+                      - '0.8.4'
+                    example:
+                      - id: 'simple_job'
+                        name: 'Simple Job'
+            """
+        )
+        self.assertEqual(
+            wm.parse_matrix_items(workflow),
+            [{"id": "simple_job", "name": "Simple Job"}],
+        )
+
+    def test_parse_matrix_items_ignores_include_and_exclude_blocks(self) -> None:
+        workflow = textwrap.dedent(
+            """\
+            jobs:
+              e2e:
+                strategy:
+                  matrix:
+                    xmanager_version:
+                      - '0.8.5.post1'
+                      - '0.8.4'
+                    exclude:
+                      - xmanager_version: '0.8.4'
+                        example:
+                          id: 'admin_panel_ui'
+                          name: 'Admin Panel'
+                      - example: {id: 'flow_excluded'}
+                    include:
+                      - xmanager_version: '0.8.5.post1'
+                        example:
+                          id: 'simple_job'
+                        extra_flag: 'true'
+                    example:
+                      - id: 'simple_job'
+                        name: 'Simple Job'
+                      - id: 'admin_panel_ui'
+                        name: 'Admin Panel'
+              compact:
+                strategy:
+                  matrix:
+                    exclude:
+                    - xmanager_version: '0.8.4'
+                      example:
+                        id: 'compact_excluded'
+                    include:
+                    - xmanager_version: '0.8.5.post1'
+                      example:
+                        id: 'compact_included'
+                    example:
+                    - id: 'compact_job'
+                      name: 'Compact Job'
+            """
+        )
+        self.assertEqual(
+            wm.parse_matrix_items(workflow),
+            [
+                {"id": "simple_job", "name": "Simple Job"},
+                {"id": "admin_panel_ui", "name": "Admin Panel"},
+                {"id": "compact_job", "name": "Compact Job"},
+            ],
+        )
+
     def test_resolve_workflow_path_handles_repo_dir_cwd_and_default(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp_dir = pathlib.Path(tmp_str)

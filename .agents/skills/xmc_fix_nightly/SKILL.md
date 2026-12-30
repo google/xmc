@@ -11,7 +11,7 @@ description: Investigates broken Nightly Examples E2E runs on main, performs roo
 
 ## Stage 1 — Discover & Triage Broken Nightly Examples E2E Run on `main`
 
-Run [`tools/nightly_tests/triage_nightly_run.py`](../../../tools/nightly_tests/triage_nightly_run.py) (see [`tools/nightly_tests/README.md`](../../../tools/nightly_tests/README.md#5-nightly-failure-triage-cli-triage_nightly_runpy)) to fetch `origin/main`, inspect recent nightly runs and open `nightly-failure` issues, download failed job logs and non-expired failure artifacts into `${ARTIFACT_DIR:-/tmp}/nightly_triage_<run_id>`, parse `failed_jobs[].result` (the `result-<id>/<id>.json` object, including `id`, `status`, `launch_status`, `verify_status`, and `xid`) and bounded `failed_jobs[].error_excerpt` `##[error]` context lines, collect SHA-pinned `recent_commits`, and compute rollout skew in one turn:
+Run [`tools/nightly_tests/triage_nightly_run.py`](../../../tools/nightly_tests/triage_nightly_run.py) (see [`tools/nightly_tests/README.md`](../../../tools/nightly_tests/README.md#5-nightly-failure-triage-cli-triage_nightly_runpy)) to fetch `origin/main`, inspect recent nightly runs and open `nightly-failure` issues, download failed job logs and non-expired failure artifacts into `${ARTIFACT_DIR:-/tmp}/nightly_triage_<run_id>`, parse `failed_jobs[]` (including `example_id`, `xmanager_version` (`""` when unversioned), `result` from `result-<id>/<id>.json` or `result-<id>-<version>/<id>-<version>.json` with `id`, optional `xmanager_version`, `status`, `launch_status`, `verify_status`, and `xid`) and bounded `failed_jobs[].error_excerpt` `##[error]` context lines, collect SHA-pinned `recent_commits`, and compute rollout skew in one turn:
 
 ```bash
 PYTHONPATH=. python3 tools/nightly_tests/triage_nightly_run.py
@@ -23,7 +23,7 @@ Pass `--run-id <run_id>` to triage a specific historical run. **Stop Gate**: Sto
 
 ## Stage 2 — Root-Cause Triage & Investigation
 
-Inspect the JSON summary from Stage 1—`failed_jobs` (`result`, `error_excerpt`, `failed_steps`), `recent_commits` (pinned to `target_run.headSha`, with squash-merged `(#<pr>)` subjects), `downloaded_artifacts`, and `rollout_skew`—to classify the failure layer:
+Inspect the JSON summary from Stage 1—`failed_jobs` (`example_id`, `xmanager_version`, `result`, `error_excerpt`, `failed_steps`), `recent_commits` (pinned to `target_run.headSha`, with squash-merged `(#<pr>)` subjects), `downloaded_artifacts`, and `rollout_skew`—to classify the failure layer (always report which `xmanager_version` failed when non-empty):
 
 ### Layer A — Code, SDK, Example, Verifier, or Backend/UI Regression on `main`
 - **Client / SDK / CLI Setup**: Packaging, proto-overlay, or import regressions in [`sdks/python/xmc/`](../../../sdks/python/xmc/), [`sdks/python/xdash/`](../../../sdks/python/xdash/), [`api/protos/`](../../../api/protos/), or [`deploy/cli/install_xmanager.py`](../../../deploy/cli/install_xmanager.py).
@@ -74,7 +74,7 @@ Delegate commit creation, diff sizing check, confirmation gate, and Draft PR cre
 ## Stage 5 — Trigger Nightly Examples E2E on the PR Branch to Prove the Fix
 
 1. **Select Verification Workflow Scope**:
-   - **Client / SDK / Example / Verifier / Workflow Changes**: `nightly-examples-e2e.yml` builds example images and runs the branch's SDKs and verifiers directly against `xmc-nightly`. Pass `--input "examples_filter=<ids>"` using the non-empty comma-separated `failed_jobs[].example_id` values from Stage 1 (validated pre-flight by [`dispatch_and_watch.py`](../../../tools/release/dispatch_and_watch.py)), or omit `--input` to run the full matrix when `example_id` is empty (non-matrix jobs such as `examples-import-check` or `build-example-images`) or when shared SDK/installer/workflow files changed.
+   - **Client / SDK / Example / Verifier / Workflow Changes**: `nightly-examples-e2e.yml` builds example images and runs the branch's SDKs and verifiers directly against `xmc-nightly`. Pass `--input "examples_filter=<ids>"` using the non-empty comma-separated `failed_jobs[].example_id` values from Stage 1 (validated pre-flight by [`dispatch_and_watch.py`](../../../tools/release/dispatch_and_watch.py)), or omit `--input` to run the full matrix when `example_id` is empty (non-matrix jobs such as `examples-import-check` or `build-example-images`) or when shared SDK/installer/workflow files changed. When reproducing a version-specific failure, also pass `--input "xmanager_version=<failed_jobs[].xmanager_version>"` (not validated pre-flight).
    - **Cluster-Deployed Backend / UI / Helm / Addon Changes**: `nightly-examples-e2e.yml` tests against the server/UI currently deployed on `xmc-nightly`. Proving a server/UI change on `xmc-nightly` requires dispatching `nightly-build.yml` first (never `deploy-gke.yml` directly, whose `workflow_dispatch` defaults omit `xmc-nightly` addons). Because `nightly-build.yml` mutates shared `xmc-nightly` and pushes a `nightly-*` tag, **obtain explicit user confirmation first**, then run (and verify `conclusion == "success"`) before step 2 below:
      ```bash
      SLUG="${SLUG:-<kebab-case-slug>}"

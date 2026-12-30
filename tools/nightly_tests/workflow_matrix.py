@@ -37,6 +37,9 @@ _KEY_RE = re.compile(rf"^\s*(?:-\s+)?(?P<key>{'|'.join(_MATRIX_KEYS)}):(?P<value
 _ITEM_START_RE = re.compile(r"^\s*-\s")
 
 
+_IGNORED_MATRIX_SECTIONS = ("exclude:", "include:")
+
+
 def _unquote(raw: str) -> str:
     """Return a scalar YAML value without surrounding quotes or a trailing comment."""
     value = raw.strip()
@@ -47,8 +50,15 @@ def _unquote(raw: str) -> str:
 
 
 def _matrix_lines(workflow_text: str) -> Iterator[str]:
-    """Yield only lines nested under a `matrix:` key, using indentation to scope blocks."""
+    """Yield lines nested under `matrix:` keys, skipping `include:` and `exclude:` blocks.
+
+    Every runnable example must be declared under `matrix.example`; `include:` is
+    assumed to only attach extra variables to existing entries (never to introduce
+    new examples). Both indented and compact YAML sequences (`- ` at the same indent
+    as `include:`/`exclude:`) are skipped.
+    """
     matrix_indent: int | None = None
+    skip_indent: int | None = None
     for line in workflow_text.splitlines():
         stripped = line.lstrip()
         if not stripped or stripped.startswith("#"):
@@ -56,14 +66,22 @@ def _matrix_lines(workflow_text: str) -> Iterator[str]:
         indent = len(line) - len(stripped)
         if matrix_indent is not None and indent <= matrix_indent:
             matrix_indent = None
+            skip_indent = None
+        if skip_indent is not None and (
+            indent < skip_indent or (indent == skip_indent and not _ITEM_START_RE.match(line))
+        ):
+            skip_indent = None
         if matrix_indent is not None:
-            yield line
+            if stripped.startswith(_IGNORED_MATRIX_SECTIONS):
+                skip_indent = indent
+            elif skip_indent is None:
+                yield line
         elif stripped.startswith("matrix:"):
             matrix_indent = indent
 
 
 def parse_matrix_items(workflow_text: str) -> list[dict[str, str]]:
-    """Return tracked scalar keys for each YAML list item scoped under `matrix:` blocks."""
+    """Return tracked scalar keys for each YAML list item under `matrix:` (excluding `include:`/`exclude:`)."""
     items: list[dict[str, str]] = []
     # Indentation of the '-' opening the active list item, or None outside an item.
     item_indent: int | None = None
