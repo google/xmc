@@ -108,6 +108,11 @@ Temporary migration side script (`migrate.py`) for transitioning existing umbrel
 Standard-library-only semantic version parsing shared across `tools/` subpackages:
 - [`semver.py`](versioning/semver.py): Canonical `parse_semver` helper supporting git ref prefixes (`refs/tags/`), leading `v`, pre-release/build suffixes (`-rc1`, `+build2`), optional partial version zero-padding (`allow_partial=True`), and configurable fallback/error behavior (`default`).
 
+### 10. `tools/coverage/` (Base-vs-Head Coverage Delta)
+Standard-library-only LCOV delta tooling used by `pull_request` unit-test CI actions (`.github/actions/run-backend-tests/action.yml` and `.github/actions/run-ui-tests/action.yml`) to detect previously covered production lines that become uncovered when tests are modified or deleted:
+- [`check_coverage_delta.py`](coverage/check_coverage_delta.py): Compares base vs. head LCOV reports and emits a schema-versioned JSON payload (`coverage-delta-backend.json` / `coverage-delta-ui.json`). Pure percentage dilution from newly added lines is recorded with `dilution_only: true` and does not mark `DECREASED`.
+- [`check_coverage_delta_test.py`](coverage/check_coverage_delta_test.py): Hermetic unit tests for LCOV parsing/merging, exact-line regression detection, deleted last test targets, and CLI JSON output.
+
 ---
 
 ## Backward Compatibility & Forwarding Wrappers
