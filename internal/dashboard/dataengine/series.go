@@ -200,7 +200,6 @@ func (e *DataEngine) QueryChartData(ctx context.Context, req *dpb.QueryChartData
 }
 
 func (e *DataEngine) verifyWorkUnitsExist(ctx context.Context, parsed validator.ParsedQueryChartData) error {
-	errs := make([]error, len(parsed.WIDs))
 	g, groupCtx := errgroup.WithContext(ctx)
 	g.SetLimit(maxConcurrentPlots)
 	for i, wid := range parsed.WIDs {
@@ -208,21 +207,17 @@ func (e *DataEngine) verifyWorkUnitsExist(ctx context.Context, parsed validator.
 		g.Go(func() error {
 			if _, err := e.workUnits.FetchWorkUnit(groupCtx, parsed.XID, wid); err != nil {
 				if status.Code(err) == codes.NotFound || errors.Is(err, grpcerr.ErrNotFound) {
-					errs[i] = status.Errorf(codes.NotFound, "work unit %q not found", name)
-					return nil
+					return status.Errorf(codes.NotFound, "work unit %q not found", name)
 				}
-				errs[i] = SanitizeQueryError(groupCtx, err, "failed to verify work unit")
+				if groupCtx.Err() != nil && ctx.Err() == nil {
+					return err
+				}
+				return SanitizeQueryError(groupCtx, err, "failed to verify work unit")
 			}
 			return nil
 		})
 	}
-	_ = g.Wait()
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+	return g.Wait()
 }
 
 func buildWorkUnitChartData(parsed validator.ParsedQueryChartData, plotID string, seriesByWID map[int64]metricsquery.WorkUnitStepSeries) *dpb.ChartData {
