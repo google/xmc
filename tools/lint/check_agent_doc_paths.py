@@ -67,6 +67,9 @@ PATH_ROOTS = (
 # also cover every path beneath them.
 ALLOWLIST: dict[str, str] = {
     # Created at runtime.
+    "cmd/ui/coverage/xmc-ui/lcov.info": (
+        "UI LCOV report generated at runtime by `npm test -- --watch=false --coverage` in cmd/ui."
+    ),
     "tools/common/venv": "Tooling virtualenv created at runtime by tools/common/setup_venv.py.",
     "deploy/ctk_v2/xmanager-cloud-deployment.yaml": (
         "User-authored deployment overrides file; gitignored via `*-deployment.yaml`."

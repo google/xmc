@@ -83,8 +83,11 @@ runs:
           python3 -m venv "${DIFF_COVER_VENV}"
           "${DIFF_COVER_VENV}/bin/pip" install --no-cache-dir "diff-cover==9.2.0"
         fi
+        if ! grep -q -- "^SF:${UI_DIR}/" "${LCOV_FILE}"; then
+          echo "::error::${LCOV_FILE} has no SF:${UI_DIR}/ paths, so diff-cover would match nothing. Check lcovonly projectRoot in ${UI_DIR}/angular.json." >&2
+          exit 1
+        fi
         "${DIFF_COVER_VENV}/bin/diff-cover" "${LCOV_FILE}" \
-          --src-roots . "${UI_DIR}" \
           --compare-branch="${COMPARE_BRANCH}" \
           --fail-under=80
 

@@ -86,6 +86,11 @@ When invoking helper tools under `tools/` (e.g., `run_affected_tests.py`):
    ```
    - `.bazelrc` configures `coverage --combined_report=lcov`, `coverage --experimental_fetch_all_coverage_outputs`, and `coverage --instrumentation_filter="^//(api|cmd|deploy|examples|internal|pkg|sdks|tools)[/:]"`.
    - `run_affected_tests.py --coverage` automatically invokes `diff-cover bazel-out/_coverage/_coverage_report.dat --compare-branch=origin/main --fail-under=80` and reports any uncovered diff lines in `details["diff_cover"]`.
+   - For Angular UI changes under `cmd/ui/`, run Vitest coverage and `diff-cover` directly:
+     ```bash
+     (cd cmd/ui && npm test -- --watch=false --coverage)
+     ./tools/common/venv/bin/diff-cover cmd/ui/coverage/xmc-ui/lcov.info --compare-branch=origin/main --fail-under=80
+     ```
 2. **Verify 1-to-1 Test File Cohesion & Bazel Test Wiring**:
    ```bash
    python3 ./tools/lint/check_file_naming.py

@@ -80,7 +80,7 @@
             "tsConfig": "tsconfig.spec.json",
             "include": ["app/**/*_test.ts"],
             "setupFiles": ["app/testing/test.ts"],
-            "coverageReporters": ["html", "lcovonly", "text-summary"]
+            "coverageReporters": ["html", ["lcovonly", { "projectRoot": "../.." }], "text-summary"]
           }
         }
       }
