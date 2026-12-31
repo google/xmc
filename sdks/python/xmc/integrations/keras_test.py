@@ -260,6 +260,21 @@ class KerasIntegrationTest(unittest.TestCase):
         self.assertEqual(payload[0]["metric_value"], 0.12)
         self.assertEqual(payload[0]["step"], 0)
 
+    def test_callback_survives_invalid_metrics_with_real_flusher(self) -> None:
+        """Verifies NaN values and unsupported names never raise into model.fit()."""
+        env = {"XMC_XID": "1001", "XMC_WORK_UNIT_ID": "2002", "XMC_EXECUTION_ID": "3003"}
+        sent: list[tuple] = []
+        flusher = xmc.MetricsFlusher(flush_fn=sent.extend, env=env, flush_interval=60.0)
+        with patch.dict(sys.modules, {"keras": _create_mock_keras()}):
+            mod = importlib.import_module("xmc.integrations.keras")
+            callback = mod.XmcKerasCallback(client=flusher)
+            logs = {"precision": float("nan"), "mAP@50": 0.7, "loss": 0.4}
+            callback.on_train_batch_end(batch=0, logs=logs)
+            callback.on_epoch_end(epoch=0, logs=logs)
+        flusher.shutdown()
+
+        self.assertEqual([item[:2] for item in sent], [("loss", 0.4), ("loss", 0.4)])
+
 
 if __name__ == "__main__":
     unittest.main()

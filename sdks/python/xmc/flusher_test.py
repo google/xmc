@@ -22,7 +22,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import xmc
-from xmc.buffer import MetricTuple
+from xmc.buffer import BoundedMetricsBuffer, MetricTuple
 from xmc.client import Client
 from xmc.flusher import MetricsFlusher
 from xmc.network import HTTPClient
@@ -410,6 +410,107 @@ class TestMetricsFlusherFlushing(unittest.TestCase):
             [(item["metric_name"], item["metric_value"], item["step"]) for item in payload],
             [("train/loss", 0.5, 0), ("train/accuracy", 0.9, 0), ("train/lr", 0.01, 0)],
         )
+
+
+class TestInvalidMetrics(unittest.TestCase):
+    """Verifies that an unrecordable metric is dropped with a warning instead of raising."""
+
+    def setUp(self) -> None:
+        self.sent: list[MetricTuple] = []
+        self.flusher = MetricsFlusher(
+            flush_fn=self.sent.extend,
+            flush_interval=60.0,
+            env={"XMC_XID": "1001", "XMC_WORK_UNIT_ID": "2002", "XMC_EXECUTION_ID": "3003"},
+        )
+        self.addCleanup(self.flusher.shutdown)
+        self.assertFalse(self.flusher.is_silenced)
+
+    def test_invalid_metrics_are_dropped_and_valid_metrics_are_sent(self) -> None:
+        # PyTorch raises RuntimeError, not ValueError, for a tensor that is not a scalar.
+        non_scalar_tensor = MagicMock()
+        non_scalar_tensor.item.side_effect = RuntimeError("cannot be converted to Scalar")
+
+        self.flusher.log_metric("before", 0.5, 1)
+        for name, value, step in (
+            ("loss", float("nan"), 1),
+            ("loss", float("inf"), 1),
+            ("loss", None, 1),
+            ("loss", 10**400, 1),
+            ("loss", non_scalar_tensor, 1),
+            ("loss", 0.5, -1),
+            ("mAP@50", 0.5, 1),
+        ):
+            with self.subTest(name=name, value=value, step=step):
+                self.flusher.log_metric(name, value, step)
+        self.flusher.log_metric("after", 0.4, 2)
+        self.flusher.shutdown()
+
+        self.assertEqual([item[:3] for item in self.sent], [("before", 0.5, 1), ("after", 0.4, 2)])
+
+    def test_invalid_metric_warnings_are_rate_limited_and_name_every_metric(self) -> None:
+        with (
+            patch("xmc.flusher.time.monotonic") as mock_monotonic,
+            self.assertLogs("xmc.flusher", level="WARNING") as logs,
+        ):
+            for now, name in ((100.0, "a"), (101.0, "b"), (109.9, "c"), (110.0, "c"), (111.0, "d")):
+                mock_monotonic.return_value = now
+                self.flusher.log_metric(name, float("nan"), 1)
+                self.flusher.flush()
+            self.flusher.shutdown()
+
+        def warning(count: int, *names: str) -> str:
+            reasons = [
+                f"'{name}': Metric value for '{name}' must be finite (got nan)." for name in names
+            ]
+            return f"Dropped {count} invalid metrics, including {'; '.join(reasons)}"
+
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [warning(1, "a"), warning(3, "b", "c"), warning(1, "d")],
+        )
+
+    def test_invalid_metric_warning_lists_each_name_once_up_to_a_limit(self) -> None:
+        with self.assertLogs("xmc.flusher", level="WARNING") as logs:
+            for i in range(20):
+                self.flusher.log_metric("loss", 0.5, i + 0.5)
+            for i in range(50):
+                self.flusher.log_metric(f"m{i}", float("nan"), 1)
+            self.flusher.shutdown()
+
+        message = logs.records[0].getMessage()
+        self.assertTrue(message.startswith("Dropped 70 invalid metrics, including 'loss': "))
+        self.assertEqual(message.count("must be an integer"), 1)
+        self.assertEqual(message.count("must be finite"), 9)
+
+    def test_overflow_and_invalid_metrics_are_reported_separately(self) -> None:
+        flusher = MetricsFlusher(
+            buffer=BoundedMetricsBuffer(capacity=2),
+            flush_fn=self.sent.extend,
+            flush_interval=60.0,
+            env={"XMC_XID": "1001", "XMC_WORK_UNIT_ID": "2002", "XMC_EXECUTION_ID": "3003"},
+        )
+        with self.assertLogs("xmc.flusher", level="WARNING") as logs:
+            for step in range(5):
+                flusher.log_metric("loss", 0.5, step)
+            flusher.log_metric("loss", float("nan"), 5)
+            flusher.shutdown()
+
+        messages = [record.getMessage() for record in logs.records]
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[0], "Dropped 3 metrics due to buffer overflow")
+        self.assertIn("Dropped 1 invalid metrics", messages[1])
+
+    @patch("xmc.flusher.atexit.register")
+    def test_only_invalid_metrics_are_still_reported_at_exit(
+        self, mock_register: MagicMock
+    ) -> None:
+        self.flusher.log_metric("loss", float("nan"), 1)
+
+        mock_register.assert_called_once()
+        exit_handler = mock_register.call_args[0][0]
+        with self.assertLogs("xmc.flusher", level="WARNING") as logs:
+            exit_handler()
+        self.assertIn("Dropped 1 invalid metrics", logs.records[0].getMessage())
 
 
 if __name__ == "__main__":

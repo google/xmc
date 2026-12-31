@@ -46,6 +46,7 @@ DEFAULT_FLUSH_INTERVAL: float = 5.0
 DEFAULT_BATCH_SIZE: int = 1000
 DEFAULT_SHUTDOWN_TIMEOUT: float = 13.0
 DEFAULT_MAX_CONSECUTIVE_FAILURES: int = 3
+MAX_LOGGED_REJECTION_REASONS: int = 10
 
 
 class MetricsFlusher:
@@ -163,7 +164,10 @@ class MetricsFlusher:
         self._atexit_handler: Callable[[], None] | None = None
         self._accumulated_drops: int = 0
         self._last_drop_log_time: float = 0.0
-        self._drop_log_lock = threading.Lock()
+        self._rejected_metrics: int = 0
+        self._rejection_reasons: dict[str, str] = {}
+        # Re-entrant: a signal handler may call shutdown() while its own thread holds this lock.
+        self._drop_log_lock = threading.RLock()
 
     @property
     def xid(self) -> str:
@@ -268,6 +272,9 @@ class MetricsFlusher:
     ) -> None:
         """Buffers a metric, lazily starts flusher thread, and notifies on batch threshold.
 
+        A metric the buffer rejects, such as a NaN value or an unsupported name, is dropped and
+        reported in a rate-limited warning instead of raising into the caller's training loop.
+
         Args:
             name: Metric name string.
             value: Metric value (coerced to float).
@@ -277,7 +284,14 @@ class MetricsFlusher:
         if self._shutdown_event.is_set() or self._is_silenced:
             return
 
-        self._buffer.put(name, value, step, timestamp)
+        try:
+            self._buffer.put(name, value, step, timestamp)
+        except Exception as err:
+            # Not just ValueError: framework tensors raise their own types (PyTorch: RuntimeError).
+            with self._drop_log_lock:
+                self._rejected_metrics += 1
+                if len(self._rejection_reasons) < MAX_LOGGED_REJECTION_REASONS:
+                    self._rejection_reasons.setdefault(repr(name), str(err))
         self.start()
 
         if len(self._buffer) >= self._batch_size:
@@ -302,7 +316,7 @@ class MetricsFlusher:
                 self._condition.notify()
 
     def _check_and_log_dropped_metrics(self) -> None:
-        """Periodically reports cumulative dropped metrics at most once every 10 seconds.
+        """Periodically reports overflowed and invalid metrics at most once every 10 seconds.
 
         WHY rate-limited (10s): During network partitions or high gateway backpressure,
         the buffer overflows and evicts metrics. Logging on every dropped metric would
@@ -314,12 +328,20 @@ class MetricsFlusher:
             if dropped > 0:
                 self._accumulated_drops += dropped
             now = time.monotonic()
-            if self._accumulated_drops > 0 and (
-                now - self._last_drop_log_time >= 10.0 or self._shutdown_event.is_set()
-            ):
-                logger.warning("Dropped %d metrics due to buffer overflow", self._accumulated_drops)
-                self._accumulated_drops = 0
+            if now - self._last_drop_log_time < 10.0 and not self._shutdown_event.is_set():
+                return
+            overflowed, self._accumulated_drops = self._accumulated_drops, 0
+            rejected, self._rejected_metrics = self._rejected_metrics, 0
+            reasons, self._rejection_reasons = self._rejection_reasons, {}
+            if overflowed > 0 or rejected > 0:
                 self._last_drop_log_time = now
+
+        # Logged outside the lock so log_metric() never waits on a slow log handler.
+        if overflowed > 0:
+            logger.warning("Dropped %d metrics due to buffer overflow", overflowed)
+        if rejected > 0:
+            details = "; ".join(f"{name}: {reason}" for name, reason in reasons.items())
+            logger.warning("Dropped %d invalid metrics, including %s", rejected, details)
 
     def _flusher_loop(self) -> None:
         """Background loop blocking on condition variable until timeout or notification."""
@@ -468,6 +490,7 @@ class MetricsFlusher:
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=timeout)
 
+        self._check_and_log_dropped_metrics()
         remaining_flushed = self.flush_all()
         logger.info(
             "Metrics flusher shutdown complete (remaining_flushed=%d)",

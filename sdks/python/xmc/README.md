@@ -237,6 +237,7 @@ trainer.fit(model, dataloader)
 ## ⚙️ Resilience & Rate-Limited Drop Logging
 
 - **Ring Buffer Overflow Protection**: `BoundedMetricsBuffer` defaults to 500,000 metrics (~85MB RAM). If network drops cause buffer overflow, oldest metrics are evicted FIFO.
+- **Invalid Metrics Never Stop Training**: `log_metric()` drops a metric it cannot record (for example a NaN or infinite value, or a name with characters outside `a-z A-Z 0-9 _ . - /`) and logs a warning instead of raising.
 - **Rate-Limited Warnings**: Drop warnings are logged at most once every **10 seconds** to prevent log stdout flooding.
 - **Resilience State Machine**: Retries transient network/5xx errors using exponential backoff with jitter while immediately failing fast on terminal client errors (e.g., 400 Bad Request, 422 Unprocessable).
 

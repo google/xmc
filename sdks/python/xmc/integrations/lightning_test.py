@@ -358,6 +358,31 @@ class LightningIntegrationTest(unittest.TestCase):
         self.assertEqual(payload[0]["metric_value"], 0.01)
         self.assertEqual(payload[0]["step"], 0)
 
+    def test_logger_survives_invalid_metrics_with_real_flusher(self) -> None:
+        """Verifies NaN values and unsupported names never raise into Trainer.fit()."""
+        env = {"XMC_XID": "1001", "XMC_WORK_UNIT_ID": "2002", "XMC_EXECUTION_ID": "3003"}
+        sent: list[tuple] = []
+        flusher = xmc.MetricsFlusher(flush_fn=sent.extend, env=env, flush_interval=60.0)
+        mock_pl, _ = _create_mock_lightning()
+        with patch.dict(
+            sys.modules,
+            {
+                "lightning.pytorch": mock_pl,
+                "lightning.pytorch.loggers": mock_pl.loggers,
+                "lightning.pytorch.utilities": mock_pl.utilities,
+                "pytorch_lightning": mock_pl,
+                "pytorch_lightning.loggers": mock_pl.loggers,
+                "pytorch_lightning.utilities": mock_pl.utilities,
+            },
+        ):
+            mod = importlib.import_module("xmc.integrations.lightning")
+            logger = mod.XmcLogger(client=flusher)
+            logger.log_hyperparams({"max_time": float("inf"), "lr": 0.1})
+            logger.log_metrics({"grad_norm": float("nan"), "mAP@50": 0.7, "loss": 0.4}, step=1)
+        flusher.shutdown()
+
+        self.assertEqual([item[:3] for item in sent], [("hp/lr", 0.1, 0), ("loss", 0.4, 1)])
+
 
 if __name__ == "__main__":
     unittest.main()
