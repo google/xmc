@@ -34,8 +34,7 @@ import (
 func (r *Repository) ListArtifacts(ctx context.Context, parent string, pageSize int32, pageToken, filter, orderBy string, staleness time.Duration) ([]*essmsgpb.Artifact, string, error) {
 	logging.Info(ctx, "List artifacts", "pageSize", pageSize, "pageToken", pageToken, "filter", filter, "orderBy", orderBy, "staleness", staleness)
 
-	var err error
-	filter, ctx, err = buildParentFilter(ctx, parent, filter)
+	baseFilter, ctx, err := buildParentFilter(ctx, parent)
 	if err != nil {
 		return nil, "", err
 	}
@@ -44,6 +43,7 @@ func (r *Repository) ListArtifacts(ctx context.Context, parent string, pageSize 
 	artifacts, nextPageToken, err := spannerdb.List(ctx, querier, "Artifact", pageToken, ls.ListParams{
 		PageSize:              pageSize,
 		Filter:                filter,
+		BaseFilter:            baseFilter,
 		OrderBy:               orderBy,
 		QueryGen:              r.artifactsQueryGen,
 		DefaultSelectFields:   artifactschema.ArtifactsSelectFields,
@@ -103,9 +103,11 @@ func ExtractArtifactCursor(artifact *essmsgpb.Artifact) (map[string]any, error) 
 	return cursor, nil
 }
 
-func buildParentFilter(ctx context.Context, parent, filter string) (string, context.Context, error) {
+// buildParentFilter returns only the trusted parent scope, to be passed
+// as ListParams.BaseFilter; it no longer splices the user filter.
+func buildParentFilter(ctx context.Context, parent string) (string, context.Context, error) {
 	if parent == "" {
-		return filter, ctx, nil
+		return "", ctx, nil
 	}
 	xid, wid, err := validator.ValidateArtifactParent(parent)
 	if err != nil {
@@ -118,8 +120,5 @@ func buildParentFilter(ctx context.Context, parent, filter string) (string, cont
 	if wid != 0 {
 		parentFilter = fmt.Sprintf("%s AND work_unit_id = %d", parentFilter, wid)
 	}
-	if filter == "" {
-		return parentFilter, ctx, nil
-	}
-	return fmt.Sprintf("%s AND (%s)", parentFilter, filter), ctx, nil
+	return parentFilter, ctx, nil
 }

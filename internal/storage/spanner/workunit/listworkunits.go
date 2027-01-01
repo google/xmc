@@ -41,16 +41,13 @@ func (r *Repository) ListWorkUnits(ctx context.Context, parent string, pageSize 
 		return nil, "", fmt.Errorf("failed to validate experiment name: %w", err)
 	}
 	bitReversedXid := spannerutils.ReverseBits(xid)
-	if filter == "" {
-		filter = fmt.Sprintf("bit_reversed_xid = %d", bitReversedXid)
-	} else {
-		filter = fmt.Sprintf("bit_reversed_xid = %d AND (%s)", bitReversedXid, filter)
-	}
+	baseFilter := fmt.Sprintf("bit_reversed_xid = %d", bitReversedXid)
 
 	querier := r.client.Single().WithTimestampBound(spanner.ExactStaleness(staleness))
 	workUnits, nextPageToken, err := spannerdb.List(ctx, querier, "WorkUnit", pageToken, ls.ListParams{
 		PageSize:              pageSize,
 		Filter:                filter,
+		BaseFilter:            baseFilter,
 		OrderBy:               orderBy,
 		QueryGen:              r.workUnitsQueryGen,
 		DefaultSelectFields:   workunitschema.WorkUnitSelectFields,

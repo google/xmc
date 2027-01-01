@@ -37,6 +37,14 @@ type ListParams struct {
 	Filter   string
 	OrderBy  string
 
+	// BaseFilter is a server-constructed scoping expression (e.g. parent
+	// restriction). It is kept separate from the user-supplied Filter,
+	// is never normalized together with it, and is ANDed with the
+	// normalized user filter only after normalization, so user input
+	// cannot change its shape. Callers must only put trusted,
+	// server-derived values here.
+	BaseFilter string
+
 	// Query generator to use for generating the query.
 	QueryGen querytools.QueryGenerator
 
@@ -55,6 +63,20 @@ type ListParams struct {
 
 	// AfterCursor contains the field names and values for a cursor based pagination.
 	AfterCursor map[string]any
+}
+
+// CombinedFilter returns the effective filter: the trusted BaseFilter
+// ANDed with the already-normalized user filter. Either side may be
+// empty.
+func (p *ListParams) CombinedFilter(normalizedUserFilter string) string {
+	switch {
+	case p.BaseFilter == "":
+		return normalizedUserFilter
+	case normalizedUserFilter == "":
+		return "(" + p.BaseFilter + ")"
+	default:
+		return "(" + p.BaseFilter + ") AND (" + normalizedUserFilter + ")"
+	}
 }
 
 // DecodePageToken decodes the page token and updates the ListParams with the result.

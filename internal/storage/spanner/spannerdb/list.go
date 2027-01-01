@@ -88,7 +88,9 @@ func buildListStatement(ctx context.Context, pageToken string, params liststatem
 	if err != nil {
 		return nil, fmt.Errorf("failed to normalize filter: %w", err)
 	}
-	params.Filter = normalizedFilter
+	// Normalize only the user filter; the trusted base (parent) scope
+	// is combined afterwards as a separate expression.
+	params.Filter = params.CombinedFilter(normalizedFilter)
 	if err := params.DecodePageToken(pageToken); err != nil {
 		return nil, err
 	}

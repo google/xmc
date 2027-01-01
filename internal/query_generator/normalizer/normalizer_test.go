@@ -103,6 +103,16 @@ func TestNormalize(t *testing.T) {
 			expected: "priority=10",
 		},
 		{
+			name:     "Integer: quoted expression text stays quoted",
+			input:    `xid = "1) OR xid != 0 OR (xid = 2"`,
+			expected: `xid="1) OR xid != 0 OR (xid = 2"`,
+		},
+		{
+			name:     "Integer: quoted non-integer stays quoted",
+			input:    `priority = "10 OR priority != 0"`,
+			expected: `priority="10 OR priority != 0"`,
+		},
+		{
 			name:     "String: add missing quotes",
 			input:    "title = hello",
 			expected: `title="hello"`,

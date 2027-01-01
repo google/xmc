@@ -44,16 +44,12 @@ func (r *Repository) ListStatusMessages(ctx context.Context, parent string, page
 	if wid != 0 {
 		parentFilter = fmt.Sprintf("%s AND work_unit_id = %d", parentFilter, wid)
 	}
-	if filter == "" {
-		filter = parentFilter
-	} else {
-		filter = fmt.Sprintf("%s AND (%s)", parentFilter, filter)
-	}
 
 	querier := r.client.Single().WithTimestampBound(spanner.ExactStaleness(staleness))
 	return spannerdb.List(ctx, querier, "status message", pageToken, ls.ListParams{
 		PageSize:            pageSize,
 		Filter:              filter,
+		BaseFilter:          parentFilter,
 		OrderBy:             orderBy,
 		QueryGen:            r.statusMessagesQueryGen,
 		DefaultSelectFields: statusmessageschema.StatusMessagesSelectFields,

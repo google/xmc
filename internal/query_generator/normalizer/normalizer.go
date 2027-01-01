@@ -17,6 +17,7 @@ package normalizer
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"xmanager_cloud/api/filter/go/filtervisitor"
@@ -120,8 +121,18 @@ func fixValue(t Token, primType filtervisitor.PrimType) string {
 	}
 	if primType.Compatible(filtervisitor.Integer) {
 		if t.Type == tokenString {
-			// If an integer value was quoted, unquote it.
-			return t.Literal
+			// If an integer value was quoted, unquote it only if it
+			// actually parses as an integer. Returning arbitrary
+			// literal text here would let a quoted string escape
+			// the value position and inject filter expression
+			// syntax (e.g. xid = "1) OR xid != 0 OR (xid = 2").
+			// Non-integer text stays quoted so the parser rejects
+			// it for an integer field.
+			trimmed := strings.TrimSpace(t.Literal)
+			if _, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+				return trimmed
+			}
+			return t.Raw
 		}
 		return t.Raw
 	}

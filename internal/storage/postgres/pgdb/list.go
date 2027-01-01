@@ -60,7 +60,9 @@ func buildListStatement(ctx context.Context, pageToken string, params liststatem
 	if err != nil {
 		return nil, fmt.Errorf("failed to normalize filter: %w", err)
 	}
-	params.Filter = normalizedFilter
+	// Postgres parity with spannerdb.List: normalize only the user
+	// filter; combine the trusted base (parent) scope afterwards.
+	params.Filter = params.CombinedFilter(normalizedFilter)
 	if err := params.DecodePageToken(pageToken); err != nil {
 		return nil, err
 	}
