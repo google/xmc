@@ -1,0 +1,112 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# RBAC cannot name-scope `create` (it is a collection request), so xmc-bridge-role
+# necessarily grants unrestricted create on HTTPRoutes and HealthCheckPolicies.
+# These policies close that gap for the bridge identity only: it may create or
+# update exactly the one route/policy the ingestion-gateway component renders,
+# with the intended name, hostname, parent, path, backend and health-check
+# target. Other identities (installers, operators) are unaffected. Names are
+# suffixed with the release namespace, like the cluster-identity ClusterRole,
+# so multiple installs in one cluster do not collide; bindings are scoped to
+# the release namespace.
+{{- if eq (include "xmanager-cloud.gatewayEnabled" .) "true" }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: xmc-bridge-httproute-{{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: xmc-bridge
+    app.kubernetes.io/part-of: xmanager-cloud
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["gateway.networking.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["httproutes"]
+  matchConditions:
+    - name: only-xmc-bridge
+      expression: "request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:xmc-bridge-sa'"
+  validations:
+    - expression: "object.metadata.name == 'metrics-ingest-route'"
+      message: "xmc-bridge may only create/update the metrics-ingest-route HTTPRoute."
+    - expression: "has(object.spec.hostnames) && size(object.spec.hostnames) == 1 && object.spec.hostnames[0] == '{{ include "xmanager-cloud.metricsIngestHostname" . }}'"
+      message: "xmc-bridge HTTPRoute hostnames must be exactly the metrics-ingest hostname."
+    - expression: "has(object.spec.parentRefs) && size(object.spec.parentRefs) == 1 && object.spec.parentRefs[0].name == '{{ .Values.gateway.name }}' && (!has(object.spec.parentRefs[0].sectionName) || object.spec.parentRefs[0].sectionName == 'https') && (!has(object.spec.parentRefs[0].namespace) || object.spec.parentRefs[0].namespace == '{{ .Release.Namespace }}') && (!has(object.spec.parentRefs[0].group) || object.spec.parentRefs[0].group == 'gateway.networking.k8s.io') && (!has(object.spec.parentRefs[0].kind) || object.spec.parentRefs[0].kind == 'Gateway')"
+      message: "xmc-bridge HTTPRoute parent must be the xmc Gateway https listener."
+    - expression: "has(object.spec.rules) && size(object.spec.rules) == 1 && has(object.spec.rules[0].matches) && size(object.spec.rules[0].matches) == 1 && has(object.spec.rules[0].matches[0].path) && object.spec.rules[0].matches[0].path.type == 'PathPrefix' && object.spec.rules[0].matches[0].path.value == '/api/v1/metrics' && (!has(object.spec.rules[0].filters) || size(object.spec.rules[0].filters) == 0)"
+      message: "xmc-bridge HTTPRoute must have exactly the /api/v1/metrics PathPrefix match and no filters."
+    - expression: "has(object.spec.rules) && size(object.spec.rules) == 1 && has(object.spec.rules[0].backendRefs) && size(object.spec.rules[0].backendRefs) == 1 && object.spec.rules[0].backendRefs[0].name == 'ingestion-gateway-external-service' && (!has(object.spec.rules[0].backendRefs[0].namespace) || object.spec.rules[0].backendRefs[0].namespace == '{{ .Release.Namespace }}') && (!has(object.spec.rules[0].backendRefs[0].group) || object.spec.rules[0].backendRefs[0].group == '') && (!has(object.spec.rules[0].backendRefs[0].kind) || object.spec.rules[0].backendRefs[0].kind == 'Service') && (!has(object.spec.rules[0].backendRefs[0].filters) || size(object.spec.rules[0].backendRefs[0].filters) == 0)"
+      message: "xmc-bridge HTTPRoute backend must be exactly ingestion-gateway-external-service."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: xmc-bridge-httproute-{{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: xmc-bridge
+    app.kubernetes.io/part-of: xmanager-cloud
+spec:
+  policyName: xmc-bridge-httproute-{{ .Release.Namespace }}
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
+{{- if eq (include "xmanager-cloud.gatewayGkeEnabled" .) "true" }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: xmc-bridge-healthcheckpolicy-{{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: xmc-bridge
+    app.kubernetes.io/part-of: xmanager-cloud
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["networking.gke.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["healthcheckpolicies"]
+  matchConditions:
+    - name: only-xmc-bridge
+      expression: "request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:xmc-bridge-sa'"
+  validations:
+    - expression: "object.metadata.name == 'ingestion-gateway-hc-policy'"
+      message: "xmc-bridge may only create/update the ingestion-gateway-hc-policy HealthCheckPolicy."
+    - expression: "has(object.spec.targetRef) && object.spec.targetRef.name == 'ingestion-gateway-external-service' && object.spec.targetRef.kind == 'Service' && (!has(object.spec.targetRef.group) || object.spec.targetRef.group == '') && (!has(object.spec.targetRef.namespace) || object.spec.targetRef.namespace == '{{ .Release.Namespace }}')"
+      message: "xmc-bridge HealthCheckPolicy must target ingestion-gateway-external-service."
+    - expression: "has(object.spec.default) && has(object.spec.default.config) && object.spec.default.config.type == 'HTTP' && has(object.spec.default.config.httpHealthCheck) && object.spec.default.config.httpHealthCheck.requestPath == '/readyz'"
+      message: "xmc-bridge HealthCheckPolicy must be the HTTP /readyz check."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: xmc-bridge-healthcheckpolicy-{{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: xmc-bridge
+    app.kubernetes.io/part-of: xmanager-cloud
+spec:
+  policyName: xmc-bridge-healthcheckpolicy-{{ .Release.Namespace }}
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
+{{- end }}
+{{- end }}

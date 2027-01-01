@@ -104,6 +104,8 @@ rules:
     resourceNames: ["ingestion-gateway-network-policy", "ingestion-gateway-external-lb-network-policy"]
     verbs: ["get", "update", "patch", "delete"]
   # External GKE Gateway HTTPRoutes and HealthCheckPolicies managed by 1P Component charts.
+  # create cannot be name-scoped in RBAC; bridge-route-vap.yaml restricts the bridge
+  # identity at admission to the single intended route/policy shape.
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["httproutes"]
     verbs: ["create"]
